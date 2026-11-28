@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align2, AsIdSalt, Button, Color32, Context, CursorIcon, Frame, Id, InnerResponse, Margin,
-    Order, Response, RichText, Role, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo,
+    self, Align2, AsIdSalt, Button, Color32, Context, CursorIcon, Frame, Id, InnerResponse, Label,
+    Margin, Order, Response, RichText, Role, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
 use super::Action;
@@ -164,6 +164,18 @@ struct ClipboardToast {
 
 fn clipboard_toast_id() -> Id {
     Id::unique("cthulhu-clipboard-toast")
+}
+
+/// `label` showing the commit `oid`, which a click copies. The click is the
+/// action, so the text is not selectable.
+pub(super) fn copyable_hash(ui: &mut Ui, label: Label, oid: &str) {
+    let hash = ui
+        .add(label.selectable(false).sense(Sense::click()))
+        .on_hover_text("Copy the full commit hash")
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if hash.clicked() {
+        copy_commit_hash(ui.ctx(), oid);
+    }
 }
 
 /// Puts the full hash on the clipboard and posts a short notice for

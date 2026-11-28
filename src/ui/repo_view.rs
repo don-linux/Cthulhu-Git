@@ -670,20 +670,8 @@ fn view_changes_button(ui: &mut Ui, palette: &Palette) -> egui::Response {
 fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, github: Option<&GitHubRepo>) {
     ui.label(RichText::new("Hash").small().weak());
     ui.add_space(2.0);
-    // The click is the action, so the text is not selectable.
-    let hash = Label::new(text::wrapped(
-        ui,
-        RichText::new(oid).monospace().color(palette.hash),
-    ))
-    .selectable(false)
-    .sense(Sense::click());
-    let hash = ui
-        .add(hash)
-        .on_hover_text("Copy the full commit hash")
-        .on_hover_cursor(CursorIcon::PointingHand);
-    if hash.clicked() {
-        widgets::copy_commit_hash(ui.ctx(), oid);
-    }
+    let hash = text::wrapped(ui, RichText::new(oid).monospace().color(palette.hash));
+    widgets::copyable_hash(ui, Label::new(hash), oid);
     if let Some(github) = github {
         ui.add_space(4.0);
         open_on_github(ui, palette, &github.commit_url(oid));

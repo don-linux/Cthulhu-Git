@@ -11,7 +11,7 @@ use cthulhu_git::git::{
     self, CommitHover, CommitStats, Git, GitError, GraphBranch, GraphRow, Person,
 };
 use cthulhu_git::github::{GitHubRepo, RepoContext};
-use eframe::egui::{self, CursorIcon, Label, RichText, Sense, Ui, Vec2};
+use eframe::egui::{self, Label, RichText, Sense, Ui, Vec2};
 
 use super::async_cache::{AsyncCache, GitRead};
 use super::avatars::{self, AvatarService};
@@ -155,24 +155,13 @@ fn card(
     ui.separator();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let hash = ui
-            .add(
-                Label::new(
-                    // `small()` replaces the text style, so the family is set
-                    // after it: small size, monospace face.
-                    RichText::new(&row.oid)
-                        .small()
-                        .family(egui::FontFamily::Monospace)
-                        .color(palette.hash),
-                )
-                .sense(Sense::click())
-                .selectable(false),
-            )
-            .on_hover_text("Copy the full commit hash")
-            .on_hover_cursor(CursorIcon::PointingHand);
-        if hash.clicked() {
-            widgets::copy_commit_hash(ui.ctx(), &row.oid);
-        }
+        // `small()` replaces the text style, so the family is set after it:
+        // small size, monospace face.
+        let hash = RichText::new(&row.oid)
+            .small()
+            .family(egui::FontFamily::Monospace)
+            .color(palette.hash);
+        widgets::copyable_hash(ui, Label::new(hash), &row.oid);
         if let Some(github) = context.github {
             ui.hyperlink_to("Open on GitHub", github.commit_url(&row.oid));
         }
