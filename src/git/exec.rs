@@ -49,6 +49,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 /// worker forever. Long enough for a large local history.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Keeps Windows from opening a console window for a child of this GUI app.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Status and log output for the histories this app reads stay far below this.
 /// A larger stdout is refused instead of being used as a path.
 const MAX_GIT_OUTPUT: usize = 8 * 1024 * 1024;
@@ -426,7 +430,6 @@ fn command_with_env(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
