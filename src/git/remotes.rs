@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::exec::{Git, GitError, command_line};
+use super::exec::{Git, GitError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
@@ -22,19 +22,7 @@ pub fn remotes(git: &Git, root: &Path) -> Result<Vec<Remote>, GitError> {
         "--get-regexp",
         r"^remote\..*\.url$",
     ];
-    let output = git.run(root, &args)?;
-    // `--get-regexp` exits 1 when nothing matches.
-    if output.status.code() == Some(1) {
-        return Ok(Vec::new());
-    }
-    if !output.status.success() {
-        return Err(GitError::Command {
-            command: command_line(&args),
-            status: output.status,
-            stderr: output.stderr,
-        });
-    }
-    Ok(parse_remote_config(&output.stdout))
+    Ok(parse_remote_config(&git.config(root, &args)?))
 }
 
 /// Parses `git config -z --get-regexp`: `key\nvalue\0` per entry. A remote

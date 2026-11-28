@@ -214,6 +214,20 @@ impl Git {
         Err(classify_failure(cwd, args, output.status, &output.stderr))
     }
 
+    /// Stdout of `git <args>`, a `git config` read. Exit 1, which is how
+    /// config says nothing matched, is empty output. Any other failure, such
+    /// as a broken config file, is a typed [`GitError`].
+    pub(crate) fn config(&self, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+        let output = self.run(cwd, args)?;
+        if output.status.code() == Some(1) {
+            return Ok(Vec::new());
+        }
+        if !output.status.success() {
+            return Err(classify_failure(cwd, args, output.status, &output.stderr));
+        }
+        Ok(output.stdout)
+    }
+
     /// [`Git::require_ok`], then `parse` on stdout. Output that `parse`
     /// refuses is [`GitError::Rejected`] as unrecognized `what` output.
     pub(crate) fn read<T>(
