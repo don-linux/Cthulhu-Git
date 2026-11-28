@@ -11,7 +11,7 @@ use cthulhu_git::git::{
     self, CommitHover, CommitStats, Git, GitError, GraphBranch, GraphRow, Person,
 };
 use cthulhu_git::github::{GitHubRepo, RepoContext};
-use eframe::egui::{self, Label, RichText, Sense, Ui, Vec2};
+use eframe::egui::{self, Color32, Label, RichText, Sense, Ui, Vec2};
 
 use super::async_cache::{AsyncCache, GitRead};
 use super::avatars::{self, AvatarService};
@@ -214,15 +214,8 @@ pub(super) fn email_link(ui: &mut Ui, email: &str, palette: &Palette) {
 pub(super) fn branch_chips(ui: &mut Ui, branches: &[GraphBranch], palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
         for branch in branches {
-            let color = palette.graph_color(branch.color);
-            let text = RichText::new(&branch.name).color(color);
-            egui::Frame::new()
-                .fill(palette.graph_chip(branch.color, branch.current))
-                .corner_radius(4)
-                .inner_margin(egui::Margin::symmetric(6, 2))
-                .show(ui, |ui| {
-                    ui.label(text);
-                });
+            let text = RichText::new(&branch.name).color(palette.graph_color(branch.color));
+            chip(ui, text, palette.graph_chip(branch.color, branch.current));
         }
     });
 }
@@ -231,15 +224,23 @@ pub(super) fn branch_chips(ui: &mut Ui, branches: &[GraphBranch], palette: &Pale
 pub(super) fn tag_chips(ui: &mut Ui, tags: &[String], palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
         for tag in tags {
-            egui::Frame::new()
-                .fill(palette.tag_chip())
-                .corner_radius(4)
-                .inner_margin(egui::Margin::symmetric(6, 2))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(tag).color(palette.warning));
-                });
+            chip(
+                ui,
+                RichText::new(tag).color(palette.warning),
+                palette.tag_chip(),
+            );
         }
     });
+}
+
+fn chip(ui: &mut Ui, text: RichText, fill: Color32) {
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.label(text);
+        });
 }
 
 /// `N files changed, N insertions(+), N deletions(-)`.
