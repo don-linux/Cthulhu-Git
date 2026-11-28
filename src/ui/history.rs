@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cthulhu_git::git::{GraphBranch, GraphRow, Person};
-use cthulhu_git::github::{GitHubRepo, RepoContext};
+use cthulhu_git::github::RepoContext;
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
@@ -386,11 +386,13 @@ pub fn show(
             let (header_rect, _) =
                 ui.allocate_exact_size(Vec2::new(panel, HEADER_HEIGHT), Sense::hover());
             let mut cells = RowContext {
-                palette,
+                card: CardContext {
+                    palette,
+                    github: github.as_ref(),
+                    repo: context.as_ref(),
+                },
                 avatars,
                 hover,
-                github: github.as_ref(),
-                repo: context.as_ref(),
                 text_font,
                 mono_font,
                 lit,
@@ -584,11 +586,10 @@ fn header(
 }
 
 struct RowContext<'a> {
-    palette: &'a Palette,
+    /// The palette and repository, which the author card needs as well.
+    card: CardContext<'a>,
     avatars: &'a mut AvatarService,
     hover: &'a mut HoverCache,
-    github: Option<&'a GitHubRepo>,
-    repo: Option<&'a RepoContext>,
     text_font: FontId,
     mono_font: FontId,
     lit: Option<LitBranch>,
@@ -632,10 +633,6 @@ fn content(cell: Rect) -> Rect {
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one row in paint order: fill, connector, lanes and chip, then each cell and the sensors on top"
-)]
 fn history_row(
     ui: &mut Ui,
     row: &GraphRow,
@@ -649,7 +646,7 @@ fn history_row(
         return;
     }
     let row_id = ui.scope_id().with(("history-row", row.oid.as_str()));
-    let palette = cx.palette;
+    let palette = cx.card.palette;
     // The pointer, not a hover widget: the hash and message click sensors sit
     // on top of the row and must not take this highlight away.
     let selected = cx.selected == Some(row.oid.as_str());
@@ -703,22 +700,27 @@ fn history_row(
         }
     }
 
-    text_cell(
+    let hash = commit_cell(
         ui,
-        content(layout.cell(rect, Column::Hash)),
+        layout.cell(rect, Column::Hash),
         cthulhu_git::git::short_oid(&row.oid),
         cx.mono_font.clone(),
         palette.hash,
         row_id.with("hash"),
+        Some(&row.oid),
     );
-    text_cell(
+    let message = commit_cell(
         ui,
-        content(layout.cell(rect, Column::Message)),
+        layout.cell(rect, Column::Message),
         &row.summary,
         cx.text_font.clone(),
         palette.text,
         row_id.with("message"),
+        None,
     );
+    if hash || message {
+        cx.click = Some(RowClick::Commit(row.oid.clone()));
+    }
     author_cell(
         ui,
         content(layout.cell(rect, Column::Author)),
@@ -739,39 +741,7 @@ fn history_row(
     if author.clicked() {
         cx.click = Some(RowClick::Author);
     }
-    hover::show_card(
-        &author,
-        row,
-        cx.hover,
-        cx.avatars,
-        &CardContext {
-            palette: cx.palette,
-            github: cx.github,
-            repo: cx.repo,
-        },
-    );
-
-    // The accessible name stays on the painted glyphs. These sensors cover
-    // the whole column, padding included, and nothing outside it. A later
-    // click on the same commit changes nothing else. Only the hash column
-    // copies, and only on a double click.
-    let hash = click_commit(
-        ui,
-        layout.cell(rect, Column::Hash),
-        row_id.with("pick-hash"),
-        &row.oid,
-        true,
-    );
-    let message = click_commit(
-        ui,
-        layout.cell(rect, Column::Message),
-        row_id.with("pick-message"),
-        &row.oid,
-        false,
-    );
-    if hash || message {
-        cx.click = Some(RowClick::Commit(row.oid.clone()));
-    }
+    hover::show_card(&author, row, cx.hover, cx.avatars, &cx.card);
 }
 
 /// One line, ellipsized to `max_width`.
@@ -791,10 +761,27 @@ fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32) -> 
     ui.painter().layout_job(job)
 }
 
-/// Painted text with an accessibility node carrying the full text. Painted
-/// instead of a `Label` so a cell does not open its own card. The card
-/// belongs to the Author column.
-fn text_cell(ui: &mut Ui, rect: Rect, text: &str, font: FontId, color: Color32, id: Id) {
+/// One hash or message cell. Returns whether it was clicked.
+///
+/// The text is painted instead of a `Label`, so a cell does not open its own
+/// card: the card belongs to the Author column. An accessibility node on the
+/// painted glyphs carries the whole text. The click sensor covers the whole
+/// column, padding included, and nothing outside it. A later click on the
+/// same commit changes nothing else.
+///
+/// With `copy`, the second click of a double click copies that full hash.
+/// That second click is also a normal click, and it finds the commit already
+/// chosen.
+fn commit_cell(
+    ui: &mut Ui,
+    cell: Rect,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    id: Id,
+    copy: Option<&str>,
+) -> bool {
+    let rect = content(cell);
     let galley = elided(ui, text, font, color, rect.width());
     let pos = Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.0);
     let text_rect = Rect::from_min_size(pos, galley.size());
@@ -803,6 +790,16 @@ fn text_cell(ui: &mut Ui, rect: Rect, text: &str, font: FontId, color: Color32, 
         .galley(pos, galley, color);
     ui.interact(text_rect, id, Sense::hover())
         .widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let mut response = ui
+        .interact(cell, id.with("pick"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if let Some(oid) = copy {
+        response = response.on_hover_text("Double-click to copy the full hash");
+        if response.double_clicked() {
+            widgets::copy_commit_hash(ui.ctx(), oid);
+        }
+    }
+    response.clicked()
 }
 
 fn display_name(person: &Person) -> &str {
@@ -834,7 +831,7 @@ fn author_cell(
         .enumerate()
         .map(|(index, person)| {
             let authored = (index == 0).then_some(row.oid.as_str());
-            cx.avatars.texture(ui.ctx(), person, cx.repo, authored)
+            cx.avatars.texture(ui.ctx(), person, cx.card.repo, authored)
         })
         .collect();
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -846,7 +843,7 @@ fn author_cell(
             AVATAR,
             people[index],
             textures[index].as_ref(),
-            cx.palette,
+            cx.card.palette,
             (shown > 1).then_some(fill),
         );
     }
@@ -857,14 +854,14 @@ fn author_cell(
             ui,
             &format!("+{hidden}"),
             cx.text_font.clone(),
-            cx.palette.text_muted,
+            cx.card.palette.text_muted,
             f32::INFINITY,
         );
         let width = more.size().x;
         painter.galley(
             Pos2::new(text_left, center_y - more.size().y / 2.0),
             more,
-            cx.palette.text_muted,
+            cx.card.palette.text_muted,
         );
         text_left += width + 6.0;
     }
@@ -879,13 +876,13 @@ fn author_cell(
             ui,
             &names,
             cx.text_font.clone(),
-            cx.palette.text,
+            cx.card.palette.text,
             text_rect.width(),
         );
         painter.galley(
             Pos2::new(text_left, center_y - galley.size().y / 2.0),
             galley,
-            cx.palette.text,
+            cx.card.palette.text,
         );
     }
     ui.interact(rect, id, Sense::hover())
@@ -1229,26 +1226,6 @@ fn retain_selected(
     if selected.take_if(|oid| !kept(oid)).is_some() {
         ctx.request_repaint();
     }
-}
-
-/// Click target for one hash or message cell. Returns whether it was clicked.
-///
-/// `copy_on_double_click` copies the full hash on the second click of a double
-/// click. That second click is also a normal click, and it finds the commit
-/// already chosen.
-fn click_commit(ui: &mut Ui, cell: Rect, id: Id, oid: &str, copy_on_double_click: bool) -> bool {
-    let response = ui
-        .interact(cell, id, Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
-    let response = if copy_on_double_click {
-        response.on_hover_text("Double-click to copy the full hash")
-    } else {
-        response
-    };
-    if copy_on_double_click && response.double_clicked() {
-        widgets::copy_commit_hash(ui.ctx(), oid);
-    }
-    response.clicked()
 }
 
 /// Lights `name`, or puts it out when it is the lit branch.
