@@ -267,7 +267,7 @@ pub(super) fn commit_stats_line(ui: &mut Ui, stats: CommitStats, palette: &Palet
 /// A commit's address is whatever its author typed. Only `local@domain`
 /// made of letters, digits and `. _ + -` becomes a link, so an address like
 /// `a@b.com?bcc=…` cannot add headers or a body to the message it opens.
-pub(crate) fn mailto_url(email: &str) -> Option<String> {
+fn mailto_url(email: &str) -> Option<String> {
     let (local, domain) = email.split_once('@')?;
     let plain = |part: &str| {
         !part.is_empty()
@@ -289,7 +289,7 @@ pub(super) fn counted(count: u64, noun: &str) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Segment<'a> {
+enum Segment<'a> {
     Text(&'a str),
     Issue {
         label: &'a str,
@@ -301,7 +301,7 @@ pub(crate) enum Segment<'a> {
 
 /// Splits text at issue references, with VS Code's rule:
 /// `(owner/repo)?(#|GH-)[1-9][0-9]*` ending at a word boundary.
-pub(crate) fn issue_segments(text: &str) -> Vec<Segment<'_>> {
+fn issue_segments(text: &str) -> Vec<Segment<'_>> {
     let bytes = text.as_bytes();
     let is_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-');
     let mut segments = Vec::new();
@@ -427,7 +427,7 @@ pub(super) fn when(unix: i64, absolute: &str) -> String {
 /// "just now", "5 minutes ago", "3 days ago", "2 years ago". A time in the
 /// future (clock skew) reads as "just now". `now` is [`clock::now_unix`];
 /// `then` is signed, as git stores commit times.
-pub(crate) fn relative_time(now: u64, then: i64) -> String {
+fn relative_time(now: u64, then: i64) -> String {
     let now = i64::try_from(now).unwrap_or(i64::MAX);
     let seconds = u64::try_from(now.saturating_sub(then)).unwrap_or(0);
     let units = [

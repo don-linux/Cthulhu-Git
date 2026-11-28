@@ -337,7 +337,7 @@ fn load(
 
 /// PNG or JPEG within [`MAX_SIDE`], cropped square and scaled to
 /// [`TEXTURE_SIDE`] when larger.
-pub(crate) fn decode(bytes: &[u8]) -> Option<ColorImage> {
+fn decode(bytes: &[u8]) -> Option<ColorImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -461,7 +461,7 @@ mod offline {
 
 /// Up to two letters: the first of the first and last words of the name, or
 /// the first letter of the address.
-pub fn initials(person: &Person) -> String {
+fn initials(person: &Person) -> String {
     let words: Vec<&str> = person
         .name
         .split_whitespace()

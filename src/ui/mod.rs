@@ -29,7 +29,7 @@ mod terminal;
 #[cfg(test)]
 mod test_support;
 mod text;
-pub mod theme;
+mod theme;
 mod widgets;
 
 use std::collections::HashMap;
