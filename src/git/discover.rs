@@ -113,19 +113,6 @@ fn override_spawn_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Some Windows launchers leave the quotes around a PATH element that contains
-/// spaces. A quoted absolute directory would otherwise look relative and be skipped.
-fn unquote_path_entry(dir: PathBuf) -> PathBuf {
-    let Some(text) = dir.to_str() else {
-        return dir;
-    };
-    if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
-        PathBuf::from(&text[1..text.len() - 1])
-    } else {
-        dir
-    }
-}
-
 fn supported(git: Git) -> Result<Git, GitError> {
     if git.version.is_supported() {
         Ok(git)
@@ -145,7 +132,6 @@ pub(crate) fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
         .path_var
         .iter()
         .flat_map(env::split_paths)
-        .map(unquote_path_entry)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(inputs.exe_name))
         .filter(|path| !is_skipped_path(path, &inputs.skip_paths));
@@ -330,7 +316,6 @@ mod tests {
         let tmp = TempDir::with_prefix("cthulhu-search-").expect("temp dir");
         let root = tmp.path();
         let found = touch_executable(&root.join("found"));
-        let spaced = touch_executable(&root.join("Program Files"));
         let fallback = touch_executable(&root.join("fallback"));
         let missing = root.join("missing").join("git");
         let dir = |path: &Path| path.parent().expect("dir").to_path_buf();
@@ -350,21 +335,6 @@ mod tests {
                 inputs(joined(&[dir(&found), dir(&found)]), vec![found.clone()]),
                 vec![found.clone()],
                 vec![found.clone()],
-            ),
-            (
-                "a quoted absolute entry is unquoted",
-                inputs(
-                    Some(format!("\"{}\"", dir(&spaced).display()).into()),
-                    Vec::new(),
-                ),
-                vec![spaced.clone()],
-                vec![spaced.clone()],
-            ),
-            (
-                "a quoted relative entry is still relative",
-                inputs(Some("\"bin\"".into()), Vec::new()),
-                vec![],
-                vec![],
             ),
             (
                 "a skipped PATH entry is not searched, a fallback still is",
