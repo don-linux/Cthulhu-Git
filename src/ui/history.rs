@@ -37,6 +37,8 @@ const ROW_MIN: f32 = 40.0;
 const LANE_MIN: f32 = 14.0;
 const LANE_MAX: f32 = 28.0;
 const LANE_STROKE: f32 = 3.0;
+/// A lane stroke or a ribbon of light shorter than this is not drawn.
+const MIN_SEGMENT: f32 = 0.5;
 const DOT_OUTER: f32 = 8.0;
 const DOT_INNER: f32 = 6.0;
 const CONNECTOR_STROKE: f32 = 1.5;
@@ -111,6 +113,8 @@ const AVATAR: f32 = 26.0;
 /// How far each stacked avatar sits from the previous one.
 const AVATAR_STEP: f32 = AVATAR * 0.62;
 const MAX_STACKED: usize = 3;
+/// Space after the avatar stack and after the `+N` count.
+const AUTHOR_GAP: f32 = 6.0;
 const DIVIDER_GRAB: f32 = 8.0;
 const BRANCH_MIN: f32 = 160.0;
 const MESSAGE_MIN: f32 = 280.0;
@@ -854,7 +858,7 @@ fn author_cell(
             (shown > 1).then_some(fill),
         );
     }
-    let mut text_left = center_x(shown - 1) + AVATAR / 2.0 + 6.0;
+    let mut text_left = center_x(shown - 1) + AVATAR / 2.0 + AUTHOR_GAP;
     let hidden = people.len() - shown;
     if hidden > 0 {
         let more = elided(
@@ -870,7 +874,7 @@ fn author_cell(
             more,
             cx.card.palette.text_muted,
         );
-        text_left += width + 6.0;
+        text_left += width + AUTHOR_GAP;
     }
     let names = people
         .iter()
@@ -953,7 +957,7 @@ fn paint_lanes(
     }
     for trace in &row.traces {
         let (start, end) = trace_ends(graph, trace.from_lane, trace.to_lane, dot, lane_width);
-        if start.distance(end) < 0.5 {
+        if start.distance(end) < MIN_SEGMENT {
             continue;
         }
         painter.line_segment(
@@ -1111,7 +1115,7 @@ fn ribbon<T: Copy>(
 ) {
     let delta = end - start;
     let length = delta.length();
-    if length < 0.5 {
+    if length < MIN_SEGMENT {
         return;
     }
     let intervals = (length / GLOW_SAMPLE).ceil() as usize;
