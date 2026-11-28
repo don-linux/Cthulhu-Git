@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::{Dimensions, GridIterator, Indexed, Scroll};
 use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
@@ -862,21 +862,31 @@ fn prompt_span<T: EventListener>(term: &Term<T>) -> Range<usize> {
     // prompt_rows keeps the row inside the screen.
     let cursor_row = point_to_viewport(offset, content.cursor.point).map_or(0, |point| point.line);
     let mut filled = vec![false; term.screen_lines()];
-    for indexed in content.display_iter {
-        if indexed
-            .flags
-            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-        {
-            continue;
-        }
-        if let Some(point) = point_to_viewport(offset, indexed.point)
-            && cell_holds_prompt(indexed.cell)
+    for (point, indexed) in screen_cells(content.display_iter, offset) {
+        if cell_holds_prompt(indexed.cell)
             && let Some(row) = filled.get_mut(point.line)
         {
             *row = true;
         }
     }
     prompt_rows(&filled, cursor_row, PREVIEW_MAX_LINES)
+}
+
+/// The cells on screen and where, scrolled `offset` lines back. A wide
+/// character's spacer is skipped: the character itself spans both columns.
+fn screen_cells(
+    cells: GridIterator<'_, Cell>,
+    offset: usize,
+) -> impl Iterator<Item = (Point<usize>, Indexed<&Cell>)> {
+    cells.filter_map(move |indexed| {
+        if indexed
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            return None;
+        }
+        Some((point_to_viewport(offset, indexed.point)?, indexed))
+    })
 }
 
 /// A cell the preview treats as prompt content.
@@ -1124,21 +1134,8 @@ fn paint(
     let cursor = content.cursor;
     let selection = content.selection;
     let colors = content.colors;
-    for indexed in content.display_iter {
-        if indexed
-            .flags
-            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-        {
-            continue;
-        }
-        // The grid has the strip's size, and the painter clips to the strip.
-        let Some(Point {
-            line: row,
-            column: Column(col),
-        }) = point_to_viewport(offset, indexed.point)
-        else {
-            continue;
-        };
+    // The grid has the strip's size, and the painter clips to the strip.
+    for (point, indexed) in screen_cells(content.display_iter, offset) {
         let selected = selection
             .is_some_and(|range| range.contains_cell(&indexed, cursor.point, cursor.shape));
         let mut fg = resolve_color(indexed.fg, colors, palette);
@@ -1154,7 +1151,7 @@ fn paint(
             std::mem::swap(&mut fg, &mut bg);
         }
         let wide = indexed.flags.contains(Flags::WIDE_CHAR);
-        let cell = cell_rect(origin, metrics, col, row, wide);
+        let cell = cell_rect(origin, metrics, point.column.0, point.line, wide);
         if bg != palette.background || selected || on_cursor {
             painter.rect_filled(cell, 0.0, bg);
         }
