@@ -102,6 +102,14 @@ pub struct GraphTrace {
     pub color: usize,
 }
 
+const fn trace(from_lane: Option<usize>, to_lane: Option<usize>, color: usize) -> GraphTrace {
+    GraphTrace {
+        from_lane,
+        to_lane,
+        color,
+    }
+}
+
 /// A lane is either holding the principal column open, or waiting for the
 /// commit on row `next`.
 #[derive(Clone, Copy)]
@@ -463,10 +471,6 @@ impl<'a> Layout<'a> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one pass over the lanes; its steps share `lanes`, `traces` and `top_to_bottom`"
-    )]
     fn row(&self, row: usize, commit: &GraphCommit, lanes: &mut Vec<Lane>) -> GraphRow {
         let on_trunk = self.trunk[row];
         let commit_color = self.colors[row];
@@ -507,22 +511,18 @@ impl<'a> Layout<'a> {
                     && let Some(parent) = first
                 {
                     top_to_bottom[index] = Some(lanes.len());
-                    traces.push(GraphTrace {
-                        from_lane: (!spawned).then_some(index),
-                        to_lane: Some(lanes.len()),
-                        color: commit_color,
-                    });
+                    traces.push(trace(
+                        (!spawned).then_some(index),
+                        Some(lanes.len()),
+                        commit_color,
+                    ));
                     lanes.push(Lane::Waiting {
                         next: parent,
                         color: commit_color,
                     });
                 }
                 for extra in extras.iter().filter(|extra| extra.into_top.is_none()) {
-                    traces.push(GraphTrace {
-                        from_lane: None,
-                        to_lane: Some(lanes.len()),
-                        color: extra.color,
-                    });
+                    traces.push(trace(None, Some(lanes.len()), extra.color));
                     lanes.push(Lane::Waiting {
                         next: extra.parent,
                         color: extra.color,
@@ -533,46 +533,26 @@ impl<'a> Layout<'a> {
             } else {
                 if let Lane::Waiting { color, .. } = lane {
                     top_to_bottom[index] = Some(lanes.len());
-                    traces.push(GraphTrace {
-                        from_lane: Some(index),
-                        to_lane: Some(lanes.len()),
-                        color,
-                    });
+                    traces.push(trace(Some(index), Some(lanes.len()), color));
                 }
                 lanes.push(lane);
             }
         }
 
         if let Some(index) = merges_into.and_then(|target| top_to_bottom[target]) {
-            traces.push(GraphTrace {
-                from_lane: None,
-                to_lane: Some(index),
-                color: commit_color,
-            });
+            traces.push(trace(None, Some(index), commit_color));
         }
         // The commit's own lane stops at the dot when its parent is elsewhere.
         if (merges_into.is_some() || first.is_none()) && !spawned {
-            traces.push(GraphTrace {
-                from_lane: Some(lane_idx),
-                to_lane: None,
-                color: commit_color,
-            });
+            traces.push(trace(Some(lane_idx), None, commit_color));
         }
         for extra in &extras {
             if let Some(index) = extra.into_top.and_then(|target| top_to_bottom[target]) {
-                traces.push(GraphTrace {
-                    from_lane: None,
-                    to_lane: Some(index),
-                    color: extra.color,
-                });
+                traces.push(trace(None, Some(index), extra.color));
             }
         }
         for (from_index, color) in merging_from {
-            traces.push(GraphTrace {
-                from_lane: Some(from_index),
-                to_lane: None,
-                color,
-            });
+            traces.push(trace(Some(from_index), None, color));
         }
 
         GraphRow {
@@ -1141,14 +1121,10 @@ mod tests {
     fn traces(spec: &str) -> Vec<GraphTrace> {
         let lane = |text: &str| (text != ".").then(|| text.parse().expect("lane"));
         spec.split_whitespace()
-            .map(|trace| {
-                let (lanes, color) = trace.split_once(':').expect("color");
+            .map(|stroke| {
+                let (lanes, color) = stroke.split_once(':').expect("color");
                 let (from, to) = lanes.split_once('>').expect("lanes");
-                GraphTrace {
-                    from_lane: lane(from),
-                    to_lane: lane(to),
-                    color: color.parse().expect("color"),
-                }
+                trace(lane(from), lane(to), color.parse().expect("color"))
             })
             .collect()
     }
