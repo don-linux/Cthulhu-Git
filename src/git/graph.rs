@@ -270,22 +270,21 @@ pub fn branch_graph(
         "--max-count={}",
         limit.saturating_add(1).min(i32::MAX as usize)
     );
-    let mut owned = vec![
-        "log".to_owned(),
-        "--date-order".to_owned(),
-        "-z".to_owned(),
-        GRAPH_FORMAT.to_owned(),
-        "--no-color".to_owned(),
-        max_count,
+    let mut args = vec![
+        "log",
+        "--date-order",
+        "-z",
+        GRAPH_FORMAT,
+        "--no-color",
+        max_count.as_str(),
     ];
     let mut seen = HashSet::new();
-    for tip in tips {
-        if seen.insert(tip.oid.as_str()) {
-            owned.push(tip.oid.clone());
-        }
-    }
-    owned.push("--".to_owned());
-    let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+    args.extend(
+        tips.iter()
+            .map(|tip| tip.oid.as_str())
+            .filter(|oid| seen.insert(*oid)),
+    );
+    args.push("--");
 
     let mut commits = git.read(root, &args, "log", parse_graph_log)?;
     let truncated = commits.len() > limit;
