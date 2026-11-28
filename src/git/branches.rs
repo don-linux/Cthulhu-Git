@@ -1,14 +1,14 @@
 //! Local branches (`refs/heads`) and how each one stands against its upstream.
 //!
-//! `for-each-ref` does not expand `%xNN` the way `git log --format` does, so
-//! the field separator is a literal unit separator in the format string.
-//! Branch names cannot contain ASCII control characters, and `%(upstream:track)`
-//! is a fixed phrase, so that byte cannot appear in a field.
+//! `for-each-ref` has no `%xNN` escape like `git log --format`, so the field
+//! separator is its own `%1f` (Git 2.15 already has it). Branch names cannot
+//! contain ASCII control characters, and `%(upstream:track)` is a fixed
+//! phrase, so that byte cannot appear in a field.
 
 use std::path::Path;
 
 use super::exec::{Cr, Git, GitError, trim_eol};
-use super::log::{FIELD_SEPARATOR, is_oid, split_fields};
+use super::log::{is_oid, split_fields};
 use super::repo::Head;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,13 +52,13 @@ pub enum Upstream {
 /// Commit counts are one `git rev-list --count` per branch, on the caller's
 /// thread. Opening a repository already runs git off the UI thread.
 pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitError> {
-    let separator = FIELD_SEPARATOR as char;
     // `lstrip=2`, not `short`: `short` prints `heads/v1` for a branch that
     // shares its name with a tag, which is not a branch name.
-    let format = format!(
-        "--format=%(refname:lstrip=2){separator}%(objectname){separator}%(upstream:short){separator}%(upstream){separator}%(upstream:track){separator}%(committerdate:unix)"
-    );
-    let args = ["for-each-ref", format.as_str(), "refs/heads"];
+    let args = [
+        "for-each-ref",
+        "--format=%(refname:lstrip=2)%1f%(objectname)%1f%(upstream:short)%1f%(upstream)%1f%(upstream:track)%1f%(committerdate:unix)",
+        "refs/heads",
+    ];
     let mut rows = git.read(root, &args, "for-each-ref", parse_refs)?;
     for branch in &mut rows {
         branch.commit_count = commit_count(git, root, &branch.name)?;
@@ -215,6 +215,7 @@ fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::log::FIELD_SEPARATOR;
     use super::*;
     use crate::test_support::OID_A;
 

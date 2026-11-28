@@ -8,10 +8,15 @@ use super::repo::Head;
 /// Linux kernel convention: unique in practice even in very large histories.
 pub const SHORT_OID_LEN: usize = 12;
 
-/// Separates fields inside one `git log -z` record. Shared by the graph,
-/// detail, and hover parsers. Each parser still cuts the trailer byte its
-/// own way: the graph subject is before the trailers, the message is after.
+/// Separates the fields of one record: a commit of the graph, detail, hover
+/// or home card, or a branch of the listing.
 pub(crate) const FIELD_SEPARATOR: u8 = 0x1f;
+
+/// Between free text and `%(trailers:only,unfold)`: the graph prints the
+/// subject then the trailers, the detail and the hover the trailers then the
+/// message. A different byte from [`FIELD_SEPARATOR`], so a unit separator in
+/// either one stays put.
+pub(crate) const TRAILER_SEPARATOR: u8 = 0x1e;
 
 /// The first `N` fields of `record`, split on [`FIELD_SEPARATOR`].
 /// The last field keeps any further separators, which is where a subject or
@@ -160,12 +165,9 @@ pub(crate) fn author_and_co_authors(fields: [&[u8]; 4], trailers: &str) -> (Pers
     (author, co_authors)
 }
 
-/// Ends `%(trailers:only,unfold)`, which comes before the free-form message.
-const TRAILERS_END: u8 = 0x1e;
-
-/// `trailers <0x1e> rest`, split at the first record separator.
+/// `trailers <0x1e> rest`, split at the first [`TRAILER_SEPARATOR`].
 fn split_trailers(bytes: &[u8]) -> Option<(String, &[u8])> {
-    let end = bytes.iter().position(|byte| *byte == TRAILERS_END)?;
+    let end = bytes.iter().position(|byte| *byte == TRAILER_SEPARATOR)?;
     Some((
         String::from_utf8_lossy(&bytes[..end]).into_owned(),
         &bytes[end + 1..],
@@ -946,7 +948,7 @@ mod tests {
         }
         out.push(FIELD_SEPARATOR);
         out.extend_from_slice(&trailer_lines(message));
-        out.push(TRAILERS_END);
+        out.push(TRAILER_SEPARATOR);
         out.extend_from_slice(message);
         out.push(b'\n');
         out

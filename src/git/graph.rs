@@ -11,11 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::exec::{Cr, Git, GitError, trim_eol};
-use super::log::{Person, author_and_co_authors, is_oid, split_fields};
-
-/// Between the subject and the trailer block: a different byte from the
-/// field separator, so a unit separator in either one stays put.
-const TRAILERS_START: u8 = 0x1e;
+use super::log::{Person, TRAILER_SEPARATOR, author_and_co_authors, is_oid, split_fields};
 
 /// Oid, parents, author after and before `.mailmap`, subject, then the
 /// trailer block. `%(trailers)` with `only` and `unfold` exists since Git
@@ -312,7 +308,7 @@ pub(crate) fn parse_graph_log(stdout: &[u8]) -> Option<Vec<GraphCommit>> {
 
 fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
     let [oid, parents, mapped_name, mapped_email, name, email, rest] = split_fields(record)?;
-    let split = rest.iter().rposition(|byte| *byte == TRAILERS_START)?;
+    let split = rest.iter().rposition(|byte| *byte == TRAILER_SEPARATOR)?;
     let (summary, trailers) = (&rest[..split], &rest[split + 1..]);
     if !is_oid(oid) {
         return None;
@@ -705,7 +701,7 @@ mod tests {
         }
         out.push(FIELD_SEPARATOR);
         out.extend_from_slice(summary.as_bytes());
-        out.push(TRAILERS_START);
+        out.push(TRAILER_SEPARATOR);
         out.extend_from_slice(trailers.as_bytes());
         out.push(0);
         out
