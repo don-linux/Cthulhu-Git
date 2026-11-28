@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// `--no-optional-locks` needs Git 2.15; porcelain v2 status needs 2.11.
-pub const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
+const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
 
 const VERSION_PREFIX: &str = "git version ";
 
@@ -286,11 +286,11 @@ impl GitVersion {
         })
     }
 
-    pub fn numbers(&self) -> (u32, u32, u32) {
+    pub(crate) fn numbers(&self) -> (u32, u32, u32) {
         (self.major, self.minor, self.patch)
     }
 
-    pub fn is_supported(&self) -> bool {
+    pub(crate) fn is_supported(&self) -> bool {
         self.numbers() >= MIN_GIT_VERSION && !is_prerelease(&self.raw)
     }
 }

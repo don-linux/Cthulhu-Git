@@ -12,7 +12,7 @@ const EXE_NAME: &str = if cfg!(windows) { "git.exe" } else { "git" };
 
 /// Everything the search depends on, so it can be exercised without touching
 /// the process environment.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct DiscoverInputs {
     pub override_path: Option<OsString>,
     pub path_var: Option<OsString>,
@@ -31,14 +31,14 @@ pub struct DiscoverInputs {
 }
 
 /// Executables found on disk, in priority order, plus every location looked at.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Candidates {
-    pub existing: Vec<PathBuf>,
-    pub searched: Vec<PathBuf>,
+#[derive(Debug, Default)]
+struct Candidates {
+    existing: Vec<PathBuf>,
+    searched: Vec<PathBuf>,
 }
 
 impl DiscoverInputs {
-    pub fn from_env() -> Self {
+    fn from_env() -> Self {
         Self {
             override_path: env::var_os(OVERRIDE_VAR).filter(|value| !value.is_empty()),
             path_var: env::var_os("PATH"),
@@ -116,7 +116,7 @@ fn supported(git: Git) -> Result<Git, GitError> {
 }
 
 /// Lists executable candidates from `PATH` and the fallbacks, without spawning anything.
-pub(crate) fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
+fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
     let from_path = path_candidates(inputs.path_var.as_deref(), inputs.exe_name).filter(|path| {
         !inputs
             .skip_paths
