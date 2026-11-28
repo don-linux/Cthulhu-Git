@@ -31,8 +31,6 @@ const NARROW_COLUMN: f32 = 420.0;
 /// space the scroll area has left.
 pub(super) const CARD_SIZE: Vec2 = Vec2::new(300.0, 168.0);
 const CARD_GAP: f32 = 12.0;
-/// Interface icons are drawn at 18px. See `icons::ICON_SIZE`.
-const BRANCH_ICON: f32 = 18.0;
 const PENDING: &str = "…";
 const UNREADABLE: &str = "Can't read this repository";
 
@@ -324,12 +322,12 @@ fn branch_line(ui: &mut Ui, text: &str, color: Color32) {
     // into whatever height this card still has free.
     let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 22.0));
     let icon_rect = Rect::from_center_size(
-        egui::pos2(rect.min.x + BRANCH_ICON * 0.5, rect.center().y),
-        Vec2::splat(BRANCH_ICON),
+        egui::pos2(rect.min.x + icons::ICON_SIZE * 0.5, rect.center().y),
+        Vec2::splat(icons::ICON_SIZE),
     );
     icons::paint_icon(ui.painter(), icon_rect, Icon::GitBranch, color);
     let text_rect = Rect::from_min_max(
-        egui::pos2(rect.min.x + BRANCH_ICON + 6.0, rect.min.y),
+        egui::pos2(rect.min.x + icons::ICON_SIZE + 6.0, rect.min.y),
         rect.max,
     );
     let mut text_ui = ui.new_child(

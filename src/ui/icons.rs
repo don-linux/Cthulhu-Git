@@ -15,7 +15,7 @@ use eframe::egui::{
 use egui_extras::loaders::svg_loader::SvgLoader;
 
 /// Side an icon is drawn at, in points.
-const ICON_SIZE: f32 = 18.0;
+pub(super) const ICON_SIZE: f32 = 18.0;
 
 /// Space between an icon button and its hover label. egui's own tooltip sits
 /// 4px away, close enough to read as part of the bar it came from.
