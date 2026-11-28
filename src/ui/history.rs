@@ -83,6 +83,27 @@ const GLOW_CREST_RADIUS: f32 = 4.0;
 const GLOW_CREST_WHITE: f32 = 0.45;
 /// Alpha at the spark's center. The edges fade to clear.
 const GLOW_CREST_ALPHA: u8 = 210;
+/// A spark weaker than this is not drawn.
+const CREST_VISIBLE: f32 = 0.02;
+/// Across the halo: offset from the stroke center, and the share of the local
+/// alpha. Full alpha out to the stroke edge, since the stroke is painted on
+/// top of the center, then a falloff that clears before the next lane.
+const HALO_STOPS: [(f32, f32); 6] = [
+    (-GLOW_RADIUS, 0.0),
+    (-GLOW_SHOULDER, GLOW_EDGE_SHARE),
+    (-LANE_STROKE / 2.0, 1.0),
+    (LANE_STROKE / 2.0, 1.0),
+    (GLOW_SHOULDER, GLOW_EDGE_SHARE),
+    (GLOW_RADIUS, 0.0),
+];
+/// Across the spark: offset from the stroke center, and the share of its alpha.
+const CREST_STOPS: [(f32, f32); 5] = [
+    (-GLOW_CREST_RADIUS, 0.0),
+    (-LANE_STROKE / 2.0, 0.7),
+    (0.0, 1.0),
+    (LANE_STROKE / 2.0, 0.7),
+    (GLOW_CREST_RADIUS, 0.0),
+];
 const GLOW_FRAME: Duration = Duration::from_millis(16);
 /// Seconds a lane and its tag take to light up or go out.
 pub(super) const GLOW_FADE: f32 = 0.3;
@@ -962,34 +983,57 @@ fn lane_glow(
     color: Color32,
 ) -> (Mesh, Mesh) {
     let (dot, outer, inner) = commit_dot(graph, row, lane_width);
+    let alpha_at = |point: Pos2| glow_alpha(glow.time, glow.origin + point.y);
+    let lobe_at = |point: Pos2| crest_lobe(glow.time, glow.origin + point.y);
+    let halo_tint = |alpha: u8, share: f32| glow_color(color, glow_share(alpha, share * glow.fade));
+    let crest_tint = |lobe: f32, share: f32| crest_color(color, lobe, share * glow.fade);
     let (mut halo, mut crest) = (Mesh::default(), Mesh::default());
     for trace in row.traces.iter().filter(|trace| trace.color == glow.color) {
         let (start, end) = trace_ends(graph, trace.from_lane, trace.to_lane, dot, lane_width);
         let on_edge = [trace.from_lane.is_some(), trace.to_lane.is_some()];
-        add_glow_segment(&mut halo, [start, end], on_edge, color, glow);
-        add_crest_segment(&mut crest, [start, end], on_edge, color, glow);
+        ribbon(
+            &mut halo,
+            [start, end],
+            on_edge,
+            &HALO_STOPS,
+            alpha_at,
+            |_| true,
+            halo_tint,
+        );
+        let shows = |lobe: f32| lobe > CREST_VISIBLE;
+        ribbon(
+            &mut crest,
+            [start, end],
+            on_edge,
+            &CREST_STOPS,
+            lobe_at,
+            shows,
+            crest_tint,
+        );
     }
     if row.commit_color == glow.color {
-        // The commit circle is opaque, so the aura is the band outside it.
-        // `gap` is measured from the dot's edge, and it stops short of the
-        // next lane's stroke.
+        // The commit circle is opaque, so the aura is the band outside it,
+        // from the circle's edge out to `edge`. `gap` is measured from the
+        // dot's edge, and it stops short of the next lane's stroke.
         let gap = lane_width / 2.0 - outer - 0.5;
         if gap >= 1.0 {
-            add_glow_disc(
-                &mut halo,
-                dot,
-                outer,
-                outer + GLOW_RADIUS.min(gap),
-                color,
-                glow_alpha(glow.time, glow.origin + dot.y),
-                glow.fade,
-            );
+            let peak = alpha_at(dot);
+            let edge = outer + GLOW_RADIUS.min(gap);
+            let aura = [
+                (outer, halo_tint(peak, 1.0)),
+                (f32::midpoint(outer, edge), halo_tint(peak, GLOW_EDGE_SHARE)),
+                (edge, halo_tint(peak, 0.0)),
+            ];
+            // On a base of 1, each scale is exactly the radius it names.
+            rings(&mut halo, dot, 1.0, 16, &aura);
         }
-        // The dot's light stays inside the colored circle, so it does not
-        // reach the next lane.
-        let lobe = crest_lobe(glow.time, glow.origin + dot.y);
-        if lobe > 0.02 {
-            add_crest_disc(&mut crest, dot, inner, color, lobe, glow.fade);
+        // The dot's light is a soft spot that fades at the colored circle's
+        // edge, so it does not reach the next lane.
+        let lobe = lobe_at(dot);
+        if lobe > CREST_VISIBLE {
+            let tint = |share| crest_tint(lobe, share);
+            let spot = [(0.0, tint(1.0)), (0.55, tint(0.45)), (1.0, tint(0.0))];
+            rings(&mut crest, dot, inner, 12, &spot);
         }
     }
     (halo, crest)
@@ -1139,60 +1183,6 @@ fn stitch(mesh: &mut Mesh, first: u32, bands: u32, width: u32, closed: bool) {
     }
 }
 
-/// The halo along `start`→`end`. Full alpha out to the stroke edge, since the
-/// stroke is painted on top of the center, then a falloff that clears before
-/// the next lane.
-fn add_glow_segment(
-    mesh: &mut Mesh,
-    ends: [Pos2; 2],
-    on_edge: [bool; 2],
-    color: Color32,
-    glow: LaneGlow,
-) {
-    // Offset from the stroke center, and the share of this sample's alpha.
-    const STOPS: [(f32, f32); 6] = [
-        (-GLOW_RADIUS, 0.0),
-        (-GLOW_SHOULDER, GLOW_EDGE_SHARE),
-        (-LANE_STROKE / 2.0, 1.0),
-        (LANE_STROKE / 2.0, 1.0),
-        (GLOW_SHOULDER, GLOW_EDGE_SHARE),
-        (GLOW_RADIUS, 0.0),
-    ];
-    ribbon(
-        mesh,
-        ends,
-        on_edge,
-        &STOPS,
-        |point| glow_alpha(glow.time, glow.origin + point.y),
-        |_| true,
-        |alpha, share| glow_color(color, glow_share(alpha, share * glow.fade)),
-    );
-}
-
-/// Ring outside the commit dot. `inner` is the opaque circle; `outer` is where
-/// the aura fades out. `peak` is the alpha at the circle's edge when fully lit.
-fn add_glow_disc(
-    mesh: &mut Mesh,
-    center: Pos2,
-    inner: f32,
-    outer: f32,
-    color: Color32,
-    peak: u8,
-    fade: f32,
-) {
-    if outer < inner + 0.5 {
-        return;
-    }
-    let tint = |share| glow_color(color, glow_share(peak, share * fade));
-    let aura = [
-        (inner, tint(1.0)),
-        (f32::midpoint(inner, outer), tint(GLOW_EDGE_SHARE)),
-        (outer, tint(0.0)),
-    ];
-    // On a base of 1, each scale is exactly the radius it names.
-    rings(mesh, center, 1.0, 16, &aura);
-}
-
 fn crest_color(lane: Color32, lobe: f32, share: f32) -> Color32 {
     let mix = (lobe * GLOW_CREST_WHITE).clamp(0.0, 1.0);
     let channel = |value: u8| -> u8 {
@@ -1208,51 +1198,6 @@ fn crest_color(lane: Color32, lobe: f32, share: f32) -> Color32 {
         channel(lane.b()),
         alpha,
     )
-}
-
-/// A short light along `start`→`end`. A segment the spark does not reach
-/// adds nothing.
-fn add_crest_segment(
-    mesh: &mut Mesh,
-    ends: [Pos2; 2],
-    on_edge: [bool; 2],
-    color: Color32,
-    glow: LaneGlow,
-) {
-    // Offset from the stroke center, and the share of this sample's alpha.
-    const STOPS: [(f32, f32); 5] = [
-        (-GLOW_CREST_RADIUS, 0.0),
-        (-LANE_STROKE / 2.0, 0.7),
-        (0.0, 1.0),
-        (LANE_STROKE / 2.0, 0.7),
-        (GLOW_CREST_RADIUS, 0.0),
-    ];
-    ribbon(
-        mesh,
-        ends,
-        on_edge,
-        &STOPS,
-        |point| crest_lobe(glow.time, glow.origin + point.y),
-        |lobe| lobe > 0.02,
-        |lobe, share| crest_color(color, lobe, share * glow.fade),
-    );
-}
-
-/// Soft spot on the commit dot, fading at `radius`.
-fn add_crest_disc(
-    mesh: &mut Mesh,
-    center: Pos2,
-    radius: f32,
-    color: Color32,
-    lobe: f32,
-    fade: f32,
-) {
-    if radius < 0.5 {
-        return;
-    }
-    let tint = |share: f32| crest_color(color, lobe, share * fade);
-    let spot = [(0.0, tint(1.0)), (0.55, tint(0.45)), (1.0, tint(0.0))];
-    rings(mesh, center, radius, 12, &spot);
 }
 
 /// Returns whether a different commit was chosen. A second click on the
