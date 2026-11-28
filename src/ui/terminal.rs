@@ -322,8 +322,8 @@ pub struct ShellSession {
     size: WindowSize,
     notices: Receiver<Notice>,
     anchor: Option<Point>,
-    /// Set once the PTY child has exited. A later `TIOCSWINSZ` on the hung-up
-    /// slave makes alacritty call `process::exit`.
+    /// Set once alacritty reported the exit. It reaps the child first, so
+    /// on Unix the pid may already name another process.
     child_exited: bool,
 }
 
@@ -394,8 +394,17 @@ impl EventListener for Bridge {
 
 impl Drop for ShellSession {
     fn drop(&mut self) {
-        // Join on a side thread. Waiting here would freeze the window, and a
-        // pid that the reader already reaped must not be signaled.
+        // alacritty reaps the shell before it reports the exit, so after an
+        // exit, polled or not, the pid may already name another process.
+        // Windows keeps the child's handle open while the PTY lives, so the
+        // pid cannot be reused there.
+        let exited = cfg!(unix)
+            && (self.child_exited
+                || self
+                    .notices
+                    .try_iter()
+                    .any(|notice| matches!(notice, Notice::Exited)));
+        // Join on a side thread: waiting here would freeze the window.
         // Stop the session before the PTY is closed. Dropping the PTY
         // SIGHUPs the leader and waits for it, which reparents a `setsid`
         // child before that child can be reaped.
@@ -403,7 +412,9 @@ impl Drop for ShellSession {
         let join = self.join.take();
         let io = self.io.clone();
         thread::spawn(move || {
-            stop_session(pid);
+            if !exited {
+                stop_session(pid);
+            }
             let _ = io.send(Msg::Shutdown);
             if let Some(join) = join {
                 let _ = join.join();
@@ -459,30 +470,22 @@ impl ShellSession {
     }
 
     fn poll(&mut self, ctx: &egui::Context) -> bool {
-        let mut exited = false;
         loop {
             match self.notices.try_recv() {
                 Ok(Notice::Write(text)) => self.write(text.as_bytes()),
                 Ok(Notice::Copy(text)) => ctx.copy_text(text),
-                Ok(Notice::Exited) => {
-                    self.child_exited = true;
-                    exited = true;
-                }
+                Ok(Notice::Exited) => self.child_exited = true,
                 Ok(Notice::Color(index, format)) => {
                     let palette = super::theme::current(ctx).palette;
                     let rgb = reported_color(self.term.lock().colors(), index, &palette);
                     self.write(format(rgb).as_bytes());
                 }
                 Ok(Notice::Size(format)) => self.write(format(self.size).as_bytes()),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.child_exited = true;
-                    exited = true;
-                    break;
-                }
+                // `self.term` holds the sender, so the channel cannot close.
+                Err(_) => break,
             }
         }
-        exited
+        self.child_exited
     }
 
     fn write(&self, bytes: &[u8]) {
@@ -494,9 +497,7 @@ impl ShellSession {
 
     fn resize(&mut self, metrics: &Metrics, pixels_per_point: f32) {
         let size = window_size(metrics, pixels_per_point);
-        if !should_resize(self.size, size, self.child_exited, || {
-            child_can_be_resized(self.pid)
-        }) {
+        if !should_resize(self.size, size, || child_can_be_resized(self.pid)) {
             return;
         }
         self.size = size;
@@ -556,17 +557,12 @@ fn clamp_cell_px(cells: u16, cell_px: u16) -> u16 {
 /// pixels count, so a move between 1x and 2x still updates `ws_xpixel`. The
 /// size is compared first: it is the same on almost every frame, and `alive`
 /// reads `/proc`.
-fn should_resize(
-    current: WindowSize,
-    size: WindowSize,
-    child_exited: bool,
-    alive: impl FnOnce() -> bool,
-) -> bool {
+fn should_resize(current: WindowSize, size: WindowSize, alive: impl FnOnce() -> bool) -> bool {
     let same = current.num_cols == size.num_cols
         && current.num_lines == size.num_lines
         && current.cell_width == size.cell_width
         && current.cell_height == size.cell_height;
-    !same && !child_exited && alive()
+    !same && alive()
 }
 
 fn child_can_be_resized(pid: u32) -> bool {
@@ -2011,6 +2007,58 @@ mod tests {
         );
     }
 
+    /// alacritty reaps the shell before it reports the exit, so the pid may
+    /// already name another process. Dropping the session spares it, even
+    /// when the exit was never polled.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a process that took the shell's pid, not git"
+    )]
+    fn dropping_an_exited_shell_spares_the_process_that_took_its_pid() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        // A group leader, so a stop through its pid would kill it.
+        let mut recycled = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .process_group(0)
+            .spawn()
+            .expect("sleep");
+        let ctx = egui::Context::default();
+        let mut session = match ShellSession::spawn(dir.path(), &ctx, &test_metrics()) {
+            Ok(session) => session,
+            Err(error) => panic!("{error}"),
+        };
+        wait_for_shell_output(&session);
+        session.write(b"exit\r");
+        // The event loop ends after it reaped the shell and sent the exit.
+        let started = std::time::Instant::now();
+        while !session.join.as_ref().is_some_and(JoinHandle::is_finished) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the shell did not exit"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        session.pid = recycled.id();
+        let io = session.io.clone();
+        drop(session);
+        // The drop thread closes the event loop's channel after the stop.
+        while io.send(Msg::Input(Cow::Borrowed(&[]))).is_ok() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the session was not dropped"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let spared = recycled.try_wait().expect("try_wait").is_none();
+        let _ = recycled.kill();
+        let _ = recycled.wait();
+        assert!(spared, "the pid was signaled after the shell exited");
+    }
+
     #[cfg(unix)]
     fn test_metrics() -> Metrics {
         Metrics {
@@ -2448,7 +2496,7 @@ END
         assert_eq!(accepted.lock().expect("clipboard").as_slice(), ["hi"]);
     }
 
-    /// (case, new size, child exited, child alive, resize). Cell pixels are
+    /// (case, new size, child alive, resize). Cell pixels are
     /// rounded per scale, so a move from 1x to 2x is a new size. An unchanged
     /// size never asks whether the child is alive: that reads `/proc`.
     #[test]
@@ -2461,15 +2509,14 @@ END
             cell_width: 9,
             ..one
         };
-        for (case, size, exited, alive, resize) in [
-            ("same size", one, false, true, false),
-            ("2x", two, false, true, true),
-            ("wider cells", wider, false, true, true),
-            ("exited", two, true, true, false),
-            ("hung up", two, false, false, false),
+        for (case, size, alive, resize) in [
+            ("same size", one, true, false),
+            ("2x", two, true, true),
+            ("wider cells", wider, true, true),
+            ("hung up", two, false, false),
         ] {
             let asked = std::cell::Cell::new(false);
-            let decided = should_resize(one, size, exited, || {
+            let decided = should_resize(one, size, || {
                 asked.set(true);
                 alive
             });
