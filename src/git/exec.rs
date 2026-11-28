@@ -7,6 +7,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::discover::OVERRIDE_VAR;
+
 /// `--no-optional-locks` needs Git 2.15.
 const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
 
@@ -86,7 +88,7 @@ pub struct GitOutput {
 pub enum GitError {
     #[error("{}", format_not_found(tried))]
     NotFound { tried: Vec<PathBuf> },
-    #[error("CTHULHU_GIT is set to {0}, which is not an executable file.")]
+    #[error("{var} is set to {0}, which is not an executable file.", var = OVERRIDE_VAR)]
     BadOverride(PathBuf),
     #[error(
         "Git {0} is too old; version {major}.{minor}.{patch} or newer is required.",
@@ -123,8 +125,8 @@ pub enum GitError {
 }
 
 fn format_not_found(tried: &[PathBuf]) -> String {
-    let mut message = String::from(
-        "Git was not found. Install Git or set CTHULHU_GIT to the full path of the git executable.",
+    let mut message = format!(
+        "Git was not found. Install Git or set {OVERRIDE_VAR} to the full path of the git executable."
     );
     if !tried.is_empty() {
         let tried: Vec<_> = tried
