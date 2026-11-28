@@ -8,9 +8,8 @@
 use std::path::Path;
 
 use super::exec::{Cr, Git, GitError, trim_eol};
+use super::log::{FIELD_SEPARATOR, is_oid, split_fields};
 use super::repo::Head;
-
-const FIELD_SEPARATOR: u8 = 0x1f;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Branch {
@@ -47,13 +46,6 @@ pub enum Upstream {
     },
 }
 
-struct ParsedRef {
-    name: String,
-    oid: Option<String>,
-    committer_time: Option<i64>,
-    upstream: Upstream,
-}
-
 /// Lists local branches. `HEAD` on a branch that has no commits yet is included
 /// with a count of zero, because that ref does not exist until the first commit.
 ///
@@ -67,19 +59,9 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
         "--format=%(refname:lstrip=2){separator}%(objectname){separator}%(upstream:short){separator}%(upstream){separator}%(upstream:track){separator}%(committerdate:unix)"
     );
     let args = ["for-each-ref", format.as_str(), "refs/heads"];
-    let refs = git.read(root, &args, "for-each-ref", parse_refs)?;
-
-    let mut rows = Vec::with_capacity(refs.len());
-    for parsed in refs {
-        let commit_count = commit_count(git, root, &parsed.name)?;
-        rows.push(Branch {
-            name: parsed.name,
-            oid: parsed.oid,
-            committer_time: parsed.committer_time,
-            commit_count,
-            upstream: parsed.upstream,
-            current: false,
-        });
+    let mut rows = git.read(root, &args, "for-each-ref", parse_refs)?;
+    for branch in &mut rows {
+        branch.commit_count = commit_count(git, root, &branch.name)?;
     }
     Ok(finish(rows, head))
 }
@@ -108,46 +90,37 @@ fn parse_count(stdout: &[u8]) -> Option<u64> {
 /// `name SEP oid SEP upstream SEP upstream-ref SEP track SEP committer-time`,
 /// one branch per line.
 /// The committer time is Unix seconds, empty when the ref has no commit.
-fn parse_refs(stdout: &[u8]) -> Option<Vec<ParsedRef>> {
-    let mut refs = Vec::new();
-    for mut line in stdout.split(|byte| *byte == b'\n') {
-        if line.last() == Some(&b'\r') {
-            line = &line[..line.len() - 1];
-        }
-        if line.is_empty() {
-            continue;
-        }
-        refs.push(parse_ref_line(line)?);
-    }
-    Some(refs)
+/// Commit counts are left at zero for [`branches`] to fill.
+fn parse_refs(stdout: &[u8]) -> Option<Vec<Branch>> {
+    stdout
+        .split(|byte| *byte == b'\n')
+        .map(|line| line.trim_suffix(b"\r"))
+        .filter(|line| !line.is_empty())
+        .map(parse_ref_line)
+        .collect()
 }
 
-fn parse_ref_line(line: &[u8]) -> Option<ParsedRef> {
-    let mut parts = line.splitn(6, |byte| *byte == FIELD_SEPARATOR);
-    let name = parts.next()?;
-    let oid = parts.next()?;
-    let upstream = parts.next()?;
-    let remote = parts.next()?.starts_with(b"refs/remotes/");
-    let track = parts.next()?;
-    let committer_time = parts.next()?;
+fn parse_ref_line(line: &[u8]) -> Option<Branch> {
+    let [name, oid, upstream, upstream_ref, track, committer_time] = split_fields(line)?;
     if name.is_empty() {
         return None;
     }
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let oid = if oid.is_empty() {
         None
-    } else if super::log::is_oid(oid) {
-        Some(String::from_utf8_lossy(oid).into_owned())
+    } else if is_oid(oid) {
+        Some(text(oid))
     } else {
         return None;
     };
-    let name = String::from_utf8_lossy(name).into_owned();
-    let upstream = String::from_utf8_lossy(upstream).into_owned();
-    let track = String::from_utf8_lossy(track).into_owned();
-    Some(ParsedRef {
-        name,
+    let remote = upstream_ref.starts_with(b"refs/remotes/");
+    Some(Branch {
+        name: text(name),
         oid,
         committer_time: parse_committer_time(committer_time)?,
-        upstream: classify_upstream(&upstream, remote, &track)?,
+        commit_count: 0,
+        upstream: classify_upstream(&text(upstream), remote, &text(track))?,
+        current: false,
     })
 }
 
