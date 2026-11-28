@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::Path;
+use std::str::FromStr;
 
 use super::exec::{Cr, Git, GitError, trim_eol};
 use super::repo::Head;
@@ -31,6 +32,14 @@ pub(crate) fn split_fields<const N: usize>(record: &[u8]) -> Option<[&[u8]; N]> 
 pub(crate) fn is_oid(oid: impl AsRef<[u8]>) -> bool {
     let oid = oid.as_ref();
     !oid.is_empty() && oid.iter().all(u8::is_ascii_hexdigit)
+}
+
+/// A number written in ASCII digits only: `str::parse` alone takes `+5` too.
+pub(crate) fn parse_digits<T: FromStr>(bytes: &[u8]) -> Option<T> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
 /// Someone named on a commit: its author, or a `Co-authored-by` trailer.
@@ -488,7 +497,7 @@ pub(crate) fn parse_numstat(bytes: &[u8]) -> Option<Vec<CommitFile>> {
     None
 }
 
-/// Digits only (`u64::from_str` alone takes `+5`), or `-` for a binary file.
+/// [`parse_digits`], or `-` for a binary file.
 #[expect(
     clippy::option_option,
     reason = "the outer `None` rejects the record, as in every parser here; the inner one is the field"
@@ -497,10 +506,7 @@ fn count(field: &[u8]) -> Option<Option<u64>> {
     if field == b"-" {
         return Some(None);
     }
-    if field.is_empty() || !field.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    std::str::from_utf8(field).ok()?.parse().ok().map(Some)
+    parse_digits(field).map(Some)
 }
 
 fn stats_from_files(files: &[CommitFile]) -> Option<CommitStats> {

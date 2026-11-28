@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use super::exec::{Cr, Git, GitError, trim_eol};
-use super::log::{is_oid, split_fields};
+use super::log::{is_oid, parse_digits, split_fields};
 use super::repo::Head;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,11 +80,7 @@ fn commit_count(git: &Git, root: &Path, name: &str) -> Result<u64, GitError> {
 }
 
 fn parse_count(stdout: &[u8]) -> Option<u64> {
-    let bytes = trim_eol(stdout, Cr::Any);
-    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    std::str::from_utf8(bytes).ok()?.parse().ok()
+    parse_digits(trim_eol(stdout, Cr::Any))
 }
 
 /// `name SEP oid SEP upstream SEP upstream-ref SEP track SEP committer-time`,
