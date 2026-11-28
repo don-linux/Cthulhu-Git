@@ -388,15 +388,12 @@ impl DiskCache {
         let image = self.path(key, "img");
         // Plain files no larger than a download, so a planted symlink or a
         // huge file is never read.
-        let small_file = fs::symlink_metadata(&image)
-            .is_ok_and(|meta| meta.file_type().is_file() && meta.len() <= MAX_BODY);
-        if small_file
-            && fresh(&image, IMAGE_TTL)
+        if fresh_file(&image, IMAGE_TTL).is_some_and(|meta| meta.len() <= MAX_BODY)
             && let Ok(bytes) = fs::read(&image)
         {
             return Cached::Image(bytes);
         }
-        if fresh(&self.path(key, "miss"), MISS_TTL) {
+        if fresh_file(&self.path(key, "miss"), MISS_TTL).is_some() {
             return Cached::Miss;
         }
         Cached::Unknown
@@ -427,13 +424,13 @@ impl DiskCache {
     }
 }
 
-fn fresh(path: &Path, ttl: Duration) -> bool {
-    fs::symlink_metadata(path)
-        .ok()
-        .filter(|meta| meta.file_type().is_file())
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_some_and(|age| age < ttl)
+/// The metadata of the plain file at `path`, when it is younger than `ttl`.
+fn fresh_file(path: &Path, ttl: Duration) -> Option<fs::Metadata> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let age = SystemTime::now()
+        .duration_since(meta.modified().ok()?)
+        .ok()?;
+    (meta.file_type().is_file() && age < ttl).then_some(meta)
 }
 
 /// An avatar service for tests anywhere in the app.
