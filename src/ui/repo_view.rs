@@ -16,9 +16,8 @@ use eframe::egui::{
 
 use super::avatars::{self, AvatarService};
 use super::changes;
-use super::clock;
 use super::history;
-use super::hover::{self, CachedCommit};
+use super::hover;
 use super::icons::{self, Icon};
 use super::terminal;
 use super::text;
@@ -449,8 +448,7 @@ fn detail_panel(
     palette: &Palette,
     avatars: &mut AvatarService,
 ) {
-    let selected = repo.selected_commit.clone();
-    let title = if selected.is_some() {
+    let title = if repo.selected_commit.is_some() {
         "Selected commit"
     } else {
         "Latest commit"
@@ -467,16 +465,10 @@ fn detail_panel(
     let open_changes = ScrollArea::vertical()
         .id_salt(repo.view_id.with("detail"))
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if let Some(oid) = selected.as_deref() {
-                paint_selected(ui, repo, palette, avatars, oid)
-            } else {
-                paint_latest(ui, repo, palette, avatars)
-            }
-        })
+        .show(ui, |ui| paint_shown(ui, repo, palette, avatars, &shown))
         .inner;
     if open_changes
-        && let Some(CachedCommit::Ready(hover)) = repo.hover.cached(&shown)
+        && let Some(Ok(hover)) = repo.hover.finished(&shown)
         && !hover.files.is_empty()
     {
         let files = hover.files.clone();
@@ -505,88 +497,38 @@ fn close_changes_for_other_commit(repo: &mut OpenedRepo) {
     }
 }
 
-/// The latest commit. Its date and message are already known; the hover read
-/// only adds the relative time and the short stat.
-fn paint_latest(
-    ui: &mut Ui,
-    repo: &OpenedRepo,
-    palette: &Palette,
-    avatars: &mut AvatarService,
-) -> bool {
-    let Some(commit) = repo.latest.as_ref() else {
-        return false;
-    };
-    let cached = repo.hover.cached(&commit.oid);
-    let (unix, stats, failed) = hover_extras(cached.as_ref());
-    let (tags, files) = hover_files(cached.as_ref());
-    let branches = repo
-        .graph
-        .rows
-        .iter()
-        .find(|row| row.oid == commit.oid)
-        .map_or_default(|row| row.branches.as_slice());
-    paint_commit(
-        ui,
-        repo.github.as_ref(),
-        palette,
-        avatars,
-        &CommitBody {
-            oid: &commit.oid,
-            author: Some(&commit.author),
-            co_authors: &commit.co_authors,
-            message: Some(&commit.message),
-            date: DetailDate::Known {
-                absolute: &commit.authored_at,
-                unix,
-            },
-            notice: failed,
-            branches,
-            tags,
-            files,
-            stats,
-        },
-    )
-}
-
-/// A commit chosen from its hash or message. The row paints immediately; the
-/// date stays on "Loading…" until `git show` returns.
-fn paint_selected(
+/// The commit `oid` in the sidebar. The latest commit's author, message and
+/// date are known from the open: the hover read adds the relative time, tags,
+/// files and the short stat, and a failed read shows under the date. A commit
+/// chosen in the history, the latest one included, paints its graph row at
+/// once; its date stays on "Loading…" until `git show` returns, and a failed
+/// read takes the date's place.
+fn paint_shown(
     ui: &mut Ui,
     repo: &OpenedRepo,
     palette: &Palette,
     avatars: &mut AvatarService,
     oid: &str,
 ) -> bool {
+    let latest = repo
+        .latest
+        .as_ref()
+        .filter(|_| repo.selected_commit.is_none());
+    let found = repo.hover.finished(oid);
+    let ready = found.and_then(Result::ok);
     let row = repo.graph.rows.iter().find(|row| row.oid == oid);
-    let (ready, failed) = match repo.hover.cached(oid) {
-        Some(CachedCommit::Ready(hover)) => (Some(hover), None),
-        Some(CachedCommit::Failed(message)) => (None, Some(message)),
-        Some(CachedCommit::Pending) | None => (None, None),
-    };
-    let author = ready
-        .map(|hover| &hover.author)
-        .or_else(|| row.map(|row| &row.author));
-    let co_authors = ready
-        .map(|hover| hover.co_authors.as_slice())
-        .or_else(|| row.map(|row| row.co_authors.as_slice()))
-        .unwrap_or(&[]);
-    let message = ready
-        .map(|hover| hover.message.as_str())
-        .or_else(|| row.map(|row| row.summary.as_str()));
-    let date = if let Some(hover) = ready {
-        DetailDate::Known {
+    let date = match (latest, found) {
+        (Some(commit), _) => DetailDate::Known {
+            absolute: &commit.authored_at,
+            unix: ready.map(|hover| hover.authored_unix),
+        },
+        (None, Some(Ok(hover))) => DetailDate::Known {
             absolute: &hover.authored_at,
             unix: Some(hover.authored_unix),
-        }
-    } else if let Some(message) = failed {
-        DetailDate::Failed(message)
-    } else {
-        DetailDate::Pending
+        },
+        (None, Some(Err(message))) => DetailDate::Failed(message),
+        (None, None) => DetailDate::Pending,
     };
-    let stats = ready.and_then(|hover| hover.stats);
-    let tags = ready.map_or_default(|hover| hover.tags.as_slice());
-    let files = ready.map_or_default(|hover| hover.files.as_slice());
-    let branches = row.map_or_default(|row| row.branches.as_slice());
     paint_commit(
         ui,
         repo.github.as_ref(),
@@ -594,34 +536,27 @@ fn paint_selected(
         avatars,
         &CommitBody {
             oid,
-            author,
-            co_authors,
-            message,
+            author: latest
+                .map(|commit| &commit.author)
+                .or_else(|| ready.map(|hover| &hover.author))
+                .or_else(|| row.map(|row| &row.author)),
+            co_authors: latest
+                .map(|commit| commit.co_authors.as_slice())
+                .or_else(|| ready.map(|hover| hover.co_authors.as_slice()))
+                .or_else(|| row.map(|row| row.co_authors.as_slice()))
+                .unwrap_or_default(),
+            message: latest
+                .map(|commit| commit.message.as_str())
+                .or_else(|| ready.map(|hover| hover.message.as_str()))
+                .or_else(|| row.map(|row| row.summary.as_str())),
             date,
-            notice: None,
-            branches,
-            tags,
-            files,
-            stats,
+            notice: latest.and(found.and_then(Result::err)),
+            branches: row.map_or_default(|row| row.branches.as_slice()),
+            tags: ready.map_or_default(|hover| hover.tags.as_slice()),
+            files: ready.map_or_default(|hover| hover.files.as_slice()),
+            stats: ready.and_then(|hover| hover.stats),
         },
     )
-}
-
-fn hover_extras<'a>(
-    cached: Option<&'a CachedCommit<'a>>,
-) -> (Option<i64>, Option<CommitStats>, Option<&'a str>) {
-    match cached {
-        Some(CachedCommit::Ready(hover)) => (Some(hover.authored_unix), hover.stats, None),
-        Some(CachedCommit::Failed(message)) => (None, None, Some(message)),
-        Some(CachedCommit::Pending) | None => (None, None, None),
-    }
-}
-
-fn hover_files<'a>(cached: Option<&'a CachedCommit<'a>>) -> (&'a [String], &'a [CommitFile]) {
-    match cached {
-        Some(CachedCommit::Ready(hover)) => (hover.tags.as_slice(), hover.files.as_slice()),
-        Some(CachedCommit::Failed(_) | CachedCommit::Pending) | None => (&[], &[]),
-    }
 }
 
 struct CommitBody<'a> {
@@ -685,15 +620,7 @@ fn paint_commit(
     ui.add_space(2.0);
     match body.date {
         DetailDate::Known { absolute, unix } => {
-            let text = match unix {
-                Some(unix) => {
-                    format!(
-                        "{} · {absolute}",
-                        hover::relative_time(clock::now_unix(), unix)
-                    )
-                }
-                None => absolute.to_owned(),
-            };
+            let text = unix.map_or_else(|| absolute.to_owned(), |unix| hover::when(unix, absolute));
             sidebar_text(ui, RichText::new(text));
         }
         DetailDate::Pending => {

@@ -13,7 +13,7 @@ use cthulhu_git::git::{
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use eframe::egui::{self, CursorIcon, Label, RichText, Sense, Ui, Vec2};
 
-use super::async_cache::{AsyncCache, Cached, GitRead};
+use super::async_cache::{AsyncCache, GitRead};
 use super::avatars::{self, AvatarService};
 use super::theme::Palette;
 use super::{clock, text, widgets};
@@ -24,9 +24,6 @@ const CO_AUTHOR_AVATAR: f32 = 22.0;
 
 /// Details already read, by commit hash, and the one `git show` in flight.
 pub type HoverCache = AsyncCache<String, CommitHover>;
-
-/// What [`HoverCache::cached`] found for one commit.
-pub(super) type CachedCommit<'a> = Cached<'a, CommitHover>;
 
 impl GitRead<CommitHover> for String {
     const LOST: &'static str = "The commit details stopped unexpectedly.";
@@ -96,11 +93,8 @@ fn card(
     let palette = context.palette;
     ui.set_max_width(CARD_WIDTH);
     ui.spacing_mut().item_spacing.y = 6.0;
-    let (detail, failed) = match cache.cached(row.oid.as_str()) {
-        Some(CachedCommit::Ready(hover)) => (Some(hover), None),
-        Some(CachedCommit::Failed(message)) => (None, Some(message)),
-        Some(CachedCommit::Pending) | None => (None, None),
-    };
+    let found = cache.finished(row.oid.as_str());
+    let detail = found.and_then(Result::ok);
     let author = detail.map_or(&row.author, |hover| &hover.author);
     let co_authors = detail.map_or(row.co_authors.as_slice(), |hover| &hover.co_authors);
 
@@ -112,15 +106,15 @@ fn card(
                 ui.label(RichText::new(&author.name));
                 email_link(ui, &author.email, palette);
             });
-            match (detail, failed) {
-                (Some(hover), _) => {
-                    let when = relative_time(clock::now_unix(), hover.authored_unix);
-                    ui.label(RichText::new(format!("{when} · {}", hover.authored_at)).weak());
+            match found {
+                Some(Ok(hover)) => {
+                    let date = when(hover.authored_unix, &hover.authored_at);
+                    ui.label(RichText::new(date).weak());
                 }
-                (None, Some(message)) => {
+                Some(Err(message)) => {
                     ui.label(RichText::new(message).color(palette.error));
                 }
-                _ => {
+                None => {
                     ui.label(RichText::new("Loading…").weak());
                 }
             }
@@ -447,6 +441,11 @@ fn line_with_links(ui: &mut Ui, line: &str, github: Option<&GitHubRepo>, palette
     });
 }
 
+/// "3 hours ago · 2024-05-01 09:30": how long ago, then the date as git gave it.
+pub(super) fn when(unix: i64, absolute: &str) -> String {
+    format!("{} · {absolute}", relative_time(clock::now_unix(), unix))
+}
+
 /// "just now", "5 minutes ago", "3 days ago", "2 years ago". A time in the
 /// future (clock skew) reads as "just now". `now` is [`clock::now_unix`];
 /// `then` is signed, as git stores commit times.
@@ -703,7 +702,7 @@ mod tests {
             let wanted = oid(index);
             cache.request(wanted.as_str());
             let deadline = Instant::now() + Duration::from_secs(5);
-            while matches!(cache.cached(&wanted), None | Some(CachedCommit::Pending)) {
+            while cache.finished(&wanted).is_none() {
                 assert!(Instant::now() < deadline, "{wanted} never read");
                 cache.poll(&ctx, &git, Path::new("/repos"));
                 std::thread::sleep(Duration::from_millis(1));
@@ -711,7 +710,7 @@ mod tests {
             cache.request(oid(0).as_str());
         }
         let kept: Vec<usize> = (0..=MAX_ENTRIES)
-            .filter(|index| cache.cached(&oid(*index)).is_some())
+            .filter(|index| cache.finished(&oid(*index)).is_some())
             .collect();
         assert_eq!(kept.len(), MAX_ENTRIES, "{kept:?}");
         assert!(!kept.contains(&1), "the oldest read is still kept");

@@ -13,7 +13,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
 };
 
-use super::async_cache::{AsyncCache, Cached, GitRead};
+use super::async_cache::{AsyncCache, GitRead};
 use super::theme::Palette;
 use super::widgets;
 
@@ -207,12 +207,12 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
                 .selectable(false),
         );
         ui.add_space(6.0);
-        match diffs.cached(key) {
-            Some(Cached::Ready(diff)) => paint_diff(ui, diff, palette),
-            Some(Cached::Failed(message)) => {
+        match diffs.finished(key) {
+            Some(Ok(diff)) => paint_diff(ui, diff, palette),
+            Some(Err(message)) => {
                 ui.label(RichText::new(message).color(palette.error));
             }
-            Some(Cached::Pending) | None => {
+            None => {
                 ui.label(RichText::new("Loading…").weak());
             }
         }

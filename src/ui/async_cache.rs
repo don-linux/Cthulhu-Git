@@ -28,13 +28,6 @@ pub trait GitRead<V>: Clone + Eq + Hash + Send + 'static {
     fn read(&self, git: &Git, root: &Path) -> Result<V, GitError>;
 }
 
-/// What [`AsyncCache::cached`] found for one key.
-pub enum Cached<'a, V> {
-    Pending,
-    Ready(&'a V),
-    Failed(&'a str),
-}
-
 enum State<V> {
     Loading,
     Ready(V),
@@ -108,17 +101,18 @@ impl<K: GitRead<V>, V: Send + 'static> AsyncCache<K, V> {
 }
 
 impl<K: Clone + Eq + Hash, V> AsyncCache<K, V> {
-    /// The read for `key`, when one has been asked for.
-    pub fn cached<Q>(&self, key: &Q) -> Option<Cached<'_, V>>
+    /// The value or the error of the read for `key`. `None` while it runs,
+    /// and for a key nobody asked for.
+    pub fn finished<Q>(&self, key: &Q) -> Option<Result<&V, &str>>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.entries.get(key).map(|state| match state {
-            State::Loading => Cached::Pending,
-            State::Ready(value) => Cached::Ready(value),
-            State::Failed(message) => Cached::Failed(message),
-        })
+        match self.entries.get(key)? {
+            State::Loading => None,
+            State::Ready(value) => Some(Ok(value)),
+            State::Failed(message) => Some(Err(message)),
+        }
     }
 
     /// Stores a finished read so a test can draw without git.
