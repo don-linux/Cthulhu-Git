@@ -392,13 +392,22 @@ fn pull_ff_only_never_rebases() {
 
     // From Git 2.34 `--ff-only` alone wins, so the rows above pass on a
     // current git either way. 2.15 through 2.33 rebase unless `--no-rebase`
-    // is on the command line, so check what reaches git.
+    // is on the command line, so check what reaches git. A local limit of
+    // zero also checks that pull runs on the network limit.
     #[cfg(unix)]
     {
+        use std::time::Duration;
+
+        use cthulhu_git::git::Git;
+
         use crate::support::{fake_git, sidecar};
 
         let recorder = fake_git(&origin.tmp.path().join("bin/git"), "2.33.0", "argv");
-        pull_ff_only(&git_at(recorder.clone()), &clone).expect("the recorder succeeds");
+        let git = Git {
+            command_timeout: Duration::ZERO,
+            ..git_at(recorder.clone())
+        };
+        pull_ff_only(&git, &clone).expect("the recorder succeeds");
         let received = fs::read(sidecar(&recorder, ".argv")).expect("git ran");
         let received = String::from_utf8(received).expect("utf-8 argv");
         let args: Vec<&str> = received.split('\0').collect();

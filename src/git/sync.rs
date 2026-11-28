@@ -12,6 +12,14 @@ use super::exec::{Git, GitError, rejected};
 /// Fetch and pull talk to a network. A local read stays on the shorter limit.
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
 
+/// `git` with [`NETWORK_TIMEOUT`] in place of its local command limit.
+fn on_network(git: &Git) -> Git {
+    Git {
+        command_timeout: NETWORK_TIMEOUT,
+        ..git.clone()
+    }
+}
+
 /// `git fetch -- <remote> <refspec>` (argv after `git`) for the branch's
 /// upstream configuration: the remote (`branch.<name>.remote`), the ref on
 /// that remote (`branch.<name>.merge`), and the remote-tracking ref git maps
@@ -71,11 +79,7 @@ pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
                 "the branch has no upstream that can be fetched",
             )
         })?;
-    let network = Git {
-        command_timeout: NETWORK_TIMEOUT,
-        ..git.clone()
-    };
-    network.require_ok(root, &args.each_ref().map(String::as_str))?;
+    on_network(git).require_ok(root, &args.each_ref().map(String::as_str))?;
     Ok(())
 }
 
@@ -102,11 +106,7 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
 /// `--ff-only` alone does not stop them. An explicit `--ff-only` still wins
 /// on 2.34+, so a divergence is an error and not a merge commit.
 pub fn pull_ff_only(git: &Git, root: &Path) -> Result<(), GitError> {
-    let network = Git {
-        command_timeout: NETWORK_TIMEOUT,
-        ..git.clone()
-    };
-    network.require_ok(root, &["pull", "--ff-only", "--no-rebase"])?;
+    on_network(git).require_ok(root, &["pull", "--ff-only", "--no-rebase"])?;
     Ok(())
 }
 
