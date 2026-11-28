@@ -222,12 +222,12 @@ fn recent_card(ui: &mut Ui, path: &Path, glance: Option<&Glance>, enabled: bool)
     };
     let mut response = ui.interact(rect, ui.scope_id().with(&path_text), sense);
     response = response.on_hover_text(&path_text);
-    if enabled && ui.rect_contains_pointer(rect) {
+    let hovered = enabled && ui.rect_contains_pointer(rect);
+    if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, path_text.clone()));
-    let hovered = enabled && ui.rect_contains_pointer(rect);
     paint_card(ui, rect, hovered, enabled, &palette);
     let inner = card_inner(rect);
     let mut body = ui.new_child(
@@ -306,11 +306,12 @@ fn card_body(ui: &mut Ui, path: &Path, glance: Option<&Glance>, hovered: bool) {
                 None => card_line(ui, muted_small(" ")),
             }
             if let Some(line) = &glance.latest {
-                if line.subject.is_empty() {
-                    card_line(ui, RichText::new(" "));
+                let subject = if line.subject.is_empty() {
+                    " "
                 } else {
-                    card_line(ui, RichText::new(&line.subject));
-                }
+                    &line.subject
+                };
+                card_line(ui, RichText::new(subject));
                 card_line(ui, muted_small(&line.when));
             }
         }

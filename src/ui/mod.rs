@@ -204,12 +204,6 @@ struct SettingsScreen {
     preview: Option<terminal::Terminal>,
 }
 
-/// Downloaded avatars, in the per-user cache folder (the settings are in the
-/// config folder).
-fn avatar_cache_dir() -> Option<PathBuf> {
-    cthulhu_git::settings::project_dirs().map(|dirs| dirs.cache_dir().join("avatars"))
-}
-
 /// What the app takes from the machine when it starts. [`Startup::system`] is
 /// the user's; tests point it at their own files.
 pub struct Startup {
@@ -288,7 +282,13 @@ impl Startup {
         Self {
             command_line,
             settings_path: Settings::default_path(),
-            avatars: |enabled| AvatarService::new(avatar_cache_dir(), enabled),
+            // Downloaded avatars go to the per-user cache folder; the
+            // settings are in the config folder.
+            avatars: |enabled| {
+                let cache = cthulhu_git::settings::project_dirs()
+                    .map(|dirs| dirs.cache_dir().join("avatars"));
+                AvatarService::new(cache, enabled)
+            },
             find_git: Git::discover,
         }
     }
@@ -338,7 +338,11 @@ impl CthulhuApp {
             // The window stays hidden until its first frame is painted, so
             // opening here makes that frame the repository or the home
             // screen with the error, never a home screen that then flips.
-            let result = load(&app.find_git, &path).map_err(|error| app.find_git.describe(&error));
+            let result = app
+                .find_git
+                .git()
+                .and_then(|git| reload_repo(git, &path))
+                .map_err(|error| app.find_git.describe(&error));
             app.finish_open(ctx, &path, result);
         }
         // Home, with no first open or a failed one, scans from the start.
@@ -397,7 +401,11 @@ impl CthulhuApp {
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let find_git = Arc::clone(&self.find_git);
         let worker_path = path.clone();
-        let task = Task::spawn(ctx, move || load(&find_git, &worker_path));
+        let task = Task::spawn(ctx, move || {
+            find_git
+                .git()
+                .and_then(|git| reload_repo(git, &worker_path))
+        });
         self.opening = Some(Opening { path, task });
     }
 
@@ -448,7 +456,7 @@ impl CthulhuApp {
                 });
                 // No tips means an unborn repository, so the center stays
                 // "No commits yet."
-                let tips = selected_tips(&repo.branches, repo.detached_oid.as_deref());
+                let tips = repo.selected_tips();
                 let graph_load = (!tips.is_empty()).then(|| GraphLoad::start(ctx, &repo, tips));
                 self.screen = Screen::Repo {
                     repo,
@@ -556,18 +564,12 @@ impl eframe::App for CthulhuApp {
                 terminal::surrender_focus(ui.ctx(), repo.view_id);
             }
             let cwd = match &self.screen {
-                Screen::Repo { repo, .. } => Some(repo.info.root.clone()),
+                Screen::Repo { repo, .. } => Some(repo.info.root.as_path()),
                 Screen::Home(_) => None,
             };
             terminal::service(ui.ctx(), &mut settings_screen.preview);
-            let git_label = self
-                .git_version
-                .as_deref()
-                .unwrap_or(if self.git_probe.is_some() {
-                    "Checking…"
-                } else {
-                    "Not found"
-                });
+            // The probe started above, so no version yet means it still runs.
+            let git_label = self.git_version.as_deref().unwrap_or("Checking…");
             let view = settings::SettingsView {
                 author_avatars: self.settings.author_avatars,
                 api_status: self.avatars.api_status(),
@@ -579,7 +581,7 @@ impl eframe::App for CthulhuApp {
                 self.settings.ui_font.as_deref(),
                 self.settings.terminal_font.as_deref(),
                 &mut settings_screen.preview,
-                cwd.as_deref(),
+                cwd,
                 &view,
                 &mut self.github,
             )
@@ -731,27 +733,23 @@ fn scan_glances(
     }
 }
 
-/// Repository chrome. The history graph is read later, so a log failure
-/// stays on the repository screen and keeps `last_repository`.
-fn load(find_git: &GitFinder, path: &Path) -> Result<Refreshed, GitError> {
-    reload_repo(&find_git.git()?, path)
-}
-
-/// HEAD, branches and the latest commit, without rebuilding the graph.
-fn reload_repo(git: &Git, path: &Path) -> Result<Refreshed, GitError> {
-    let info = git::inspect(git, path)?;
-    let branches = git::branches(git, &info.root, &info.head)?;
-    let latest = git::latest_commit(git, &info.root, &info.head)?;
+/// The repository chrome: HEAD, branches and the latest commit, on an open
+/// and after a sync. The history graph is read later, so a log failure stays
+/// on the repository screen and keeps `last_repository`.
+fn reload_repo(git: Git, path: &Path) -> Result<Refreshed, GitError> {
+    let info = git::inspect(&git, path)?;
+    let branches = git::branches(&git, &info.root, &info.head)?;
+    let latest = git::latest_commit(&git, &info.root, &info.head)?;
     let detached_oid = match &info.head {
-        Head::Detached { .. } => Some(git::head_commit_oid(git, &info.root)?),
+        Head::Detached { .. } => Some(git::head_commit_oid(&git, &info.root)?),
         Head::Branch(_) | Head::Unborn(_) => None,
     };
     // Remotes only enable avatars and links, so an unreadable config is not an error.
-    let github = git::remotes(git, &info.root)
+    let github = git::remotes(&git, &info.root)
         .ok()
         .and_then(|remotes| gh::github_repo(&remotes));
     Ok(Refreshed {
-        git: git.clone(),
+        git,
         info,
         branches,
         latest,
@@ -771,11 +769,11 @@ struct SyncJob {
     task: Task<Result<Refreshed, GitError>>,
 }
 
-fn run_sync(git: &Git, root: &Path, command: &SyncCommand) -> Result<Refreshed, GitError> {
+fn run_sync(git: Git, root: &Path, command: &SyncCommand) -> Result<Refreshed, GitError> {
     match command {
-        SyncCommand::Fetch(branch) => git::fetch(git, root, branch)?,
-        SyncCommand::Pull => git::pull_ff_only(git, root)?,
-        SyncCommand::Checkout(name) => git::switch_branch(git, root, name)?,
+        SyncCommand::Fetch(branch) => git::fetch(&git, root, branch)?,
+        SyncCommand::Pull => git::pull_ff_only(&git, root)?,
+        SyncCommand::Checkout(name) => git::switch_branch(&git, root, name)?,
     }
     reload_repo(git, root)
 }
@@ -805,22 +803,25 @@ fn listed_branches(
         .collect()
 }
 
-/// Checked branches that have commits, in sidebar order, plus detached HEAD.
-///
-/// Colors and the principal lane come from [`git::graph_tips`], which the
-/// branch list uses as well.
-fn selected_tips(branches: &[ListedBranch], detached_oid: Option<&str>) -> Vec<GraphTip> {
-    let candidates: Vec<GraphCandidate<'_>> = branches
-        .iter()
-        .map(|listed| GraphCandidate {
-            name: listed.branch.name.as_str(),
-            oid: listed.branch.oid.as_deref(),
-            current: listed.branch.current,
-            committer_time: listed.branch.committer_time,
-            checked: listed.checked,
-        })
-        .collect();
-    git::graph_tips(&candidates, detached_oid)
+impl OpenedRepo {
+    /// Checked branches that have commits, in sidebar order, plus detached HEAD.
+    ///
+    /// Colors and the principal lane come from [`git::graph_tips`], which the
+    /// branch list uses as well.
+    fn selected_tips(&self) -> Vec<GraphTip> {
+        let candidates: Vec<GraphCandidate<'_>> = self
+            .branches
+            .iter()
+            .map(|listed| GraphCandidate {
+                name: listed.branch.name.as_str(),
+                oid: listed.branch.oid.as_deref(),
+                current: listed.branch.current,
+                committer_time: listed.branch.committer_time,
+                checked: listed.checked,
+            })
+            .collect();
+        git::graph_tips(&candidates, self.detached_oid.as_deref())
+    }
 }
 
 /// The history graph being read for `selection`.
@@ -871,7 +872,7 @@ impl CthulhuApp {
             SyncCommand::Pull => SyncKind::Pull,
             SyncCommand::Checkout(_) => SyncKind::Checkout,
         };
-        let task = Task::spawn(ctx, move || run_sync(&git, &root, &command));
+        let task = Task::spawn(ctx, move || run_sync(git, &root, &command));
         *sync = Some(SyncJob { kind, task });
         self.error = None;
     }
@@ -921,7 +922,7 @@ impl CthulhuApp {
             *graph_load = Some(load);
             return;
         };
-        if selected_tips(&repo.branches, repo.detached_oid.as_deref()) != load.selection {
+        if repo.selected_tips() != load.selection {
             return;
         }
         match self
@@ -950,7 +951,7 @@ impl CthulhuApp {
         else {
             return;
         };
-        let desired = selected_tips(&repo.branches, repo.detached_oid.as_deref());
+        let desired = repo.selected_tips();
         if desired == repo.graph_selection {
             return;
         }
@@ -993,7 +994,7 @@ mod tests {
     use super::test_support::{absent_git, commit, listed, opened};
     use super::{
         Action, CthulhuApp, GitFinder, GraphLoad, Opening, Refreshed, Screen, Startup, SyncJob,
-        SyncKind, selected_tips,
+        SyncKind,
     };
 
     /// The app as it starts on `settings_path`, with a git that is installed nowhere.
@@ -1040,15 +1041,16 @@ mod tests {
 
     #[test]
     fn checking_main_makes_it_the_principal_lane() {
-        let mut branches = vec![listed("feature", true), listed("main", false)];
-        let alone = selected_tips(&branches, None);
+        let mut repo = opened("lanes", commit("one"));
+        repo.branches = vec![listed("feature", true), listed("main", false)];
+        let alone = repo.selected_tips();
         assert_eq!(alone.len(), 1);
         assert!(alone[0].principal);
         assert!(alone[0].current);
         assert_eq!(alone[0].name, "feature");
 
-        branches[1].checked = true;
-        let both = selected_tips(&branches, None);
+        repo.branches[1].checked = true;
+        let both = repo.selected_tips();
         assert_eq!(both.len(), 2);
         assert!(
             both.iter()
@@ -1379,7 +1381,7 @@ mod tests {
             feature.checked = true;
             feature.branch.oid = Some("b".repeat(40));
             repo.branches.push(feature);
-            let selection = selected_tips(&repo.branches, None);
+            let selection = repo.selected_tips();
             match meanwhile {
                 Meanwhile::CheckTopic => {
                     let mut topic = listed("topic", false);

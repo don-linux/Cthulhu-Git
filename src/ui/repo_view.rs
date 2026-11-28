@@ -102,30 +102,28 @@ pub fn show(
             detail_column(ui, repo, &palette, panels.terminal, avatars);
         });
 
-    egui::CentralPanel::default()
-        .frame(side_frame(&palette))
-        .show(ui, |ui| {
-            if let Some(error) = state.error {
-                widgets::error_banner(ui, error);
-                ui.add_space(12.0);
-            }
-            let history = history::show(
-                ui,
-                repo,
-                &palette,
-                state.columns,
-                avatars,
-                state.history_loading,
-            );
-            if let Some(columns) = history.columns {
-                actions.push(Action::SetHistoryColumns(columns));
-            }
-            // Choosing a commit opens the sidebar. A commit that is already
-            // chosen does not, so closing the panel by hand stays closed.
-            if history.reveal_detail {
-                panels.detail = true;
-            }
-        });
+    egui::CentralPanel::default().frame(side).show(ui, |ui| {
+        if let Some(error) = state.error {
+            widgets::error_banner(ui, error);
+            ui.add_space(12.0);
+        }
+        let history = history::show(
+            ui,
+            repo,
+            &palette,
+            state.columns,
+            avatars,
+            state.history_loading,
+        );
+        if let Some(columns) = history.columns {
+            actions.push(Action::SetHistoryColumns(columns));
+        }
+        // Choosing a commit opens the sidebar. A commit that is already
+        // chosen does not, so closing the panel by hand stays closed.
+        if history.reveal_detail {
+            panels.detail = true;
+        }
+    });
 
     if panels != state.panels {
         actions.push(Action::SetPanels(panels));
@@ -249,7 +247,7 @@ fn bottom_bar(
                         "Fetch",
                         fetch,
                         offer.fetch_hover,
-                    ) && let Some(branch) = offer.fetch_branch.clone()
+                    ) && let Some(branch) = offer.fetch_branch
                     {
                         actions.push(Action::Fetch(branch));
                     }
@@ -353,7 +351,7 @@ fn branches_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) {
         return;
     }
 
-    let tips = super::selected_tips(&repo.branches, repo.detached_oid.as_deref());
+    let tips = repo.selected_tips();
     ScrollArea::vertical()
         .id_salt(repo.view_id.with("branches"))
         .auto_shrink([false, false])

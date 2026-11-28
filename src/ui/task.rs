@@ -37,16 +37,18 @@ impl<T> Task<T> {
             Err(TryRecvError::Disconnected) => Some(Err(Stopped)),
         }
     }
+}
 
+/// Test constructors of the private receiver, compiled out of the app.
+#[cfg(test)]
+impl<T> Task<T> {
     /// A task whose worker answers through the sender: sending finishes it,
     /// dropping the sender stops it.
-    #[cfg(test)]
     pub fn pending() -> (Self, mpsc::Sender<T>) {
         let (sender, receiver) = mpsc::channel();
         (Self { receiver }, sender)
     }
 
-    #[cfg(test)]
     pub fn ready(value: T) -> Self {
         let (task, sender) = Self::pending();
         let _ = sender.send(value);
