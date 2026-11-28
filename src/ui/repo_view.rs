@@ -773,51 +773,36 @@ fn unavailable(fetch_hover: &'static str, pull_hover: &'static str) -> SyncOffer
 /// Fetch when the current branch's upstream is a remote-tracking ref. Pull
 /// while the upstream is still there, remote or local.
 fn sync_offer(head: &Head, branches: &[ListedBranch]) -> SyncOffer {
+    const NEEDS_UPSTREAM: &str = "Pull needs a branch with an upstream.";
     let (Head::Branch(name) | Head::Unborn(name)) = head else {
-        return unavailable(
-            "Detached HEAD has no branch to fetch.",
-            "Pull needs a branch with an upstream.",
-        );
+        return unavailable("Detached HEAD has no branch to fetch.", NEEDS_UPSTREAM);
     };
-    let Some(listed) = branches.iter().find(|listed| listed.branch.name == *name) else {
-        return unavailable(
-            "This branch has no upstream.",
-            "Pull needs a branch with an upstream.",
-        );
-    };
-    let fetch = |remote: bool| {
-        if remote {
-            (Some(name.clone()), "Fetch current branch")
-        } else {
-            (
-                None,
-                "The upstream is a local branch; there is nothing to fetch.",
-            )
+    let upstream = branches
+        .iter()
+        .find(|listed| listed.branch.name == *name)
+        .map(|listed| &listed.branch.upstream);
+    let (remote, pull, pull_hover) = match upstream {
+        Some(Upstream::Tracking { remote, .. }) => {
+            (*remote, true, "Pull current branch (fast-forward only)")
+        }
+        Some(Upstream::Gone { remote, .. }) => (*remote, false, "The upstream branch is gone."),
+        Some(Upstream::None) | None => {
+            return unavailable("This branch has no upstream.", NEEDS_UPSTREAM);
         }
     };
-    match &listed.branch.upstream {
-        Upstream::Tracking { remote, .. } => {
-            let (fetch_branch, fetch_hover) = fetch(*remote);
-            SyncOffer {
-                fetch_branch,
-                pull: true,
-                fetch_hover,
-                pull_hover: "Pull current branch (fast-forward only)",
-            }
-        }
-        Upstream::Gone { remote, .. } => {
-            let (fetch_branch, fetch_hover) = fetch(*remote);
-            SyncOffer {
-                fetch_branch,
-                pull: false,
-                fetch_hover,
-                pull_hover: "The upstream branch is gone.",
-            }
-        }
-        Upstream::None => unavailable(
-            "This branch has no upstream.",
-            "Pull needs a branch with an upstream.",
-        ),
+    let (fetch_branch, fetch_hover) = if remote {
+        (Some(name.clone()), "Fetch current branch")
+    } else {
+        (
+            None,
+            "The upstream is a local branch; there is nothing to fetch.",
+        )
+    };
+    SyncOffer {
+        fetch_branch,
+        pull,
+        fetch_hover,
+        pull_hover,
     }
 }
 
