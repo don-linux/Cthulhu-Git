@@ -157,7 +157,11 @@ pub fn show(
     egui::Panel::left("settings-nav")
         .exact_size(NAV_WIDTH)
         .resizable(false)
-        .frame(nav_frame(&palette))
+        .frame(
+            Frame::new()
+                .fill(palette.surface)
+                .inner_margin(Margin::symmetric(10, 12)),
+        )
         .show(ui, |ui| {
             ScrollArea::vertical()
                 .id_salt("settings-nav")
@@ -287,14 +291,7 @@ fn stale_font(saved: Option<&str>, faces: &[Face]) -> Option<String> {
 
 /// Like [`stale_font`] for the terminal. `builtin` is a real choice.
 fn stale_terminal(saved: Option<&str>) -> Option<String> {
-    let name = sanitize_font_name(saved?)?;
-    if fonts::is_builtin_terminal(&name)
-        || fonts::face_by_id(fonts::TERMINAL_FACES, &name).is_some()
-    {
-        None
-    } else {
-        Some(name)
-    }
+    stale_font(saved, fonts::TERMINAL_FACES).filter(|name| !fonts::is_builtin_terminal(name))
 }
 
 fn store_font(
@@ -341,7 +338,7 @@ fn choice_builtin(ui: &mut Ui, selected: bool) -> egui::Response {
     specimen_row(
         ui,
         Specimen {
-            id: "builtin",
+            id: fonts::BUILTIN_TERMINAL_ID,
             title: "Built-in",
             note: "Shipped with the app",
             sample: TERMINAL_SAMPLE,
@@ -353,24 +350,17 @@ fn choice_builtin(ui: &mut Ui, selected: bool) -> egui::Response {
 }
 
 fn specimen_row(ui: &mut Ui, row: Specimen<'_>, selected: bool) -> egui::Response {
-    let Specimen {
-        id,
-        title,
-        note,
-        sample,
-        title_font,
-        sample_font,
-    } = row;
-    widgets::selectable_row(ui, id, selected, Margin::symmetric(12, 10), |ui| {
+    widgets::selectable_row(ui, row.id, selected, Margin::symmetric(12, 10), |ui| {
         let name = ui
             .horizontal(|ui| {
-                let name =
-                    ui.add(Label::new(RichText::new(title).font(title_font)).selectable(false));
-                ui.add(Label::new(RichText::new(note).small().weak()).selectable(false));
+                let title = RichText::new(row.title).font(row.title_font);
+                let name = ui.add(Label::new(title).selectable(false));
+                ui.add(Label::new(RichText::new(row.note).small().weak()).selectable(false));
                 name
             })
             .inner;
-        ui.add(Label::new(RichText::new(sample).font(sample_font).weak()).selectable(false));
+        let sample = RichText::new(row.sample).font(row.sample_font).weak();
+        ui.add(Label::new(sample).selectable(false));
         name
     })
 }
@@ -378,7 +368,9 @@ fn specimen_row(ui: &mut Ui, row: Specimen<'_>, selected: bool) -> egui::Respons
 fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
     ui.add_space(PAGE_TOP);
     centered_text(ui, RichText::new("Cthulhu-Git").size(TITLE_SIZE));
-    about_logo(ui);
+    ui.vertical_centered(|ui| {
+        icons::app_logo(ui, ABOUT_LOGO);
+    });
     centered_text(ui, RichText::new(&about.description).weak());
     card(ui, palette, |ui| {
         about_row(ui, palette, "Version", &about.version, false);
@@ -411,12 +403,6 @@ fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
 
 /// Side of the application icon under the About title. The source is 256 px.
 const ABOUT_LOGO: f32 = 128.0;
-
-fn about_logo(ui: &mut Ui) {
-    ui.vertical_centered(|ui| {
-        icons::app_logo(ui, ABOUT_LOGO);
-    });
-}
 
 fn about_row(ui: &mut Ui, palette: &Palette, label: &str, value: &str, monospace: bool) {
     ui.vertical(|ui| {
@@ -657,7 +643,8 @@ fn shell_preview(ui: &mut Ui, palette: &Palette, preview: &mut Option<Terminal>,
             terminal::show_preview(ui, preview, cwd, palette);
         });
         // Clicks land here, including the padding, and do nothing.
-        let _ = ui.interact(outer, preview_hit_id(), Sense::CLICK | Sense::DRAG);
+        let hit = Id::unique("settings-font-preview").with("hit");
+        let _ = ui.interact(outer, hit, Sense::CLICK | Sense::DRAG);
     });
     ui.painter().rect_stroke(
         drawn.response.rect,
@@ -670,14 +657,6 @@ fn shell_preview(ui: &mut Ui, palette: &Palette, preview: &mut Option<Terminal>,
 fn terminal_row_height(ui: &Ui) -> f32 {
     let font = fonts::terminal_font_id(ui);
     ui.ctx().fonts_mut(|fonts| fonts.row_height(&font).max(1.0))
-}
-
-fn preview_hit_id() -> Id {
-    preview_view_id().with("hit")
-}
-
-fn preview_view_id() -> Id {
-    Id::unique("settings-font-preview")
 }
 
 fn nav_button(ui: &mut Ui, label: &str, icon: Icon, selected: bool) -> egui::Response {
@@ -702,12 +681,6 @@ fn nav_button(ui: &mut Ui, label: &str, icon: Icon, selected: bool) -> egui::Res
 
 fn page_id() -> Id {
     Id::unique("settings-page")
-}
-
-fn nav_frame(palette: &Palette) -> Frame {
-    Frame::new()
-        .fill(palette.surface)
-        .inner_margin(Margin::symmetric(10, 12))
 }
 
 /// The page's text sizes and spacing, which every block in it inherits.
