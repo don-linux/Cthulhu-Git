@@ -15,8 +15,8 @@ settings.json "theme": "dark"
 A theme is only data: a `Palette` of named color roles. `apply` is the only
 code that touches `egui::Visuals` and egui's spacing. Views do not pick theme
 colors with `Color32` literals; `Color32::PLACEHOLDER`, `Color32::TRANSPARENT`,
-the white tint of an avatar texture and the terminal's ANSI colors are the
-exceptions.
+the white tint of an avatar texture, the black backdrop behind the changes
+modal and the terminal's ANSI colors are the exceptions.
 
 ## Where things are
 
