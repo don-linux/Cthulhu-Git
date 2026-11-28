@@ -411,10 +411,7 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
 }
 
 fn branch_metrics(branch: &Branch) -> String {
-    let commits = match branch.commit_count {
-        1 => "1 commit".to_owned(),
-        count => format!("{count} commits"),
-    };
+    let commits = hover::counted(branch.commit_count, "commit");
     match &branch.upstream {
         Upstream::None => format!("{commits} · no upstream"),
         Upstream::Gone { name, .. } if name.is_empty() => format!("{commits} · upstream gone"),

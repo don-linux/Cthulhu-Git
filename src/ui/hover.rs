@@ -246,25 +246,19 @@ pub(super) fn tag_chips(ui: &mut Ui, tags: &[String], palette: &Palette) {
 pub(super) fn commit_stats_line(ui: &mut Ui, stats: CommitStats, palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let files = if stats.files == 1 {
-            "1 file changed".to_owned()
-        } else {
-            format!("{} files changed", stats.files)
-        };
-        ui.label(RichText::new(files));
+        ui.label(RichText::new(format!(
+            "{} changed",
+            counted(stats.files, "file")
+        )));
         if stats.insertions > 0 {
             ui.label(RichText::new(", ").weak());
-            ui.label(
-                RichText::new(plural(stats.insertions, "insertion", "(+)"))
-                    .color(palette.diff_added),
-            );
+            let insertions = format!("{}(+)", counted(stats.insertions, "insertion"));
+            ui.label(RichText::new(insertions).color(palette.diff_added));
         }
         if stats.deletions > 0 {
             ui.label(RichText::new(", ").weak());
-            ui.label(
-                RichText::new(plural(stats.deletions, "deletion", "(-)"))
-                    .color(palette.diff_removed),
-            );
+            let deletions = format!("{}(-)", counted(stats.deletions, "deletion"));
+            ui.label(RichText::new(deletions).color(palette.diff_removed));
         }
     });
 }
@@ -284,11 +278,12 @@ pub(crate) fn mailto_url(email: &str) -> Option<String> {
         .then(|| format!("mailto:{local}@{domain}"))
 }
 
-fn plural(count: u64, word: &str, sign: &str) -> String {
+/// "1 file", "3 files": the count and the noun, plural unless it is one.
+pub(super) fn counted(count: u64, noun: &str) -> String {
     if count == 1 {
-        format!("1 {word}{sign}")
+        format!("1 {noun}")
     } else {
-        format!("{count} {word}s{sign}")
+        format!("{count} {noun}s")
     }
 }
 
@@ -437,7 +432,7 @@ pub(super) fn when(unix: i64, absolute: &str) -> String {
 /// `then` is signed, as git stores commit times.
 pub(crate) fn relative_time(now: u64, then: i64) -> String {
     let now = i64::try_from(now).unwrap_or(i64::MAX);
-    let seconds = now.saturating_sub(then).max(0);
+    let seconds = u64::try_from(now.saturating_sub(then)).unwrap_or(0);
     let units = [
         (365 * 24 * 60 * 60, "year"),
         (30 * 24 * 60 * 60, "month"),
@@ -449,11 +444,7 @@ pub(crate) fn relative_time(now: u64, then: i64) -> String {
     for (size, unit) in units {
         let count = seconds / size;
         if count >= 1 {
-            return if count == 1 {
-                format!("1 {unit} ago")
-            } else {
-                format!("{count} {unit}s ago")
-            };
+            return format!("{} ago", counted(count, unit));
         }
     }
     "just now".to_owned()
