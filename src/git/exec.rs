@@ -58,8 +58,8 @@ const MAX_GIT_OUTPUT: usize = 8 * 1024 * 1024;
 pub struct Git {
     pub path: PathBuf,
     pub version: GitVersion,
-    /// The limit for [`Git::run`] and [`Git::require_ok`]. A command that
-    /// passes it is killed together with the processes it started.
+    /// The limit for every [`Git::run`]. A command that passes it is killed
+    /// together with the processes it started.
     pub command_timeout: Duration,
 }
 
@@ -190,38 +190,18 @@ impl Git {
     /// environment is inherited (credential helpers, ssh-agent) except every
     /// `GIT_*` variable other than [`KEPT_GIT_VARS`].
     pub fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        self.run_for(cwd, args, self.command_timeout)
-    }
-
-    /// Like [`Git::run`], with a caller-chosen limit. Reads keep the default.
-    pub fn run_for(
-        &self,
-        cwd: &Path,
-        args: &[&str],
-        timeout: Duration,
-    ) -> Result<GitOutput, GitError> {
         let command_line = format!("git {}", args.join(" "));
         capture(
             harden(&mut command(&self.path), cwd, args),
-            timeout,
+            self.command_timeout,
             &command_line,
             Some(cwd),
         )
     }
 
     /// Like [`Git::run`], but a non-zero exit becomes a typed [`GitError`].
-    pub fn require_ok(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        self.require_ok_for(cwd, args, self.command_timeout)
-    }
-
-    /// Like [`Git::require_ok`], with a caller-chosen limit.
-    pub fn require_ok_for(
-        &self,
-        cwd: &Path,
-        args: &[&str],
-        timeout: Duration,
-    ) -> Result<GitOutput, GitError> {
-        let output = self.run_for(cwd, args, timeout)?;
+    pub(crate) fn require_ok(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
+        let output = self.run(cwd, args)?;
 
         if output.status.success() {
             return Ok(output);

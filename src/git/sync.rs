@@ -79,7 +79,11 @@ pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
                 "the branch has no upstream that can be fetched",
             )
         })?;
-    git.require_ok_for(root, &args.each_ref().map(String::as_str), NETWORK_TIMEOUT)?;
+    let network = Git {
+        command_timeout: NETWORK_TIMEOUT,
+        ..git.clone()
+    };
+    network.require_ok(root, &args.each_ref().map(String::as_str))?;
     Ok(())
 }
 
@@ -107,7 +111,11 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
 /// Fast-forwards the current branch to its upstream. Anything else is an error
 /// and git leaves the repository as it was.
 pub fn pull_ff_only(git: &Git, root: &Path) -> Result<(), GitError> {
-    git.require_ok_for(root, PULL_FF_ONLY_ARGS, NETWORK_TIMEOUT)?;
+    let network = Git {
+        command_timeout: NETWORK_TIMEOUT,
+        ..git.clone()
+    };
+    network.require_ok(root, PULL_FF_ONLY_ARGS)?;
     Ok(())
 }
 
