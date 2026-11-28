@@ -20,13 +20,13 @@ pub struct DiscoverInputs {
     pub fallbacks: Vec<PathBuf>,
     /// Absolute executables removed from `PATH` candidates before fallbacks.
     ///
-    /// [`DiscoverInputs::from_env`] sets this to `/usr/bin/git` on macOS only.
-    /// Finder's `PATH` lists that path first, and without the Command Line
-    /// Tools it is an `xcrun` shim that opens the installer and often never
-    /// exits. Linux tests set the list explicitly. Matching uses the canonical
-    /// path, so a symlink to the same file is dropped too. Fallbacks are not
-    /// filtered: the macOS table still appends `/usr/bin/git` when a real
-    /// developer git is installed.
+    /// Discovery sets this to `/usr/bin/git` on macOS only. Finder's `PATH`
+    /// lists that path first, and without the Command Line Tools it is an
+    /// `xcrun` shim that opens the installer and often never exits. Linux
+    /// tests set the list explicitly. Matching uses the canonical path, so a
+    /// symlink to the same file is dropped too. Fallbacks are not filtered:
+    /// the macOS table still appends `/usr/bin/git` when a real developer git
+    /// is installed.
     pub skip_paths: Vec<PathBuf>,
 }
 
@@ -44,18 +44,12 @@ impl DiscoverInputs {
             path_var: env::var_os("PATH"),
             exe_name: EXE_NAME,
             fallbacks: platform_fallbacks(),
-            skip_paths: path_skips_from_env(),
+            skip_paths: if cfg!(target_os = "macos") {
+                vec![PathBuf::from(MACOS_SHIM_GIT)]
+            } else {
+                Vec::new()
+            },
         }
-    }
-}
-
-/// `/usr/bin/git` on macOS. Other platforms leave the list empty so a Linux
-/// test can opt in by filling [`DiscoverInputs::skip_paths`] itself.
-fn path_skips_from_env() -> Vec<PathBuf> {
-    if cfg!(target_os = "macos") {
-        vec![PathBuf::from(MACOS_SHIM_GIT)]
-    } else {
-        Vec::new()
     }
 }
 
@@ -86,10 +80,10 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
     let mut too_old = None;
 
     for candidate in &candidates.existing {
-        match Git::probe(candidate) {
-            Ok(git) if git.version.is_supported() => return Ok(git),
-            Ok(git) => {
-                too_old.get_or_insert(git.version);
+        match Git::probe(candidate).and_then(supported) {
+            Ok(git) => return Ok(git),
+            Err(GitError::TooOld(version)) => {
+                too_old.get_or_insert(version);
             }
             Err(_) => {}
         }
@@ -125,8 +119,6 @@ fn supported(git: Git) -> Result<Git, GitError> {
 ///
 /// Relative and empty `PATH` entries are skipped: they resolve against the
 /// current directory, which would let a repository plant its own `git.exe`.
-/// [`DiscoverInputs::skip_paths`] drops PATH entries only. A fallback that
-/// names the same file is still searched.
 pub(crate) fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
     let from_path = inputs
         .path_var
@@ -134,7 +126,12 @@ pub(crate) fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
         .flat_map(env::split_paths)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(inputs.exe_name))
-        .filter(|path| !is_skipped_path(path, &inputs.skip_paths));
+        .filter(|path| {
+            !inputs
+                .skip_paths
+                .iter()
+                .any(|skipped| same_absolute_path(path, skipped))
+        });
 
     let mut candidates = Candidates::default();
     for path in from_path.chain(inputs.fallbacks.iter().cloned()) {
@@ -149,16 +146,9 @@ pub(crate) fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
     candidates
 }
 
-fn is_skipped_path(path: &Path, skip: &[PathBuf]) -> bool {
-    skip.iter().any(|skipped| same_absolute_path(path, skipped))
-}
-
 /// Literal equality, then the canonical path so a symlink and its target match.
-/// A path that is not absolute, or that does not exist, matches only literally.
+/// A path that does not exist matches only literally.
 fn same_absolute_path(left: &Path, right: &Path) -> bool {
-    if !left.is_absolute() || !right.is_absolute() {
-        return false;
-    }
     if left == right {
         return true;
     }
