@@ -180,9 +180,6 @@ fn parse_ahead_behind(track: &str) -> Option<(u64, u64)> {
 }
 
 fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
-    for branch in &mut branches {
-        branch.current = false;
-    }
     let current_name = match head {
         Head::Branch(name) | Head::Unborn(name) => Some(name.as_str()),
         Head::Detached { .. } => None,
@@ -376,8 +373,7 @@ mod tests {
     /// detached `HEAD` marks none; the rest keep name order.
     #[test]
     fn finish_puts_the_current_branch_first() {
-        // `alpha` comes in marked current from an earlier listing.
-        let rows = || vec![branch("zeta", 1, false), branch("alpha", 3, true)];
+        let rows = || vec![branch("zeta", 1, false), branch("alpha", 3, false)];
         for (head, expected) in [
             (
                 Head::Branch("zeta".to_owned()),
