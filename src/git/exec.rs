@@ -664,9 +664,7 @@ pub(crate) fn classify_failure(
     }
 
     if stderr.contains("detected dubious ownership") {
-        let path = dubious_ownership_path(stderr)
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| cwd.to_path_buf());
+        let path = dubious_ownership_path(stderr).unwrap_or_else(|| cwd.to_path_buf());
         return GitError::UnsafeRepository(path);
     }
 
@@ -704,12 +702,7 @@ fn dubious_ownership_path(stderr: &str) -> Option<PathBuf> {
     }
     let rest = rest.trim_end_matches(['\n', '\r']);
     let end = rest.rfind('\'')?;
-    let path = &rest[..end];
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
-    }
+    Some(PathBuf::from(&rest[..end]))
 }
 
 fn safe_directory_suggestion(stderr: &str) -> Option<PathBuf> {
@@ -721,12 +714,7 @@ fn safe_directory_suggestion(stderr: &str) -> Option<PathBuf> {
     let end = token
         .find(|ch: char| ch.is_whitespace())
         .unwrap_or(token.len());
-    let path = &token[..end];
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
-    }
+    Some(PathBuf::from(&token[..end]))
 }
 
 /// Decodes one single-quoted shell word. `'\''` is an embedded apostrophe.
