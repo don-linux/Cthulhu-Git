@@ -55,27 +55,13 @@ fn require_directory(path: &Path) -> Result<PathBuf, GitError> {
 }
 
 fn repository_root(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
-    let bare = git.run(dir, &["rev-parse", "--is-bare-repository"])?;
-    if !bare.status.success() {
-        return Err(super::exec::classify_failure(
-            dir,
-            &["rev-parse", "--is-bare-repository"],
-            bare.status,
-            &bare.stderr,
-        ));
-    }
-
-    if stdout_text(&bare.stdout) == "true" {
-        let git_dir = git.require_ok(dir, &["rev-parse", "--absolute-git-dir"])?;
-        return git_path(&git_dir.stdout);
-    }
-
-    show_toplevel(git, dir)
-}
-
-fn show_toplevel(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
-    let output = git.require_ok(dir, &["rev-parse", "--show-toplevel"])?;
-    git_path(&output.stdout)
+    let bare = git.require_ok(dir, &["rev-parse", "--is-bare-repository"])?;
+    let ask = if stdout_text(&bare.stdout) == "true" {
+        "--absolute-git-dir"
+    } else {
+        "--show-toplevel"
+    };
+    git_path(&git.require_ok(dir, &["rev-parse", ask])?.stdout)
 }
 
 /// Git ends a line with `\n` on Unix and `\r\n` on Windows. A directory whose
@@ -94,7 +80,8 @@ fn git_path(stdout: &[u8]) -> Result<PathBuf, GitError> {
 }
 
 fn read_head(git: &Git, root: &Path) -> Result<Head, GitError> {
-    let symbolic = git.run(root, &["symbolic-ref", "--quiet", "HEAD"])?;
+    let args = ["symbolic-ref", "--quiet", "HEAD"];
+    let symbolic = git.run(root, &args)?;
     if symbolic.status.success() {
         let name = branch_name(&symbolic.stdout);
         let verified = git.run(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
@@ -112,7 +99,7 @@ fn read_head(git: &Git, root: &Path) -> Result<Head, GitError> {
 
     Err(super::exec::classify_failure(
         root,
-        &["symbolic-ref", "--quiet", "HEAD"],
+        &args,
         symbolic.status,
         &symbolic.stderr,
     ))
