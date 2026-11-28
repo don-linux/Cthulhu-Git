@@ -427,12 +427,7 @@ fn branch_metrics(branch: &Branch) -> String {
             behind,
             ..
         } => {
-            let relation = match (*ahead, *behind) {
-                (0, 0) => "in sync".to_owned(),
-                (ahead, 0) => format!("{ahead} ahead"),
-                (0, behind) => format!("{behind} behind"),
-                (ahead, behind) => format!("{ahead} ahead, {behind} behind"),
-            };
+            let relation = widgets::upstream_relation(*ahead, *behind);
             if name.is_empty() {
                 format!("{commits} · {relation}")
             } else {

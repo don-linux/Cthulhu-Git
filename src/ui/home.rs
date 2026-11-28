@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use cthulhu_git::git::{Divergence, RepoGlance};
+use cthulhu_git::git::RepoGlance;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, Rect, RichText,
     ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
@@ -302,7 +302,8 @@ fn card_body(ui: &mut Ui, path: &Path, glance: Option<&Glance>, hovered: bool) {
             branch_line(ui, &glance.head.to_string(), branch);
             match glance.upstream {
                 Some(divergence) => {
-                    card_line(ui, muted_small(&upstream_line(divergence)));
+                    let relation = widgets::upstream_relation(divergence.ahead, divergence.behind);
+                    card_line(ui, muted_small(&relation));
                 }
                 None => card_line(ui, muted_small(" ")),
             }
@@ -353,15 +354,6 @@ fn truncated_label(text: RichText) -> Label {
 
 fn muted_small(text: &str) -> RichText {
     RichText::new(text).small().weak()
-}
-
-fn upstream_line(divergence: Divergence) -> String {
-    match (divergence.ahead, divergence.behind) {
-        (0, 0) => "in sync".to_owned(),
-        (ahead, 0) => format!("{ahead} ahead"),
-        (0, behind) => format!("{behind} behind"),
-        (ahead, behind) => format!("{ahead} ahead, {behind} behind"),
-    }
 }
 
 /// Always takes the same height, so the page does not jump while loading.

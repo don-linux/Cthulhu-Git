@@ -113,6 +113,17 @@ pub fn selectable_row(
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// How a branch stands against its upstream, on Home cards and in the
+/// branches sidebar. Not a `Display` impl: mutation testing skips those.
+pub fn upstream_relation(ahead: u64, behind: u64) -> String {
+    match (ahead, behind) {
+        (0, 0) => "in sync".to_owned(),
+        (ahead, 0) => format!("{ahead} ahead"),
+        (0, behind) => format!("{behind} behind"),
+        (ahead, behind) => format!("{ahead} ahead, {behind} behind"),
+    }
+}
+
 /// The top and bottom bars of the repository and settings screens.
 pub fn bar_frame(palette: &theme::Palette) -> Frame {
     Frame::new()
