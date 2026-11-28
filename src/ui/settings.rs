@@ -73,36 +73,37 @@ const PAGES: [(Page, &str, Icon); 5] = [
 ];
 
 /// What the History, GitHub Auth, and About pages read.
-pub struct SettingsView {
+pub struct SettingsView<'a> {
     pub author_avatars: bool,
     pub api_status: ApiStatus,
     /// A folder dialog or a repository open is already in progress.
     pub busy: bool,
-    pub about: AboutInfo,
+    pub about: AboutInfo<'a>,
 }
 
 /// Identity shown on the About page. Tests pass fixed strings; the app fills
-/// them from the build and from `git --version`.
-pub struct AboutInfo {
-    pub version: String,
-    pub version_date: String,
-    pub commit: String,
-    pub license: String,
-    pub description: String,
-    pub repository: String,
-    pub git_version: String,
+/// them from the build and from `git --version`. Borrowed, because the page
+/// builds it on every frame it draws.
+pub struct AboutInfo<'a> {
+    pub version: &'a str,
+    pub version_date: &'a str,
+    pub commit: &'a str,
+    pub license: &'a str,
+    pub description: &'a str,
+    pub repository: &'a str,
+    pub git_version: &'a str,
 }
 
-impl AboutInfo {
-    pub fn current(git_version: &str) -> Self {
+impl<'a> AboutInfo<'a> {
+    pub fn current(git_version: &'a str) -> Self {
         Self {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            version_date: env!("CTHULHU_GIT_COMMIT_DATE").to_owned(),
-            commit: env!("CTHULHU_GIT_COMMIT").to_owned(),
-            license: env!("CARGO_PKG_LICENSE").to_owned(),
-            description: env!("CARGO_PKG_DESCRIPTION").to_owned(),
-            repository: env!("CARGO_PKG_REPOSITORY").to_owned(),
-            git_version: git_version.to_owned(),
+            version: env!("CARGO_PKG_VERSION"),
+            version_date: env!("CTHULHU_GIT_COMMIT_DATE"),
+            commit: env!("CTHULHU_GIT_COMMIT"),
+            license: env!("CARGO_PKG_LICENSE"),
+            description: env!("CARGO_PKG_DESCRIPTION"),
+            repository: env!("CARGO_PKG_REPOSITORY"),
+            git_version,
         }
     }
 
@@ -130,7 +131,7 @@ pub fn show(
     terminal_font: Option<&str>,
     preview: &mut Option<Terminal>,
     cwd: Option<&Path>,
-    view_state: &SettingsView,
+    view_state: &SettingsView<'_>,
     github: &mut GitHubAuth,
 ) -> Vec<Action> {
     let palette = theme::current(ui.ctx()).palette;
@@ -365,23 +366,24 @@ fn specimen_row(ui: &mut Ui, row: Specimen<'_>, selected: bool) -> egui::Respons
     })
 }
 
-fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
+fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo<'_>) {
     ui.add_space(PAGE_TOP);
     centered_text(ui, RichText::new("Cthulhu-Git").size(TITLE_SIZE));
     ui.vertical_centered(|ui| {
         icons::app_logo(ui, ABOUT_LOGO);
     });
-    centered_text(ui, RichText::new(&about.description).weak());
+    centered_text(ui, RichText::new(about.description).weak());
     card(ui, palette, |ui| {
-        about_row(ui, palette, "Version", &about.version, false);
-        about_row(ui, palette, "Version date", &about.version_date, false);
-        about_row(ui, palette, "Commit", &about.commit, true);
-        about_row(ui, palette, "License", &about.license, false);
-        about_row(ui, palette, "Git", &about.git_version, false);
-        for url in [about.repository.clone(), about.releases_url()] {
+        about_row(ui, palette, "Version", about.version, false);
+        about_row(ui, palette, "Version date", about.version_date, false);
+        about_row(ui, palette, "Commit", about.commit, true);
+        about_row(ui, palette, "License", about.license, false);
+        about_row(ui, palette, "Git", about.git_version, false);
+        let releases = about.releases_url();
+        for url in [about.repository, releases.as_str()] {
             ui.horizontal(|ui| {
                 icons::icon(ui, Icon::GitHub, palette.text);
-                ui.hyperlink_to(&url, &url);
+                ui.hyperlink_to(url, url);
             });
         }
         // `horizontal` keeps this row at the button's height. A bare right-to-left
@@ -767,7 +769,7 @@ mod tests {
     fn settings(
         ui_font: Option<&'static str>,
         terminal_font: Option<&'static str>,
-        about: AboutInfo,
+        about: AboutInfo<'static>,
     ) -> (Harness<'static>, Shared<GitHubAuth>, Shared<Vec<Action>>) {
         let github = Shared::<GitHubAuth>::default();
         let actions = Shared::<Vec<Action>>::default();
@@ -900,13 +902,13 @@ mod tests {
         let releases = format!("{repository}/releases");
         assert_no_token_material(repository);
         let about = AboutInfo {
-            version: version.to_owned(),
-            version_date: DATE.to_owned(),
-            commit: COMMIT.to_owned(),
-            license: license.to_owned(),
-            description: env!("CARGO_PKG_DESCRIPTION").to_owned(),
-            repository: repository.to_owned(),
-            git_version: "2.43.0".to_owned(),
+            version,
+            version_date: DATE,
+            commit: COMMIT,
+            license,
+            description: env!("CARGO_PKG_DESCRIPTION"),
+            repository,
+            git_version: "2.43.0",
         };
         let (mut harness, github, _actions) = settings(None, None, about);
 
