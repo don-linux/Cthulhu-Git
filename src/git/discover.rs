@@ -1,5 +1,5 @@
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::exec::{Git, GitError};
@@ -116,22 +116,13 @@ fn supported(git: Git) -> Result<Git, GitError> {
 }
 
 /// Lists executable candidates from `PATH` and the fallbacks, without spawning anything.
-///
-/// Relative and empty `PATH` entries are skipped: they resolve against the
-/// current directory, which would let a repository plant its own `git.exe`.
 pub(crate) fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
-    let from_path = inputs
-        .path_var
-        .iter()
-        .flat_map(env::split_paths)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(inputs.exe_name))
-        .filter(|path| {
-            !inputs
-                .skip_paths
-                .iter()
-                .any(|skipped| same_absolute_path(path, skipped))
-        });
+    let from_path = path_candidates(inputs.path_var.as_deref(), inputs.exe_name).filter(|path| {
+        !inputs
+            .skip_paths
+            .iter()
+            .any(|skipped| same_absolute_path(path, skipped))
+    });
 
     let mut candidates = Candidates::default();
     for path in from_path.chain(inputs.fallbacks.iter().cloned()) {
@@ -146,6 +137,21 @@ pub(crate) fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
     candidates
 }
 
+/// `exe_name` in every absolute directory of `path_var`, in order.
+///
+/// Relative and empty entries are skipped: they resolve against the current
+/// directory, which would let a repository plant its own executable.
+pub(crate) fn path_candidates(
+    path_var: Option<&OsStr>,
+    exe_name: &str,
+) -> impl Iterator<Item = PathBuf> {
+    path_var
+        .into_iter()
+        .flat_map(env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .map(move |dir| dir.join(exe_name))
+}
+
 /// Literal equality, then the canonical path so a symlink and its target match.
 /// A path that does not exist matches only literally.
 fn same_absolute_path(left: &Path, right: &Path) -> bool {
@@ -158,15 +164,16 @@ fn same_absolute_path(left: &Path, right: &Path) -> bool {
     }
 }
 
+/// A file with an execute bit on Unix; any file elsewhere.
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.metadata()
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
