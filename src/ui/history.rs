@@ -504,9 +504,9 @@ fn empty_history(branches: &[ListedBranch], detached: bool) -> &'static str {
     }
 }
 
-/// Titles at `column.left + CELL_PAD`, and a divider on each column's right
-/// edge that resizes that column only. `origin_x` is where the rows start on
-/// screen this frame, so titles move with their columns.
+/// Each title where its column's content starts, and a divider on each
+/// column's right edge that resizes that column only. `origin_x` is where the
+/// rows start on screen this frame, so titles move with their columns.
 fn header(
     ui: &mut Ui,
     rect: Rect,
@@ -522,17 +522,11 @@ fn header(
         rect.bottom() - 0.5,
         Stroke::new(1.0, palette.border),
     );
+    let row = Rect::from_min_max(Pos2::new(origin_x, rect.top()), rect.max);
     for column in Column::ALL {
         let index = column.index();
-        let left = origin_x + layout.left[index];
-        let width = layout.width[index];
-        let title = Rect::from_min_max(
-            Pos2::new(left + CELL_PAD, rect.top()),
-            Pos2::new(
-                (left + width - CELL_PAD).max(left + CELL_PAD),
-                rect.bottom(),
-            ),
-        );
+        let cell = layout.cell(row, column);
+        let title = content(cell);
         if title.right() > rect.left() && title.left() < rect.right() {
             ui.scope_builder(
                 UiBuilder::new()
@@ -549,7 +543,7 @@ fn header(
             );
         }
 
-        let x = left + width;
+        let x = cell.right();
         // The last edge often sits on the panel's right side; keep its grab
         // area inside the clip so all of it can be grabbed.
         let grab_x = if (x - rect.right()).abs() <= DIVIDER_GRAB {
