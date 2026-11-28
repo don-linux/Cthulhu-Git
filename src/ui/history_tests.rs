@@ -545,7 +545,7 @@ fn drag(harness: &mut Harness<'_, Screen>, from: Pos2, to: Pos2) {
     }
     set_button(harness, to, false);
     harness.step();
-    // `history::show` reads the divider's response from the previous frame,
+    // `history::resize_columns` reads the divider's response from the previous frame,
     // so the release is turned into `SetHistoryColumns` one frame later.
     harness.step();
 }
@@ -795,8 +795,8 @@ fn the_message_divider_resizes_and_resets_only_its_column() {
     move_pointer(&mut harness, at);
     harness.step();
     double_click_at(&mut harness, at);
-    // The double-click is on the second click's response, which `show` reads
-    // on the following frame and paints in the same pass.
+    // The double-click is on the second click's response, which
+    // `resize_columns` reads on the following frame, before that frame paints.
     harness.step();
     let reset = take_column_change(&mut harness);
     let defaults = HistoryColumns::default();

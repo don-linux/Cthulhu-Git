@@ -260,7 +260,7 @@ pub struct HistoryOutput {
 /// "No commits yet."
 #[expect(
     clippy::too_many_lines,
-    reason = "one frame of the table in order: the divider drag is read before the layout is used, and the rows, fades and header share that layout"
+    reason = "one frame of the table in order: the rows, the lane fades and the header share one layout and one row context"
 )]
 pub fn show(
     ui: &mut Ui,
@@ -311,12 +311,6 @@ pub fn show(
         ui.add_space(4.0);
     }
 
-    let live_id = view_id.with("history-columns-live");
-    let origin_id = view_id.with("history-origin-x");
-    let mut live: HistoryColumns = ui
-        .ctx()
-        .data(|data| data.get_temp(live_id))
-        .unwrap_or(saved);
     let text_font = scaled(ui, &TextStyle::Body);
     let mono_font = scaled(ui, &TextStyle::Monospace);
     let hash_width = ui
@@ -330,35 +324,7 @@ pub fn show(
         .x;
     let panel = ui.available_width();
     let mins = column_mins(hash_width, graph.columns);
-    let mut layout = layout_columns(panel, &live, mins, graph.columns);
-    // The dividers are read before the layout is used, so a drag follows the
-    // pointer this frame and the sample at release is kept.
-    let previous_origin: Option<f32> = ui.ctx().data(|data| data.get_temp(origin_id));
-    let mut dragging = false;
-    let mut done = None;
-    if let Some(origin) = previous_origin {
-        for column in Column::ALL {
-            let index = column.index();
-            let Some(response) = ui.ctx().read_response(divider_id(*view_id, index)) else {
-                continue;
-            };
-            if response.double_clicked() {
-                live = reset_column(live, column);
-                done = Some(live);
-            } else if (response.dragged() || response.drag_stopped())
-                && let Some(pointer) = response.interact_pointer_pos()
-            {
-                let width = pointer.x - (origin + layout.left[index]);
-                live = drag_column(live, column, width, mins[index], panel);
-                if response.drag_stopped() {
-                    done = Some(live);
-                } else {
-                    dragging = true;
-                }
-            }
-        }
-        layout = layout_columns(panel, &live, mins, graph.columns);
-    }
+    let (layout, columns) = resize_columns(ui.ctx(), *view_id, saved, panel, mins, graph.columns);
     let line_height = ui
         .text_style_height(&TextStyle::Monospace)
         .max(ui.text_style_height(&TextStyle::Body))
@@ -418,7 +384,7 @@ pub fn show(
                     }
                 });
             ui.ctx()
-                .data_mut(|data| data.insert_temp(origin_id, origin_x));
+                .data_mut(|data| data.insert_temp(origin_id(*view_id), origin_x));
             header(ui, header_rect, origin_x, &layout, *view_id, palette);
             (cells.click, cells.glowed)
         })
@@ -433,26 +399,70 @@ pub fn show(
         ui.ctx().request_repaint();
         apply_click(click, selected_commit, lit_name)
     });
-
-    let columns = if let Some(columns) = done {
-        ui.ctx()
-            .data_mut(|data| data.remove::<HistoryColumns>(live_id));
-        Some(columns)
-    } else if dragging {
-        ui.ctx().data_mut(|data| data.insert_temp(live_id, live));
-        ui.ctx().request_repaint();
-        None
-    } else {
-        None
-    };
     HistoryOutput {
         columns,
         reveal_detail,
     }
 }
 
+/// This frame's columns, and the widths to save when a divider was released
+/// or double-clicked. The dividers are read before the layout is used, so a
+/// drag follows the pointer this frame and the sample at release is kept.
+/// While a drag runs, its widths live in temp data and every frame asks for
+/// the next one.
+fn resize_columns(
+    ctx: &egui::Context,
+    view_id: Id,
+    saved: HistoryColumns,
+    panel: f32,
+    mins: [f32; 5],
+    lanes: usize,
+) -> (ColumnLayout, Option<HistoryColumns>) {
+    let live_id = view_id.with("history-columns-live");
+    let mut live: HistoryColumns = ctx.data(|data| data.get_temp(live_id)).unwrap_or(saved);
+    let layout = layout_columns(panel, &live, mins, lanes);
+    // The dividers sit where last frame's rows started.
+    let Some(origin) = ctx.data(|data| data.get_temp::<f32>(origin_id(view_id))) else {
+        return (layout, None);
+    };
+    let mut dragging = false;
+    let mut done = None;
+    for column in Column::ALL {
+        let index = column.index();
+        let Some(response) = ctx.read_response(divider_id(view_id, index)) else {
+            continue;
+        };
+        if response.double_clicked() {
+            live = reset_column(live, column);
+            done = Some(live);
+        } else if (response.dragged() || response.drag_stopped())
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let width = pointer.x - (origin + layout.left[index]);
+            live = drag_column(live, column, width, mins[index], panel);
+            if response.drag_stopped() {
+                done = Some(live);
+            } else {
+                dragging = true;
+            }
+        }
+    }
+    if done.is_some() {
+        ctx.data_mut(|data| data.remove::<HistoryColumns>(live_id));
+    } else if dragging {
+        ctx.data_mut(|data| data.insert_temp(live_id, live));
+        ctx.request_repaint();
+    }
+    (layout_columns(panel, &live, mins, lanes), done)
+}
+
 fn divider_id(view_id: Id, index: usize) -> Id {
     view_id.with(("history-divider", index))
+}
+
+/// Where the rows started on screen, kept for the next frame's dividers.
+fn origin_id(view_id: Id) -> Id {
+    view_id.with("history-origin-x")
 }
 
 /// `columns` with `column` dragged to `width` points. A column pushed
