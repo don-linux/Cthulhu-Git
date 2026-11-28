@@ -1,10 +1,8 @@
 //! Fetch the current branch's upstream, and fast-forward pull.
 //!
 //! Fetch names one remote-tracking ref. It does not pass `--all` or `--prune`.
-//! Pull is `git pull --ff-only --no-rebase`. `--no-rebase` is required:
-//! Git 2.15 through 2.33 rebase anyway when `pull.rebase` or
-//! `branch.<name>.rebase` is set, and `--ff-only` alone does not stop them.
-//! A non-fast-forward leaves the work tree untouched.
+//! Pull is `git pull --ff-only --no-rebase`. A non-fast-forward leaves the
+//! work tree untouched.
 
 use std::path::Path;
 use std::time::Duration;
@@ -13,12 +11,6 @@ use super::exec::{Git, GitError, rejected};
 
 /// Fetch and pull talk to a network. A local read stays on the shorter limit.
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
-
-/// `git pull --ff-only --no-rebase`, with no remote and no branch: git uses
-/// the upstream. `--no-rebase` skips `pull.rebase` and `branch.<name>.rebase`
-/// on every Git this app accepts. An explicit `--ff-only` still wins on 2.34+,
-/// so a divergence is an error and not a merge commit.
-const PULL_FF_ONLY_ARGS: &[&str] = &["pull", "--ff-only", "--no-rebase"];
 
 /// `git fetch -- <remote> <refspec>` (argv after `git`) for the branch's
 /// upstream configuration: the remote (`branch.<name>.remote`), the ref on
@@ -103,12 +95,18 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
 
 /// Fast-forwards the current branch to its upstream. Anything else is an error
 /// and git leaves the repository as it was.
+///
+/// `git pull --ff-only --no-rebase`, with no remote and no branch: git uses
+/// the upstream. `--no-rebase` is required: Git 2.15 through 2.33 rebase
+/// anyway when `pull.rebase` or `branch.<name>.rebase` is set, and
+/// `--ff-only` alone does not stop them. An explicit `--ff-only` still wins
+/// on 2.34+, so a divergence is an error and not a merge commit.
 pub fn pull_ff_only(git: &Git, root: &Path) -> Result<(), GitError> {
     let network = Git {
         command_timeout: NETWORK_TIMEOUT,
         ..git.clone()
     };
-    network.require_ok(root, PULL_FF_ONLY_ARGS)?;
+    network.require_ok(root, &["pull", "--ff-only", "--no-rebase"])?;
     Ok(())
 }
 
@@ -170,7 +168,7 @@ fn switch_request(version: (u32, u32, u32), name: &str) -> Option<SwitchRequest>
 ///
 /// No `--force`. A dirty file that would be overwritten, or a branch checked
 /// out in another worktree, is an error and the repository stays as it was.
-/// This uses the local command limit (60s), not the fetch/pull network limit.
+/// This uses the local command limit, not the fetch/pull network limit.
 pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError> {
     let Some(request) = switch_request(git.version.numbers(), name) else {
         return Err(rejected(
