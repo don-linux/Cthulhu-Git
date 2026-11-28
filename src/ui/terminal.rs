@@ -72,7 +72,7 @@ pub enum TerminalError {
 }
 
 /// Program and arguments for the PTY child.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 struct ShellArgv {
     program: String,
     args: Vec<String>,
@@ -85,13 +85,11 @@ struct ShellArgv {
     reason = "one signature with the Windows `shell`, which fails with `TerminalError::NoPowerShell`"
 )]
 fn shell() -> Result<ShellArgv, TerminalError> {
-    let unset = vars_to_unset(std::env::vars_os());
-    let unset: Vec<&str> = unset.iter().map(String::as_str).collect();
     let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
     Ok(shell_argv(
         std::env::var_os("SHELL").as_deref(),
         passwd_shell(&passwd, rustix::process::getuid().as_raw()).as_deref(),
-        &unset,
+        &vars_to_unset(std::env::vars_os()),
     ))
 }
 
@@ -120,7 +118,11 @@ fn shell() -> Result<ShellArgv, TerminalError> {
 /// `unset` is applied with `/usr/bin/env -u`, which can remove names.
 /// `Options.env` can only add them.
 #[cfg(unix)]
-fn shell_argv(shell: Option<&OsStr>, passwd_shell: Option<&str>, unset: &[&str]) -> ShellArgv {
+fn shell_argv(
+    shell: Option<&OsStr>,
+    passwd_shell: Option<&str>,
+    unset: &[impl AsRef<str>],
+) -> ShellArgv {
     let program = [
         shell.and_then(OsStr::to_str),
         passwd_shell,
@@ -134,7 +136,7 @@ fn shell_argv(shell: Option<&OsStr>, passwd_shell: Option<&str>, unset: &[&str])
     let login = cfg!(target_os = "macos").then(|| "-l".to_owned());
     let mut args: Vec<String> = unset
         .iter()
-        .flat_map(|name| ["-u".to_owned(), (*name).to_owned()])
+        .flat_map(|name| ["-u".to_owned(), name.as_ref().to_owned()])
         .collect();
     if args.is_empty() {
         return ShellArgv {
@@ -482,14 +484,14 @@ impl ShellSession {
     fn poll(&mut self, ctx: &egui::Context) -> bool {
         loop {
             match self.notices.try_recv() {
-                Ok(Notice::Write(text)) => self.write(text.as_bytes()),
+                Ok(Notice::Write(text)) => self.write(text.into_bytes()),
                 Ok(Notice::Exited) => self.child_exited = true,
                 Ok(Notice::Color(index, format)) => {
                     let palette = super::theme::current(ctx).palette;
                     let rgb = reported_color(self.term.lock().colors(), index, &palette);
-                    self.write(format(rgb).as_bytes());
+                    self.write(format(rgb).into_bytes());
                 }
-                Ok(Notice::Size(format)) => self.write(format(self.size).as_bytes()),
+                Ok(Notice::Size(format)) => self.write(format(self.size).into_bytes()),
                 // `self.term` holds the sender, so the channel cannot close.
                 Err(_) => break,
             }
@@ -497,11 +499,12 @@ impl ShellSession {
         self.child_exited
     }
 
-    fn write(&self, bytes: &[u8]) {
+    fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+        let bytes = bytes.into();
         if bytes.is_empty() {
             return;
         }
-        let _ = self.io.send(Msg::Input(Cow::Owned(bytes.to_vec())));
+        let _ = self.io.send(Msg::Input(bytes));
     }
 
     fn resize(&mut self, metrics: &Metrics, pixels_per_point: f32) {
@@ -550,9 +553,7 @@ fn px(points: f32) -> u16 {
 /// `cols * cell_px` is stored in a `u16` by alacritty's `Winsize`. Clamp the
 /// product so it cannot wrap.
 fn clamp_cell_px(cells: u16, cell_px: u16) -> u16 {
-    let cells = u32::from(cells.max(1));
-    let max_cell = u16::try_from(u32::from(u16::MAX) / cells).unwrap_or(1);
-    cell_px.min(max_cell.max(1)).max(1)
+    cell_px.min(u16::MAX / cells.max(1)).max(1)
 }
 
 /// Whether the PTY should take `size`. `Msg::Resize` runs `TIOCSWINSZ` on
@@ -779,7 +780,7 @@ fn kill_process_tree(pid: u32) {
         .status();
 }
 
-pub fn focus_id(view_id: Id) -> Id {
+fn focus_id(view_id: Id) -> Id {
     view_id.with("terminal")
 }
 
@@ -1026,7 +1027,6 @@ fn start(
     adopt_starting(terminal);
     if terminal.is_none() {
         *terminal = Some(begin_shell(ui.ctx(), cwd, metrics));
-        adopt_starting(terminal);
     }
     if matches!(terminal, Some(Terminal::Starting(_))) {
         ui.ctx().request_repaint();
@@ -1326,12 +1326,7 @@ fn handle_pointer(
     } else if over {
         report_buttons(session, hit.col, hit.row, pressed, released, modifiers);
         if response.dragged() && down {
-            session.write(&sgr(
-                button_code(0, modifiers) + 32,
-                hit.col,
-                hit.row,
-                false,
-            ));
+            session.write(sgr(button_code(0, modifiers) + 32, hit.col, hit.row, false));
         }
     }
 
@@ -1359,10 +1354,10 @@ fn report_buttons(
 ) {
     for (index, code) in [0_u8, 1, 2].into_iter().enumerate() {
         if pressed[index] {
-            session.write(&sgr(button_code(code, modifiers), col, row, false));
+            session.write(sgr(button_code(code, modifiers), col, row, false));
         }
         if released[index] {
-            session.write(&sgr(button_code(code, modifiers), col, row, true));
+            session.write(sgr(button_code(code, modifiers), col, row, true));
         }
     }
 }
@@ -1381,7 +1376,7 @@ fn scroll_or_report(
         let button = if scroll_y > 0.0 { 64 } else { 65 };
         let code = button_code(button, modifiers);
         for _ in 0..steps {
-            session.write(&sgr(code, col, row, false));
+            session.write(sgr(code, col, row, false));
         }
         return;
     }
@@ -1466,14 +1461,14 @@ fn apply_key(ctx: &egui::Context, session: &mut ShellSession, event: Event, modi
     match event {
         Event::Text(text) => {
             if let Some(bytes) = text_input_bytes(&text, modifiers) {
-                session.write(&bytes);
+                session.write(bytes);
             }
         }
-        Event::Paste(text) => session.write(&paste_bytes(&text, bracketed(session))),
+        Event::Paste(text) => session.write(paste_bytes(&text, bracketed(session))),
         Event::Copy => copy_or_interrupt(ctx, session),
         Event::Cut => {
             if !cfg!(target_os = "macos") {
-                session.write(&[0x18]);
+                session.write(b"\x18");
             }
         }
         Event::Key {
@@ -1484,7 +1479,7 @@ fn apply_key(ctx: &egui::Context, session: &mut ShellSession, event: Event, modi
         } => {
             let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
             if let Some(bytes) = encode_key(key, modifiers, app_cursor) {
-                session.write(&bytes);
+                session.write(bytes);
             }
         }
         _ => {}
@@ -1506,7 +1501,7 @@ fn copy_or_interrupt(ctx: &egui::Context, session: &mut ShellSession) {
         return;
     }
     if !cfg!(target_os = "macos") {
-        session.write(&[0x03]);
+        session.write(b"\x03");
     }
 }
 
@@ -1979,7 +1974,7 @@ mod tests {
         let program = LEAVE_SESSION
             .replace("@@CONTROL@@", &control.display().to_string())
             .replace("@@ESCAPED@@", &escaped.display().to_string());
-        session.write(program.as_bytes());
+        session.write(program.into_bytes());
 
         let control_pid = wait_for_shell_pid(&control, &session);
         let escaped_pid = wait_for_shell_pid(&escaped, &session);
@@ -2424,8 +2419,8 @@ END
         let locked = locked.to_str().expect("utf-8 locked path");
         let next = next.to_str().expect("utf-8 next path");
         for (passwd, program) in [(next, next), (locked, FALLBACK)] {
-            let argv = shell_argv(Some(OsStr::new(locked)), Some(passwd), &[]);
-            assert_eq!(argv.program, program, "passwd shell {passwd}");
+            let shell = argv(Some(OsStr::new(locked)), Some(passwd), &[]);
+            assert_eq!(shell[0], program, "passwd shell {passwd}");
         }
     }
 
