@@ -671,18 +671,18 @@ fn history_row(
     {
         let painter = ui.painter();
         // The connector goes under the lanes, so a vertical stroke stays
-        // continuous where it crosses.
+        // continuous where it crosses. The tag ends inside the branch
+        // column's padding and the dot sits past the graph column's, so the
+        // connector always has length.
         if let Some(chip) = &chip {
             let dot_x = lane_center(graph, row.commit_lane, layout.lane_width);
-            if dot_x - chip.rect.right() > 0.5 {
-                painter.line_segment(
-                    [
-                        Pos2::new(chip.rect.right(), rect.center().y),
-                        Pos2::new(dot_x, rect.center().y),
-                    ],
-                    Stroke::new(CONNECTOR_STROKE, palette.graph_connector(chip.color)),
-                );
-            }
+            painter.line_segment(
+                [
+                    Pos2::new(chip.rect.right(), rect.center().y),
+                    Pos2::new(dot_x, rect.center().y),
+                ],
+                Stroke::new(CONNECTOR_STROKE, palette.graph_connector(chip.color)),
+            );
         }
         let lanes = painter.with_clip_rect(graph.intersect(ui.clip_rect()));
         let glows: Vec<LaneGlow> = (cx.glows.iter())
@@ -795,9 +795,6 @@ fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32) -> 
 /// instead of a `Label` so a cell does not open its own card. The card
 /// belongs to the Author column.
 fn text_cell(ui: &mut Ui, rect: Rect, text: &str, font: FontId, color: Color32, id: Id) {
-    if rect.width() <= 0.0 {
-        return;
-    }
     let galley = elided(ui, text, font, color, rect.width());
     let pos = Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.0);
     let text_rect = Rect::from_min_size(pos, galley.size());
@@ -826,9 +823,6 @@ fn author_cell(
     cx: &mut RowContext<'_>,
     id: Id,
 ) {
-    if rect.width() <= 0.0 {
-        return;
-    }
     let people: Vec<&Person> = std::iter::once(&row.author)
         .chain(&row.co_authors)
         .collect();
@@ -921,14 +915,14 @@ fn glow_origin(row_index: usize, row_height: f32, row_top: f32) -> f32 {
 
 /// The commit dot's center, the radius of the background ring it sits in,
 /// and its own radius. At the narrowest lanes the dots shrink so neighbors
-/// do not touch.
+/// do not touch. A lane is at least [`LANE_MIN`] wide, so both stay positive.
 fn commit_dot(graph: Rect, row: &GraphRow, lane_width: f32) -> (Pos2, f32, f32) {
     let center = Pos2::new(
         lane_center(graph, row.commit_lane, lane_width),
         graph.center().y,
     );
     let outer = DOT_OUTER.min(lane_width / 2.0 - 1.0);
-    (center, outer, DOT_INNER.min(outer - 1.5).max(1.0))
+    (center, outer, DOT_INNER.min(outer - 1.5))
 }
 
 /// Returns whether the row carried any of the lit lane's light.
@@ -1116,7 +1110,7 @@ fn ribbon<T: Copy>(
     if length < 0.5 {
         return;
     }
-    let intervals = (length / GLOW_SAMPLE).ceil().max(1.0) as usize;
+    let intervals = (length / GLOW_SAMPLE).ceil() as usize;
     let tangent = delta / length;
     let normal = Vec2::new(-tangent.y, tangent.x);
     let samples: Vec<(Pos2, T)> = (0..=intervals)
@@ -1243,9 +1237,6 @@ fn retain_selected(
 /// click. That second click is also a normal click, and it finds the commit
 /// already chosen.
 fn click_commit(ui: &mut Ui, cell: Rect, id: Id, oid: &str, copy_on_double_click: bool) -> bool {
-    if cell.width() <= 0.0 {
-        return false;
-    }
     let response = ui
         .interact(cell, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
