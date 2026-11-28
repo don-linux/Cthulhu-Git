@@ -179,7 +179,9 @@ fn card(
     });
 }
 
-fn avatar(
+/// `person`'s picture, or initials until one arrives, in a square of
+/// `diameter`. `authored` is a commit this person wrote, for the API.
+pub(super) fn avatar(
     ui: &mut Ui,
     avatars: &mut AvatarService,
     person: &Person,

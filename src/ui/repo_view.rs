@@ -14,7 +14,7 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, Ui, Vec2, WidgetText, containers::menu::MenuButton,
 };
 
-use super::avatars::{self, AvatarService};
+use super::avatars::AvatarService;
 use super::changes;
 use super::history;
 use super::hover;
@@ -586,28 +586,26 @@ fn paint_commit(
     avatars: &mut AvatarService,
     body: &CommitBody<'_>,
 ) -> bool {
-    let context = github.map(|github| RepoContext {
+    let repo = github.map(|github| RepoContext {
         repo: github.clone(),
         head: body.oid.to_owned(),
     });
+    let card = hover::CardContext {
+        palette,
+        github,
+        repo: repo.as_ref(),
+    };
     hash_block(ui, palette, body.oid, github);
     if let Some(author) = body.author {
         ui.label(RichText::new("Author").small().weak());
         ui.add_space(2.0);
-        person_line(
-            ui,
-            palette,
-            avatars,
-            author,
-            context.as_ref(),
-            Some(body.oid),
-        );
+        person_line(ui, avatars, author, &card, Some(body.oid));
         ui.add_space(10.0);
         if !body.co_authors.is_empty() {
             ui.label(RichText::new("Co-authors").small().weak());
             ui.add_space(2.0);
             for person in body.co_authors {
-                person_line(ui, palette, avatars, person, context.as_ref(), None);
+                person_line(ui, avatars, person, &card, None);
             }
             ui.add_space(10.0);
         }
@@ -713,29 +711,18 @@ fn open_on_github(ui: &mut Ui, palette: &Palette, url: &str) {
 /// is a plain `local@domain`.
 fn person_line(
     ui: &mut Ui,
-    palette: &Palette,
     avatars: &mut AvatarService,
     person: &Person,
-    context: Option<&RepoContext>,
+    card: &hover::CardContext<'_>,
     authored: Option<&str>,
 ) {
-    let texture = avatars.texture(ui.ctx(), person, context, authored);
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(DETAIL_AVATAR), Sense::hover());
-        avatars::paint_avatar(
-            ui.painter(),
-            rect.center(),
-            DETAIL_AVATAR,
-            person,
-            texture.as_ref(),
-            palette,
-            None,
-        );
+        hover::avatar(ui, avatars, person, DETAIL_AVATAR, card, authored);
         ui.vertical(|ui| {
             if !person.name.trim().is_empty() {
                 sidebar_text(ui, RichText::new(&person.name));
             }
-            hover::email_link(ui, &person.email, palette);
+            hover::email_link(ui, &person.email, card.palette);
         });
     });
 }
