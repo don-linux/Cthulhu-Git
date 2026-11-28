@@ -1691,26 +1691,29 @@ fn letter(key: Key) -> Option<u8> {
         .then(|| b'a' + (key as u8 - Key::A as u8))
 }
 
-/// Height of the terminal strip. Dragging the value never hides it.
+/// Heights of the detail pane, the splitter and the terminal strip, out of
+/// `available`. Dragging the splitter never hides either pane.
 pub fn split_height(ui: &mut Ui, view_id: Id, available: f32) -> (f32, f32, f32) {
     let usable = (available - SPLITTER_HEIGHT).max(0.0);
-    let id = view_id.with("terminal-fraction");
-    let stored = ui.data(|data| data.get_temp::<f32>(id));
-    let fraction = clamp_fraction(stored.unwrap_or(INITIAL_FRACTION), usable);
+    let (_, fraction) = stored_fraction(ui, view_id, usable);
     let terminal = usable * fraction;
-    let detail = usable - terminal;
-    (detail, SPLITTER_HEIGHT, terminal)
+    (usable - terminal, SPLITTER_HEIGHT, terminal)
 }
 
 pub fn drag_split(ui: &mut Ui, view_id: Id, available: f32, drag_y: f32) {
     let usable = (available - SPLITTER_HEIGHT).max(1.0);
-    let id = view_id.with("terminal-fraction");
-    let stored = ui
-        .data(|data| data.get_temp::<f32>(id))
-        .unwrap_or(INITIAL_FRACTION);
-    let current = clamp_fraction(stored, usable) * usable;
+    let (id, fraction) = stored_fraction(ui, view_id, usable);
+    let current = fraction * usable;
     let fraction = clamp_fraction((current - drag_y) / usable, usable);
     ui.data_mut(|data| data.insert_temp(id, fraction));
+}
+
+/// Where the strip's share of `usable` is kept, and that share, clamped.
+fn stored_fraction(ui: &Ui, view_id: Id, usable: f32) -> (Id, f32) {
+    let id = view_id.with("terminal-fraction");
+    let stored = ui.data(|data| data.get_temp::<f32>(id));
+    let fraction = clamp_fraction(stored.unwrap_or(INITIAL_FRACTION), usable);
+    (id, fraction)
 }
 
 fn clamp_fraction(fraction: f32, usable: f32) -> f32 {
