@@ -467,12 +467,8 @@ fn detail_panel(
         .auto_shrink([false, false])
         .show(ui, |ui| paint_shown(ui, repo, palette, avatars, &shown))
         .inner;
-    if open_changes
-        && let Some(Ok(hover)) = repo.hover.finished(&shown)
-        && !hover.files.is_empty()
-    {
-        let files = hover.files.clone();
-        repo.changes = Some(changes::Changes::new(shown, files));
+    if open_changes && let Some(Ok(hover)) = repo.hover.finished(&shown) {
+        repo.changes = changes::Changes::new(shown, hover.files.clone());
     }
 }
 

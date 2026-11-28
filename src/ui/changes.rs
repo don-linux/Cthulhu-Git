@@ -24,7 +24,7 @@ const MODAL_BACKDROP_ALPHA: u8 = 160;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct DiffKey {
     pub oid: String,
-    /// [`CommitFile::diff_path`].
+    /// [`CommitFile::path`].
     pub path: String,
 }
 
@@ -46,29 +46,29 @@ pub struct Changes {
     files: Vec<CommitFile>,
     selected: usize,
     /// The selected file's patch, built when the selection changes instead
-    /// of every frame. `None` without files.
-    key: Option<DiffKey>,
+    /// of every frame.
+    key: DiffKey,
 }
 
 impl Changes {
-    pub fn new(oid: String, files: Vec<CommitFile>) -> Self {
-        let mut changes = Self {
+    /// `None` for a commit without files: there is nothing to show.
+    pub fn new(oid: String, files: Vec<CommitFile>) -> Option<Self> {
+        let key = DiffKey {
+            oid: oid.clone(),
+            path: files.first()?.path.clone(),
+        };
+        Some(Self {
             oid,
             files,
             selected: 0,
-            key: None,
-        };
-        changes.select(0);
-        changes
+            key,
+        })
     }
 
     fn select(&mut self, index: usize) {
         if let Some(file) = self.files.get(index) {
             self.selected = index;
-            self.key = Some(DiffKey {
-                oid: self.oid.clone(),
-                path: file.diff_path().to_owned(),
-            });
+            self.key.path.clone_from(&file.path);
         }
     }
 }
@@ -82,9 +82,7 @@ pub fn show(
     root: &Path,
     palette: &Palette,
 ) -> bool {
-    if let Some(key) = &changes.key {
-        diffs.request(key);
-    }
+    diffs.request(&changes.key);
     diffs.poll(ctx, git, root);
 
     let available = ctx.content_rect();
@@ -197,8 +195,7 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
     ui.vertical(|ui| {
         ui.set_height(height);
         ui.set_width(ui.available_width());
-        let (Some(file), Some(key)) = (changes.files.get(changes.selected), &changes.key) else {
-            ui.label(RichText::new("No files.").weak());
+        let Some(file) = changes.files.get(changes.selected) else {
             return;
         };
         ui.add(
@@ -207,7 +204,7 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
                 .selectable(false),
         );
         ui.add_space(6.0);
-        match diffs.finished(key) {
+        match diffs.finished(&changes.key) {
             Some(Ok(diff)) => paint_diff(ui, diff, palette),
             Some(Err(message)) => {
                 ui.label(RichText::new(message).color(palette.error));
