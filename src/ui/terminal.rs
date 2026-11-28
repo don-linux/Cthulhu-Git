@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
@@ -46,6 +46,31 @@ const TERMINAL_MIN_HEIGHT: f32 = 80.0;
 const SPLITTER_HEIGHT: f32 = 6.0;
 const INITIAL_FRACTION: f32 = 0.40;
 
+/// Why the strip shows a message instead of a shell. The UI shows the text as
+/// is.
+#[derive(Debug, thiserror::Error)]
+pub enum TerminalError {
+    #[cfg(unix)]
+    #[error("Cannot enter {path}: {source}")]
+    Cwd {
+        path: PathBuf,
+        source: rustix::io::Errno,
+    },
+    #[cfg(not(unix))]
+    #[error("Cannot enter {path}.")]
+    Cwd { path: PathBuf },
+    #[cfg(any(windows, test))]
+    #[error("Could not find an absolute PowerShell.")]
+    NoPowerShell,
+    #[error("Could not start the shell: {0}")]
+    Spawn(#[source] io::Error),
+    /// The worker thread ended without an answer.
+    #[error("Could not start the shell.")]
+    WorkerLost,
+    #[error("The shell exited.")]
+    ShellExited,
+}
+
 /// Program and arguments for the PTY child.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ShellArgv {
@@ -57,9 +82,9 @@ struct ShellArgv {
 #[cfg(unix)]
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "one signature with the Windows `shell`, which fails without PowerShell"
+    reason = "one signature with the Windows `shell`, which fails with `TerminalError::NoPowerShell`"
 )]
-fn shell() -> Result<ShellArgv, String> {
+fn shell() -> Result<ShellArgv, TerminalError> {
     let unset = vars_to_unset(std::env::vars_os());
     let unset: Vec<&str> = unset.iter().map(String::as_str).collect();
     Ok(shell_argv(
@@ -72,7 +97,7 @@ fn shell() -> Result<ShellArgv, String> {
 /// PowerShell, quoted for ConPTY. ConPTY merges `Options.env` into the
 /// parent environment, so no inherited name can be removed here.
 #[cfg(windows)]
-fn shell() -> Result<ShellArgv, String> {
+fn shell() -> Result<ShellArgv, TerminalError> {
     let argv = windows_shell_argv(
         std::env::var("ProgramFiles").ok().as_deref(),
         std::env::var("SystemRoot").ok().as_deref(),
@@ -148,7 +173,7 @@ fn windows_shell_argv(
     program_files: Option<&str>,
     system_root: Option<&str>,
     exists: impl Fn(&str) -> bool,
-) -> Result<ShellArgv, String> {
+) -> Result<ShellArgv, TerminalError> {
     windows_file(program_files, r"PowerShell\7\pwsh.exe", &exists)
         .or_else(|| {
             windows_file(
@@ -161,7 +186,7 @@ fn windows_shell_argv(
             program,
             args: vec!["-NoLogo".to_owned()],
         })
-        .ok_or_else(|| "Could not find an absolute PowerShell.".to_owned())
+        .ok_or(TerminalError::NoPowerShell)
 }
 
 /// `child` under `root`, when that path is absolute and `exists`. A
@@ -256,18 +281,22 @@ fn passwd_shell() -> Option<String> {
     None
 }
 
-fn ensure_cwd(path: &Path) -> Result<(), String> {
+fn ensure_cwd(path: &Path) -> Result<(), TerminalError> {
     #[cfg(unix)]
     {
-        rustix::fs::access(path, rustix::fs::Access::EXEC_OK)
-            .map_err(|error| format!("Cannot enter {}: {error}", path.display()))
+        rustix::fs::access(path, rustix::fs::Access::EXEC_OK).map_err(|source| TerminalError::Cwd {
+            path: path.to_path_buf(),
+            source,
+        })
     }
     #[cfg(not(unix))]
     {
         if path.is_dir() {
             Ok(())
         } else {
-            Err(format!("Cannot enter {}.", path.display()))
+            Err(TerminalError::Cwd {
+                path: path.to_path_buf(),
+            })
         }
     }
 }
@@ -304,13 +333,11 @@ pub enum Terminal {
     /// `tty::new` is running off the egui thread. A second frame must not start another.
     Starting(StartingShell),
     Live(ShellSession),
-    Exited {
-        message: String,
-    },
+    Exited(TerminalError),
 }
 
 pub(crate) struct StartingShell {
-    rx: Receiver<Result<ShellSession, String>>,
+    rx: Receiver<Result<ShellSession, TerminalError>>,
 }
 
 pub struct ShellSession {
@@ -423,7 +450,7 @@ impl Drop for ShellSession {
 }
 
 impl ShellSession {
-    fn spawn(cwd: &Path, ctx: &egui::Context, metrics: &Metrics) -> Result<Self, String> {
+    fn spawn(cwd: &Path, ctx: &egui::Context, metrics: &Metrics) -> Result<Self, TerminalError> {
         let (tx, notices) = mpsc::channel();
         let bridge = Bridge {
             ctx: ctx.clone(),
@@ -450,10 +477,10 @@ impl ShellSession {
             ..tty::Options::default()
         };
         let size = window_size(metrics, ctx.pixels_per_point());
-        let pty = tty::new(&options, size, 0).map_err(|error| spawn_error(&error))?;
+        let pty = tty::new(&options, size, 0).map_err(TerminalError::Spawn)?;
         let pid = pty_pid(&pty);
         let event_loop = EventLoop::new(Arc::clone(&term), bridge, pty, false, false)
-            .map_err(|error| spawn_error(&error))?;
+            .map_err(TerminalError::Spawn)?;
         let io = event_loop.channel();
         let join = event_loop.spawn();
         Ok(Self {
@@ -514,10 +541,6 @@ fn term_config() -> TermConfig {
         osc52: Osc52::Disabled,
         ..TermConfig::default()
     }
-}
-
-fn spawn_error(error: &io::Error) -> String {
-    format!("Could not start the shell: {error}")
 }
 
 fn window_size(metrics: &Metrics, pixels_per_point: f32) -> WindowSize {
@@ -789,9 +812,7 @@ pub fn service(ctx: &egui::Context, terminal: &mut Option<Terminal>) {
         return;
     };
     if session.poll(ctx) {
-        *terminal = Some(Terminal::Exited {
-            message: "The shell exited.".to_owned(),
-        });
+        *terminal = Some(Terminal::Exited(TerminalError::ShellExited));
     }
 }
 
@@ -801,12 +822,10 @@ fn adopt_starting(terminal: &mut Option<Terminal>) {
     };
     match starting.rx.try_recv() {
         Ok(Ok(session)) => *terminal = Some(Terminal::Live(session)),
-        Ok(Err(message)) => *terminal = Some(Terminal::Exited { message }),
+        Ok(Err(error)) => *terminal = Some(Terminal::Exited(error)),
         Err(TryRecvError::Empty) => {}
         Err(TryRecvError::Disconnected) => {
-            *terminal = Some(Terminal::Exited {
-                message: "Could not start the shell.".to_owned(),
-            });
+            *terminal = Some(Terminal::Exited(TerminalError::WorkerLost));
         }
     }
 }
@@ -912,8 +931,8 @@ pub fn show(
     let metrics = metrics(ui, visible);
     let painter = start(ui, terminal, cwd, visible, &metrics, palette);
     match terminal {
-        Some(Terminal::Exited { message }) => {
-            if exited_prompt(ui, visible, message, palette) {
+        Some(Terminal::Exited(error)) => {
+            if exited_prompt(ui, visible, error.to_string(), palette) {
                 *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics));
             }
         }
@@ -963,12 +982,12 @@ pub fn show_preview(ui: &mut Ui, terminal: &mut Option<Terminal>, cwd: &Path, pa
     };
     let painter = start(ui, terminal, cwd, visible, &metrics, palette);
     match terminal {
-        Some(Terminal::Exited { message }) => {
+        Some(Terminal::Exited(error)) => {
             let font = egui::TextStyle::Body.resolve(ui.style());
             ui.painter().text(
                 visible.left_top(),
                 Align2::LEFT_TOP,
-                message,
+                error,
                 font,
                 palette.text_muted,
             );
@@ -1044,8 +1063,8 @@ fn leave_direction(ui: &mut Ui) -> Option<FocusDirection> {
 }
 
 fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
-    if let Err(message) = ensure_cwd(cwd) {
-        return Terminal::Exited { message };
+    if let Err(error) = ensure_cwd(cwd) {
+        return Terminal::Exited(error);
     }
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
@@ -1061,7 +1080,7 @@ fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
 }
 
 /// The exit message and a button to start again. `true` on a click.
-fn exited_prompt(ui: &mut Ui, rect: Rect, message: &str, palette: &Palette) -> bool {
+fn exited_prompt(ui: &mut Ui, rect: Rect, message: String, palette: &Palette) -> bool {
     let mut restart = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.vertical_centered(|ui| {
@@ -2200,7 +2219,15 @@ END
     fn missing_cwd_is_not_a_usable_shell_directory() {
         let missing = std::env::temp_dir().join("cthulhu-missing-cwd-does-not-exist");
         let error = ensure_cwd(&missing).expect_err("missing");
-        assert!(error.contains("Cannot enter"), "{error}");
+        #[cfg(unix)]
+        let expected = format!(
+            "Cannot enter {}: {}",
+            missing.display(),
+            rustix::io::Errno::NOENT
+        );
+        #[cfg(not(unix))]
+        let expected = format!("Cannot enter {}.", missing.display());
+        assert_eq!(error.to_string(), expected);
     }
 
     /// (`LANG`, `LC_ALL`, `LC_CTYPE`, `LANG` for the shell). A Dock launch has no
