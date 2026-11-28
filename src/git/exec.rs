@@ -65,11 +65,9 @@ pub struct Git {
 
 /// Parsed `git --version`. Only the leading dotted numbers are compared;
 /// vendor suffixes such as `.windows.1` or `(Apple Git-154)` are kept in `raw`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitVersion {
-    pub major: u32,
-    pub minor: u32,
-    pub patch: u32,
+    numbers: (u32, u32, u32),
     pub raw: String,
 }
 
@@ -279,15 +277,13 @@ impl GitVersion {
         let patch = parts.next().unwrap_or(Some(0))?;
 
         Some(Self {
-            major,
-            minor,
-            patch,
+            numbers: (major, minor, patch),
             raw: raw.to_owned(),
         })
     }
 
     pub(crate) fn numbers(&self) -> (u32, u32, u32) {
-        (self.major, self.minor, self.patch)
+        self.numbers
     }
 
     pub(crate) fn is_supported(&self) -> bool {
