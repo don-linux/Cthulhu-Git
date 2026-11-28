@@ -590,25 +590,16 @@ pub fn file_diff(git: &Git, root: &Path, oid: &str, path: &str) -> Result<FileDi
 
 /// Turns one `git show -p` into lines. The `diff --git` preamble is dropped.
 /// A binary file, a submodule, or a mode-only change becomes `notice` and no lines.
+///
+/// Only the header of each `diff --git` section, its lines before the first
+/// hunk, can say so: hunk lines are file content and can contain anything.
+/// `git show` prints a type change as two sections.
 pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
-    let header: Vec<&str> = header_lines(text).collect();
-    if header
-        .iter()
-        .any(|line| line.starts_with("Binary files ") || line.starts_with("GIT binary patch"))
-    {
-        return noticed(NOTICE_BINARY);
-    }
-    if header.iter().copied().any(is_gitlink_header) {
-        return noticed(NOTICE_SUBMODULE);
-    }
-    let saw_mode = header
-        .iter()
-        .any(|line| line.starts_with("old mode ") || line.starts_with("new mode "));
-
     let mut lines = Vec::new();
     let mut old_no = 0u32;
     let mut new_no = 0u32;
     let mut in_hunk = false;
+    let (mut binary, mut gitlink, mut saw_mode) = (false, false, false);
     for line in text.lines() {
         if line.starts_with("diff --git ") {
             in_hunk = false;
@@ -619,6 +610,9 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
             (old_no, new_no) = starts;
             (DiffKind::Hunk, line)
         } else if !in_hunk {
+            binary |= line.starts_with("Binary files ") || line.starts_with("GIT binary patch");
+            gitlink |= is_gitlink_header(line);
+            saw_mode |= line.starts_with("old mode ") || line.starts_with("new mode ");
             continue;
         } else {
             match line.as_bytes().first() {
@@ -641,6 +635,12 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
         new_no = new_no.saturating_add(u32::from(on_new));
     }
 
+    if binary {
+        return noticed(NOTICE_BINARY);
+    }
+    if gitlink {
+        return noticed(NOTICE_SUBMODULE);
+    }
     if lines.is_empty() {
         return noticed(if saw_mode { NOTICE_MODE } else { NOTICE_EMPTY });
     }
@@ -659,21 +659,6 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
         lines,
         columns,
     }
-}
-
-/// The header of every `diff --git` section: its lines before the first hunk.
-/// `git show` prints a type change as two sections. Hunk lines are file
-/// content and can contain anything, so they are left out.
-fn header_lines(text: &str) -> impl Iterator<Item = &str> {
-    let mut in_hunk = false;
-    text.lines().filter(move |line| {
-        if line.starts_with("diff --git ") {
-            in_hunk = false;
-        } else if hunk_starts(line).is_some() {
-            in_hunk = true;
-        }
-        !in_hunk
-    })
 }
 
 /// `index a..b 160000`, `new file mode 160000`, and the other mode lines of a
