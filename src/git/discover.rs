@@ -370,13 +370,13 @@ mod tests {
             std::fs::create_dir(&link).expect("link dir");
             symlink(&found, link.join("git")).expect("symlink");
             cases.push((
-                "a symlink to a skipped git is skipped",
+                "a symlink to a skipped git is skipped, another git is not",
                 DiscoverInputs {
                     skip_paths: vec![found.clone()],
-                    ..inputs(joined(&[link]), Vec::new())
+                    ..inputs(joined(&[link, dir(&fallback)]), Vec::new())
                 },
-                vec![],
-                vec![],
+                vec![fallback.clone()],
+                vec![fallback.clone()],
             ));
             cases
         };

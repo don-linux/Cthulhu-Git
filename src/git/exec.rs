@@ -1035,11 +1035,20 @@ mod tests {
 
     #[test]
     fn error_messages_name_the_override_variable() {
-        let error = GitError::BadOverride(PathBuf::from("/nope"));
-        assert_eq!(
-            error.to_string(),
-            "CTHULHU_GIT is set to /nope, which is not an executable file."
-        );
+        let tried = vec![PathBuf::from("/a/git"), PathBuf::from("/b c/git")];
+        for (error, message) in [
+            (
+                GitError::BadOverride(PathBuf::from("/nope")),
+                "CTHULHU_GIT is set to /nope, which is not an executable file.",
+            ),
+            (
+                GitError::NotFound { tried },
+                "Git was not found. Install Git or set CTHULHU_GIT to the full path of the \
+                 git executable. Searched: /a/git, /b c/git",
+            ),
+        ] {
+            assert_eq!(error.to_string(), message, "{error:?}");
+        }
     }
 
     /// An absolute directory on this host: `/usr/bin`, or `C:/usr/bin` on Windows.
