@@ -493,6 +493,9 @@ fn classify_spawn_error(command: &Command, error: io::Error, workdir: Option<&Pa
 /// stdout cannot pin the caller.
 const READER_BUDGET: Duration = Duration::from_millis(200);
 
+/// How long a wait on git sleeps between two looks at it.
+const POLL: Duration = Duration::from_millis(5);
+
 /// What one pipe gave: [`read_capped`] of stdout (slot 0) or stderr (slot 1).
 type Drained = io::Result<Option<Vec<u8>>>;
 
@@ -554,8 +557,8 @@ fn capture(
             }
         }
         // This thread still holds `tx`, so the channel never disconnects:
-        // once both readers are done this waits 5 ms instead of spinning.
-        if let Ok((slot, drained)) = rx.recv_timeout(Duration::from_millis(5)) {
+        // once both readers are done this waits one `POLL` instead of spinning.
+        if let Ok((slot, drained)) = rx.recv_timeout(POLL) {
             slots[slot] = Some(drained);
         }
     };
@@ -611,7 +614,10 @@ fn stop_running(child: &mut Child) {
         // Windows kill helper to shell out to.
         let _ = child.kill();
     }
-    reap(child, Duration::from_millis(50));
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(50) && matches!(child.try_wait(), Ok(None)) {
+        thread::sleep(POLL);
+    }
 }
 
 /// After git has exited and been reaped: kill what is left in its process
@@ -625,16 +631,6 @@ fn stop_leftovers(pid: u32) {
     #[cfg(not(unix))]
     {
         let _ = pid;
-    }
-}
-
-fn reap(child: &mut Child, budget: Duration) {
-    let started = Instant::now();
-    while started.elapsed() < budget {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return,
-            Ok(None) => thread::sleep(Duration::from_millis(5)),
-        }
     }
 }
 
