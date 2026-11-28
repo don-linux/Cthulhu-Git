@@ -249,6 +249,7 @@ pub(super) fn per_mille_for(width: f32, panel: f32) -> u16 {
 }
 
 /// What [`show`] asks the repository screen to keep after this frame.
+#[derive(Default)]
 pub struct HistoryOutput {
     /// New column widths when a divider was released or double-clicked.
     pub columns: Option<HistoryColumns>,
@@ -274,7 +275,6 @@ pub fn show(
     avatars: &mut AvatarService,
     loading: bool,
 ) -> HistoryOutput {
-    // While this view's log is still running, an empty table is not "no commits".
     let empty = if loading {
         "Opening history…"
     } else {
@@ -291,24 +291,17 @@ pub fn show(
         ..
     } = repo;
     let rows = &graph.rows;
-    let count = if graph.truncated {
-        format!("{}+", rows.len())
-    } else {
-        rows.len().to_string()
-    };
-    ui.add(Label::new(RichText::new(format!("Commit history ({count})")).strong()).truncate());
+    let plus = if graph.truncated { "+" } else { "" };
+    let title = format!("Commit history ({}{plus})", rows.len());
+    ui.add(Label::new(RichText::new(title).strong()).truncate());
     ui.add_space(6.0);
-    // A reload that has not landed yet keeps the commit the user chose.
     retain_selected(ui.ctx(), selected_commit, rows, loading);
     let lit = lit_branch(lit_name, rows);
     if rows.is_empty() {
         // The column between the sidebars can be narrower than these sentences.
         // Wrap inside it; truncating would drop the line the loading state shows.
         ui.add(Label::new(text::wrapped(ui, RichText::new(empty).weak())));
-        return HistoryOutput {
-            columns: None,
-            reveal_detail: false,
-        };
+        return HistoryOutput::default();
     }
     if graph.truncated {
         ui.label(RichText::new(format!("Showing the latest {} commits.", rows.len())).weak());
@@ -705,8 +698,8 @@ fn history_row(
             .lit
             .as_ref()
             .is_some_and(|lit| lit.name == chip.branch.name);
-        let lit = (ui.ctx()).animate_bool_with_time(row_id.with("tag-lit"), lit, GLOW_FADE);
-        if paint_branch_chip(ui, chip, palette, lit) {
+        let fade = (ui.ctx()).animate_bool_with_time(row_id.with("tag-lit"), lit, GLOW_FADE);
+        if paint_branch_chip(ui, chip, palette, fade) {
             cx.click = Some(RowClick::Branch(chip.branch.name.clone()));
         }
     }
@@ -1332,8 +1325,8 @@ fn branch_chip<'a>(
 }
 
 /// `true` when the tag was clicked.
-/// `lit` is how far the tag's lane has lit up, from 0 to 1.
-fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip<'_>, palette: &Palette, lit: f32) -> bool {
+/// `fade` is how far the tag's lane has lit up, from 0 to 1.
+fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip<'_>, palette: &Palette, fade: f32) -> bool {
     let color = palette.graph_color(chip.branch.color);
     let icon_rect = Rect::from_center_size(
         Pos2::new(
@@ -1349,7 +1342,7 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip<'_>, palette: &Palette, lit:
         painter.rect_filled(
             chip.rect,
             4.0,
-            chip_fill(palette, chip.branch.color, chip.branch.current, lit),
+            chip_fill(palette, chip.branch.color, chip.branch.current, fade),
         );
         icons::paint_icon(&painter, icon_rect, Icon::GitBranch, color);
         let text_x = icon_rect.right() + CHIP_PAD;
@@ -1381,11 +1374,10 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip<'_>, palette: &Palette, lit:
     response.clicked()
 }
 
-fn chip_fill(palette: &Palette, color: usize, current: bool, lit: f32) -> Color32 {
-    let fill = palette.graph_chip(color, current);
-    let lane = palette.graph_color(color);
-    let boost = (f32::from(CHIP_LIT_BOOST) * lit).round() as u8;
-    Color32::from_rgba_unmultiplied(lane.r(), lane.g(), lane.b(), fill.a().saturating_add(boost))
+fn chip_fill(palette: &Palette, color: usize, current: bool, fade: f32) -> Color32 {
+    let boost = (f32::from(CHIP_LIT_BOOST) * fade).round() as u8;
+    let alpha = palette.graph_chip(color, current).a().saturating_add(boost);
+    glow_color(palette.graph_color(color), alpha)
 }
 
 #[cfg(test)]
