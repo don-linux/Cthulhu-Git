@@ -300,7 +300,7 @@ pub fn branch_graph(
 /// Parents are space-separated. The first six unit separators split the
 /// fixed fields and the last record separator starts the trailer block, so a
 /// unit separator inside the summary stays in the summary.
-pub(crate) fn parse_graph_log(stdout: &[u8]) -> Option<Vec<GraphCommit>> {
+fn parse_graph_log(stdout: &[u8]) -> Option<Vec<GraphCommit>> {
     stdout
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty())

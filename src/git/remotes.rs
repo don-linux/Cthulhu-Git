@@ -28,7 +28,7 @@ pub fn remotes(git: &Git, root: &Path) -> Result<Vec<Remote>, GitError> {
 /// Parses `git config -z --get-regexp`: `key\nvalue\0` per entry. A remote
 /// name may contain dots, so only the `remote.` prefix and `.url` suffix are
 /// removed from the key.
-pub(crate) fn parse_remote_config(stdout: &[u8]) -> Vec<Remote> {
+fn parse_remote_config(stdout: &[u8]) -> Vec<Remote> {
     stdout
         .split(|byte| *byte == 0)
         .filter(|entry| !entry.is_empty())

@@ -88,7 +88,7 @@ pub fn email_key(email: &str) -> String {
 /// Matches what VS Code's Git extension accepts: the key is case-insensitive,
 /// the line may sit anywhere in `text`, and a line without a name or an
 /// address is skipped.
-pub fn parse_co_authors(text: &str) -> Vec<Person> {
+fn parse_co_authors(text: &str) -> Vec<Person> {
     const KEY: &str = "co-authored-by:";
     let mut found: Vec<Person> = Vec::new();
     let mut seen = HashSet::new();
@@ -134,7 +134,7 @@ fn parse_name_and_email(value: &str) -> Option<Person> {
 /// `.mailmap` may have rewritten the author: `recorded` is the identity written
 /// in the commit (`%an <%ae>`). Its address becomes an alias, and a trailer
 /// naming it is the author too.
-pub(crate) fn fold_with_recorded(
+fn fold_with_recorded(
     author: &mut Person,
     recorded: &Person,
     co_authors: Vec<Person>,
@@ -288,7 +288,7 @@ pub(crate) fn head_commit<T>(
 
 /// Parses `git log -1` with [`COMMIT_FORMAT`]. Only git's record newline
 /// leaves the message, and the date must be there.
-pub(crate) fn parse_commit_detail(stdout: &[u8]) -> Option<CommitDetail> {
+fn parse_commit_detail(stdout: &[u8]) -> Option<CommitDetail> {
     let commit = parse_commit(trim_eol(stdout, Cr::AfterLf))?;
     if commit.authored_at.is_empty() {
         return None;
@@ -419,7 +419,7 @@ fn commit_tags(git: &Git, root: &Path, oid: &str) -> Vec<String> {
 
 /// One tag name per line. A NUL is also a separator, so `%00` in the format
 /// is accepted. A comma inside a name stays.
-pub(crate) fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
+fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
     stdout
         .split(|byte| matches!(byte, 0 | b'\n'))
         .map(|name| {
@@ -436,7 +436,7 @@ pub(crate) fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
 ///
 /// The group separator ends the message. Numstat paths are not expected to
 /// contain that byte; one that does is rejected with the rest of the record.
-pub(crate) fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
+fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
     let end = stdout.iter().rposition(|byte| *byte == RECORD_END)?;
     let commit = parse_commit(&stdout[..end])?;
     let authored_unix = std::str::from_utf8(commit.unix).ok()?.trim().parse().ok()?;
@@ -460,7 +460,7 @@ pub(crate) fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
 ///
 /// `git show -z` puts a NUL, then a newline, between the format and this
 /// list. Both are skipped. `-` is a binary file. An empty slice is an empty list.
-pub(crate) fn parse_numstat(bytes: &[u8]) -> Option<Vec<CommitFile>> {
+fn parse_numstat(bytes: &[u8]) -> Option<Vec<CommitFile>> {
     let start = bytes
         .iter()
         .position(|byte| !matches!(byte, b'\n' | b'\r' | 0))
@@ -600,7 +600,7 @@ pub fn file_diff(git: &Git, root: &Path, oid: &str, path: &str) -> Result<FileDi
 /// Only the header of each `diff --git` section, its lines before the first
 /// hunk, can say so: hunk lines are file content and can contain anything.
 /// `git show` prints a type change as two sections.
-pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
+fn parse_file_diff(text: &str) -> FileDiff {
     let mut lines = Vec::new();
     let mut old_no = 0u32;
     let mut new_no = 0u32;
