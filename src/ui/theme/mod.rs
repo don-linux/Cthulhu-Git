@@ -90,13 +90,9 @@ const INTERACT_SIZE: Vec2 = vec2(40.0, 18.0);
 /// Makes `theme` the active one. The OS light/dark preference is ignored:
 /// the theme decides.
 pub fn apply(ctx: &Context, theme: &'static Theme) {
-    let base = if theme.dark {
-        egui::Theme::Dark
-    } else {
-        egui::Theme::Light
-    };
+    let base = egui::Theme::from_dark_mode(theme.dark);
     ctx.set_theme(base);
-    ctx.set_visuals_of(base, visuals(theme));
+    ctx.set_visuals_of(base, visuals(base, &theme.palette));
     ctx.all_styles_mut(|style| {
         style.spacing.button_padding = BUTTON_PADDING;
         style.spacing.interact_size = INTERACT_SIZE;
@@ -110,13 +106,8 @@ pub fn current(ctx: &Context) -> &'static Theme {
         .unwrap_or(DEFAULT_THEME)
 }
 
-fn visuals(theme: &Theme) -> Visuals {
-    let palette = &theme.palette;
-    let mut visuals = if theme.dark {
-        Visuals::dark()
-    } else {
-        Visuals::light()
-    };
+fn visuals(base: egui::Theme, palette: &Palette) -> Visuals {
+    let mut visuals = base.default_visuals();
 
     let text = Stroke::new(1.0, palette.text);
     let widgets = &mut visuals.widgets;
@@ -174,6 +165,8 @@ fn visuals(theme: &Theme) -> Visuals {
     visuals
 }
 
+// Every palette color is opaque, so `gamma_multiply_u8(alpha)` gives that
+// color at `alpha`, as `Color32::from_rgba_unmultiplied` would.
 impl Palette {
     /// Lane color `index`, cycling when a graph has more lanes than colors.
     pub fn graph_color(self, index: usize) -> Color32 {
@@ -183,21 +176,18 @@ impl Palette {
     /// Faded lane color drawn behind a branch name. The checked-out branch is a
     /// little stronger so it reads as the one you are on.
     pub fn graph_chip(self, index: usize, current: bool) -> Color32 {
-        let color = self.graph_color(index);
         let alpha = if current { 88 } else { 48 };
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+        self.graph_color(index).gamma_multiply_u8(alpha)
     }
 
     /// Translucent lane color for the stroke that joins a branch label to its commit.
     pub fn graph_connector(self, index: usize) -> Color32 {
-        let color = self.graph_color(index);
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 160)
+        self.graph_color(index).gamma_multiply_u8(160)
     }
 
     /// Faded `warning` fill behind a tag name.
     pub fn tag_chip(self) -> Color32 {
-        let color = self.warning;
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 48)
+        self.warning.gamma_multiply_u8(48)
     }
 }
 
