@@ -109,7 +109,7 @@ fn card(
         ui.vertical(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(&author.name).strong());
+                ui.label(RichText::new(&author.name));
                 email_link(ui, &author.email, palette);
             });
             match (detail, failed) {
@@ -131,7 +131,7 @@ fn card(
         ui.horizontal(|ui| {
             ui.add_space((AUTHOR_AVATAR - CO_AUTHOR_AVATAR) / 2.0);
             avatar(ui, avatars, person, CO_AUTHOR_AVATAR, context, None);
-            ui.label(RichText::new(&person.name).strong());
+            ui.label(RichText::new(&person.name));
             email_link(ui, &person.email, palette);
             ui.label(RichText::new("Co-author").italics().weak());
         });
@@ -236,7 +236,6 @@ pub(super) fn branch_chips(ui: &mut Ui, branches: &[GraphBranch], palette: &Pale
         for branch in branches {
             let color = palette.graph_color(branch.color);
             let text = RichText::new(&branch.name).color(color);
-            let text = if branch.current { text.strong() } else { text };
             egui::Frame::new()
                 .fill(palette.graph_chip(branch.color, branch.current))
                 .corner_radius(4)
@@ -400,7 +399,7 @@ pub(super) fn message_with_links(
 ) {
     let mut lines = message.lines();
     if let Some(subject) = lines.next() {
-        line_with_links(ui, subject, github, palette, true);
+        line_with_links(ui, subject, github, palette);
     }
     let body: Vec<&str> = lines.collect();
     let body_start = body.iter().position(|line| !line.trim().is_empty());
@@ -409,25 +408,15 @@ pub(super) fn message_with_links(
             if line.trim().is_empty() {
                 ui.add_space(2.0);
             } else {
-                line_with_links(ui, line, github, palette, false);
+                line_with_links(ui, line, github, palette);
             }
         }
     }
 }
 
-fn line_with_links(
-    ui: &mut Ui,
-    line: &str,
-    github: Option<&GitHubRepo>,
-    palette: &Palette,
-    strong: bool,
-) {
-    let text = |content: &str| {
-        let rich = RichText::new(content);
-        if strong { rich.strong() } else { rich }
-    };
+fn line_with_links(ui: &mut Ui, line: &str, github: Option<&GitHubRepo>, palette: &Palette) {
     let Some(github) = github else {
-        fitting_label(ui, text(line));
+        fitting_label(ui, RichText::new(line));
         return;
     };
     ui.horizontal_wrapped(|ui| {
@@ -435,7 +424,7 @@ fn line_with_links(
         for segment in issue_segments(line) {
             match segment {
                 Segment::Text(content) => {
-                    fitting_label(ui, text(content));
+                    fitting_label(ui, RichText::new(content));
                 }
                 Segment::Issue {
                     label,

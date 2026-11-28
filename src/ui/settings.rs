@@ -149,7 +149,7 @@ pub fn show(
                 }
                 widgets::home_and_folder(ui, view_state.busy, &mut actions);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new("Settings").size(BAR_TITLE_SIZE).strong());
+                    ui.label(RichText::new("Settings").size(BAR_TITLE_SIZE));
                 });
             });
         });
@@ -377,7 +377,7 @@ fn specimen_row(ui: &mut Ui, row: Specimen<'_>, selected: bool) -> egui::Respons
 
 fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
     ui.add_space(PAGE_TOP);
-    centered_text(ui, RichText::new("Cthulhu-Git").size(TITLE_SIZE).strong());
+    centered_text(ui, RichText::new("Cthulhu-Git").size(TITLE_SIZE));
     about_logo(ui);
     centered_text(ui, RichText::new(&about.description).weak());
     card(ui, palette, |ui| {
@@ -728,7 +728,7 @@ fn page_column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.add_space(PAGE_TOP);
-    centered_text(ui, RichText::new(title).size(TITLE_SIZE).strong());
+    centered_text(ui, RichText::new(title).size(TITLE_SIZE));
     centered_text(ui, RichText::new(subtitle).weak());
 }
 
@@ -740,7 +740,7 @@ fn centered_text(ui: &mut Ui, text: RichText) {
 }
 
 fn section_title(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).size(SECTION_SIZE).strong());
+    ui.label(RichText::new(title).size(SECTION_SIZE));
 }
 
 fn help(ui: &mut Ui, text: &str) {

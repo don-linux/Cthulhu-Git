@@ -339,17 +339,14 @@ fn top_bar(ui: &mut Ui, repo: &OpenedRepo, palette: &Palette, panels: &mut Panel
         );
         ui.put(
             name_rect,
-            Label::new(RichText::new(&repo.info.name).size(15.0).strong()).truncate(),
+            Label::new(RichText::new(&repo.info.name).size(15.0)).truncate(),
         )
         .on_hover_text(repo.info.root.display().to_string());
     });
 }
 
 fn branches_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) {
-    ui.add(
-        Label::new(RichText::new(format!("Branches ({})", repo.branches.len())).strong())
-            .truncate(),
-    );
+    ui.add(Label::new(RichText::new(format!("Branches ({})", repo.branches.len()))).truncate());
     ui.add_space(6.0);
 
     if repo.branches.is_empty() {
@@ -386,13 +383,9 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
                     palette.graph_color(color),
                 );
             }
-            let mut name = RichText::new(&listed.branch.name);
-            if listed.branch.current {
-                name = name.strong();
-            }
             let response = ui
                 .add(
-                    Label::new(name)
+                    Label::new(RichText::new(&listed.branch.name))
                         .truncate()
                         .selectable(false)
                         .sense(Sense::click()),
@@ -462,7 +455,7 @@ fn detail_panel(
     } else {
         "Latest commit"
     };
-    ui.add(Label::new(RichText::new(title).strong()).truncate());
+    ui.add(Label::new(RichText::new(title)).truncate());
     ui.add_space(6.0);
 
     let Some(shown) = shown_oid(repo) else {
@@ -969,7 +962,7 @@ fn pick_branch(ui: &mut Ui, repo: &OpenedRepo) -> Option<String> {
 fn branch_text(head: &Head, palette: &Palette) -> (RichText, Color32) {
     let text = RichText::new(head.to_string());
     match head {
-        Head::Branch(_) => (text.strong(), palette.text),
+        Head::Branch(_) => (text, palette.text),
         Head::Unborn(_) => (text.italics().weak(), palette.text_muted),
         Head::Detached { .. } => (text.color(palette.warning), palette.warning),
     }

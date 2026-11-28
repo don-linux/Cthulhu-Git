@@ -104,7 +104,7 @@ pub fn show(
                     ui.set_max_size(Vec2::new(width, height));
                     ui.spacing_mut().item_spacing.y = 8.0;
                     let title = format!("Changes · {}", git::short_oid(&changes.oid));
-                    ui.label(RichText::new(title).strong().size(18.0));
+                    ui.label(RichText::new(title).size(18.0));
                     let body = ui.available_height();
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
@@ -202,7 +202,7 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
             return;
         };
         ui.add(
-            Label::new(RichText::new(heading(file)).strong())
+            Label::new(RichText::new(heading(file)))
                 .truncate()
                 .selectable(false),
         );

@@ -155,7 +155,7 @@ fn brand_block(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>) 
         ui.spacing_mut().item_spacing.y = 6.0;
         icons::app_logo(ui, LOGO_SIDE);
         ui.add_space(10.0);
-        ui.label(RichText::new("Cthulhu Git").size(32.0).strong());
+        ui.label(RichText::new("Cthulhu Git").size(32.0));
         ui.label(RichText::new(env!("CARGO_PKG_VERSION")).weak());
         ui.add_space(2.0);
         ui.label(RichText::new("Open a Git repository to get started.").weak());
@@ -280,7 +280,7 @@ fn paint_card(ui: &Ui, rect: Rect, hovered: bool, enabled: bool, palette: &theme
 fn card_body(ui: &mut Ui, path: &Path, glance: Option<&Glance>, hovered: bool) {
     let palette = theme::current(ui.ctx()).palette;
     ui.spacing_mut().item_spacing.y = 2.0;
-    card_line(ui, RichText::new(display_name(path)).strong());
+    card_line(ui, RichText::new(display_name(path)));
     card_line(ui, RichText::new(path.display().to_string()).small().weak());
     ui.add_space(6.0);
     match glance {

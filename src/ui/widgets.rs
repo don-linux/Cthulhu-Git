@@ -39,15 +39,10 @@ pub fn centered_column<R>(
 
 pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     let palette = theme::current(ui.ctx()).palette;
-    let button = Button::new(
-        RichText::new(text)
-            .size(16.0)
-            .color(palette.on_accent)
-            .strong(),
-    )
-    .fill(palette.accent)
-    .corner_radius(CORNER_RADIUS)
-    .min_size(ACTION_BUTTON);
+    let button = Button::new(RichText::new(text).size(16.0).color(palette.on_accent))
+        .fill(palette.accent)
+        .corner_radius(CORNER_RADIUS)
+        .min_size(ACTION_BUTTON);
     ui.add_enabled(enabled, button)
         .on_hover_cursor(CursorIcon::PointingHand)
 }
