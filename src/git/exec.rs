@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// `--no-optional-locks` needs Git 2.15; porcelain v2 status needs 2.11.
+/// `--no-optional-locks` needs Git 2.15.
 const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
 
 const VERSION_PREFIX: &str = "git version ";
@@ -586,7 +586,6 @@ fn capture(
             status,
         }),
         (Err(error), _) | (_, Err(error)) => {
-            // A helper left in git's group may still hold a pipe.
             stop_leftovers(pid);
             Err(GitError::Spawn(error))
         }
@@ -610,8 +609,7 @@ fn stop_running(child: &mut Child) {
     {
         // Windows has no process group here. `child.kill()` stops the direct
         // child only; grandchildren are not killed. Job Objects would, and
-        // they need unsafe, which this crate forbids. This module has no
-        // Windows kill helper to shell out to.
+        // they need unsafe, which this crate forbids.
         let _ = child.kill();
     }
     let started = Instant::now();
