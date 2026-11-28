@@ -87,9 +87,10 @@ struct ShellArgv {
 fn shell() -> Result<ShellArgv, TerminalError> {
     let unset = vars_to_unset(std::env::vars_os());
     let unset: Vec<&str> = unset.iter().map(String::as_str).collect();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
     Ok(shell_argv(
         std::env::var_os("SHELL").as_deref(),
-        passwd_shell().as_deref(),
+        passwd_shell(&passwd, rustix::process::getuid().as_raw()).as_deref(),
         &unset,
     ))
 }
@@ -261,24 +262,17 @@ fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<St
     names
 }
 
+/// The shell on `uid`'s line of `/etc/passwd`. Every other line is skipped,
+/// a comment or a blank line too.
 #[cfg(unix)]
-fn passwd_shell() -> Option<String> {
-    let uid = rustix::process::getuid().as_raw().to_string();
-    let text = std::fs::read_to_string("/etc/passwd").ok()?;
-    for line in text.lines() {
-        let mut parts = line.splitn(7, ':');
-        let _name = parts.next()?;
-        let _password = parts.next()?;
-        let id = parts.next()?;
-        let _gid = parts.next()?;
-        let _gecos = parts.next()?;
-        let _home = parts.next()?;
-        let shell = parts.next()?;
-        if id == uid && !shell.is_empty() {
-            return Some(shell.to_owned());
-        }
-    }
-    None
+fn passwd_shell(text: &str, uid: u32) -> Option<String> {
+    let uid = uid.to_string();
+    text.lines().find_map(|line| {
+        let mut fields = line.splitn(7, ':');
+        let id = fields.nth(2)?;
+        let shell = fields.nth(3)?;
+        (id == uid && !shell.is_empty()).then(|| shell.to_owned())
+    })
 }
 
 fn ensure_cwd(path: &Path) -> Result<(), TerminalError> {
@@ -1755,6 +1749,22 @@ mod tests {
     fn argv(shell: Option<&OsStr>, passwd: Option<&str>, unset: &[&str]) -> Vec<String> {
         let argv = shell_argv(shell, passwd, unset);
         std::iter::once(argv.program).chain(argv.args).collect()
+    }
+
+    /// (case, `/etc/passwd`, shell of uid 1000). A line that is not a user's
+    /// does not end the search.
+    #[cfg(unix)]
+    #[test]
+    fn passwd_shell_reads_past_lines_that_are_not_users() {
+        #[rustfmt::skip]
+        const PASSWD: &[(&str, &str, Option<&str>)] = &[
+            ("comment", "# users\nme:x:1000:1000::/home/me:/bin/zsh", Some("/bin/zsh")),
+            ("other uid", "root:x:0:0::/root:/bin/sh\nme:x:1000:1000::/home/me:/bin/zsh", Some("/bin/zsh")),
+            ("empty shell", "me:x:1000:1000::/home/me:", None),
+        ];
+        for &(case, text, shell) in PASSWD {
+            assert_eq!(passwd_shell(text, 1000).as_deref(), shell, "{case}");
+        }
     }
 
     /// Names are unset through `env -u`, and an unsafe name is skipped. A
