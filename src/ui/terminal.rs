@@ -134,7 +134,6 @@ fn shell_argv(shell: Option<&OsStr>, passwd_shell: Option<&str>, unset: &[&str])
     let login = cfg!(target_os = "macos").then(|| "-l".to_owned());
     let mut args: Vec<String> = unset
         .iter()
-        .filter(|name| env_name_is_safe(name))
         .flat_map(|name| ["-u".to_owned(), (*name).to_owned()])
         .collect();
     if args.is_empty() {
@@ -233,14 +232,6 @@ fn windows_taskkill_path(
     exists: impl Fn(&str) -> bool,
 ) -> Option<String> {
     windows_file(system_root, r"System32\taskkill.exe", &exists)
-}
-
-#[cfg(unix)]
-fn env_name_is_safe(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 /// Inherited names the shell must not see: what git commands scrub, plus the
@@ -1767,9 +1758,9 @@ mod tests {
         }
     }
 
-    /// Names are unset through `env -u`, and an unsafe name is skipped. A
-    /// relative `SHELL` is never run: an absolute passwd shell comes next,
-    /// then the fallback. macOS logs in (`-l`), Linux does not.
+    /// Names are unset through `env -u`, each one argument that no shell
+    /// parses. A relative `SHELL` is never run: an absolute passwd shell
+    /// comes next, then the fallback. macOS logs in (`-l`), Linux does not.
     #[cfg(unix)]
     #[test]
     fn shell_argv_runs_an_absolute_shell_without_the_unset_names() {
@@ -1792,8 +1783,8 @@ mod tests {
             ("passwd shell", None, Some("/bin/bash"), &["GIT_EXEC_PATH"],
                 &[ENV, "-u", "GIT_EXEC_PATH", "--", "/bin/bash"]),
             ("empty SHELL", Some(""), None, &[], &[FALLBACK]),
-            ("unsafe name", Some("/bin/sh"), None,
-                &["GIT_DIR;touch /tmp/x", "GH_TOKEN"], &[ENV, "-u", "GH_TOKEN", "--", "/bin/sh"]),
+            ("odd name", Some("/bin/sh"), None, &["GIT_DIR;touch /tmp/x", "GH_TOKEN"],
+                &[ENV, "-u", "GIT_DIR;touch /tmp/x", "-u", "GH_TOKEN", "--", "/bin/sh"]),
             ("relative SHELL", Some("./sh"), Some("/bin/bash"), &[], &["/bin/bash"]),
             ("relative passwd", Some("bash"), Some("bin/zsh"), &[], &[FALLBACK]),
             ("parent SHELL", Some("../sh"), None, &["GIT_DIR"], &[ENV, "-u", "GIT_DIR", "--", FALLBACK]),
