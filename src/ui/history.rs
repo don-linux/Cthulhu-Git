@@ -293,7 +293,7 @@ pub fn show(
     let rows = &graph.rows;
     let plus = if graph.truncated { "+" } else { "" };
     let title = format!("Commit history ({}{plus})", rows.len());
-    ui.add(Label::new(RichText::new(title).strong()).truncate());
+    ui.add(Label::new(RichText::new(title)).truncate());
     ui.add_space(6.0);
     retain_selected(ui.ctx(), selected_commit, rows, loading);
     let lit = lit_branch(lit_name, rows);
