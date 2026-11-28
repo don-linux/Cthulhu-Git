@@ -53,6 +53,9 @@ use task::{Stopped, Task};
 /// Newest commits read for the branch graph; the view says when there are more.
 const HISTORY_LIMIT: usize = 1000;
 
+/// The smallest inner size of the window. The window tests draw at it.
+pub const MIN_WINDOW: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
+
 pub struct OpenedRepo {
     /// The git that opened the repository. Every later read and write uses it.
     pub git: Git,

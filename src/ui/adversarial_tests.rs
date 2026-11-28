@@ -34,10 +34,8 @@ use super::repo_view::{self, Panels, ViewState};
 use super::settings::{self, AboutInfo, SettingsView};
 use super::test_support::{commit, listed, opened, painted_texts, tree_text};
 use super::theme;
-use super::{Action, CthulhuApp, OpenedRepo, Screen, Startup, SyncKind};
+use super::{Action, CthulhuApp, MIN_WINDOW, OpenedRepo, Screen, Startup, SyncKind};
 
-/// The app's minimum inner size.
-const WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
 /// 200 × 100 ms. Opening a repository on a slow runner can take longer than 8 s.
 const OPEN_ATTEMPTS: usize = 200;
 
@@ -75,7 +73,7 @@ impl Sandbox {
             avatars: |_| AvatarService::disabled(),
             find_git: Git::discover,
         };
-        builder(WINDOW_SIZE).build_eframe(|cc| CthulhuApp::new(&cc.egui_ctx, startup))
+        builder(MIN_WINDOW).build_eframe(|cc| CthulhuApp::new(&cc.egui_ctx, startup))
     }
 
     fn json(&self) -> serde_json::Value {
@@ -344,7 +342,7 @@ fn repo_screen(
     busy: Rc<Cell<bool>>,
 ) -> (Harness<'static>, ActionLog) {
     let mut avatars = AvatarService::disabled();
-    draw(WINDOW_SIZE, move |ui| {
+    draw(MIN_WINDOW, move |ui| {
         let view = ViewState {
             error: None,
             panels: Panels {
@@ -364,7 +362,7 @@ fn repo_screen(
 fn settings_screen(busy: Rc<Cell<bool>>) -> (Harness<'static>, ActionLog) {
     let mut preview = None;
     let mut github = GitHubAuth::default();
-    draw(WINDOW_SIZE, move |ui| {
+    draw(MIN_WINDOW, move |ui| {
         let view = SettingsView {
             author_avatars: true,
             api_status: ApiStatus::default(),
@@ -647,7 +645,7 @@ fn hostile_names_keep_the_bottom_bar_in_order_and_in_the_window() {
                 let inside = rect.width() > 1.0
                     && rect.height() > 1.0
                     && rect.left() >= -1.0
-                    && rect.right() <= WINDOW_SIZE.x + 1.0;
+                    && rect.right() <= MIN_WINDOW.x + 1.0;
                 assert!(inside, "{case}: {label:.16} at {rect:?}");
             }
             let (bar, fetch, pull, terminal) = (row[3].1, row[4].1, row[5].1, row[6].1);
