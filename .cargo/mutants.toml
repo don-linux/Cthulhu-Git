@@ -23,7 +23,7 @@ exclude_globs = [
 exclude_re = [
     "impl (Debug|Display)",
     # The terminal's session kill, for the same reason as reap.rs above.
-    "\\b(should_signal|stop_session|signal_pid|pty_pid|session_of|session_of_ps|session_from_stat|processes_in_session|kill_process_tree)\\b",
+    "\\b(should_signal|stop_session|signal_pid|pty_pid|session_of|session_to_sweep|session_from_stat|processes_in_session|kill_process_tree)\\b",
     # A lane, chip or tag color is only seen on screen: a test that checks a
     # painted color reads it from these same functions, so a constant passes.
     "^src/ui/theme/mod\\.rs:.* replace Palette::(graph_color|graph_chip|graph_connector|tag_chip) -> Color32 with Default::default\\(\\)$",
