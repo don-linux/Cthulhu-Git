@@ -20,7 +20,7 @@ mod sync;
 pub use branches::{Branch, Upstream, branches};
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
 pub use exec::{
-    Git, GitError, GitOutput, GitVersion, MIN_GIT_VERSION, env_names_match, git_child_path,
+    Git, GitError, GitOutput, GitVersion, MIN_GIT_VERSION, env_names_match,
     inherited_git_var_is_cleared,
 };
 pub use glance::{CommitGlance, Divergence, RepoGlance, glance};

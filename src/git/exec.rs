@@ -311,26 +311,6 @@ impl fmt::Display for GitVersion {
     }
 }
 
-/// The PATH a git child gets: `path` without empty or relative entries, then
-/// `extra_dirs_that_exist` that are not on it yet.
-///
-/// Git runs with the repository as its working directory, so an empty or
-/// relative entry would find `ssh`, a credential helper or `gpg` inside the
-/// repository. Entries already on `path` stay where they are, so a directory
-/// the user put first still wins. Existence is the caller's decision: this
-/// does not touch the filesystem.
-pub fn git_child_path(path: &OsStr, extra_dirs_that_exist: &[PathBuf]) -> OsString {
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
-        .collect();
-    for extra in extra_dirs_that_exist {
-        if !dirs.iter().any(|dir| dir == extra) {
-            dirs.push(extra.clone());
-        }
-    }
-    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
-}
-
 const MACOS_HOMEBREW_BIN: &str = "/opt/homebrew/bin";
 const MACOS_USR_LOCAL_BIN: &str = "/usr/local/bin";
 
@@ -346,11 +326,28 @@ fn macos_gui_path_dirs(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Sets [`git_child_path`] on `command`, or leaves an inherited PATH that is
+/// Gives `command` the parent's PATH without empty or relative entries, then
+/// the `extras` that are not on it yet, or leaves an inherited PATH that is
 /// already that. When nothing usable is left PATH is removed: an empty PATH
 /// would search the working directory.
+///
+/// Git runs with the repository as its working directory, so an empty or
+/// relative entry would find `ssh`, a credential helper or `gpg` inside the
+/// repository. Entries already on PATH stay where they are, so a directory
+/// the user put first still wins. Existence of the `extras` is the caller's
+/// decision: this does not touch the filesystem.
 fn apply_child_path(command: &mut Command, parent_path: Option<&OsStr>, extras: &[PathBuf]) {
-    let path = git_child_path(parent_path.unwrap_or_default(), extras);
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(parent_path.unwrap_or_default())
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    for extra in extras {
+        if !dirs.contains(extra) {
+            dirs.push(extra.clone());
+        }
+    }
+    // Only an extra that holds the separator can fail to join. Then PATH is
+    // removed, never left as the raw parent value with its relative entries.
+    let path = std::env::join_paths(dirs).unwrap_or_default();
     if parent_path == Some(path.as_os_str()) || (parent_path.is_none() && path.is_empty()) {
         return;
     }
@@ -1144,6 +1141,7 @@ mod tests {
         ];
         let dirs = ["/usr/bin", "/bin", "/custom/bin", "/brew/bin"].map(abs);
         let [usr, bin, custom, brew] = dirs.each_ref().map(String::as_str);
+        let unjoinable = abs(if cfg!(windows) { "/a\"b" } else { "/a:b" });
         let homebrew = macos_gui_path_dirs(|_| true);
         let on_windows =
             |windows: EnvChange, elsewhere| if cfg!(windows) { windows } else { elsewhere };
@@ -1195,6 +1193,13 @@ mod tests {
             (
                 vec![("PATH", joined(&[".", ""]))],
                 vec![],
+                REMOVED,
+                set("1"),
+            ),
+            // A PATH that cannot be joined is removed, never kept unfiltered.
+            (
+                vec![("PATH", joined(&[".", usr]))],
+                vec![unjoinable.into()],
                 REMOVED,
                 set("1"),
             ),
