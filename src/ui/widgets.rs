@@ -47,25 +47,16 @@ pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// A surface button with a border. Same size as [`primary_button`]. The theme's
-/// hover colors show through because the fill is not forced to the accent.
-/// `icon` sits in front of `text`.
-pub fn secondary_button(ui: &mut Ui, text: &str, icon: Option<Icon>, enabled: bool) -> Response {
-    let palette = theme::current(ui.ctx()).palette;
-    let tint = if enabled {
-        palette.text
-    } else {
-        palette.text_muted
-    };
+/// A surface button with a border, `icon` in front of `text`. Same size as
+/// [`primary_button`]. The theme's hover colors show through because the
+/// fill is not forced to the accent.
+pub fn secondary_button(ui: &mut Ui, text: &str, icon: Icon) -> Response {
+    let tint = theme::current(ui.ctx()).palette.text;
     let label = RichText::new(text).size(16.0).color(tint);
-    let button = match icon {
-        Some(icon) => Button::image_and_text(icons::tinted(ui, icon, tint), label),
-        None => Button::new(label),
-    }
-    .corner_radius(CORNER_RADIUS)
-    .min_size(ACTION_BUTTON);
-    ui.add_enabled(enabled, button)
-        .on_hover_cursor(CursorIcon::PointingHand)
+    let button = Button::image_and_text(icons::tinted(ui, icon, tint), label)
+        .corner_radius(CORNER_RADIUS)
+        .min_size(ACTION_BUTTON);
+    ui.add(button).on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// A row that is one click target, like egui's `selectable_label`: filled

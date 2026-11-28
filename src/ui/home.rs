@@ -164,7 +164,7 @@ fn brand_block(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>) 
             *action = Some(Action::Browse);
         }
         ui.add_space(2.0);
-        if widgets::secondary_button(ui, "Settings", Some(Icon::Settings), true).clicked() {
+        if widgets::secondary_button(ui, "Settings", Icon::Settings).clicked() {
             *action = Some(Action::OpenSettings);
         }
         ui.add_space(6.0);
