@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::exec::{Git, GitError};
+use super::exec::{Git, GitError, command_line};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
@@ -29,7 +29,7 @@ pub fn remotes(git: &Git, root: &Path) -> Result<Vec<Remote>, GitError> {
     }
     if !output.status.success() {
         return Err(GitError::Command {
-            command: format!("git {}", args.join(" ")),
+            command: command_line(&args),
             status: output.status,
             stderr: output.stderr,
         });

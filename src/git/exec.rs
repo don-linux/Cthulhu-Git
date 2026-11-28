@@ -141,34 +141,35 @@ fn stderr_suffix(stderr: &str) -> String {
     }
 }
 
-pub(crate) fn rejected(command: &str, reason: impl Into<String>) -> GitError {
+pub(crate) fn rejected(command: impl Into<String>, reason: impl Into<String>) -> GitError {
     GitError::Rejected {
-        command: command.to_owned(),
+        command: command.into(),
         reason: reason.into(),
     }
+}
+
+/// `git <args>`, as an error names the command.
+pub(crate) fn command_line(args: &[&str]) -> String {
+    format!("git {}", args.join(" "))
 }
 
 impl Git {
     /// Asks `path --version` and returns it without checking the version floor.
     pub(crate) fn probe(path: &Path) -> Result<Self, GitError> {
-        let output = capture(
-            command(path).arg("--version"),
-            PROBE_TIMEOUT,
-            "git --version",
-            None,
-        )?;
+        let args = ["--version"];
+        let output = capture(command(path).args(args), PROBE_TIMEOUT, &args, None)?;
         if !output.status.success() {
             return Err(GitError::Command {
-                command: "git --version".to_owned(),
+                command: command_line(&args),
                 status: output.status,
-                stderr: output.stderr.clone(),
+                stderr: output.stderr,
             });
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let version = GitVersion::parse(&stdout).ok_or_else(|| {
             rejected(
-                "git --version",
+                command_line(&args),
                 format!("unrecognized version output: {}", stdout.trim()),
             )
         })?;
@@ -188,11 +189,10 @@ impl Git {
     /// environment is inherited (credential helpers, ssh-agent) except every
     /// `GIT_*` variable other than [`KEPT_GIT_VARS`].
     pub fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        let command_line = format!("git {}", args.join(" "));
         capture(
             harden(&mut command(&self.path), cwd, args),
             self.command_timeout,
-            &command_line,
+            args,
             Some(cwd),
         )
     }
@@ -218,12 +218,8 @@ impl Git {
         parse: impl FnOnce(&[u8]) -> Option<T>,
     ) -> Result<T, GitError> {
         let output = self.require_ok(cwd, args)?;
-        parse(&output.stdout).ok_or_else(|| {
-            rejected(
-                &format!("git {}", args.join(" ")),
-                format!("unrecognized {what} output"),
-            )
-        })
+        parse(&output.stdout)
+            .ok_or_else(|| rejected(command_line(args), format!("unrecognized {what} output")))
     }
 }
 
@@ -467,16 +463,9 @@ fn read_capped(reader: impl Read, limit: usize) -> io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() <= limit).then_some(bytes))
 }
 
-fn output_limit(command_name: &str) -> GitError {
+fn output_limit(args: &[&str]) -> GitError {
     GitError::OutputLimit {
-        command: command_name.to_owned(),
-    }
-}
-
-fn timed_out(command_name: &str, limit: Duration) -> GitError {
-    GitError::TimedOut {
-        command: command_name.to_owned(),
-        limit,
+        command: command_line(args),
     }
 }
 
@@ -519,7 +508,7 @@ fn drain(slot: usize, pipe: impl Read + Send + 'static, tx: &mpsc::Sender<(usize
 fn capture(
     command: &mut Command,
     timeout: Duration,
-    command_name: &str,
+    args: &[&str],
     workdir: Option<&Path>,
 ) -> Result<GitOutput, GitError> {
     let mut child = match command.spawn() {
@@ -547,13 +536,16 @@ fn capture(
         if past_cap(&slots) {
             // Stop git now instead of waiting for it to write the rest.
             stop_running(&mut child);
-            return Err(output_limit(command_name));
+            return Err(output_limit(args));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() >= timeout => {
                 stop_running(&mut child);
-                return Err(timed_out(command_name, timeout));
+                return Err(GitError::TimedOut {
+                    command: command_line(args),
+                    limit: timeout,
+                });
             }
             Ok(None) => {}
             Err(error) => {
@@ -597,7 +589,7 @@ fn capture(
         }
         _ => {
             stop_leftovers(pid);
-            Err(output_limit(command_name))
+            Err(output_limit(args))
         }
     }
 }
@@ -662,7 +654,7 @@ pub(crate) fn classify_failure(
     }
 
     GitError::Command {
-        command: format!("git {}", args.join(" ")),
+        command: command_line(args),
         status,
         stderr: stderr.to_owned(),
     }

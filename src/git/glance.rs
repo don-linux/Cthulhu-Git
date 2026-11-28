@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use super::exec::{Cr, Git, GitError, trim_eol};
+use super::exec::{Cr, Git, GitError, command_line, rejected, trim_eol};
 use super::log;
 use super::repo::Head;
 
@@ -67,12 +67,9 @@ fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, Git
     if !output.status.success() {
         return Ok(None);
     }
-    parse_divergence(&output.stdout).map(Some).ok_or_else(|| {
-        super::exec::rejected(
-            &format!("git {}", args.join(" ")),
-            "unrecognized rev-list output",
-        )
-    })
+    parse_divergence(&output.stdout)
+        .map(Some)
+        .ok_or_else(|| rejected(command_line(&args), "unrecognized rev-list output"))
 }
 
 fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
