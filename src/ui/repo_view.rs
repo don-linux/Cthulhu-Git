@@ -11,7 +11,7 @@ use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{
     self, Align, Button, Color32, CursorIcon, Frame, Label, Layout, Margin, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, Vec2, WidgetText, containers::menu::MenuButton,
+    ScrollArea, Sense, Stroke, Ui, Vec2, containers::menu::MenuButton,
 };
 
 use super::avatars::AvatarService;
@@ -615,18 +615,18 @@ fn paint_commit(
     match body.date {
         DetailDate::Known { absolute, unix } => {
             let text = unix.map_or_else(|| absolute.to_owned(), |unix| hover::when(unix, absolute));
-            sidebar_text(ui, RichText::new(text));
+            text::add_wrapped(ui, RichText::new(text));
         }
         DetailDate::Pending => {
             ui.label(RichText::new("Loading…").weak());
         }
         DetailDate::Failed(message) => {
-            sidebar_text(ui, RichText::new(message).color(palette.error));
+            text::add_wrapped(ui, RichText::new(message).color(palette.error));
         }
     }
     if let Some(notice) = body.notice {
         ui.add_space(2.0);
-        sidebar_text(ui, RichText::new(notice).color(palette.error));
+        text::add_wrapped(ui, RichText::new(notice).color(palette.error));
     }
     ui.add_space(10.0);
     ui.label(RichText::new("Message").small().weak());
@@ -671,9 +671,12 @@ fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, github: Option<&GitHubR
     ui.label(RichText::new("Hash").small().weak());
     ui.add_space(2.0);
     // The click is the action, so the text is not selectable.
-    let hash = sidebar_label(ui, RichText::new(oid).monospace().color(palette.hash))
-        .selectable(false)
-        .sense(Sense::click());
+    let hash = Label::new(text::wrapped(
+        ui,
+        RichText::new(oid).monospace().color(palette.hash),
+    ))
+    .selectable(false)
+    .sense(Sense::click());
     let hash = ui
         .add(hash)
         .on_hover_text("Copy the full commit hash")
@@ -720,24 +723,11 @@ fn person_line(
         hover::avatar(ui, avatars, person, DETAIL_AVATAR, card, authored);
         ui.vertical(|ui| {
             if !person.name.trim().is_empty() {
-                sidebar_text(ui, RichText::new(&person.name));
+                text::add_wrapped(ui, RichText::new(&person.name));
             }
             hover::email_link(ui, &person.email, card.palette);
         });
     });
-}
-
-/// `text` inside the width this sidebar was given.
-///
-/// A commit hash and a name with an address are single tokens. Letting either extend
-/// grows the sidebar up to the remaining window and leaves the history column
-/// with no room. Breaking inside the token keeps the whole string visible.
-fn sidebar_label(ui: &Ui, text: impl Into<WidgetText>) -> Label {
-    Label::new(text::wrapped(ui, text))
-}
-
-fn sidebar_text(ui: &mut Ui, text: impl Into<WidgetText>) {
-    ui.add(sidebar_label(ui, text));
 }
 
 struct SyncOffer {

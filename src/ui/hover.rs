@@ -217,13 +217,8 @@ pub(super) fn email_link(ui: &mut Ui, email: &str, palette: &Palette) {
                 url,
             );
         }
-        None => fitting_label(ui, RichText::new(text).weak()),
+        None => text::add_wrapped(ui, RichText::new(text).weak()),
     }
-}
-
-/// One line, broken anywhere inside `ui`'s width.
-fn fitting_label(ui: &mut Ui, text: RichText) {
-    ui.add(Label::new(text::wrapped(ui, text)));
 }
 
 /// Branch names that point at one commit, in the graph's colors.
@@ -412,7 +407,7 @@ pub(super) fn message_with_links(
 
 fn line_with_links(ui: &mut Ui, line: &str, github: Option<&GitHubRepo>, palette: &Palette) {
     let Some(github) = github else {
-        fitting_label(ui, RichText::new(line));
+        text::add_wrapped(ui, RichText::new(line));
         return;
     };
     ui.horizontal_wrapped(|ui| {
@@ -420,7 +415,7 @@ fn line_with_links(ui: &mut Ui, line: &str, github: Option<&GitHubRepo>, palette
         for segment in issue_segments(line) {
             match segment {
                 Segment::Text(content) => {
-                    fitting_label(ui, RichText::new(content));
+                    text::add_wrapped(ui, RichText::new(content));
                 }
                 Segment::Issue {
                     label,
