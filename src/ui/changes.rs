@@ -255,16 +255,13 @@ fn paint_diff(ui: &mut Ui, diff: &FileDiff, palette: &Palette) {
 }
 
 fn gutter_digits(diff: &FileDiff) -> usize {
-    let mut max_no = 1u32;
-    for line in &diff.lines {
-        if let Some(number) = line.old {
-            max_no = max_no.max(number);
-        }
-        if let Some(number) = line.new {
-            max_no = max_no.max(number);
-        }
-    }
-    max_no.to_string().len()
+    let widest = diff
+        .lines
+        .iter()
+        .flat_map(|line| [line.old, line.new])
+        .flatten()
+        .fold(1, u32::max);
+    widest.to_string().len()
 }
 
 /// One line's fill and text: both line numbers, the sign, then the line.

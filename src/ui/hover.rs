@@ -377,15 +377,11 @@ pub(super) fn message_with_links(
     if let Some(subject) = lines.next() {
         line_with_links(ui, subject, github, palette);
     }
-    let body: Vec<&str> = lines.collect();
-    let body_start = body.iter().position(|line| !line.trim().is_empty());
-    if let Some(start) = body_start {
-        for line in &body[start..] {
-            if line.trim().is_empty() {
-                ui.add_space(2.0);
-            } else {
-                line_with_links(ui, line, github, palette);
-            }
+    for line in lines.skip_while(|line| line.trim().is_empty()) {
+        if line.trim().is_empty() {
+            ui.add_space(2.0);
+        } else {
+            line_with_links(ui, line, github, palette);
         }
     }
 }
