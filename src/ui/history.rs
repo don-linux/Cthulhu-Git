@@ -592,7 +592,7 @@ struct RowContext<'a> {
     hover: &'a mut HoverCache,
     text_font: FontId,
     mono_font: FontId,
-    lit: Option<LitBranch>,
+    lit: Option<LitBranch<'a>>,
     /// Lane colors with light on them, and how far each has lit up.
     glows: Vec<(usize, f32)>,
     time: f64,
@@ -617,8 +617,8 @@ enum RowClick {
 
 /// Branch whose lane is lit. The name is what the tag toggles; the color is
 /// the lane strokes the crest travels along.
-struct LitBranch {
-    name: String,
+struct LitBranch<'a> {
+    name: &'a str,
     color: usize,
 }
 
@@ -678,7 +678,7 @@ fn history_row(
                     Pos2::new(chip.rect.right(), rect.center().y),
                     Pos2::new(dot_x, rect.center().y),
                 ],
-                Stroke::new(CONNECTOR_STROKE, palette.graph_connector(chip.color)),
+                Stroke::new(CONNECTOR_STROKE, palette.graph_connector(chip.branch.color)),
             );
         }
         let lanes = painter.with_clip_rect(graph.intersect(ui.clip_rect()));
@@ -693,10 +693,13 @@ fn history_row(
         cx.glowed |= paint_lanes(&lanes, graph, row, palette, layout.lane_width, fill, &glows);
     }
     if let Some(chip) = &chip {
-        let lit = cx.lit.as_ref().is_some_and(|lit| lit.name == chip.name);
+        let lit = cx
+            .lit
+            .as_ref()
+            .is_some_and(|lit| lit.name == chip.branch.name);
         let lit = (ui.ctx()).animate_bool_with_time(row_id.with("tag-lit"), lit, GLOW_FADE);
         if paint_branch_chip(ui, chip, palette, lit) {
-            cx.click = Some(RowClick::Branch(chip.name.clone()));
+            cx.click = Some(RowClick::Branch(chip.branch.name.clone()));
         }
     }
 
@@ -1205,7 +1208,7 @@ fn apply_click(click: RowClick, selected: &mut Option<String>, lit: &mut Option<
             false
         }
         RowClick::Branch(name) => {
-            toggle_lit(lit, &name);
+            toggle_lit(lit, name);
             *selected = None;
             false
         }
@@ -1229,16 +1232,16 @@ fn retain_selected(
 }
 
 /// Lights `name`, or puts it out when it is the lit branch.
-fn toggle_lit(lit: &mut Option<String>, name: &str) {
-    *lit = if lit.as_deref() == Some(name) {
+fn toggle_lit(lit: &mut Option<String>, name: String) {
+    *lit = if lit.as_ref() == Some(&name) {
         None
     } else {
-        Some(name.to_owned())
+        Some(name)
     };
 }
 
 /// The lit branch and its lane color. A branch no row carries is forgotten.
-fn lit_branch(name: &mut Option<String>, rows: &[GraphRow]) -> Option<LitBranch> {
+fn lit_branch<'a>(name: &mut Option<String>, rows: &'a [GraphRow]) -> Option<LitBranch<'a>> {
     let found = name.as_ref().and_then(|name| {
         rows.iter()
             .flat_map(|row| &row.branches)
@@ -1249,7 +1252,7 @@ fn lit_branch(name: &mut Option<String>, rows: &[GraphRow]) -> Option<LitBranch>
         return None;
     };
     Some(LitBranch {
-        name: branch.name.clone(),
+        name: &branch.name,
         color: branch.color,
     })
 }
@@ -1261,14 +1264,12 @@ fn ordered_branches(branches: &[GraphBranch]) -> Vec<&GraphBranch> {
     order.into_iter().map(|(_, branch)| branch).collect()
 }
 
-struct BranchChip {
+struct BranchChip<'a> {
     rect: Rect,
-    color: usize,
-    current: bool,
-    /// The name drawn on the tag. A click lights this branch, not the `+N` tips.
-    name: String,
+    /// The branch drawn on the tag. A click lights this one, not the `+N` tips.
+    branch: &'a GraphBranch,
     names: String,
-    oid: String,
+    oid: &'a str,
     text: Arc<Galley>,
     plus: Option<Arc<Galley>>,
 }
@@ -1276,13 +1277,13 @@ struct BranchChip {
 /// The label starts at the left of the branch column, under its title.
 /// Several tips on one commit show the first name and a `+N`; the hover card
 /// lists every name.
-fn branch_chip(
+fn branch_chip<'a>(
     ui: &Ui,
     column: Rect,
-    row: &GraphRow,
+    row: &'a GraphRow,
     palette: &Palette,
     font: &FontId,
-) -> Option<BranchChip> {
+) -> Option<BranchChip<'a>> {
     let ordered = ordered_branches(&row.branches);
     let primary = *ordered.first()?;
     let color = palette.graph_color(primary.color);
@@ -1314,11 +1315,9 @@ fn branch_chip(
         .join("\n");
     Some(BranchChip {
         rect,
-        color: primary.color,
-        current: primary.current,
-        name: primary.name.clone(),
+        branch: primary,
         names,
-        oid: row.oid.clone(),
+        oid: &row.oid,
         text,
         plus,
     })
@@ -1326,8 +1325,8 @@ fn branch_chip(
 
 /// `true` when the tag was clicked.
 /// `lit` is how far the tag's lane has lit up, from 0 to 1.
-fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: f32) -> bool {
-    let color = palette.graph_color(chip.color);
+fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip<'_>, palette: &Palette, lit: f32) -> bool {
+    let color = palette.graph_color(chip.branch.color);
     let icon_rect = Rect::from_center_size(
         Pos2::new(
             chip.rect.left() + CHIP_PAD + CHIP_ICON / 2.0,
@@ -1342,7 +1341,7 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: f32
         painter.rect_filled(
             chip.rect,
             4.0,
-            chip_fill(palette, chip.color, chip.current, lit),
+            chip_fill(palette, chip.branch.color, chip.branch.current, lit),
         );
         icons::paint_icon(&painter, icon_rect, Icon::GitBranch, color);
         let text_x = icon_rect.right() + CHIP_PAD;
@@ -1366,7 +1365,7 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: f32
     let response = ui
         .interact(
             chip.rect,
-            ui.scope_id().with(("branch-label", chip.oid.as_str())),
+            ui.scope_id().with(("branch-label", chip.oid)),
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand);
