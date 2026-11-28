@@ -435,16 +435,7 @@ impl CthulhuApp {
                     graph_selection: Vec::new(),
                     graph_requested: Vec::new(),
                     detached_oid: refreshed.detached_oid,
-                    branches: refreshed
-                        .branches
-                        .into_iter()
-                        // Only the current branch starts checked, so the graph
-                        // is one line until the user marks more.
-                        .map(|branch| ListedBranch {
-                            checked: branch.current,
-                            branch,
-                        })
-                        .collect(),
+                    branches: listed_branches(&[], refreshed.branches, true),
                     latest: refreshed.latest,
                     selected_commit: None,
                     lit_branch: None,
@@ -789,25 +780,29 @@ fn run_sync(git: &Git, root: &Path, command: &SyncCommand) -> Result<Refreshed, 
     reload_repo(git, root)
 }
 
-/// Keeps the sidebar checkboxes. A branch that was not in the list yet stays
-/// unchecked, so a fetch does not pull it into the graph.
-fn apply_refresh(repo: &mut OpenedRepo, refreshed: Refreshed) {
-    let previous = std::mem::take(&mut repo.branches);
-    repo.info = refreshed.info;
-    repo.latest = refreshed.latest;
-    repo.detached_oid = refreshed.detached_oid;
-    repo.github = refreshed.github;
-    repo.branches = refreshed
-        .branches
+/// The sidebar rows for `branches`. Each keeps its checkbox from `previous`;
+/// a branch that was not listed yet stays unchecked, so a fetch does not pull
+/// it into the graph. `check_current` also checks the current branch: on
+/// open, so the graph is that one line until the user marks more, and after
+/// a switch.
+fn listed_branches(
+    previous: &[ListedBranch],
+    branches: Vec<Branch>,
+    check_current: bool,
+) -> Vec<ListedBranch> {
+    branches
         .into_iter()
         .map(|branch| {
-            let checked = previous
+            let kept = previous
                 .iter()
                 .find(|listed| listed.branch.name == branch.name)
                 .is_some_and(|listed| listed.checked);
-            ListedBranch { branch, checked }
+            ListedBranch {
+                checked: (check_current && branch.current) || kept,
+                branch,
+            }
         })
-        .collect();
+        .collect()
 }
 
 /// Checked branches that have commits, in sidebar order, plus detached HEAD.
@@ -898,14 +893,12 @@ impl CthulhuApp {
             .outcome(done, "The Git command stopped unexpectedly. Try again.")
         {
             Ok(refreshed) => {
-                apply_refresh(repo, refreshed);
-                if job.kind == SyncKind::Checkout {
-                    for listed in &mut repo.branches {
-                        if listed.branch.current {
-                            listed.checked = true;
-                        }
-                    }
-                }
+                repo.info = refreshed.info;
+                repo.latest = refreshed.latest;
+                repo.detached_oid = refreshed.detached_oid;
+                repo.github = refreshed.github;
+                let switched = job.kind == SyncKind::Checkout;
+                repo.branches = listed_branches(&repo.branches, refreshed.branches, switched);
                 self.error = None;
             }
             Err(message) => self.error = Some(message),
