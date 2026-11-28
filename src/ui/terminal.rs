@@ -389,7 +389,6 @@ struct Bridge {
 
 enum Notice {
     Write(String),
-    Copy(String),
     Exited,
     Color(usize, Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>),
     Size(Arc<dyn Fn(WindowSize) -> String + Sync + Send + 'static>),
@@ -399,7 +398,6 @@ impl EventListener for Bridge {
     fn send_event(&self, event: TermEvent) {
         let notice = match event {
             TermEvent::PtyWrite(text) => Some(Notice::Write(text)),
-            TermEvent::ClipboardStore(_, text) => Some(Notice::Copy(text)),
             TermEvent::Exit | TermEvent::ChildExit(_) => Some(Notice::Exited),
             TermEvent::ColorRequest(index, format) => Some(Notice::Color(index, format)),
             TermEvent::TextAreaSizeRequest(format) => Some(Notice::Size(format)),
@@ -409,6 +407,7 @@ impl EventListener for Bridge {
             | TermEvent::CursorBlinkingChange
             | TermEvent::Title(_)
             | TermEvent::ResetTitle
+            | TermEvent::ClipboardStore(_, _)
             | TermEvent::ClipboardLoad(_, _) => None,
         };
         if let Some(notice) = notice {
@@ -499,7 +498,6 @@ impl ShellSession {
         loop {
             match self.notices.try_recv() {
                 Ok(Notice::Write(text)) => self.write(text.as_bytes()),
-                Ok(Notice::Copy(text)) => ctx.copy_text(text),
                 Ok(Notice::Exited) => self.child_exited = true,
                 Ok(Notice::Color(index, format)) => {
                     let palette = super::theme::current(ctx).palette;
