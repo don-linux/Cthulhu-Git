@@ -46,6 +46,13 @@ pub struct GraphCandidate<'a> {
     pub checked: bool,
 }
 
+impl<'a> GraphCandidate<'a> {
+    /// The commit of a checked row that has one.
+    fn tip_oid(&self) -> Option<&'a str> {
+        self.oid.filter(|oid| self.checked && is_oid(oid))
+    }
+}
+
 /// One commit, parents first-parent first, as `git log` prints them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphCommit {
@@ -175,10 +182,7 @@ pub fn graph_tips(branches: &[GraphCandidate<'_>], detached_oid: Option<&str>) -
 
     let mut tips = Vec::new();
     for (index, branch) in branches.iter().enumerate() {
-        if !branch.checked {
-            continue;
-        }
-        let Some(oid) = branch.oid.filter(|oid| is_oid(oid)) else {
+        let Some(oid) = branch.tip_oid() else {
             continue;
         };
         let is_principal = principal == Some(index);
@@ -194,11 +198,7 @@ pub fn graph_tips(branches: &[GraphCandidate<'_>], detached_oid: Option<&str>) -
         tips.push(GraphTip {
             name: "HEAD".to_owned(),
             oid: oid.to_owned(),
-            color: if head_is_principal {
-                0
-            } else {
-                lane_color(branches.len(), false)
-            },
+            color: lane_color(branches.len(), head_is_principal),
             principal: head_is_principal,
             current: true,
         });
@@ -208,15 +208,11 @@ pub fn graph_tips(branches: &[GraphCandidate<'_>], detached_oid: Option<&str>) -
 
 /// `main`, then `master`, then `trunk`, when that branch is checked and has a commit.
 fn named_principal(branches: &[GraphCandidate<'_>]) -> Option<usize> {
-    const NAMES: [&str; 3] = ["main", "master", "trunk"];
-    for name in NAMES {
-        if let Some(index) = branches.iter().position(|branch| {
-            branch.checked && branch.oid.is_some_and(is_oid) && branch.name == name
-        }) {
-            return Some(index);
-        }
-    }
-    None
+    ["main", "master", "trunk"].into_iter().find_map(|name| {
+        branches
+            .iter()
+            .position(|branch| branch.name == name && branch.tip_oid().is_some())
+    })
 }
 
 /// The newest checked tip. The earlier sidebar row wins a tie. A missing time
@@ -225,7 +221,7 @@ fn newest_principal(branches: &[GraphCandidate<'_>]) -> Option<usize> {
     branches
         .iter()
         .enumerate()
-        .filter(|(_, branch)| branch.checked && branch.oid.is_some_and(is_oid))
+        .filter(|(_, branch)| branch.tip_oid().is_some())
         .max_by(|left, right| {
             left.1
                 .committer_time
@@ -237,7 +233,6 @@ fn newest_principal(branches: &[GraphCandidate<'_>]) -> Option<usize> {
 
 /// Painted slot for a sidebar row. Principal is always 0. Other rows use
 /// slots 1 through 7, and the eighth non-principal row repeats slot 1.
-/// `sidebar_index.max(1)` made index 0 and index 1 the same slot.
 fn lane_color(sidebar_index: usize, principal: bool) -> usize {
     if principal {
         0
