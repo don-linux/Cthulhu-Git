@@ -149,20 +149,27 @@ fn windows_shell_argv(
     system_root: Option<&str>,
     exists: impl Fn(&str) -> bool,
 ) -> Result<ShellArgv, String> {
-    let candidates = [
-        program_files.map(|root| windows_join(root, r"PowerShell\7\pwsh.exe")),
-        system_root
-            .map(|root| windows_join(root, r"System32\WindowsPowerShell\v1.0\powershell.exe")),
-    ];
-    for candidate in candidates.into_iter().flatten() {
-        if windows_path_is_absolute(&candidate) && exists(&candidate) {
-            return Ok(ShellArgv {
-                program: candidate,
-                args: vec!["-NoLogo".to_owned()],
-            });
-        }
-    }
-    Err("Could not find an absolute PowerShell.".to_owned())
+    windows_file(program_files, r"PowerShell\7\pwsh.exe", &exists)
+        .or_else(|| {
+            windows_file(
+                system_root,
+                r"System32\WindowsPowerShell\v1.0\powershell.exe",
+                &exists,
+            )
+        })
+        .map(|program| ShellArgv {
+            program,
+            args: vec!["-NoLogo".to_owned()],
+        })
+        .ok_or_else(|| "Could not find an absolute PowerShell.".to_owned())
+}
+
+/// `child` under `root`, when that path is absolute and `exists`. A
+/// relative path would be searched for in the working directory.
+#[cfg(any(windows, test))]
+fn windows_file(root: Option<&str>, child: &str, exists: &impl Fn(&str) -> bool) -> Option<String> {
+    let path = windows_join(root?, child);
+    (windows_path_is_absolute(&path) && exists(&path)).then_some(path)
 }
 
 /// alacritty builds the ConPTY command line by pasting the program in
@@ -198,16 +205,8 @@ fn windows_path_is_absolute(path: &str) -> bool {
 fn windows_taskkill_path(
     system_root: Option<&str>,
     exists: impl Fn(&str) -> bool,
-) -> Result<String, String> {
-    let Some(root) = system_root.filter(|root| windows_path_is_absolute(root)) else {
-        return Err("SystemRoot is unset or not absolute.".to_owned());
-    };
-    let path = windows_join(root, r"System32\taskkill.exe");
-    if windows_path_is_absolute(&path) && exists(&path) {
-        Ok(path)
-    } else {
-        Err(format!("taskkill is not at {path}."))
-    }
+) -> Option<String> {
+    windows_file(system_root, r"System32\taskkill.exe", &exists)
 }
 
 #[cfg(unix)]
@@ -665,7 +664,7 @@ fn stop_session(leader: u32) {
     }
     #[cfg(windows)]
     {
-        let _ = kill_process_tree(leader);
+        kill_process_tree(leader);
     }
 }
 
@@ -750,29 +749,28 @@ fn processes_in_session(_session: i32) -> Vec<u32> {
     clippy::disallowed_methods,
     reason = "`taskkill` from `SystemRoot`, not git"
 )]
-fn kill_process_tree(pid: u32) -> Result<(), String> {
+fn kill_process_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if pid <= 1 {
-        return Ok(());
+        return;
     }
     // A bare `taskkill` searches the working directory and flashes a console.
-    let program = windows_taskkill_path(std::env::var("SystemRoot").ok().as_deref(), |path| {
-        Path::new(path).is_file()
-    })?;
-    let status = std::process::Command::new(&program)
+    let Some(program) =
+        windows_taskkill_path(std::env::var("SystemRoot").ok().as_deref(), |path| {
+            Path::new(path).is_file()
+        })
+    else {
+        return;
+    };
+    // The session is gone either way, and nothing would show a failure.
+    let _ = std::process::Command::new(program)
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|error| format!("Could not run {program}: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("taskkill exited with {status}"))
-    }
+        .status();
 }
 
 pub fn focus_id(view_id: Id) -> Id {
@@ -2379,9 +2377,9 @@ END
             windows_taskkill_path(Some(r"C:\Windows"), present).expect("taskkill"),
             r"C:\Windows\System32\taskkill.exe"
         );
-        assert!(windows_taskkill_path(Some("Windows"), present).is_err());
-        assert!(windows_taskkill_path(None, present).is_err());
-        assert!(windows_taskkill_path(Some(r"C:\Windows"), |_| false).is_err());
+        assert!(windows_taskkill_path(Some("Windows"), present).is_none());
+        assert!(windows_taskkill_path(None, present).is_none());
+        assert!(windows_taskkill_path(Some(r"C:\Windows"), |_| false).is_none());
     }
 
     #[cfg(unix)]
