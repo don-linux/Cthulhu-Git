@@ -888,72 +888,38 @@ mod tests {
         }
     }
 
+    fn tracking(remote: bool, ahead: u64, behind: u64) -> Upstream {
+        let name = "origin/main".to_owned();
+        Upstream::Tracking {
+            name,
+            remote,
+            ahead,
+            behind,
+        }
+    }
+
+    fn gone(name: &str, remote: bool) -> Upstream {
+        let name = name.to_owned();
+        Upstream::Gone { name, remote }
+    }
+
+    /// (commits, upstream, the line under the branch name).
     #[test]
     fn metrics_describe_count_and_upstream() {
-        assert_eq!(
-            branch_metrics(&branch(0, Upstream::None)),
-            "0 commits · no upstream"
-        );
-        assert_eq!(
-            branch_metrics(&branch(1, Upstream::None)),
-            "1 commit · no upstream"
-        );
-        assert_eq!(
-            branch_metrics(&branch(
-                12,
-                Upstream::Tracking {
-                    name: "origin/main".to_owned(),
-                    remote: true,
-                    ahead: 2,
-                    behind: 1,
-                },
-            )),
-            "12 commits · origin/main · 2 ahead, 1 behind"
-        );
-        assert_eq!(
-            branch_metrics(&branch(
-                4,
-                Upstream::Tracking {
-                    name: "origin/main".to_owned(),
-                    remote: true,
-                    ahead: 0,
-                    behind: 0,
-                },
-            )),
-            "4 commits · origin/main · in sync"
-        );
-        assert_eq!(
-            branch_metrics(&branch(
-                3,
-                Upstream::Tracking {
-                    name: "origin/main".to_owned(),
-                    remote: true,
-                    ahead: 2,
-                    behind: 0,
-                },
-            )),
-            "3 commits · origin/main · 2 ahead"
-        );
-        assert_eq!(
-            branch_metrics(&branch(
-                3,
-                Upstream::Gone {
-                    name: "origin/main".to_owned(),
-                    remote: true,
-                },
-            )),
-            "3 commits · origin/main · upstream gone"
-        );
-        assert_eq!(
-            branch_metrics(&branch(
-                3,
-                Upstream::Gone {
-                    name: String::new(),
-                    remote: false,
-                },
-            )),
-            "3 commits · upstream gone"
-        );
+        #[rustfmt::skip]
+        let cases = [
+            (0, Upstream::None, "0 commits · no upstream"),
+            (1, Upstream::None, "1 commit · no upstream"),
+            (12, tracking(true, 2, 1), "12 commits · origin/main · 2 ahead, 1 behind"),
+            (4, tracking(true, 0, 0), "4 commits · origin/main · in sync"),
+            (3, tracking(true, 2, 0), "3 commits · origin/main · 2 ahead"),
+            (3, gone("origin/main", true), "3 commits · origin/main · upstream gone"),
+            (3, gone("", false), "3 commits · upstream gone"),
+        ];
+        for (count, upstream, metrics) in cases {
+            let case = format!("{count} commits, {upstream:?}");
+            assert_eq!(branch_metrics(&branch(count, upstream)), metrics, "{case}");
+        }
     }
 
     fn listed(upstream: Upstream) -> ListedBranch {
@@ -977,31 +943,17 @@ mod tests {
         const NEEDS_UPSTREAM: &str = "Pull needs a branch with an upstream.";
         const DETACHED: &str = "Detached HEAD has no branch to fetch.";
         let main = || Head::Branch("main".to_owned());
-        let tracking = |remote| {
-            Some(Upstream::Tracking {
-                name: "origin/main".to_owned(),
-                remote,
-                ahead: 0,
-                behind: 1,
-            })
-        };
-        let gone = |remote| {
-            Some(Upstream::Gone {
-                name: "origin/main".to_owned(),
-                remote,
-            })
-        };
         let unborn = Head::Unborn("main".to_owned());
         let detached = Head::Detached {
             oid: "abc".to_owned(),
         };
         #[rustfmt::skip]
         let cases = [
-            (main(), tracking(true), Some("main"), true, FETCH, PULL),
-            (main(), gone(true), Some("main"), false, FETCH, GONE),
-            (main(), tracking(false), None, true, LOCAL, PULL),
-            (main(), gone(false), None, false, LOCAL, GONE),
-            (unborn, tracking(true), Some("main"), true, FETCH, PULL),
+            (main(), Some(tracking(true, 0, 1)), Some("main"), true, FETCH, PULL),
+            (main(), Some(gone("origin/main", true)), Some("main"), false, FETCH, GONE),
+            (main(), Some(tracking(false, 0, 1)), None, true, LOCAL, PULL),
+            (main(), Some(gone("origin/main", false)), None, false, LOCAL, GONE),
+            (unborn, Some(tracking(true, 0, 1)), Some("main"), true, FETCH, PULL),
             (main(), Some(Upstream::None), None, false, NO_UPSTREAM, NEEDS_UPSTREAM),
             (main(), None, None, false, NO_UPSTREAM, NEEDS_UPSTREAM),
             (detached, None, None, false, DETACHED, NEEDS_UPSTREAM),
