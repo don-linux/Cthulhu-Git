@@ -87,7 +87,8 @@ pub(super) fn glow_origin(row_index: usize, row_height: f32, row_top: f32) -> f3
 
 /// The commit dot's center, the radius of the background ring it sits in,
 /// and its own radius. At the narrowest lanes the dots shrink so neighbors
-/// do not touch. A lane is at least [`LANE_MIN`] wide, so both stay positive.
+/// do not touch. A lane is at least [`LANE_MIN`](super::LANE_MIN) wide, so
+/// both stay positive.
 fn commit_dot(graph: Rect, row: &GraphRow, lane_width: f32) -> (Pos2, f32, f32) {
     let center = Pos2::new(
         lane_center(graph, row.commit_lane, lane_width),
