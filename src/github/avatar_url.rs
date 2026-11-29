@@ -118,10 +118,6 @@ mod tests {
     fn gravatar_hashes_the_address_and_api_avatars_get_a_size() {
         // Gravatar's documented example hash for "MyEmailAddress@example.com".
         assert_eq!(
-            sha256_hex("myemailaddress@example.com"),
-            "84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee"
-        );
-        assert_eq!(
             gravatar_url("myemailaddress@example.com"),
             "https://gravatar.com/avatar/84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee?s=96&d=404"
         );
