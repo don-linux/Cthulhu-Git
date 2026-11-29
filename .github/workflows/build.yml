@@ -16,11 +16,6 @@ on:
         description: Goes into every file name, e.g. v0.0.1 or pr-12
         required: true
         type: string
-      retention-days:
-        description: How long the packages stay downloadable from the run
-        required: false
-        type: number
-        default: 7
 
 permissions:
   contents: read
@@ -56,14 +51,9 @@ jobs:
       - run: cargo build --release --locked --target "$TARGET"
 
       - name: Version smoke test
-        shell: bash
         run: |
           set -Eeuo pipefail
-          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
-          if [[ -z "${version}" ]]; then
-            printf 'could not read version from Cargo.toml\n' >&2
-            exit 1
-          fi
+          version="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[0].version')"
           got="$(timeout 20s "target/${TARGET}/release/cthulhu-git" --version | tr -d '\r')"
           if [[ "${got}" != "${version}" ]]; then
             printf 'expected version %s, got %s\n' "${version}" "${got}" >&2
@@ -196,7 +186,7 @@ jobs:
             dist/*.AppImage
             dist/*.deb
             dist/*.rpm
-          retention-days: ${{ inputs.retention-days }}
+          retention-days: 7
           if-no-files-found: error
 
   windows:
@@ -261,9 +251,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $exe = (Resolve-Path "target\$env:TARGET\release\cthulhu-git.exe").Path
-          $match = Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
-          if (-not $match) { throw "Could not read version from Cargo.toml" }
-          $version = $match.Matches[0].Groups[1].Value
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
           if (-not $env:RUNNER_TEMP) { throw "RUNNER_TEMP is not set" }
           $outFile = Join-Path $env:RUNNER_TEMP "cthulhu-version-out.txt"
           $errFile = Join-Path $env:RUNNER_TEMP "cthulhu-version-err.txt"
@@ -294,7 +282,7 @@ jobs:
         with:
           name: ${{ env.TARGET }}
           path: dist/*.zip
-          retention-days: ${{ inputs.retention-days }}
+          retention-days: 7
           if-no-files-found: error
 
   macos:
@@ -346,7 +334,8 @@ jobs:
       - name: App bundle
         run: |
           set -Eeuo pipefail
-          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          version="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[0].version')"
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
           app="dist/Cthulhu Git.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           lipo -create \
@@ -372,17 +361,11 @@ jobs:
           codesign --verify --strict --verbose=4 "$app"
 
       - name: Version smoke test
-        shell: bash
         run: |
           set -Eeuo pipefail
           # Monitor mode gives the watchdog its own process group, so stopping
           # it also stops the sleep it is waiting on.
           set -m
-          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
-          if [[ -z "${version}" ]]; then
-            printf 'could not read version from Cargo.toml\n' >&2
-            exit 1
-          fi
           # `kill -0` stays true for a zombie, so poll-then-wait would treat a
           # fast exit as a hang. `wait` reaps the child; the watchdog kills it
           # if `--version` opens a window instead of returning.
@@ -407,8 +390,8 @@ jobs:
             exit "$status"
           fi
           got="$(tr -d '\r' <"$output")"
-          if [[ "${got}" != "${version}" ]]; then
-            printf 'expected version %s, got %s\n' "${version}" "${got}" >&2
+          if [[ "${got}" != "${APP_VERSION}" ]]; then
+            printf 'expected version %s, got %s\n' "${APP_VERSION}" "${got}" >&2
             exit 1
           fi
 
@@ -446,5 +429,5 @@ jobs:
         with:
           name: macos-universal
           path: dist/*.dmg
-          retention-days: ${{ inputs.retention-days }}
+          retention-days: 7
           if-no-files-found: error
