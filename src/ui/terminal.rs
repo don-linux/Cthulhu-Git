@@ -2636,8 +2636,8 @@ END
         }
     }
 
-    /// The Settings preview runs a real shell, on a screen taller than its
-    /// box so a long prompt is not scrolled away, and draws its prompt.
+    /// The Settings preview runs a real shell, on a screen as wide as its box
+    /// and taller, so a long prompt is not scrolled away, and draws its prompt.
     #[cfg(unix)]
     #[test]
     fn the_preview_draws_the_prompt_of_a_tall_shell() {
@@ -2670,7 +2670,9 @@ END
         let Some(Terminal::Live(session)) = harness.state() else {
             panic!("the preview has no live shell");
         };
-        assert_eq!(session.term.lock().screen_lines(), PREVIEW_SCREEN_ROWS);
+        let term = session.term.lock();
+        assert_eq!(term.screen_lines(), PREVIEW_SCREEN_ROWS);
+        assert!(term.columns() > 1, "{} columns", term.columns());
     }
 
     /// (case, screen columns, bytes, prompt rows). A blank row ends the
