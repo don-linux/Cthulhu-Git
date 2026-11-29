@@ -18,8 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
-#[cfg(unix)]
-use std::time::Duration;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State};
@@ -425,7 +423,10 @@ impl Drop for ShellSession {
         let io = self.io.clone();
         thread::spawn(move || {
             if !exited {
-                stop_session(pid);
+                #[cfg(unix)]
+                cthulhu_git::git::stop_session(pid);
+                #[cfg(windows)]
+                kill_process_tree(pid);
             }
             let _ = io.send(Msg::Shutdown);
             if let Some(join) = join {
@@ -594,7 +595,7 @@ fn unix_child_is_alive(pid: u32) -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        should_signal(pid)
+        cthulhu_git::git::should_signal(pid)
     }
 }
 
@@ -622,133 +623,6 @@ fn pty_pid(pty: &Pty) -> u32 {
             .pid()
             .map_or(0, std::num::NonZeroU32::get)
     }
-}
-
-/// `true` when `pid` is a live process we are allowed to signal.
-/// A reaped pid, pid 1, and this process are not.
-#[cfg(unix)]
-fn should_signal(pid: u32) -> bool {
-    if pid <= 1 {
-        return false;
-    }
-    let Some(parsed) = i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    else {
-        return false;
-    };
-    if parsed == rustix::process::getpid() || parsed == rustix::process::getpgrp() {
-        return false;
-    }
-    rustix::process::test_kill_process(parsed).is_ok()
-}
-
-/// Stop the shell and its descendants. A reaped leader is left alone so the
-/// pid cannot be recycled into an unrelated process. The caller's own session
-/// is never signaled, nor a session that cannot be read. Descendants are
-/// still reaped when the leader shares that session, including a child that
-/// called `setsid`.
-fn stop_session(leader: u32) {
-    #[cfg(unix)]
-    {
-        if !should_signal(leader) {
-            return;
-        }
-        // Snapshot before anyone is killed. A `setsid` child is absent here
-        // and is reaped from the process tree instead.
-        let members = session_to_sweep(session_of(std::process::id()), session_of(leader))
-            .map(processes_in_session);
-        cthulhu_git::git::reap_process_tree(leader);
-        if let Some(members) = members {
-            for pid in &members {
-                signal_pid(*pid, rustix::process::Signal::HUP);
-            }
-            thread::sleep(Duration::from_millis(50));
-            for pid in members {
-                signal_pid(pid, rustix::process::Signal::KILL);
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        kill_process_tree(leader);
-    }
-}
-
-/// The leader's session, when both sessions are known and differ. If ours
-/// cannot be read, the leader's may be ours, so nothing is swept.
-#[cfg(unix)]
-fn session_to_sweep(mine: Option<i32>, leader: Option<i32>) -> Option<i32> {
-    let (mine, leader) = (mine?, leader?);
-    (leader != mine).then_some(leader)
-}
-
-#[cfg(unix)]
-fn signal_pid(pid: u32, signal: rustix::process::Signal) {
-    if !should_signal(pid) {
-        return;
-    }
-    let Some(pid) = i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    else {
-        return;
-    };
-    let _ = rustix::process::kill_process(pid, signal);
-}
-
-/// Session id from a `/proc/<pid>/stat` line. `comm` may contain spaces and
-/// parentheses, so the split is the last `)`.
-#[cfg(target_os = "linux")]
-fn session_from_stat(text: &str) -> Option<i32> {
-    let rest = text.rsplit_once(')')?.1;
-    let mut fields = rest.split_whitespace();
-    let _state = fields.next()?;
-    let _ppid = fields.next()?;
-    let _pgrp = fields.next()?;
-    fields.next()?.parse().ok()
-}
-
-#[cfg(unix)]
-fn session_of(pid: u32) -> Option<i32> {
-    #[cfg(target_os = "linux")]
-    {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        session_from_stat(&text)
-    }
-    // No session sweep off Linux. On macOS `ps -o sess` prints a kernel
-    // pointer that XNU leaves at 0 for every process, so it tells no session
-    // apart.
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        None
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn processes_in_session(session: i32) -> Vec<u32> {
-    let mut pids = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return pids;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        if session_of(pid) == Some(session) {
-            pids.push(pid);
-        }
-    }
-    pids
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn processes_in_session(_session: i32) -> Vec<u32> {
-    Vec::new()
 }
 
 #[cfg(windows)]
@@ -1723,6 +1597,9 @@ fn clamp_fraction(fraction: f32, usable: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::time::Duration;
+
     use super::*;
 
     /// What runs when neither `SHELL` nor the passwd shell can.
@@ -1808,36 +1685,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn session_from_stat_uses_the_last_paren() {
-        assert_eq!(session_from_stat("12 (bash) S 1 12 99 0"), Some(99));
-        assert_eq!(session_from_stat("12 (weir)d) S 1 12 42 0"), Some(42));
-    }
-
-    /// (our session, the leader's, the session swept). A session that cannot
-    /// be read is never swept.
-    #[cfg(unix)]
-    #[test]
-    fn a_session_that_cannot_be_read_is_never_swept() {
-        for (mine, leader, swept) in [
-            (Some(7), Some(9), Some(9)),
-            (Some(7), Some(7), None),
-            (None, Some(9), None),
-            (Some(7), None, None),
-        ] {
-            assert_eq!(session_to_sweep(mine, leader), swept, "{mine:?} {leader:?}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn should_signal_refuses_init_and_this_process() {
-        assert!(!should_signal(0));
-        assert!(!should_signal(1));
-        assert!(!should_signal(std::process::id()));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
     #[expect(
         clippy::disallowed_methods,
         reason = "a `setsid` session to stop, not git"
@@ -1860,7 +1707,7 @@ mod tests {
             .expect("setsid");
         let leader = wait_for_pid(&leader_file);
         let sleep_pid = wait_for_pid(&sleeper);
-        stop_session(leader);
+        cthulhu_git::git::stop_session(leader);
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(1)
             && (process_is_running(sleep_pid) || process_is_running(leader))
@@ -1987,13 +1834,13 @@ mod tests {
             "setsid sleep was not alive"
         );
         assert_eq!(
-            session_of(control_pid),
-            session_of(session.pid),
+            session_id(control_pid),
+            session_id(session.pid),
             "control sleep left the shell session"
         );
         assert_ne!(
-            session_of(escaped_pid),
-            session_of(session.pid),
+            session_id(escaped_pid),
+            session_id(session.pid),
             "setsid did not leave the shell session"
         );
         assert!(
@@ -2151,6 +1998,12 @@ END
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn session_id(pid: u32) -> Option<rustix::process::Pid> {
+        let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
+        rustix::process::getsid(Some(pid)).ok()
     }
 
     #[cfg(target_os = "linux")]

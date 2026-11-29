@@ -44,10 +44,10 @@ persistence off: a failure found this way becomes a named row of a table.
 
 ### Code that kills processes
 
-The Git timeouts (`src/git/exec.rs`, `src/git/reap.rs`) and the terminal's
-session kill signal whole process trees. A bug there can reach every process
-of the user, so on Linux run each test binary in its own PID namespace when
-you touch them:
+The Git timeouts and the terminal's session kill (`src/git/reap.rs`, called
+from `src/git/exec.rs` and `src/ui/terminal.rs`) signal whole process trees.
+A bug there can reach every process of the user, so on Linux run each test
+binary in its own PID namespace when you touch them:
 
 ```bash
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="bwrap --die-with-parent \
@@ -61,13 +61,14 @@ without it `getpgrp()` is 0 and the reap tests fail.
 
 [`.cargo/mutants.toml`](../.cargo/mutants.toml) makes `cargo mutants` run the
 tests through nextest with the `mutants` profile. It never mutates
-`src/git/reap.rs` or the terminal's session kill (`should_signal`,
-`stop_session`, `signal_pid`, `kill_process_tree` and their helpers): a
-mutant such as `is_descendant -> true` widens the kill to every process the
-user owns and ends the desktop session. Their unit tests still run. It also
+`src/git/reap.rs`, which holds every Unix kill that picks its victims, nor
+the terminal's `pty_pid` and Windows `kill_process_tree`: a mutant such as
+`is_descendant -> true` widens the kill to every process the user owns and
+ends the desktop session. Their unit tests still run. It also
 skips `src/main.rs`, `src/ui/theme/`, `src/ui/icons.rs`, `src/ui/fonts.rs`,
-test code, and `Debug` and `Display` impls. Keep any new kill path out of
-mutation the same way, and run mutants under the PID-namespace runner above.
+test code, and `Debug` and `Display` impls. Put any new kill path in
+`reap.rs` or keep it out of mutation the same way, and run mutants under the
+PID-namespace runner above.
 cargo-mutants copies the tree to `$TMPDIR`; keep that outside any Git
 repository, or the fixtures find this one. The `/slim-tests` skill holds the
 coverage and mutation workflow.
@@ -110,7 +111,7 @@ test into a table if you must, never delete it.
 | Inherited `GIT_*` variables are scrubbed, and `PATH` has no empty or relative entry | `git_env_drops_inherited_git_vars_and_relative_path_entries` (`src/git/exec.rs`); `hostile_inherited_environment_is_ignored` (`tests/it/hardening.rs`); for the terminal, `shell_argv_runs_an_absolute_shell_without_the_unset_names` and `unset_names_ignore_values_and_names_that_are_not_unicode` (`src/ui/terminal.rs`) |
 | Repository config never runs code on reads | `hostile_repository_config_never_runs_on_reads` (`tests/it/hardening.rs`) |
 | Every git call goes behind the hardening argv prefix | `git_runs_behind_the_hardening_prefix` (`src/git/exec.rs`); `fetch_args_table`, `switch_request_table` (`src/git/sync.rs`); `pull_ff_only_never_rebases` (`tests/it/write.rs`) |
-| A timeout kills the process group, and helpers that left it | `timeout_kills_the_process_group`, `a_hung_version_probe_is_killed_and_skipped`, `background_writer_does_not_pin_a_finished_git`, `a_gh_grandchild_holding_stdout_does_not_pin_the_token_import` (`tests/it/process.rs`); `killing_the_group_after_the_leader_has_exited_returns` (`src/git/reap.rs`); `run_gh_kills_a_hung_child_and_reads_only_a_signed_in_token` (`src/github/token.rs`); `stop_session_kills_a_background_job_that_ignores_hup`, `dropped_shell_kills_a_job_that_left_the_session`, `should_signal_refuses_init_and_this_process` (`src/ui/terminal.rs`) |
+| A timeout kills the process group, and helpers that left it | `timeout_kills_the_process_group`, `a_hung_version_probe_is_killed_and_skipped`, `background_writer_does_not_pin_a_finished_git`, `a_gh_grandchild_holding_stdout_does_not_pin_the_token_import` (`tests/it/process.rs`); `killing_the_group_after_the_leader_has_exited_returns`, `should_signal_refuses_init_and_this_process`, `a_session_that_cannot_be_read_is_never_swept` (`src/git/reap.rs`); `run_gh_kills_a_hung_child_and_reads_only_a_signed_in_token` (`src/github/token.rs`); `stop_session_kills_a_background_job_that_ignores_hup`, `dropped_shell_kills_a_job_that_left_the_session`, `dropping_an_exited_shell_spares_the_process_that_took_its_pid` (`src/ui/terminal.rs`) |
 | Git output and network bodies are size-capped | `output_past_the_cap_is_refused` (`tests/it/process.rs`); `read_capped_table` (`src/git/exec.rs`); `bodies_are_capped_after_decompression`, `body_read_errors_are_classified_like_request_errors` (`src/github/http.rs`); `decode_refuses_other_formats_and_broken_pictures` (`src/ui/avatars.rs`) |
 | Settings are never corrupted, overwritten after a failed load, or written through a symlink | `save_never_writes_through_a_planted_entry`, `concurrent_saves_leave_valid_json`, `invalid_files_are_parse_errors_and_stay_untouched`, `unwritable_parent_directory_is_a_write_error` (`tests/it/settings.rs`); `a_directory_at_the_settings_path_is_a_read_and_a_write_error` (`src/settings.rs`); `settings_are_written_only_after_a_good_load` (`src/ui/mod.rs`); `opening_a_folder_ends_in_the_repository_or_a_home_error` (`src/ui/adversarial_tests.rs`); `avatar_cache_does_not_write_through_a_planted_symlink` (`src/ui/avatars.rs`) |
 | The terminal never runs a program planted in the repository | `relative_shell_does_not_execute_a_planted_binary`, `non_executable_absolute_shell_falls_through`, `windows_shell_prefers_pwsh_then_windows_powershell` (the quoted ConPTY path) (`src/ui/terminal.rs`) |

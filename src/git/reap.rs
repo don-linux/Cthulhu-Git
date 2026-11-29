@@ -1,4 +1,6 @@
-//! Stop a git process together with grandchildren that have left its group.
+//! Stop a git process or the terminal's shell together with descendants that
+//! have left its group. Every Unix kill that picks its victims lives here, so
+//! one glob in `.cargo/mutants.toml` keeps them all out of mutation testing.
 //!
 //! `exec::command` starts git with `process_group(0)`. A grandchild that calls
 //! `setsid` leaves that group, so a later `killpg` cannot see it. The descendant
@@ -7,6 +9,8 @@
 //! process.
 
 use std::collections::HashMap;
+use std::thread;
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal};
 
@@ -19,7 +23,7 @@ const MAX_PPID_STEPS: usize = 64;
 /// Descendants are signaled first, and twice: a child can fork in between the
 /// two snapshots. The parent is still alive for both, so a `setsid` grandchild
 /// is not reparented to init before its pid is recorded.
-pub fn reap_process_tree(pid: u32) {
+pub(crate) fn reap_process_tree(pid: u32) {
     let Some(leader) = signalable(pid) else {
         return;
     };
@@ -172,8 +176,160 @@ fn snapshot_ppids() -> HashMap<u32, u32> {
     HashMap::new()
 }
 
+/// `true` when `pid` is a live process we are allowed to signal.
+/// A reaped pid, pid 1, and this process are not.
+#[cfg(unix)]
+pub fn should_signal(pid: u32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let Some(parsed) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false;
+    };
+    if parsed == rustix::process::getpid() || parsed == rustix::process::getpgrp() {
+        return false;
+    }
+    rustix::process::test_kill_process(parsed).is_ok()
+}
+
+/// Stop the shell and its descendants. A reaped leader is left alone so the
+/// pid cannot be recycled into an unrelated process. The caller's own session
+/// is never signaled, nor a session that cannot be read. Descendants are
+/// still reaped when the leader shares that session, including a child that
+/// called `setsid`.
+pub fn stop_session(leader: u32) {
+    if !should_signal(leader) {
+        return;
+    }
+    // Snapshot before anyone is killed. A `setsid` child is absent here
+    // and is reaped from the process tree instead.
+    let members = session_to_sweep(session_of(std::process::id()), session_of(leader))
+        .map(processes_in_session);
+    reap_process_tree(leader);
+    if let Some(members) = members {
+        for pid in &members {
+            signal_pid(*pid, rustix::process::Signal::HUP);
+        }
+        thread::sleep(Duration::from_millis(50));
+        for pid in members {
+            signal_pid(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// The leader's session, when both sessions are known and differ. If ours
+/// cannot be read, the leader's may be ours, so nothing is swept.
+#[cfg(unix)]
+fn session_to_sweep(mine: Option<i32>, leader: Option<i32>) -> Option<i32> {
+    let (mine, leader) = (mine?, leader?);
+    (leader != mine).then_some(leader)
+}
+
+#[cfg(unix)]
+fn signal_pid(pid: u32, signal: rustix::process::Signal) {
+    if !should_signal(pid) {
+        return;
+    }
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return;
+    };
+    let _ = rustix::process::kill_process(pid, signal);
+}
+
+/// Session id from a `/proc/<pid>/stat` line. `comm` may contain spaces and
+/// parentheses, so the split is the last `)`.
+#[cfg(target_os = "linux")]
+fn session_from_stat(text: &str) -> Option<i32> {
+    let rest = text.rsplit_once(')')?.1;
+    let mut fields = rest.split_whitespace();
+    let _state = fields.next()?;
+    let _ppid = fields.next()?;
+    let _pgrp = fields.next()?;
+    fields.next()?.parse().ok()
+}
+
+#[cfg(unix)]
+fn session_of(pid: u32) -> Option<i32> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        session_from_stat(&text)
+    }
+    // No session sweep off Linux. On macOS `ps -o sess` prints a kernel
+    // pointer that XNU leaves at 0 for every process, so it tells no session
+    // apart.
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn processes_in_session(session: i32) -> Vec<u32> {
+    let mut pids = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return pids;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if session_of(pid) == Some(session) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn processes_in_session(_session: i32) -> Vec<u32> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn session_from_stat_uses_the_last_paren() {
+        assert_eq!(session_from_stat("12 (bash) S 1 12 99 0"), Some(99));
+        assert_eq!(session_from_stat("12 (weir)d) S 1 12 42 0"), Some(42));
+    }
+
+    /// (our session, the leader's, the session swept). A session that cannot
+    /// be read is never swept.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_cannot_be_read_is_never_swept() {
+        for (mine, leader, swept) in [
+            (Some(7), Some(9), Some(9)),
+            (Some(7), Some(7), None),
+            (None, Some(9), None),
+            (Some(7), None, None),
+        ] {
+            assert_eq!(session_to_sweep(mine, leader), swept, "{mine:?} {leader:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_signal_refuses_init_and_this_process() {
+        assert!(!should_signal(0));
+        assert!(!should_signal(1));
+        assert!(!should_signal(std::process::id()));
+    }
+
     #[test]
     #[expect(
         clippy::disallowed_methods,

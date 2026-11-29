@@ -32,7 +32,7 @@ pub use log::{
     SHORT_OID_LEN, commit_hover, email_key, file_diff, latest_commit, short_oid,
 };
 #[cfg(unix)]
-pub use reap::reap_process_tree;
+pub use reap::{should_signal, stop_session};
 pub use remotes::{Remote, remotes};
 pub use repo::{Head, RepoInfo, inspect};
 pub use sync::{fetch, pull_ff_only, switch_branch};
