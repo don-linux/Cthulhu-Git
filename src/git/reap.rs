@@ -103,36 +103,34 @@ fn is_descendant(start: u32, root: u32, ppids: &HashMap<u32, u32>) -> bool {
     false
 }
 
-/// `comm` in `/proc/<pid>/stat` can contain parentheses, so the parent pid is
-/// the `PPid:` line of `status` instead.
 #[cfg(target_os = "linux")]
 fn snapshot_ppids() -> HashMap<u32, u32> {
-    let mut ppids = HashMap::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return ppids;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        let Some(parent) = ppid_from_status(pid) else {
-            continue;
-        };
-        ppids.insert(pid, parent);
-    }
-    ppids
+    proc_pids()
+        .filter_map(|pid| Some((pid, proc_stat(pid)?.0)))
+        .collect()
 }
 
+/// Every pid listed in `/proc`.
 #[cfg(target_os = "linux")]
-fn ppid_from_status(pid: u32) -> Option<u32> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    text.lines().find_map(|line| {
-        line.strip_prefix("PPid:")
-            .and_then(|rest| rest.trim().parse().ok())
-    })
+fn proc_pids() -> impl Iterator<Item = u32> {
+    let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+}
+
+/// `(parent pid, session)` of `pid`.
+#[cfg(target_os = "linux")]
+fn proc_stat(pid: u32) -> Option<(u32, i32)> {
+    parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// `(parent pid, session)` from a `/proc/<pid>/stat` line. `comm` may contain
+/// spaces and parentheses, so the fields are counted from the last `)`.
+#[cfg(target_os = "linux")]
+fn parse_stat(text: &str) -> Option<(u32, i32)> {
+    let mut fields = text.rsplit_once(')')?.1.split_whitespace();
+    let ppid = fields.nth(1)?.parse().ok()?;
+    let session = fields.nth(1)?.parse().ok()?;
+    Some((ppid, session))
 }
 
 /// `proc_bsdinfo`'s layout is not stable across OS releases, and this crate
@@ -220,23 +218,10 @@ fn signal_pid(pid: u32, signal: Signal) {
     }
 }
 
-/// Session id from a `/proc/<pid>/stat` line. `comm` may contain spaces and
-/// parentheses, so the split is the last `)`.
-#[cfg(target_os = "linux")]
-fn session_from_stat(text: &str) -> Option<i32> {
-    let rest = text.rsplit_once(')')?.1;
-    let mut fields = rest.split_whitespace();
-    let _state = fields.next()?;
-    let _ppid = fields.next()?;
-    let _pgrp = fields.next()?;
-    fields.next()?.parse().ok()
-}
-
 fn session_of(pid: u32) -> Option<i32> {
     #[cfg(target_os = "linux")]
     {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        session_from_stat(&text)
+        proc_stat(pid).map(|(_, session)| session)
     }
     // No session sweep off Linux. On macOS `ps -o sess` prints a kernel
     // pointer that XNU leaves at 0 for every process, so it tells no session
@@ -250,22 +235,9 @@ fn session_of(pid: u32) -> Option<i32> {
 
 #[cfg(target_os = "linux")]
 fn processes_in_session(session: i32) -> Vec<u32> {
-    let mut pids = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return pids;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        if session_of(pid) == Some(session) {
-            pids.push(pid);
-        }
-    }
-    pids
+    proc_pids()
+        .filter(|&pid| session_of(pid) == Some(session))
+        .collect()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -277,11 +249,19 @@ fn processes_in_session(_session: i32) -> Vec<u32> {
 mod tests {
     use super::*;
 
+    /// (stat line, parent pid and session). `comm` may hold `)` and whole
+    /// fields; a line cut short reads as nothing.
     #[cfg(target_os = "linux")]
     #[test]
-    fn session_from_stat_uses_the_last_paren() {
-        assert_eq!(session_from_stat("12 (bash) S 1 12 99 0"), Some(99));
-        assert_eq!(session_from_stat("12 (weir)d) S 1 12 42 0"), Some(42));
+    fn parse_stat_uses_the_last_paren() {
+        for (line, fields) in [
+            ("12 (bash) S 1 12 99 0", Some((1, 99))),
+            ("12 (weir)d) S 7 12 42 0", Some((7, 42))),
+            ("12 (a) S 9 8 7 x) S 5 12 42 0", Some((5, 42))),
+            ("12 (bash) S 1 12", None),
+        ] {
+            assert_eq!(parse_stat(line), fields, "{line}");
+        }
     }
 
     /// (our session, the leader's, the session swept). A session that cannot
