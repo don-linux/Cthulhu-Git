@@ -66,7 +66,7 @@ fn parse_github_url(url: &str) -> Option<GitHubRepo> {
     let path = path.trim_end_matches('/');
     let path = path.trim_suffix(".git");
     let (owner, name) = path.split_once('/')?;
-    (valid_owner(owner) && valid_name(name)).then(|| GitHubRepo {
+    (valid_login(owner) && valid_name(name)).then(|| GitHubRepo {
         owner: owner.to_owned(),
         name: name.to_owned(),
     })
@@ -97,10 +97,11 @@ fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> 
         .then(|| &text[prefix.len()..])
 }
 
-/// GitHub logins: letters, digits and single hyphens, up to 39 characters.
-fn valid_owner(owner: &str) -> bool {
-    (1..=39).contains(&owner.len())
-        && owner
+/// A GitHub login, of a user or an organization: letters, digits and
+/// hyphens, up to 39 characters.
+pub(super) fn valid_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && login
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }

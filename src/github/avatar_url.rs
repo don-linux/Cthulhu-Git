@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
 
+use super::remote::valid_login;
+
 /// Pixels asked for. Twice the 40-point hover avatar, so it stays sharp at 2x.
 const AVATAR_PX: u32 = 96;
 
@@ -52,11 +54,7 @@ pub fn direct_avatar_url(email_key: &str) -> Option<String> {
     // The older `{login}@users.noreply.github.com`. github.com redirects
     // `/{login}.png` to the avatar host.
     let login = email_key.strip_suffix(NOREPLY_DOMAIN)?;
-    let valid = (1..=39).contains(&login.len())
-        && login
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
-    valid.then(|| format!("https://github.com/{login}.png?size={AVATAR_PX}"))
+    valid_login(login).then(|| format!("https://github.com/{login}.png?size={AVATAR_PX}"))
 }
 
 /// Gravatar's documented form: SHA-256 of the trimmed, lowercased address,
