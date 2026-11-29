@@ -53,6 +53,8 @@ pub enum HttpError {
     NotAllowed,
     #[error("too many redirects")]
     TooManyRedirects,
+    #[error("redirect without a location")]
+    NoLocation,
     #[error("the request timed out")]
     TimedOut,
     #[error("could not connect")]
@@ -191,9 +193,7 @@ pub fn get(
         }
         let response = transport.get_once(&current, &headers)?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
-            let location = response
-                .header("location")
-                .ok_or_else(|| HttpError::Transport("redirect without a location".to_owned()))?;
+            let location = response.header("location").ok_or(HttpError::NoLocation)?;
             current = resolve_location(&host, location)?;
             continue;
         }
@@ -567,9 +567,7 @@ mod tests {
         fake.reply("https://github.com/start", 302, &[], b"");
         assert_eq!(
             get(&fake, "https://github.com/start", None),
-            Err(HttpError::Transport(
-                "redirect without a location".to_owned()
-            ))
+            Err(HttpError::NoLocation)
         );
     }
 }
