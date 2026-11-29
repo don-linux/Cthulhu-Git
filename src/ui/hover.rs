@@ -111,12 +111,7 @@ fn card(
                     let date = when(hover.authored_unix, &hover.authored_at);
                     ui.label(RichText::new(date).weak());
                 }
-                Some(Err(message)) => {
-                    ui.label(RichText::new(message).color(palette.error));
-                }
-                None => {
-                    ui.label(RichText::new("Loading…").weak());
-                }
+                other => widgets::unfinished_read(ui, other.and_then(Result::err), palette),
             }
         });
     });

@@ -155,6 +155,15 @@ pub fn error_banner(ui: &mut Ui, message: &str) {
         });
 }
 
+/// A read with nothing to show yet: its error in the error color, or
+/// "Loading…" while it runs.
+pub(super) fn unfinished_read(ui: &mut Ui, error: Option<&str>, palette: &theme::Palette) {
+    ui.label(match error {
+        Some(message) => RichText::new(message).color(palette.error),
+        None => RichText::new("Loading…").weak(),
+    });
+}
+
 /// How long the "copied" notice stays up. A later copy starts the wait over.
 const CLIPBOARD_TOAST_SECS: f64 = 2.0;
 /// Clears the bottom bar (about 32px) and leaves a gap above its buttons.

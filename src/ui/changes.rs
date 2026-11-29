@@ -206,12 +206,7 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
         ui.add_space(6.0);
         match diffs.finished(&changes.key) {
             Some(Ok(diff)) => paint_diff(ui, diff, palette),
-            Some(Err(message)) => {
-                ui.label(RichText::new(message).color(palette.error));
-            }
-            None => {
-                ui.label(RichText::new("Loading…").weak());
-            }
+            other => widgets::unfinished_read(ui, other.and_then(Result::err), palette),
         }
     });
 }
