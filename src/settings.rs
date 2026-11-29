@@ -273,15 +273,13 @@ impl Settings {
     /// Stores the interface typeface. Blank names, interior newlines, and a
     /// name that is empty after sanitizing clear it.
     pub fn set_ui_font(&mut self, name: Option<String>) {
-        self.ui_font = name;
-        normalize_font_name(&mut self.ui_font);
+        self.ui_font = name.and_then(|name| sanitize_font_name(&name));
     }
 
     /// Stores the terminal typeface. Blank names, interior newlines, and a
     /// name that is empty after sanitizing clear it.
     pub fn set_terminal_font(&mut self, name: Option<String>) {
-        self.terminal_font = name;
-        normalize_font_name(&mut self.terminal_font);
+        self.terminal_font = name.and_then(|name| sanitize_font_name(&name));
     }
 
     /// A hand-edited file may repeat or pile up entries.
@@ -293,19 +291,9 @@ impl Settings {
     }
 
     fn normalize_fonts(&mut self) {
-        normalize_font_name(&mut self.ui_font);
-        normalize_font_name(&mut self.terminal_font);
-    }
-}
-
-/// Drops a blank id and stores [`sanitize_font_name`] for the rest.
-fn normalize_font_name(slot: &mut Option<String>) {
-    let Some(name) = slot.as_deref() else {
-        return;
-    };
-    match sanitize_font_name(name) {
-        Some(clean) if clean == name => {}
-        other => *slot = other,
+        for slot in [&mut self.ui_font, &mut self.terminal_font] {
+            *slot = slot.as_deref().and_then(sanitize_font_name);
+        }
     }
 }
 
@@ -316,7 +304,7 @@ fn normalize_font_name(slot: &mut Option<String>) {
 /// is empty afterwards. The stored value is this sanitized token, or `None`.
 pub fn sanitize_font_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
-    if trimmed.is_empty() || has_interior_newline(trimmed) {
+    if trimmed.contains(['\n', '\r']) {
         return None;
     }
     let stripped: String = trimmed.chars().filter(|ch| !is_bidi_control(*ch)).collect();
@@ -326,10 +314,6 @@ pub fn sanitize_font_name(name: &str) -> Option<String> {
     } else {
         Some(stripped[..stripped.floor_char_boundary(MAX_FONT_NAME_BYTES)].to_owned())
     }
-}
-
-fn has_interior_newline(name: &str) -> bool {
-    name.contains(['\n', '\r'])
 }
 
 fn is_bidi_control(ch: char) -> bool {
