@@ -744,6 +744,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     use alacritty_terminal::index::Column;
+    use alacritty_terminal::vte::ansi::Processor;
     #[cfg(unix)]
     use eframe::egui::Event;
 
@@ -919,13 +920,7 @@ mod tests {
 
     #[cfg(unix)]
     pub(super) fn test_metrics() -> Metrics {
-        Metrics {
-            cols: 80,
-            rows: 24,
-            cell_w: 8.0,
-            cell_h: 16.0,
-            font: egui::FontId::monospace(14.0),
-        }
+        grid_metrics(80, 24, 8.0, 16.0)
     }
 
     #[cfg(target_os = "linux")]
@@ -1115,33 +1110,23 @@ END
             }
         }
 
-        let copies = Arc::new(Mutex::new(Vec::new()));
         let grid = GridSize {
             columns: 8,
             screen_lines: 2,
         };
-        let mut term = Term::new(term_config(), &grid, Clipboard(Arc::clone(&copies)));
-        let mut parser = alacritty_terminal::vte::ansi::Processor::<
-            alacritty_terminal::vte::ansi::StdSyncHandler,
-        >::new();
-        // "hi" is aGk= in standard base64.
-        parser.advance(&mut term, b"\x1b]52;c;aGk=\x07");
-        assert!(copies.lock().expect("clipboard").is_empty());
-
-        let accepted = Arc::new(Mutex::new(Vec::new()));
-        let mut copying = Term::new(
-            TermConfig {
-                osc52: Osc52::OnlyCopy,
-                ..term_config()
-            },
-            &grid,
-            Clipboard(Arc::clone(&accepted)),
-        );
-        let mut parser = alacritty_terminal::vte::ansi::Processor::<
-            alacritty_terminal::vte::ansi::StdSyncHandler,
-        >::new();
-        parser.advance(&mut copying, b"\x1b]52;c;aGk=\x07");
-        assert_eq!(accepted.lock().expect("clipboard").as_slice(), ["hi"]);
+        let copied = |config| {
+            let copies = Arc::new(Mutex::new(Vec::new()));
+            let mut term = Term::new(config, &grid, Clipboard(Arc::clone(&copies)));
+            // "hi" is aGk= in standard base64.
+            <Processor>::new().advance(&mut term, b"\x1b]52;c;aGk=\x07");
+            copies.lock().expect("clipboard").clone()
+        };
+        assert_eq!(copied(term_config()), Vec::<String>::new());
+        let copying = TermConfig {
+            osc52: Osc52::OnlyCopy,
+            ..term_config()
+        };
+        assert_eq!(copied(copying), ["hi"]);
     }
 
     /// (case, new size, child alive, resize). Cell pixels are
@@ -1181,10 +1166,6 @@ END
     /// terminal. Ctrl+Tab does, so the keyboard is never trapped.
     #[cfg(unix)]
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one live shell for every key; a shell per key would repeat its startup"
-    )]
     fn focused_terminal_keeps_escape_tab_and_arrows_until_ctrl_tab() {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let cwd = dir.path().to_owned();
@@ -1212,17 +1193,22 @@ END
             thread::sleep(Duration::from_millis(10));
         }
         let inside = Pos2::new(320.0, 200.0);
-        harness.hover_at(inside);
-        for pressed in [true, false] {
+        let press = |harness: &mut egui_kittest::Harness<'_, _>, pos, pressed| {
             harness.event(Event::PointerButton {
-                pos: inside,
+                pos,
                 button: egui::PointerButton::Primary,
                 pressed,
                 modifiers: Modifiers::NONE,
             });
             harness.step();
-        }
-        harness.step();
+        };
+        let click = |harness: &mut egui_kittest::Harness<'_, _>| {
+            harness.hover_at(inside);
+            press(harness, inside, true);
+            press(harness, inside, false);
+            harness.step();
+        };
+        click(&mut harness);
         let focused = |harness: &egui_kittest::Harness<'_, Option<Terminal>>| {
             harness
                 .ctx
@@ -1250,13 +1236,7 @@ END
         for (at, pressed) in [(Pos2::new(20.0, 40.0), true), (inside, false)] {
             harness.hover_at(at);
             harness.step();
-            harness.event(Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
-            harness.step();
+            press(&mut harness, at, pressed);
         }
         let selected = match harness.state() {
             Some(Terminal::Live(session)) => session.term.lock().selection_to_string(),
@@ -1281,17 +1261,7 @@ END
                 harness.ctx.memory(egui::Memory::focused).is_some(),
                 "{modifiers:?}+Tab dropped focus instead of moving it"
             );
-            harness.hover_at(inside);
-            for pressed in [true, false] {
-                harness.event(Event::PointerButton {
-                    pos: inside,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                });
-                harness.step();
-            }
-            harness.step();
+            click(&mut harness);
         }
     }
 
@@ -1379,10 +1349,7 @@ END
                 &grid,
                 alacritty_terminal::event::VoidListener,
             );
-            let mut parser = alacritty_terminal::vte::ansi::Processor::<
-                alacritty_terminal::vte::ansi::StdSyncHandler,
-            >::new();
-            parser.advance(&mut term, bytes);
+            <Processor>::new().advance(&mut term, bytes);
             assert_eq!(prompt_span(&term), expected, "{case}");
         }
     }
