@@ -317,6 +317,8 @@ pub struct CommitStats {
 /// `None` for a binary file, where git prints `-`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitFile {
+    /// The path `git show -- <path>` takes: the removed path of a deletion,
+    /// the post-image path of a rename.
     pub path: String,
     pub previous: Option<String>,
     pub insertions: Option<u64>,
@@ -326,12 +328,6 @@ pub struct CommitFile {
 impl CommitFile {
     pub fn is_binary(&self) -> bool {
         self.insertions.is_none() || self.deletions.is_none()
-    }
-
-    /// Path passed to `git show -- <path>`. For a deletion this is the path
-    /// that was removed; for a rename it is the post-image path.
-    pub fn diff_path(&self) -> &str {
-        &self.path
     }
 }
 
@@ -1119,7 +1115,6 @@ mod tests {
             ]
         );
         assert!(files[1].is_binary());
-        assert_eq!(files[0].diff_path(), "new name");
     }
 
     #[test]
