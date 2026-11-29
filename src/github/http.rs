@@ -167,7 +167,7 @@ fn read_body(body: &mut ureq::Body) -> Result<Vec<u8>, HttpError> {
         .take(MAX_BODY + 1)
         .read_to_end(&mut bytes)
         .map_err(classify_io)?;
-    if bytes.len() as u64 > MAX_BODY {
+    if bytes.len() > MAX_BODY as usize {
         return Err(HttpError::TooLarge);
     }
     Ok(bytes)
