@@ -10,14 +10,38 @@ use proptest::prelude::*;
 use proptest::string::string_regex;
 
 use super::client::{commit_accounts, fetch_image};
-use super::http::{allowed_host, get};
+use super::http::get;
 use super::*;
 use crate::test_support::{
-    FakeTransport, NOW, auth_value, commit_json, context, list_url, resolver,
+    FakeTransport, NOW, ask, auth_value, commit_json, context, list_url, resolver,
 };
 
 /// A user's token; no other test input contains it.
 const SECRET: &str = "ghp_SentinelTokenValue0000aaaa";
+
+/// The hosts a request may reach, written out here rather than read from
+/// http.rs, so that widening the allowlist there fails these tests.
+const HOSTS: [&str; 6] = [
+    "api.github.com",
+    "avatars.githubusercontent.com",
+    "github.com",
+    "gravatar.com",
+    "www.gravatar.com",
+    "secure.gravatar.com",
+];
+
+/// The host an HTTPS URL reaches, when it is one of [`HOSTS`]. Anything else
+/// before the path, such as a port or `user@`, is not a listed host.
+fn listed_host(url: &str) -> Option<&'static str> {
+    let rest = url
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .and_then(|_| url.get(8..))?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    HOSTS
+        .into_iter()
+        .find(|listed| listed.eq_ignore_ascii_case(host))
+}
 
 #[test]
 fn hostile_author_avatar_urls_never_leave_the_allowlist() {
@@ -28,8 +52,7 @@ fn hostile_author_avatar_urls_never_leave_the_allowlist() {
         userinfo.as_str(),
         "https://avatars.githubusercontent.com.evil.example/u/1",
     ];
-    let context = context();
-    let emails = ["person@example.com".to_owned()];
+    let email = "person@example.com";
     for (index, avatar) in avatars.into_iter().enumerate() {
         let fake = Arc::new(FakeTransport::default());
         let sha = format!("{index:040x}");
@@ -37,14 +60,9 @@ fn hostile_author_avatar_urls_never_leave_the_allowlist() {
             &list_url(100, Some("aaa111")),
             200,
             &[("x-ratelimit-remaining", "50")],
-            format!("[{}]", commit_json(&sha, &emails[0], Some(avatar))).as_bytes(),
+            format!("[{}]", commit_json(&sha, email, Some(avatar))).as_bytes(),
         );
-        let query = AvatarQuery {
-            emails: &emails,
-            repo: Some(&context),
-            authored: Some(&sha),
-        };
-        let urls = resolver(&fake).resolve(&query, NOW).urls;
+        let urls = ask(&mut resolver(&fake), email, Some(&sha), NOW).urls;
         assert!(!urls.is_empty(), "{avatar}");
         for url in &urls {
             let _ = fetch_image(fake.as_ref(), url);
@@ -53,7 +71,7 @@ fn hostile_author_avatar_urls_never_leave_the_allowlist() {
             }
         }
         for url in fake.urls() {
-            assert!(allowed_host(&url).is_ok(), "{avatar}: requested {url}");
+            assert!(listed_host(&url).is_some(), "{avatar}: requested {url}");
         }
     }
 }
@@ -119,9 +137,9 @@ proptest! {
         let _ = get(&fake, &url, Some(&token));
         let expected = format!("Bearer {SECRET}");
         for (requested, headers) in fake.requests.lock().expect("requests").iter() {
-            let host = allowed_host(requested);
-            prop_assert!(host.is_ok(), "{requested} was sent");
-            let on_api = host.as_deref() == Ok("api.github.com");
+            let host = listed_host(requested);
+            prop_assert!(host.is_some(), "{requested} was sent");
+            let on_api = host == Some("api.github.com");
             prop_assert_eq!(auth_value(headers), on_api.then_some(expected.as_str()));
         }
     }

@@ -204,7 +204,7 @@ pub(super) fn get(
 
 /// The lowercase host of an HTTPS URL on the default port, without
 /// credentials, when it is one of [`ALLOWED_HOSTS`].
-pub(super) fn allowed_host(url: &str) -> Result<String, HttpError> {
+fn allowed_host(url: &str) -> Result<String, HttpError> {
     let uri: Uri = url.parse().map_err(|_| HttpError::NotAllowed)?;
     if uri.scheme_str() != Some("https") {
         return Err(HttpError::NotAllowed);
