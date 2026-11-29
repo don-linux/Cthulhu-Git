@@ -2833,18 +2833,20 @@ END
     }
 
     /// (case, screen columns, bytes, prompt rows). A blank row ends the
-    /// prompt above the cursor; a colored or inverse space does not. A block
-    /// taller than the preview keeps the rows nearest the cursor.
+    /// prompt above the cursor; a colored or inverse space does not, but the
+    /// spacer a wrapped wide character leaves is blank. A block taller than
+    /// the preview keeps the rows nearest the cursor.
     #[test]
     fn prompt_span_is_the_block_that_ends_at_the_cursor() {
         #[rustfmt::skip]
-        let cases: [(&str, usize, &[u8], Range<usize>); 6] = [
+        let cases: [(&str, usize, &[u8], Range<usize>); 7] = [
             ("one-line prompt", 40, b"$ ", 0..1),
             ("blank line above", 40, b"\r\n~/repo on main\r\n> ", 1..3),
             ("colored space", 40, b"\x1b[41m \x1b[0m\r\n>", 0..2),
             ("inverse space", 40, b"\x1b[7m \x1b[0m\r\n>", 0..2),
             ("ten rows", 8, b"x\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx", 2..10),
             ("output, blank, prompt", 40, b"hello\r\n\r\n$ ", 2..3),
+            ("wrapped wide char", 8, b"\x1b[41m\x1b[8G\xe4\xb8\xad", 1..2),
         ];
         for (case, columns, bytes, expected) in cases {
             let grid = GridSize {
