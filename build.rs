@@ -29,7 +29,6 @@ const UNKNOWN: &str = "unknown";
 
 fn main() {
     println!("cargo::rerun-if-changed={ICON_SVG}");
-    println!("cargo::rerun-if-changed=build.rs");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let svg = fs::read(ICON_SVG).expect("read assets/icon.svg");
@@ -48,18 +47,6 @@ fn main() {
     }
 }
 
-/// tiny-skia keeps premultiplied alpha; ICO files want straight RGBA.
-fn straight_rgba(pixmap: &tiny_skia::Pixmap) -> Vec<u8> {
-    pixmap
-        .pixels()
-        .iter()
-        .flat_map(|pixel| {
-            let color = pixel.demultiply();
-            [color.red(), color.green(), color.blue(), color.alpha()]
-        })
-        .collect()
-}
-
 fn render(tree: &usvg::Tree, size: u32) -> tiny_skia::Pixmap {
     let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("non-zero icon size");
     let scale = size as f32 / tree.size().width();
@@ -74,7 +61,8 @@ fn render(tree: &usvg::Tree, size: u32) -> tiny_skia::Pixmap {
 fn embed_windows_resources(tree: &usvg::Tree, out_dir: &Path) {
     let mut icon_dir = ico::IconDir::new(ico::ResourceType::Icon);
     for size in WINDOWS_ICON_SIZES {
-        let rgba = straight_rgba(&render(tree, size));
+        // tiny-skia keeps premultiplied alpha; ICO files want straight RGBA.
+        let rgba = render(tree, size).take_demultiplied();
         let image = ico::IconImage::from_rgba_data(size, size, rgba);
         // 32-bit BMP for the small sizes (read by every Windows component),
         // PNG for 256 px as Microsoft recommends.
