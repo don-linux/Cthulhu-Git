@@ -35,7 +35,7 @@ modal and the terminal's ANSI colors are the exceptions.
 | `src/ui/mod.rs` | `CthulhuApp::new` | Applies the saved theme at startup |
 | `src/ui/widgets.rs`, `home.rs`, `repo_view.rs`, `settings.rs` | `theme::current(..).palette` | Where views read colors |
 | `src/ui/terminal.rs` | `theme::current(..).palette` | Answers the shell's color queries with the colors it paints |
-| `src/ui/history.rs`, `hover.rs`, `changes.rs`, `avatars.rs`, `terminal.rs` | `&Palette` | Read the palette their callers pass |
+| `src/ui/history.rs`, `history/glow.rs`, `hover.rs`, `changes.rs`, `avatars.rs`, `terminal.rs`, `terminal/paint.rs` | `&Palette` | Read the palette their callers pass |
 
 ## Palette roles
 

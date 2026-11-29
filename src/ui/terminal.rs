@@ -10,6 +10,7 @@
 
 mod input;
 mod launch;
+mod paint;
 
 use std::borrow::Cow;
 use std::io;
@@ -25,14 +26,12 @@ use alacritty_terminal::grid::{Dimensions, GridIterator, Indexed};
 use alacritty_terminal::index::Point;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::term::{
-    Config as TermConfig, Osc52, RenderableCursor, Term, color, point_to_viewport,
-};
+use alacritty_terminal::term::{Config as TermConfig, Osc52, Term, point_to_viewport};
 use alacritty_terminal::tty::{self, Pty};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, EventFilter, FocusDirection, FontId, Id, Key, Modifiers,
-    Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+    self, Align2, CursorIcon, EventFilter, FocusDirection, FontId, Id, Key, Modifiers, Painter,
+    Pos2, Rect, RichText, Sense, Ui, Vec2,
 };
 
 use super::theme::Palette;
@@ -40,6 +39,7 @@ use input::{handle_keys, handle_pointer};
 #[cfg(any(windows, test))]
 use launch::windows_file;
 use launch::{ensure_cwd, shell, shell_env};
+use paint::{paint, reported_color};
 
 const DETAIL_MIN_HEIGHT: f32 = 120.0;
 const TERMINAL_MIN_HEIGHT: f32 = 80.0;
@@ -742,159 +742,6 @@ fn cell_size(ui: &Ui) -> (FontId, f32, f32) {
     (font, cell_w, cell_h)
 }
 
-/// The screen, its top-left cell at `origin`.
-fn paint(
-    painter: &Painter,
-    session: &ShellSession,
-    origin: Pos2,
-    metrics: &Metrics,
-    palette: &Palette,
-) {
-    let term = session.term.lock();
-    let content = term.renderable_content();
-    let offset = content.display_offset;
-    let cursor = content.cursor;
-    let selection = content.selection;
-    let colors = content.colors;
-    // The grid has the strip's size, and the painter clips to the strip.
-    for (point, indexed) in screen_cells(content.display_iter, offset) {
-        let selected = selection
-            .is_some_and(|range| range.contains_cell(&indexed, cursor.point, cursor.shape));
-        let mut fg = resolve_color(indexed.fg, colors, palette);
-        let mut bg = resolve_color(indexed.bg, colors, palette);
-        if indexed.flags.contains(Flags::INVERSE) {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        if selected {
-            bg = palette.selection;
-        }
-        let on_cursor = cursor.point == indexed.point && cursor.shape != CursorShape::Hidden;
-        if on_cursor && cursor.shape == CursorShape::Block {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        let wide = indexed.flags.contains(Flags::WIDE_CHAR);
-        let cell = cell_rect(origin, metrics, point.column.0, point.line, wide);
-        if bg != palette.background || selected || on_cursor {
-            painter.rect_filled(cell, 0.0, bg);
-        }
-        if !indexed.flags.contains(Flags::HIDDEN) && indexed.c != ' ' {
-            let mut text = String::new();
-            text.push(indexed.c);
-            if let Some(extra) = indexed.zerowidth() {
-                text.extend(extra);
-            }
-            painter.text(cell.min, Align2::LEFT_TOP, text, metrics.font.clone(), fg);
-        }
-        if on_cursor && cursor.shape != CursorShape::Block {
-            paint_cursor(painter, cell, cursor, fg);
-        }
-    }
-}
-
-fn paint_cursor(painter: &Painter, cell: Rect, cursor: RenderableCursor, color: Color32) {
-    let rect = match cursor.shape {
-        CursorShape::Underline => {
-            Rect::from_min_max(Pos2::new(cell.min.x, cell.max.y - 2.0), cell.max)
-        }
-        CursorShape::Beam => Rect::from_min_max(cell.min, Pos2::new(cell.min.x + 2.0, cell.max.y)),
-        CursorShape::HollowBlock => {
-            painter.rect_stroke(cell, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
-            return;
-        }
-        CursorShape::Block | CursorShape::Hidden => return,
-    };
-    painter.rect_filled(rect, 0.0, color);
-}
-
-fn cell_rect(origin: Pos2, metrics: &Metrics, col: usize, row: usize, wide: bool) -> Rect {
-    let span = if wide { 2.0 } else { 1.0 };
-    let min = Pos2::new(
-        origin.x + col as f32 * metrics.cell_w,
-        origin.y + row as f32 * metrics.cell_h,
-    );
-    Rect::from_min_size(min, Vec2::new(metrics.cell_w * span, metrics.cell_h))
-}
-
-/// What `color` paints with: the color the program set, else this widget's.
-/// Text, bright text and the cursor are the palette's text; the ANSI colors
-/// and the 256-color cube are [`ansi_color`], the dim ones at normal strength.
-fn resolve_color(color: Color, colors: &color::Colors, palette: &Palette) -> Color32 {
-    let index = match color {
-        Color::Spec(rgb) => return Color32::from_rgb(rgb.r, rgb.g, rgb.b),
-        Color::Indexed(index) => usize::from(index),
-        Color::Named(named) => named as usize,
-    };
-    if let Some(rgb) = colors[index] {
-        return Color32::from_rgb(rgb.r, rgb.g, rgb.b);
-    }
-    let dim = NamedColor::DimBlack as usize;
-    match color {
-        Color::Named(NamedColor::Background) => palette.background,
-        Color::Named(NamedColor::DimForeground) => palette.text_muted,
-        // Past the 256 colors: read as a color number, the cursor would be
-        // green and the bright text yellow.
-        Color::Named(
-            NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor,
-        ) => palette.text,
-        Color::Named(_) if index >= dim => ansi_color((index - dim) as u8),
-        // A color number: below 256.
-        _ => ansi_color(index as u8),
-    }
-}
-
-/// The answer to a color query (OSC 4, 10, 11, 12): the color the program set,
-/// or else the one this widget paints.
-fn reported_color(colors: &color::Colors, index: usize, palette: &Palette) -> Rgb {
-    let color = match u8::try_from(index) {
-        Ok(ansi) => Color::Indexed(ansi),
-        Err(_) if index == NamedColor::Background as usize => Color::Named(NamedColor::Background),
-        Err(_) if index == NamedColor::Cursor as usize => Color::Named(NamedColor::Cursor),
-        Err(_) => Color::Named(NamedColor::Foreground),
-    };
-    let painted = resolve_color(color, colors, palette);
-    Rgb {
-        r: painted.r(),
-        g: painted.g(),
-        b: painted.b(),
-    }
-}
-
-/// The sixteen ANSI colors, the 6×6×6 cube and the gray ramp, as xterm
-/// numbers them.
-fn ansi_color(index: u8) -> Color32 {
-    const ANSI: [[u8; 3]; 16] = [
-        [0x1a, 0x1b, 0x26],
-        [0xf7, 0x76, 0x8e],
-        [0x9e, 0xce, 0x6a],
-        [0xe0, 0xaf, 0x68],
-        [0x7a, 0xa2, 0xf7],
-        [0xbb, 0x9a, 0xf7],
-        [0x7d, 0xcf, 0xff],
-        [0xc0, 0xca, 0xf5],
-        [0x41, 0x48, 0x68],
-        [0xff, 0x9e, 0x64],
-        [0x73, 0xda, 0xca],
-        [0xe0, 0xaf, 0x68],
-        [0x2a, 0xc3, 0xde],
-        [0xf7, 0x76, 0x8e],
-        [0xb4, 0xf9, 0xf8],
-        [0xd5, 0xdb, 0xe6],
-    ];
-    if index < 16 {
-        let [r, g, b] = ANSI[usize::from(index)];
-        return Color32::from_rgb(r, g, b);
-    }
-    if index < 232 {
-        let cube = index - 16;
-        let level = |step: u8| {
-            if step == 0 { 0 } else { 55 + step * 40 }
-        };
-        return Color32::from_rgb(level(cube / 36), level((cube / 6) % 6), level(cube % 6));
-    }
-    let gray = 8 + 10 * (index - 232);
-    Color32::from_gray(gray)
-}
-
 /// Heights of the detail pane, the splitter and the terminal strip, out of
 /// `available`. Dragging the splitter never hides either pane.
 pub fn split_height(ui: &mut Ui, view_id: Id, available: f32) -> (f32, f32, f32) {
@@ -1485,81 +1332,6 @@ END
                 harness.step();
             }
             harness.step();
-        }
-    }
-
-    /// Colors the program did not set are this widget's. Programs such as vim
-    /// ask for the background (OSC 11) to pick light or dark colors, so an
-    /// unset color is answered with what is painted.
-    #[test]
-    fn unset_colors_paint_and_report_the_widgets_own() {
-        let palette = super::super::theme::DEFAULT_THEME.palette;
-        let unset = color::Colors::default();
-        for (color, expected) in [
-            (Color::Named(NamedColor::Foreground), palette.text),
-            (Color::Named(NamedColor::BrightForeground), palette.text),
-            (Color::Named(NamedColor::Cursor), palette.text),
-            (Color::Named(NamedColor::DimForeground), palette.text_muted),
-            (Color::Named(NamedColor::Background), palette.background),
-            (Color::Named(NamedColor::BrightWhite), ansi_color(15)),
-            (Color::Named(NamedColor::DimWhite), ansi_color(7)),
-            // The table, the corners of the 6x6x6 cube, one inner step on
-            // each axis (xterm's #5f87af), and the ends of the gray ramp.
-            (Color::Indexed(1), Color32::from_rgb(0xf7, 0x76, 0x8e)),
-            (Color::Indexed(16), Color32::from_rgb(0, 0, 0)),
-            (Color::Indexed(67), Color32::from_rgb(95, 135, 175)),
-            (Color::Indexed(231), Color32::from_rgb(255, 255, 255)),
-            (Color::Indexed(232), Color32::from_gray(8)),
-            (Color::Indexed(255), Color32::from_gray(238)),
-            (
-                Color::Spec(Rgb { r: 1, g: 2, b: 3 }),
-                Color32::from_rgb(1, 2, 3),
-            ),
-        ] {
-            assert_eq!(
-                resolve_color(color, &unset, &palette),
-                expected,
-                "{color:?}"
-            );
-        }
-
-        let rgb = |color: Color32| Rgb {
-            r: color.r(),
-            g: color.g(),
-            b: color.b(),
-        };
-        let set = Rgb { r: 1, g: 2, b: 3 };
-        let mut colors = color::Colors::default();
-        colors[NamedColor::Cursor] = Some(set);
-        colors[5] = Some(set);
-        for (index, expected) in [
-            (NamedColor::Foreground as usize, rgb(palette.text)),
-            (NamedColor::Background as usize, rgb(palette.background)),
-            (NamedColor::Cursor as usize, set),
-            (1, rgb(ansi_color(1))),
-            (5, set),
-        ] {
-            assert_eq!(
-                reported_color(&colors, index, &palette),
-                expected,
-                "{index}"
-            );
-        }
-    }
-
-    /// (column, row, wide, cell) for 8x16 cells from (100, 50). A wide
-    /// character takes two columns.
-    #[test]
-    fn cells_are_laid_out_from_the_origin() {
-        let metrics = grid_metrics(80, 24, 8.0, 16.0);
-        for (col, row, wide, [left, top, right]) in [
-            (0, 0, false, [100.0, 50.0, 108.0]),
-            (3, 2, false, [124.0, 82.0, 132.0]),
-            (3, 2, true, [124.0, 82.0, 140.0]),
-        ] {
-            let cell = cell_rect(Pos2::new(100.0, 50.0), &metrics, col, row, wide);
-            let expected = Rect::from_x_y_ranges(left..=right, top..=top + 16.0);
-            assert_eq!(cell, expected, "{col},{row} wide {wide}");
         }
     }
 
