@@ -630,9 +630,8 @@ fn token_status(
 /// so a new family shows up here without touching the repository session.
 /// Pointer and keyboard are ignored.
 fn shell_preview(ui: &mut Ui, palette: &Palette, preview: &mut Option<Terminal>, cwd: &Path) {
-    let row = terminal_row_height(ui);
-    let lines = terminal::preview_line_count(preview.as_ref()) as f32;
-    let size = Vec2::new(ui.available_width(), row * lines + PREVIEW_PAD * 2.0);
+    let height = terminal::preview_height(ui, preview.as_ref());
+    let size = Vec2::new(ui.available_width(), height + PREVIEW_PAD * 2.0);
     let drawn = ui.allocate_ui(size, |ui| {
         ui.set_min_size(size);
         let outer = ui.max_rect();
@@ -654,11 +653,6 @@ fn shell_preview(ui: &mut Ui, palette: &Palette, preview: &mut Option<Terminal>,
         Stroke::new(1.0, palette.border),
         egui::StrokeKind::Inside,
     );
-}
-
-fn terminal_row_height(ui: &Ui) -> f32 {
-    let font = fonts::terminal_font_id(ui);
-    ui.ctx().fonts_mut(|fonts| fonts.row_height(&font).max(1.0))
 }
 
 fn nav_button(ui: &mut Ui, label: &str, icon: Icon, selected: bool) -> egui::Response {

@@ -687,16 +687,18 @@ const PREVIEW_SCREEN_ROWS: usize = 32;
 /// nearest the cursor, so a noisy startup file does not take the page.
 const PREVIEW_MAX_LINES: usize = 8;
 
-/// Rows the settings preview should reserve for the current prompt.
+/// Height the settings preview should reserve for the current prompt, in
+/// rows as tall as the grid's, so `place_prompt` finds the box the right size.
 ///
 /// One row until the shell is on screen. A live shell reports the prompt
 /// block that ends at the cursor.
-pub fn preview_line_count(terminal: Option<&Terminal>) -> usize {
+pub fn preview_height(ui: &Ui, terminal: Option<&Terminal>) -> f32 {
+    let (_, _, cell_h) = cell_size(ui);
     let Some(Terminal::Live(session)) = terminal else {
-        return 1;
+        return cell_h;
     };
     let term = session.term.lock();
-    prompt_span(&term).len().max(1)
+    prompt_span(&term).len().max(1) as f32 * cell_h
 }
 
 /// Screen rows of the prompt block, ending at the cursor.
@@ -952,13 +954,7 @@ fn exited_prompt(ui: &mut Ui, rect: Rect, message: String, palette: &Palette) ->
 }
 
 fn metrics(ui: &Ui, rect: Rect) -> Metrics {
-    let font = super::fonts::terminal_font_id(ui);
-    let (cell_w, cell_h) = ui.ctx().fonts_mut(|fonts| {
-        (
-            fonts.glyph_width(&font, 'M').max(1.0),
-            fonts.row_height(&font).max(1.0),
-        )
-    });
+    let (font, cell_w, cell_h) = cell_size(ui);
     Metrics {
         cols: ((rect.width() / cell_w).floor() as usize).max(1),
         rows: ((rect.height() / cell_h).floor() as usize).max(1),
@@ -966,6 +962,18 @@ fn metrics(ui: &Ui, rect: Rect) -> Metrics {
         cell_h,
         font,
     }
+}
+
+/// The terminal font, the width of its `M` and its row height.
+fn cell_size(ui: &Ui) -> (FontId, f32, f32) {
+    let font = super::fonts::terminal_font_id(ui);
+    let (cell_w, cell_h) = ui.ctx().fonts_mut(|fonts| {
+        (
+            fonts.glyph_width(&font, 'M').max(1.0),
+            fonts.row_height(&font).max(1.0),
+        )
+    });
+    (font, cell_w, cell_h)
 }
 
 /// The screen, its top-left cell at `origin`.
