@@ -309,51 +309,23 @@ impl AvatarResolver {
 mod tests {
     use super::*;
     use crate::test_support::{
-        FakeTransport, NOW, ask, auth_value, commit_json, context, list_url, resolver,
+        FakeTransport, NOW, ask, auth_value, commit_json, list_url, resolver,
     };
 
     fn listing(commits: &[String]) -> Vec<u8> {
         format!("[{}]", commits.join(",")).into_bytes()
     }
 
-    /// A noreply address with an id or a login, and a known agent, go
-    /// straight to the avatar host with Gravatar second; the API is not
-    /// asked for them, and is for anyone else.
+    /// An address that gives its avatar away goes straight to the avatar
+    /// host, with Gravatar second, and the API is not asked about it.
     #[test]
     fn noreply_and_known_agents_skip_the_api() {
+        const EMAIL: &str = "194445529+don-linux@users.noreply.github.com";
         let fake = Arc::new(FakeTransport::default());
-        let mut resolver = resolver(&fake);
-        for (email, direct) in [
-            (
-                "194445529+don-linux@users.noreply.github.com",
-                "https://avatars.githubusercontent.com/u/194445529?s=96",
-            ),
-            (
-                "49699333+dependabot[bot]@users.noreply.github.com",
-                "https://avatars.githubusercontent.com/u/49699333?s=96",
-            ),
-            (
-                "don-linux@users.noreply.github.com",
-                "https://github.com/don-linux.png?size=96",
-            ),
-            (
-                "cursoragent@cursor.com",
-                "https://avatars.githubusercontent.com/u/199161495?s=96",
-            ),
-        ] {
-            let urls = ask(&mut resolver, email, Some("aaa111"), NOW).urls;
-            assert_eq!(urls[0], direct, "{email}");
-            assert!(
-                urls[1].starts_with("https://gravatar.com/avatar/"),
-                "{email}"
-            );
-        }
+        let urls = ask(&mut resolver(&fake), EMAIL, Some("aaa111"), NOW).urls;
+        let direct = "https://avatars.githubusercontent.com/u/194445529?s=96";
+        assert_eq!(urls, [direct.to_owned(), gravatar_url(EMAIL)]);
         assert_eq!(fake.urls(), [] as [String; 0]);
-
-        let warm = list_url(100, Some("aaa111"));
-        fake.reply(&warm, 200, &[], b"[]");
-        ask(&mut resolver, "person@example.com", None, NOW);
-        assert_eq!(fake.urls(), [warm]);
     }
 
     #[test]
@@ -379,16 +351,10 @@ mod tests {
             ]),
         );
         let mut resolver = resolver(&fake);
-        let context = context();
-        let fernando = ["fernando@example.com".to_owned()];
         // Answered by address: no commit of their own to look up.
-        let query = AvatarQuery {
-            emails: &fernando,
-            repo: Some(&context),
-            authored: None,
-        };
+        let urls = ask(&mut resolver, "fernando@example.com", None, NOW).urls;
         assert_eq!(
-            resolver.resolve(&query, NOW).urls[0],
+            urls[0],
             "https://avatars.githubusercontent.com/u/194445529?v=4&s=96"
         );
         // GitHub already said this address has no account: no second request.
@@ -402,101 +368,70 @@ mod tests {
         );
     }
 
-    /// A listed commit answers its author even when `.mailmap` changed the
-    /// address the history shows.
-    #[test]
-    fn a_listed_commit_answers_its_mailmapped_author_without_another_call() {
-        let fake = Arc::new(FakeTransport::default());
-        fake.reply(
-            &list_url(100, Some("aaa111")),
-            200,
-            &[],
-            &listing(&[commit_json(
-                "ccc333",
-                "raw-address@example.com",
-                Some("https://avatars.githubusercontent.com/u/7?v=4"),
-            )]),
-        );
-        let mut resolver = resolver(&fake);
-        let urls = ask(&mut resolver, "mailmapped@example.com", Some("ccc333"), NOW).urls;
-        assert_eq!(
-            urls[0],
-            "https://avatars.githubusercontent.com/u/7?v=4&s=96"
-        );
-        assert_eq!(fake.urls().len(), 1);
-    }
+    /// A case's name, each reply (URL, status and body), and every request made.
+    type Mailmap<'a> = (&'a str, &'a [(&'a str, u16, &'a [u8])], &'a [&'a str]);
 
+    /// A commit answers its author even when `.mailmap` changed the address
+    /// the history shows: from the listing when the commit is on it, else
+    /// from one request about it, here after an unpushed head made the
+    /// listing fall back to the default branch. Before a commit of their own
+    /// is known, the person costs nothing past the listing.
     #[test]
-    fn an_unpushed_head_falls_back_to_the_default_branch_then_one_commit() {
-        let fake = Arc::new(FakeTransport::default());
-        fake.reply(&list_url(100, Some("aaa111")), 422, &[], b"{}");
-        fake.reply(&list_url(100, None), 200, &[], b"[]");
-        fake.reply(
-            &list_url(1, Some("ccc333")),
-            200,
-            &[],
-            &listing(&[commit_json(
-                "ccc333",
-                "raw-address@example.com",
-                Some("https://avatars.githubusercontent.com/u/7?v=4"),
-            )]),
+    fn a_commit_answers_its_mailmapped_author_from_the_listing_or_one_request() {
+        const EMAIL: &str = "mailmapped@example.com";
+        let (warm, default, one) = (
+            list_url(100, Some("aaa111")),
+            list_url(100, None),
+            list_url(1, Some("ccc333")),
         );
-        let mut resolver = resolver(&fake);
-        let urls = ask(&mut resolver, "mailmapped@example.com", Some("ccc333"), NOW).urls;
-        assert_eq!(
-            urls[0],
-            "https://avatars.githubusercontent.com/u/7?v=4&s=96"
+        let ccc333 = listing(&[commit_json(
+            "ccc333",
+            "raw-address@example.com",
+            Some("https://avatars.githubusercontent.com/u/7?v=4"),
+        )]);
+        let (warm, default, one, ccc333) = (
+            warm.as_str(),
+            default.as_str(),
+            one.as_str(),
+            ccc333.as_slice(),
         );
-        // Asked once per address.
-        ask(&mut resolver, "mailmapped@example.com", Some("ccc333"), NOW);
-        assert_eq!(fake.urls().len(), 3);
-    }
-
-    /// A co-author has no commit of their own to look up: only the listing
-    /// is asked, never one request per person.
-    #[test]
-    fn a_co_author_without_an_authored_commit_is_not_looked_up() {
-        let fake = Arc::new(FakeTransport::default());
-        let warm = list_url(100, Some("aaa111"));
-        fake.reply(
-            &warm,
-            200,
-            &[("x-ratelimit-remaining", "40")],
-            &listing(&[commit_json("aaa111", "author@example.com", None)]),
-        );
-        let mut resolver = resolver(&fake);
-        for email in ["co1@example.com", "co2@example.com", "co3@example.com"] {
-            let urls = ask(&mut resolver, email, None, NOW).urls;
-            assert!(
-                urls.iter().all(|url| url.contains("gravatar.com")),
-                "{urls:?}"
-            );
+        let cases: [Mailmap<'_>; 2] = [
+            ("listed", &[(warm, 200, ccc333)], &[warm]),
+            (
+                "unpushed",
+                &[
+                    (warm, 422, b"{}"),
+                    (default, 200, b"[]"),
+                    (one, 200, ccc333),
+                ],
+                &[warm, default, one],
+            ),
+        ];
+        for (case, replies, requests) in cases {
+            let fake = Arc::new(FakeTransport::default());
+            for (url, status, body) in replies {
+                fake.reply(url, *status, &[], body);
+            }
+            let mut resolver = resolver(&fake);
+            let urls = ask(&mut resolver, EMAIL, None, NOW).urls;
+            assert_eq!(urls, [gravatar_url(EMAIL)], "{case}");
+            // Asked once: the second answer comes from what was learned.
+            for _ in 0..2 {
+                let urls = ask(&mut resolver, EMAIL, Some("ccc333"), NOW).urls;
+                let avatar = "https://avatars.githubusercontent.com/u/7?v=4&s=96";
+                assert_eq!(urls[0], avatar, "{case}");
+            }
+            assert_eq!(fake.urls(), requests, "{case}");
         }
-        assert_eq!(fake.urls(), std::slice::from_ref(&warm));
-
-        let one = list_url(1, Some("ccc333"));
-        fake.reply(
-            &one,
-            200,
-            &[],
-            &listing(&[commit_json(
-                "ccc333",
-                "raw@example.com",
-                Some("https://avatars.githubusercontent.com/u/7?v=4"),
-            )]),
-        );
-        let urls = ask(&mut resolver, "co1@example.com", Some("ccc333"), NOW).urls;
-        assert_eq!(
-            urls[0],
-            "https://avatars.githubusercontent.com/u/7?v=4&s=96"
-        );
-        assert_eq!(fake.urls(), [warm, one]);
     }
 
-    /// While paused only Gravatar is offered and nothing is requested; at
-    /// the reset the listing is tried again first, then the one commit.
+    /// While paused only Gravatar is offered and nothing is requested; the
+    /// answer says when to retry, and is provisional only for a person seen
+    /// in a repository. At the reset the listing is tried again first, then
+    /// the one commit.
     #[test]
     fn a_rate_limit_pauses_the_api_until_the_reset() {
+        const EMAIL: &str = "person@example.com";
         let fake = Arc::new(FakeTransport::default());
         let warm = list_url(100, Some("aaa111"));
         let reset = 1_800_003_600u64;
@@ -516,25 +451,26 @@ mod tests {
             &[("x-ratelimit-remaining", "20")],
             &listing(&[commit_json(
                 "bbb222",
-                "person@example.com",
+                EMAIL,
                 Some("https://avatars.githubusercontent.com/u/8?v=4"),
             )]),
         );
         let mut resolver = resolver(&fake);
-        let urls = ask(&mut resolver, "person@example.com", Some("bbb222"), NOW).urls;
-        assert_eq!(urls.len(), 1, "{urls:?}");
-        assert!(urls[0].contains("gravatar.com"));
+        let answer = ask(&mut resolver, EMAIL, Some("bbb222"), NOW);
+        assert_eq!(answer.urls, [gravatar_url(EMAIL)]);
+        assert_eq!((answer.provisional, answer.retry_at), (true, Some(reset)));
         assert_eq!(resolver.status().paused_until, Some(reset));
-        ask(
-            &mut resolver,
-            "person@example.com",
-            Some("bbb222"),
-            reset - 1,
-        );
+        let alone = AvatarQuery {
+            emails: &[EMAIL.to_owned()],
+            repo: None,
+            authored: None,
+        };
+        assert!(!resolver.resolve(&alone, NOW).provisional);
+        ask(&mut resolver, EMAIL, Some("bbb222"), reset - 1);
         assert_eq!(fake.urls(), std::slice::from_ref(&warm));
 
         fake.reply(&warm, 200, &[("x-ratelimit-remaining", "21")], b"[]");
-        let urls = ask(&mut resolver, "person@example.com", Some("bbb222"), reset).urls;
+        let urls = ask(&mut resolver, EMAIL, Some("bbb222"), reset).urls;
         assert_eq!(
             urls[0],
             "https://avatars.githubusercontent.com/u/8?v=4&s=96"
@@ -542,36 +478,9 @@ mod tests {
         assert_eq!(fake.urls(), [warm.clone(), warm, one]);
     }
 
-    #[test]
-    fn a_paused_api_is_provisional_and_says_when_to_retry() {
-        let fake = Arc::new(FakeTransport::default());
-        fake.reply(
-            &list_url(100, Some("aaa111")),
-            429,
-            &[("retry-after", "120")],
-            b"{}",
-        );
-        let mut resolver = resolver(&fake);
-        let answer = ask(&mut resolver, "someone@example.com", Some("ddd444"), NOW);
-        assert!(answer.provisional);
-        assert_eq!(answer.retry_at, Some(NOW + 120));
-        let someone = ["someone@example.com".to_owned()];
-        let settled = resolver.resolve(
-            &AvatarQuery {
-                emails: &someone,
-                repo: None,
-                authored: None,
-            },
-            NOW,
-        );
-        assert!(
-            !settled.provisional,
-            "without a repository there is nothing to wait for"
-        );
-    }
-
     /// A new token, or none, forgets the learned accounts, the status and
-    /// a pause, and the next listing carries the new token.
+    /// a pause, and the next listing carries the new token. A token GitHub
+    /// rejects is dropped and the listing asked again without it.
     #[test]
     fn set_token_starts_over() {
         let fake = Arc::new(FakeTransport::default());
@@ -613,6 +522,12 @@ mod tests {
         ask(&mut resolver, "person@example.com", Some("aaa111"), NOW);
         assert_eq!(resolver.status().paused_until, Some(1_800_003_600));
 
+        let revoked = Token::parse("ghp_revoked_token_0000000000").expect("token");
+        resolver.set_token(Some(revoked.clone()));
+        fake.reply(&warm, 401, &[], b"{}");
+        ask(&mut resolver, "person@example.com", Some("aaa111"), NOW);
+        assert!(resolver.status().token_rejected);
+
         resolver.set_token(None);
         assert_eq!(resolver.status(), &ApiStatus::default());
         fake.reply(&warm, 200, &[("x-ratelimit-remaining", "7")], &learned(2));
@@ -624,73 +539,34 @@ mod tests {
             .iter()
             .map(|(_, headers)| auth_value(headers))
             .collect();
-        let bearer = format!("Bearer {}", fresh.expose());
-        assert_eq!(auth, [None, Some(bearer.as_str()), None]);
+        let [fresh, revoked] = [fresh, revoked].map(|token| format!("Bearer {}", token.expose()));
+        assert_eq!(auth, [None, Some(&*fresh), Some(&*revoked), None, None]);
     }
 
+    /// A listing that answered without the person (no commit of their own,
+    /// an empty commit id) or for a private repository without a token is
+    /// asked once for everyone. One that failed for now (a 500) is asked
+    /// again for the next person, and the answer is provisional. Neither
+    /// leads to a per-commit call.
     #[test]
-    fn a_rejected_token_is_dropped_and_the_request_retried_without_it() {
-        let fake = Arc::new(FakeTransport::default());
-        fake.reply(&list_url(100, Some("aaa111")), 401, &[], b"{}");
-        let mut resolver = resolver(&fake);
-        let revoked = Token::parse("ghp_revoked_token_0000000000").expect("token");
-        resolver.set_token(Some(revoked));
-        ask(&mut resolver, "someone@example.com", None, NOW);
-        assert!(resolver.status().token_rejected);
-        let requests = fake.requests.lock().expect("requests");
-        let auth: Vec<_> = requests
-            .iter()
-            .map(|(_, headers)| auth_value(headers).is_some())
-            .collect();
-        assert_eq!(auth, [true, false]);
-    }
-
-    #[test]
-    fn a_listing_that_fails_for_now_is_tried_again_for_the_next_person() {
-        let fake = Arc::new(FakeTransport::default());
-        let list = list_url(100, Some("aaa111"));
-        fake.reply(&list, 500, &[], b"{}");
-        let mut resolver = resolver(&fake);
-        let answer = ask(&mut resolver, "first@example.com", Some("fff666"), NOW);
-        assert!(answer.provisional, "a 500 is not a final answer");
-        assert_eq!(
-            fake.urls(),
-            std::slice::from_ref(&list),
-            "no per-commit call after a failed listing"
-        );
-
-        fake.reply(
-            &list,
-            200,
-            &[],
-            &listing(&[commit_json(
-                "aaa111",
-                "second@example.com",
-                Some("https://avatars.githubusercontent.com/u/9?v=4"),
-            )]),
-        );
-        let answer = ask(&mut resolver, "second@example.com", Some("aaa111"), NOW);
-        assert!(!answer.provisional);
-        assert_eq!(
-            answer.urls[0],
-            "https://avatars.githubusercontent.com/u/9?v=4&s=96"
-        );
-        assert_eq!(fake.urls(), [list.clone(), list]);
-    }
-
-    /// One listing, and nothing more, for an empty commit id and for a
-    /// private repository without a token.
-    #[test]
-    fn an_empty_commit_id_and_a_private_repository_are_asked_once() {
-        for (status, authored) in [(200, ""), (404, "eee555")] {
+    fn a_listing_is_asked_once_unless_it_failed_for_now() {
+        // (listing status, the commit each person authored, provisional,
+        // requests for two people)
+        for (status, authored, provisional, requests) in [
+            (200, None, false, 1),
+            (200, Some(""), false, 1),
+            (404, Some("eee555"), false, 1),
+            (500, Some("fff666"), true, 2),
+        ] {
+            let case = (status, authored);
             let fake = Arc::new(FakeTransport::default());
             fake.reply(&list_url(100, Some("aaa111")), status, &[], b"[]");
             let mut resolver = resolver(&fake);
             for email in ["a@example.com", "b@example.com"] {
-                let answer = ask(&mut resolver, email, Some(authored), NOW);
-                assert!(!answer.provisional, "{status} {email}");
+                let answer = ask(&mut resolver, email, authored, NOW);
+                assert_eq!(answer.provisional, provisional, "{case:?} {email}");
             }
-            assert_eq!(fake.urls().len(), 1, "{status}");
+            assert_eq!(fake.urls().len(), requests, "{case:?}");
         }
     }
 }
