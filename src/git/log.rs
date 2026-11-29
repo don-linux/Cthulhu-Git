@@ -413,11 +413,10 @@ fn commit_tags(git: &Git, root: &Path, oid: &str) -> Vec<String> {
     }
 }
 
-/// One tag name per line. A NUL is also a separator, so `%00` in the format
-/// is accepted. A comma inside a name stays.
+/// One tag name per line. A comma inside a name stays.
 fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
     stdout
-        .split(|byte| matches!(byte, 0 | b'\n'))
+        .split(|byte| *byte == b'\n')
         .map(|name| {
             let name = name.trim_suffix(b"\r");
             String::from_utf8_lossy(name).trim().to_owned()
@@ -1120,11 +1119,7 @@ mod tests {
     #[test]
     fn tag_names_keep_a_comma_and_skip_empty_records() {
         assert_eq!(
-            parse_tag_names(b"v1,0\nv0.0.1\n"),
-            ["v1,0".to_owned(), "v0.0.1".to_owned()]
-        );
-        assert_eq!(
-            parse_tag_names(b"v1,0\0\nv0.0.1\r\n"),
+            parse_tag_names(b"v1,0\nv0.0.1\r\n"),
             ["v1,0".to_owned(), "v0.0.1".to_owned()]
         );
         assert_eq!(parse_tag_names(b""), [] as [String; 0]);
