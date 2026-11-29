@@ -227,7 +227,7 @@ pub fn fetch_image(transport: &dyn Transport, url: &str) -> Result<Vec<u8>, Fetc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{FakeTransport, NOW};
+    use crate::test_support::{FakeTransport, NOW, context};
 
     const fn limit(limit: Option<u32>, remaining: Option<u32>, reset_at: Option<u64>) -> RateLimit {
         RateLimit {
@@ -249,14 +249,11 @@ mod tests {
         Result<RateLimit, ApiError>,
     );
 
+    #[rustfmt::skip]
     const CHECKS: &[Check] = &[
         (
             200,
-            &[
-                ("x-ratelimit-limit", "60"),
-                ("x-ratelimit-remaining", "59"),
-                ("x-ratelimit-reset", "1800000100"),
-            ],
+            &[("x-ratelimit-limit", "60"), ("x-ratelimit-remaining", "59"), ("x-ratelimit-reset", "1800000100")],
             "",
             Ok(limit(Some(60), Some(59), Some(1_800_000_100))),
         ),
@@ -267,56 +264,25 @@ mod tests {
         (500, &[], "", Err(ApiError::Status(500))),
         (403, &[], "", Err(ApiError::Forbidden)),
         // The primary limit waits for its reset, even with a Retry-After.
+        (403, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1800003600")], "", paused(Some(1_800_003_600))),
         (
             403,
-            &[
-                ("x-ratelimit-remaining", "0"),
-                ("x-ratelimit-reset", "1800003600"),
-            ],
+            &[("X-RateLimit-Remaining", "0"), ("X-RateLimit-Reset", "1800003600"), ("Retry-After", "5")],
             "",
             paused(Some(1_800_003_600)),
         ),
         (
             403,
-            &[
-                ("X-RateLimit-Remaining", "0"),
-                ("X-RateLimit-Reset", "1800003600"),
-                ("Retry-After", "5"),
-            ],
-            "",
-            paused(Some(1_800_003_600)),
-        ),
-        (
-            403,
-            &[
-                ("x-ratelimit-remaining", "0"),
-                ("x-ratelimit-reset", "later"),
-                ("retry-after", "1.5"),
-            ],
+            &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "later"), ("retry-after", "1.5")],
             "",
             paused(None),
         ),
         // A secondary limit waits Retry-After seconds, or a minute.
         (403, &[("retry-after", "30")], "", paused(Some(NOW + 30))),
-        (
-            403,
-            &[("x-ratelimit-remaining", "5"), ("retry-after", " 15 ")],
-            "",
-            paused(Some(NOW + 15)),
-        ),
-        (
-            429,
-            &[("x-ratelimit-remaining", "0"), ("retry-after", "30")],
-            "",
-            paused(Some(NOW + 30)),
-        ),
+        (403, &[("x-ratelimit-remaining", "5"), ("retry-after", " 15 ")], "", paused(Some(NOW + 15))),
+        (429, &[("x-ratelimit-remaining", "0"), ("retry-after", "30")], "", paused(Some(NOW + 30))),
         (429, &[], "", paused(Some(NOW + 60))),
-        (
-            429,
-            &[("x-ratelimit-remaining", ""), ("retry-after", "-3")],
-            "",
-            paused(Some(NOW + 60)),
-        ),
+        (429, &[("x-ratelimit-remaining", ""), ("retry-after", "-3")], "", paused(Some(NOW + 60))),
         (
             403,
             &[("retry-after", "Wed, 21 Oct 2026 18:00:00 GMT")],
@@ -324,92 +290,34 @@ mod tests {
             paused(Some(NOW + 60)),
         ),
         // A 403 without a usable limit is a refusal, not a pause.
+        (403, &[("x-ratelimit-remaining", "nope"), ("retry-after", "soon")], "", Err(ApiError::Forbidden)),
+        (403, &[("x-ratelimit-remaining", "10"), ("x-ratelimit-remaining", "0")], "", Err(ApiError::Forbidden)),
         (
             403,
-            &[("x-ratelimit-remaining", "nope"), ("retry-after", "soon")],
-            "",
-            Err(ApiError::Forbidden),
-        ),
-        (
-            403,
-            &[
-                ("x-ratelimit-remaining", "10"),
-                ("x-ratelimit-remaining", "0"),
-            ],
-            "",
-            Err(ApiError::Forbidden),
-        ),
-        (
-            403,
-            &[
-                ("x-ratelimit-remaining", "4294967296"),
-                ("x-ratelimit-reset", "1800003600"),
-            ],
+            &[("x-ratelimit-remaining", "4294967296"), ("x-ratelimit-reset", "1800003600")],
             "",
             Err(ApiError::Forbidden),
         ),
         // Counters are trimmed u32s; anything else is unknown.
         (
             200,
-            &[
-                ("x-ratelimit-limit", " 60 "),
-                ("x-ratelimit-remaining", "-1"),
-                ("x-ratelimit-reset", "1800000100"),
-            ],
+            &[("x-ratelimit-limit", " 60 "), ("x-ratelimit-remaining", "-1"), ("x-ratelimit-reset", "1800000100")],
             "",
             Ok(limit(Some(60), None, Some(1_800_000_100))),
         ),
+        (200, &[("x-ratelimit-remaining", "4294967295")], "", Ok(limit(None, Some(u32::MAX), None))),
         (
             200,
-            &[("x-ratelimit-remaining", "4294967295")],
-            "",
-            Ok(limit(None, Some(u32::MAX), None)),
-        ),
-        (
-            200,
-            &[
-                ("x-ratelimit-limit", "4294967296"),
-                ("x-ratelimit-remaining", "4294967296"),
-            ],
+            &[("x-ratelimit-limit", "4294967296"), ("x-ratelimit-remaining", "4294967296")],
             "",
             Ok(limit(None, None, None)),
         ),
-        (
-            200,
-            &[("x-ratelimit-remaining", "+12")],
-            "",
-            Ok(limit(None, Some(12), None)),
-        ),
-        (
-            200,
-            &[("x-ratelimit-remaining", "0x10")],
-            "",
-            Ok(limit(None, None, None)),
-        ),
-        (
-            200,
-            &[("x-ratelimit-remaining", "1e2")],
-            "",
-            Ok(limit(None, None, None)),
-        ),
-        (
-            200,
-            &[("x-ratelimit-remaining", "1_0")],
-            "",
-            Ok(limit(None, None, None)),
-        ),
-        (
-            200,
-            &[("x-ratelimit-remaining", "  ")],
-            "",
-            Ok(limit(None, None, None)),
-        ),
-        (
-            200,
-            &[("x-ratelimit-remaining", "zero")],
-            "",
-            Ok(limit(None, None, None)),
-        ),
+        (200, &[("x-ratelimit-remaining", "+12")], "", Ok(limit(None, Some(12), None))),
+        (200, &[("x-ratelimit-remaining", "0x10")], "", Ok(limit(None, None, None))),
+        (200, &[("x-ratelimit-remaining", "1e2")], "", Ok(limit(None, None, None))),
+        (200, &[("x-ratelimit-remaining", "1_0")], "", Ok(limit(None, None, None))),
+        (200, &[("x-ratelimit-remaining", "  ")], "", Ok(limit(None, None, None))),
+        (200, &[("x-ratelimit-remaining", "zero")], "", Ok(limit(None, None, None))),
     ];
 
     #[test]
@@ -518,10 +426,7 @@ mod tests {
     #[test]
     fn commit_accounts_builds_the_list_url_and_refuses_odd_shas() {
         let fake = FakeTransport::default();
-        let repo = GitHubRepo {
-            owner: "don-linux".to_owned(),
-            name: "Cthulhu-Git".to_owned(),
-        };
+        let repo = context().repo;
         fake.reply(
             "https://api.github.com/repos/don-linux/Cthulhu-Git/commits?per_page=100&sha=f605456",
             200,
@@ -549,10 +454,7 @@ mod tests {
             return;
         }
         let transport = super::super::http::UreqTransport::default();
-        let repo = GitHubRepo {
-            owner: "don-linux".to_owned(),
-            name: "Cthulhu-Git".to_owned(),
-        };
+        let repo = context().repo;
         let (accounts, limit) =
             commit_accounts(&transport, None, &repo, None, 5, NOW).expect("listing");
         assert_ne!(accounts.authors, []);

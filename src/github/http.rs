@@ -304,29 +304,18 @@ mod tests {
     }
 
     /// A URL and the host it may reach; `None` is refused and never requested.
+    #[rustfmt::skip]
     const URLS: &[(&str, Option<&str>)] = &[
         ("https://github.com/x", Some("github.com")),
         ("https://GITHUB.COM/x", Some("github.com")),
         ("https://API.GITHUB.COM/repos/a/b", Some("api.github.com")),
-        (
-            "https://api.github.com#@evil.example",
-            Some("api.github.com"),
-        ),
+        ("https://api.github.com#@evil.example", Some("api.github.com")),
         ("https://github.com/foo%2Fbar", Some("github.com")),
         ("https://github.com/\\@evil.example", Some("github.com")),
-        (
-            "https://Avatars.GitHubUserContent.com/u/1?s=96",
-            Some("avatars.githubusercontent.com"),
-        ),
+        ("https://Avatars.GitHubUserContent.com/u/1?s=96", Some("avatars.githubusercontent.com")),
         ("https://gravatar.com/avatar/abc", Some("gravatar.com")),
-        (
-            "https://www.gravatar.com/avatar/abc",
-            Some("www.gravatar.com"),
-        ),
-        (
-            "https://secure.gravatar.com/avatar/abc",
-            Some("secure.gravatar.com"),
-        ),
+        ("https://www.gravatar.com/avatar/abc", Some("www.gravatar.com")),
+        ("https://secure.gravatar.com/avatar/abc", Some("secure.gravatar.com")),
         ("https://evil.example/", None),
         ("https://github.com./x", None),
         ("https://api.github.com.", None),
@@ -410,25 +399,14 @@ mod tests {
         &'static [&'static str],
     );
 
+    #[rustfmt::skip]
     const REDIRECTS: &[Redirects] = &[
         // Three hops, across hosts: the token goes to the API hop only.
         (
             &[
-                (
-                    "https://github.com/a",
-                    302,
-                    &[("Location", "//api.github.com/b")],
-                ),
-                (
-                    "https://api.github.com/b",
-                    302,
-                    &[("Location", "//avatars.githubusercontent.com/u/9")],
-                ),
-                (
-                    "https://avatars.githubusercontent.com/u/9",
-                    302,
-                    &[("Location", "https://github.com/x.png")],
-                ),
+                ("https://github.com/a", 302, &[("Location", "//api.github.com/b")]),
+                ("https://api.github.com/b", 302, &[("Location", "//avatars.githubusercontent.com/u/9")]),
+                ("https://avatars.githubusercontent.com/u/9", 302, &[("Location", "https://github.com/x.png")]),
                 ("https://github.com/x.png", 200, &[]),
             ],
             Ok(()),
@@ -449,75 +427,41 @@ mod tests {
                 ("https://github.com/r5", 200, &[]),
             ],
             Err(HttpError::TooManyRedirects),
-            &[
-                "https://github.com/r1",
-                "https://github.com/r2",
-                "https://github.com/r3",
-                "https://github.com/r4",
-            ],
+            &["https://github.com/r1", "https://github.com/r2", "https://github.com/r3", "https://github.com/r4"],
         ),
         (
-            &[(
-                "https://github.com/loop.png",
-                302,
-                &[("Location", "/loop.png")],
-            )],
+            &[("https://github.com/loop.png", 302, &[("Location", "/loop.png")])],
             Err(HttpError::TooManyRedirects),
-            &[
-                "https://github.com/loop.png",
-                "https://github.com/loop.png",
-                "https://github.com/loop.png",
-                "https://github.com/loop.png",
-            ],
+            &["https://github.com/loop.png"; 4],
         ),
         // A relative location stays on the host that sent it.
         (
             &[
-                (
-                    "https://api.github.com/old",
-                    302,
-                    &[("Location", "/new?x=1")],
-                ),
+                ("https://api.github.com/old", 302, &[("Location", "/new?x=1")]),
                 ("https://api.github.com/new?x=1", 200, &[]),
             ],
             Ok(()),
-            &[
-                "https://api.github.com/old",
-                "https://api.github.com/new?x=1",
-            ],
+            &["https://api.github.com/old", "https://api.github.com/new?x=1"],
         ),
         (
-            &[
-                ("https://github.com/old", 302, &[("Location", "/new")]),
-                ("https://github.com/new", 200, &[]),
-            ],
+            &[("https://github.com/old", 302, &[("Location", "/new")]), ("https://github.com/new", 200, &[])],
             Ok(()),
             &["https://github.com/old", "https://github.com/new"],
         ),
         (
             &[
-                (
-                    "https://api.github.com/start",
-                    302,
-                    &[("Location", "//Avatars.GitHubUserContent.com/u/1")],
-                ),
+                ("https://api.github.com/start", 302, &[("Location", "//Avatars.GitHubUserContent.com/u/1")]),
                 ("https://Avatars.GitHubUserContent.com/u/1", 200, &[]),
             ],
             Ok(()),
-            &[
-                "https://api.github.com/start",
-                "https://Avatars.GitHubUserContent.com/u/1",
-            ],
+            &["https://api.github.com/start", "https://Avatars.GitHubUserContent.com/u/1"],
         ),
         // The first of two locations is the one followed.
         (
             &[(
                 "https://api.github.com/start",
                 302,
-                &[
-                    ("Location", "https://evil.example/first"),
-                    ("Location", "https://github.com/second"),
-                ],
+                &[("Location", "https://evil.example/first"), ("Location", "https://github.com/second")],
             )],
             Err(HttpError::NotAllowed),
             &["https://api.github.com/start"],
@@ -540,33 +484,20 @@ mod tests {
         }
 
         // A downgrade or a foreign host is refused before it is requested.
-        for (start, location) in [
-            (
-                "https://api.github.com/start",
-                "http://api.github.com/start",
-            ),
-            (
-                "https://api.github.com/start",
-                "http://evil.example/collect",
-            ),
+        #[rustfmt::skip]
+        let refused = [
+            ("https://api.github.com/start", "http://api.github.com/start"),
+            ("https://api.github.com/start", "http://evil.example/collect"),
             ("https://github.com/start", "http://github.com/start"),
-            (
-                "https://github.com/leak.png",
-                "https://evil.example/collect",
-            ),
+            ("https://github.com/leak.png", "https://evil.example/collect"),
             ("https://api.github.com/start", "//evil.example/steal"),
             ("https://api.github.com/start", "//user:pass@evil.example/x"),
             ("https://api.github.com/start", "///evil.example/x"),
-            (
-                "https://api.github.com/start",
-                "https://api.github.com.evil.example/x",
-            ),
+            ("https://api.github.com/start", "https://api.github.com.evil.example/x"),
             ("https://github.com/start", " https://evil.example/x"),
-            (
-                "https://api.github.com/start",
-                "https://user:pass@evil example/?access_token=pass",
-            ),
-        ] {
+            ("https://api.github.com/start", "https://user:pass@evil example/?access_token=pass"),
+        ];
+        for (start, location) in refused {
             let fake = FakeTransport::default();
             fake.reply(start, 302, &[("Location", location)], b"");
             let got = get(&fake, start, Some(&secret)).map(|response| response.body);
