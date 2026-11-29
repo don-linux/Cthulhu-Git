@@ -7,6 +7,9 @@ use super::remote::GitHubRepo;
 use super::token::Token;
 use crate::git::email_key;
 
+/// The most commits GitHub lists on one page.
+pub(super) const MAX_PAGE: u32 = 100;
+
 /// `x-ratelimit-*` from a response. Unauthenticated callers get 60 per hour.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RateLimit {
@@ -68,12 +71,11 @@ pub fn check(response: &HttpResponse, now: u64) -> Result<RateLimit, ApiError> {
         403 | 429 if retry_after.is_some() => Err(ApiError::RateLimited { until: retry_after }),
         // GitHub documents waiting at least a minute when a secondary limit
         // comes without `retry-after`; its message names the rate limit.
-        429 => Err(ApiError::RateLimited {
-            until: Some(now.saturating_add(60)),
-        }),
-        403 if mentions_rate_limit(&response.body) => Err(ApiError::RateLimited {
-            until: Some(now.saturating_add(60)),
-        }),
+        status @ (403 | 429) if status == 429 || mentions_rate_limit(&response.body) => {
+            Err(ApiError::RateLimited {
+                until: Some(now.saturating_add(60)),
+            })
+        }
         403 => Err(ApiError::Forbidden),
         404 | 409 => Err(ApiError::NotFound),
         422 => Err(ApiError::UnknownCommit),
@@ -166,7 +168,8 @@ pub(crate) fn commit_accounts(
     per_page: u32,
     now: u64,
 ) -> Result<(CommitAccounts, RateLimit), ApiError> {
-    let mut url = format!("{}?per_page={}", repo.commits_api(), per_page.clamp(1, 100));
+    let page = per_page.clamp(1, MAX_PAGE);
+    let mut url = format!("{}?per_page={page}", repo.commits_api());
     if let Some(sha) = sha {
         if sha.is_empty() || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(ApiError::UnknownCommit);

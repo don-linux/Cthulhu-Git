@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::avatar_url::{direct_avatar_url, gravatar_url, sized};
-use super::client::{ApiError, CommitAccounts, RateLimit, commit_accounts};
+use super::client::{ApiError, CommitAccounts, MAX_PAGE, RateLimit, commit_accounts};
 use super::http::Transport;
 use super::remote::GitHubRepo;
 use super::token::Token;
@@ -172,10 +172,10 @@ impl AvatarResolver {
         }
 
         if !self.state(repo).warmed {
-            let mut listed = self.ask(repo, Some(&context.head), 100, now);
+            let mut listed = self.ask(repo, Some(&context.head), MAX_PAGE, now);
             if matches!(listed, Err(ApiError::UnknownCommit)) {
                 // The newest commit was never pushed: list the default branch.
-                listed = self.ask(repo, None, 100, now);
+                listed = self.ask(repo, None, MAX_PAGE, now);
             }
             let state = self.state(repo);
             state.warm_attempts = state.warm_attempts.saturating_add(1);
