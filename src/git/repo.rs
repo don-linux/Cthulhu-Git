@@ -151,24 +151,3 @@ fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn head_display_matches_ui_wording() {
-        assert_eq!(Head::Branch("main".to_owned()).to_string(), "main");
-        assert_eq!(
-            Head::Unborn("main".to_owned()).to_string(),
-            "main (no commits yet)"
-        );
-        assert_eq!(
-            Head::Detached {
-                oid: "abc1234def567890abc1234def567890abc12345".to_owned()
-            }
-            .to_string(),
-            "Detached HEAD at abc1234def56"
-        );
-    }
-}

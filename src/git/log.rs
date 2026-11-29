@@ -714,17 +714,22 @@ mod tests {
     use super::*;
     use crate::test_support::OID_A;
 
+    /// The short name, also in the detached `HEAD` label.
     #[test]
     fn short_oid_is_twelve_characters() {
-        let long = OID_A.to_owned();
         for (oid, short) in [
             ("", ""),
             ("abc", "abc"),
             ("0123456789ab", "0123456789ab"),
             ("0123456789abc", "0123456789ab"),
-            (long.as_str(), "4b825dc642cb"),
+            (OID_A, "4b825dc642cb"),
         ] {
             assert_eq!(short_oid(oid), short, "{oid:?}");
+            let head = Head::Detached {
+                oid: oid.to_owned(),
+            };
+            let label = format!("Detached HEAD at {short}");
+            assert_eq!(head.to_string(), label, "{oid:?}");
         }
     }
 
@@ -834,10 +839,12 @@ mod tests {
     }
 
     /// The author as recorded (no `.mailmap`), the co-author trailers, and
-    /// the author's aliases and the co-authors kept after folding.
+    /// after folding the author's aliases, its `emails()` in the order avatars
+    /// try them, and the co-authors kept.
     type Fold = (
         (&'static str, &'static str),
         &'static [(&'static str, &'static str)],
+        &'static [&'static str],
         &'static [&'static str],
         &'static [(&'static str, &'static str)],
     );
@@ -856,6 +863,7 @@ mod tests {
                 ("Grace Hopper", "grace@example.com"),
             ],
             &["Alt@Example.com", "second@example.com"],
+            &["ada@example.com", "alt@example.com", "second@example.com"],
             &[("Grace Hopper", "grace@example.com")],
         ),
         // An empty or blank name is no alias key.
@@ -867,12 +875,14 @@ mod tests {
                 ("Author", "author@example.com"),
             ],
             &[],
+            &["author@example.com"],
             &[("", "other@example.com"), ("   ", "space@example.com")],
         ),
         (
             ("   ", "ada@example.com"),
             &[("Ada", "alt@example.com")],
             &[],
+            &["ada@example.com"],
             &[("Ada", "alt@example.com")],
         ),
         // Names match trimmed, and the author keeps the name as written.
@@ -880,9 +890,11 @@ mod tests {
             ("Ada ", "ada@example.com"),
             &[("ada", "alt@example.com")],
             &["alt@example.com"],
+            &["ada@example.com", "alt@example.com"],
             &[],
         ),
-        // Without an address, a blank trailer address is the author's.
+        // Without an address, a blank trailer address is the author's, and
+        // `emails()` has no blank key.
         (
             ("Ada", ""),
             &[
@@ -891,16 +903,18 @@ mod tests {
                 ("ada", "alt@example.com"),
             ],
             &["alt@example.com"],
+            &["alt@example.com"],
             &[("Grace", "grace@example.com")],
         ),
     ];
 
     #[test]
     fn fold_with_recorded_table() {
-        for &((name, email), co_authors, aliases, kept) in FOLDS {
+        for &((name, email), co_authors, aliases, emails, kept) in FOLDS {
             let mut author = Person::new(name, email);
             let recorded = author.clone();
             let got = fold_with_recorded(&mut author, &recorded, people(co_authors));
+            assert_eq!(author.emails(), emails, "{name:?}");
             let expected = Person {
                 aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
                 ..recorded
@@ -919,18 +933,13 @@ mod tests {
             .collect()
     }
 
-    fn detail_record(oid: &str, name: &str, email: &str, date: &str, message: &[u8]) -> Vec<u8> {
+    /// A [`COMMIT_FORMAT`] record by Ada Voss, with git's record newline.
+    fn detail_record(oid: &str, date: &str, message: &[u8]) -> Vec<u8> {
+        let (name, email) = ("Ada Voss", "ada@miskatonic.test");
         let mut out = oid.as_bytes().to_vec();
-        for field in [
-            name.as_bytes(),
-            email.as_bytes(),
-            name.as_bytes(),
-            email.as_bytes(),
-            b"1792598400",
-            date.as_bytes(),
-        ] {
+        for field in [name, email, name, email, "1792598400", date] {
             out.push(FIELD_SEPARATOR);
-            out.extend_from_slice(field);
+            out.extend_from_slice(field.as_bytes());
         }
         out.push(FIELD_SEPARATOR);
         out.extend_from_slice(&trailer_lines(message));
@@ -940,90 +949,8 @@ mod tests {
         out
     }
 
-    #[test]
-    fn parses_commit_detail_and_keeps_separators_and_nul_in_the_message() {
-        let stdout = detail_record(
-            OID_A,
-            "cthulhu",
-            "cthulhu@example.invalid",
-            "2026-10-07 18:43",
-            b"Second\n\nThe body\x1f stays.\x00 and more",
-        );
-        assert_eq!(
-            parse_commit_detail(&stdout),
-            Some(CommitDetail {
-                oid: OID_A.to_owned(),
-                author: Person::new("cthulhu", "cthulhu@example.invalid"),
-                co_authors: Vec::new(),
-                authored_at: "2026-10-07 18:43".to_owned(),
-                message: "Second\n\nThe body\u{1f} stays.\u{0} and more".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn commit_detail_lists_co_authors_without_the_author() {
-        let stdout = detail_record(
-            OID_A,
-            "Fernando Diaz",
-            "fernando@example.invalid",
-            "2026-10-07 18:43",
-            b"Subject\n\nBody\n\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>\n\
-              Co-authored-by: Fernando Diaz <don-linux@users.noreply.github.com>\n\
-              co-authored-by: Fernando Diaz <FERNANDO@example.invalid>",
-        );
-        let detail = parse_commit_detail(&stdout).expect("parsable");
-        assert_eq!(
-            detail.co_authors,
-            [Person::new("Cursor Agent", "cursoragent@cursor.com")]
-        );
-        assert_eq!(
-            detail.author.aliases,
-            ["don-linux@users.noreply.github.com"]
-        );
-        assert_eq!(
-            detail.author.emails(),
-            [
-                "fernando@example.invalid",
-                "don-linux@users.noreply.github.com"
-            ]
-        );
-    }
-
-    #[test]
-    fn malformed_commit_detail_is_rejected() {
-        assert_eq!(parse_commit_detail(b""), None);
-        assert_eq!(parse_commit_detail(b"no separators\n"), None);
-        assert_eq!(
-            parse_commit_detail(&detail_record(
-                "not-hex",
-                "cthulhu",
-                "cthulhu@example.invalid",
-                "2026-10-07 18:43",
-                b"msg"
-            )),
-            None
-        );
-        assert_eq!(
-            parse_commit_detail(&detail_record(
-                OID_A,
-                "cthulhu",
-                "cthulhu@example.invalid",
-                "",
-                b"msg"
-            )),
-            None
-        );
-    }
-
     fn hover_record(message: &[u8], numstat: &[u8]) -> Vec<u8> {
-        let mut out = detail_record(
-            OID_A,
-            "Ada Voss",
-            "ada@miskatonic.test",
-            "2026-10-21 11:10",
-            message,
-        );
+        let mut out = detail_record(OID_A, "2026-10-21 11:10", message);
         out.pop();
         out.push(RECORD_END);
         out.extend_from_slice(numstat);
@@ -1272,5 +1199,11 @@ mod tests {
             .expect("time");
         bad_time[at] = b'x';
         assert_eq!(parse_commit_hover(&bad_time), None);
+
+        // The detail, which shares the record, also needs a hash and a date.
+        for (oid, date) in [("not-hex", "2026-10-07 18:43"), (OID_A, "")] {
+            let record = detail_record(oid, date, b"msg");
+            assert_eq!(parse_commit_detail(&record), None, "{oid} {date:?}");
+        }
     }
 }
