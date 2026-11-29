@@ -371,6 +371,8 @@ mod tests {
                 "--nocapture",
                 "--test-threads=1",
             ])
+            // From the planted folder, `./sh` is the planted binary.
+            .current_dir(dir.path())
             .env("SHELL", "./sh")
             .env("CTHULHU_TERMINAL_RELATIVE_SHELL_DIR", dir.path())
             .output()
@@ -387,7 +389,8 @@ mod tests {
     }
 
     /// Re-exec target for [`relative_shell_does_not_execute_a_planted_binary`].
-    /// `SHELL=./sh` is set on this process only.
+    /// `SHELL=./sh` and the planted folder as working directory are set on
+    /// this process only.
     #[cfg(unix)]
     #[test]
     #[ignore = "helper run by relative_shell_does_not_execute_a_planted_binary"]
