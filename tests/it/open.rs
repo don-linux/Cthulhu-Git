@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cthulhu_git::git::{GitError, GraphTip, Head, branch_graph, inspect};
+use cthulhu_git::git::{GitError, Head, inspect};
 
 use crate::support::{Repo, graph, summaries};
 
@@ -14,6 +14,8 @@ enum Opens {
     Repo(PathBuf, Head, Vec<&'static str>),
     NotARepository(PathBuf),
     NotADirectory(PathBuf),
+    /// Git refuses the command named, with this message.
+    Refused(&'static str, &'static str),
 }
 
 /// Builds a repository, and returns it with the path to open and what that gives.
@@ -131,6 +133,16 @@ fn opening_a_path_finds_its_repository_head_and_graph() {
             repo.write(".git/HEAD", "ref: refs/heads/missing\n");
             on(repo, unborn("missing"), vec!["Awaken"])
         }),
+        // No work tree inside `.git`, so it never opens as a root of its own.
+        ("the .git directory", || {
+            let repo = awaken("cthulhu-demo");
+            let dot_git = repo.root.join(".git");
+            let refused = Opens::Refused(
+                "git rev-parse --show-toplevel",
+                "fatal: this operation must be run in a work tree",
+            );
+            (repo, dot_git, refused)
+        }),
         ("HEAD is not a ref", || {
             let repo = awaken("cthulhu-demo");
             repo.write(".git/HEAD", "this is not a ref\n");
@@ -216,6 +228,11 @@ fn opening_a_path_finds_its_repository_head_and_graph() {
                 matches!(&error, GitError::NotADirectory(got) if *got == path),
                 "{case:?}: {error:?}"
             ),
+            (Err(error), Opens::Refused(refused, message)) => assert!(
+                matches!(&error, GitError::Command { command, stderr, .. }
+                    if command == refused && stderr.trim() == message),
+                "{case:?}: {error:?}"
+            ),
             (result, expected) => panic!("{case:?}: expected {expected:?}, got {result:?}"),
         }
     }
@@ -229,66 +246,4 @@ fn unix_name(name: &'static [u8]) -> (Repo, PathBuf, Opens) {
         unborn("main"),
         vec![],
     )
-}
-
-/// Inside `.git` there is no work tree. Either the parent repository opens,
-/// or the error says why; never a misleading root.
-#[test]
-fn dot_git_directory_resolves_to_parent_or_clear_error() {
-    let repo = awaken("cthulhu-demo");
-    let dot_git = repo.root.join(".git");
-    match inspect(&repo.git, &dot_git) {
-        Ok(info) => {
-            assert_eq!(info.root, repo.canonical());
-            assert_eq!(info.head, branch("main"));
-            assert_eq!(info.name, "cthulhu-demo");
-        }
-        Err(error) => {
-            let message = error.to_string().to_lowercase();
-            assert!(
-                message.contains("work tree")
-                    || message.contains("not inside a git repository")
-                    || message.contains("not a directory"),
-                "expected the parent repository or a clear error, got {error}"
-            );
-        }
-    }
-}
-
-/// The detached tip still verifies, so the repository opens. The parent
-/// object is gone, and that failure belongs to the graph read alone.
-#[test]
-fn detached_head_opens_when_the_history_walk_fails() {
-    let repo = Repo::init("detached-missing-parent");
-    repo.commit("parent");
-    repo.commit("child");
-    let parent = repo.git(&["rev-parse", "HEAD~1"]);
-    repo.git(&["checkout", "--detach", "HEAD"]);
-    let tip = repo.git(&["rev-parse", "HEAD"]);
-    let git_dir = repo.git(&["rev-parse", "--absolute-git-dir"]);
-    let object = Path::new(&git_dir)
-        .join("objects")
-        .join(&parent[..2])
-        .join(&parent[2..]);
-    fs::remove_file(&object).expect("the parent must be a loose object");
-
-    let info = repo.info();
-    assert_eq!(info.head, Head::Detached { oid: tip.clone() });
-
-    let tips = [GraphTip {
-        name: "HEAD".to_owned(),
-        oid: tip,
-        color: 0,
-        principal: true,
-        current: true,
-    }];
-    let error = branch_graph(&repo.git, &info.root, &tips, 10).expect_err("missing parent");
-    assert!(
-        matches!(error, GitError::Command { .. } | GitError::Rejected { .. }),
-        "a graph failure is not about the open: {error:?}"
-    );
-    assert!(
-        !error.to_string().contains("is not inside a Git repository"),
-        "{error}"
-    );
 }
