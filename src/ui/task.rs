@@ -39,6 +39,16 @@ impl<T> Task<T> {
     }
 }
 
+/// The job in `slot` and its answer, once the job's `task` has finished; the
+/// slot is then empty. A job still running stays in its slot.
+pub fn take_finished<J, T>(
+    slot: &mut Option<J>,
+    task: impl FnOnce(&J) -> &Task<T>,
+) -> Option<(J, Result<T, Stopped>)> {
+    let done = task(slot.as_ref()?).poll()?;
+    slot.take().map(|job| (job, done))
+}
+
 /// Test constructors of the private receiver, compiled out of the app.
 #[cfg(test)]
 impl<T> Task<T> {

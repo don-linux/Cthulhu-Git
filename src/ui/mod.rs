@@ -48,7 +48,7 @@ use eframe::egui;
 
 use avatars::AvatarService;
 use github_auth::GitHubAuth;
-use task::{Stopped, Task};
+use task::{Stopped, Task, take_finished};
 
 /// Newest commits read for the branch graph; the view says when there are more.
 const HISTORY_LIMIT: usize = 1000;
@@ -365,10 +365,9 @@ impl CthulhuApp {
     }
 
     fn poll_git_version(&mut self) {
-        let Some(done) = self.git_probe.as_ref().and_then(Task::poll) else {
+        let Some((_, done)) = take_finished(&mut self.git_probe, |task| task) else {
             return;
         };
-        self.git_probe = None;
         self.git_version = Some(match done {
             Ok(Ok(version)) => version,
             Ok(Err(_)) | Err(Stopped) => "Not found".to_owned(),
@@ -411,11 +410,7 @@ impl CthulhuApp {
     }
 
     fn poll_opening(&mut self, ctx: &egui::Context) {
-        let Some(opening) = self.opening.take() else {
-            return;
-        };
-        let Some(done) = opening.task.poll() else {
-            self.opening = Some(opening);
+        let Some((opening, done)) = take_finished(&mut self.opening, |job| &job.task) else {
             return;
         };
         let result = self
@@ -477,10 +472,9 @@ impl CthulhuApp {
     }
 
     fn poll_picker(&mut self, ctx: &egui::Context) {
-        let Some(done) = self.picker.as_ref().and_then(Task::poll) else {
+        let Some((_, done)) = take_finished(&mut self.picker, |task| task) else {
             return;
         };
-        self.picker = None;
         // A dialog that failed opens nothing, like a cancelled one.
         if let Ok(Some(path)) = done {
             self.open(ctx, path);
@@ -883,11 +877,7 @@ impl CthulhuApp {
         let Screen::Repo { repo, sync, .. } = &mut self.screen else {
             return;
         };
-        let Some(job) = sync.take() else {
-            return;
-        };
-        let Some(done) = job.task.poll() else {
-            *sync = Some(job);
+        let Some((job, done)) = take_finished(sync, |job| &job.task) else {
             return;
         };
         match self
@@ -916,11 +906,7 @@ impl CthulhuApp {
         else {
             return;
         };
-        let Some(load) = graph_load.take() else {
-            return;
-        };
-        let Some(done) = load.task.poll() else {
-            *graph_load = Some(load);
+        let Some((load, done)) = take_finished(graph_load, |load| &load.task) else {
             return;
         };
         if repo.selected_tips() != load.selection {
