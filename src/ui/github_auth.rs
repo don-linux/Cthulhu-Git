@@ -4,7 +4,7 @@
 //! run on a worker thread: each can block, and a keychain may show a prompt.
 
 use cthulhu_git::github::{
-    self, ApiError, GitHubUser, RateLimit, Token, TokenStoreError, UreqTransport,
+    self, ApiError, GhError, GitHubUser, RateLimit, Token, TokenStoreError, UreqTransport,
 };
 use eframe::egui::{Context, Id, TextEdit};
 
@@ -37,7 +37,7 @@ enum Outcome {
     Saved(Token, Result<(), TokenStoreError>),
     Removed(Result<(), TokenStoreError>),
     Verified(Result<(GitHubUser, RateLimit), ApiError>),
-    Imported(Result<Token, String>),
+    Imported(Result<Token, GhError>),
 }
 
 /// What the app must do after [`GitHubAuth::poll`].
@@ -252,8 +252,8 @@ impl GitHubAuth {
                     "Filled from GitHub CLI. Press Save to keep it.".to_owned(),
                 ));
             }
-            Outcome::Imported(Err(message)) => {
-                self.notice = Some(Notice::Error(message));
+            Outcome::Imported(Err(error)) => {
+                self.notice = Some(Notice::Error(error.to_string()));
             }
         }
         changes

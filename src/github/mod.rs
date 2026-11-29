@@ -17,7 +17,7 @@ mod token;
 
 pub use avatar_url::{direct_avatar_url, gravatar_url, sha256_hex};
 pub use client::{ApiError, FetchError, GitHubUser, RateLimit, authenticated_user, fetch_image};
-pub use gh::gh_cli_token;
+pub use gh::{GhError, gh_cli_token};
 pub use http::{HttpError, HttpResponse, MAX_BODY, Transport, UreqTransport};
 pub use remote::{GitHubRepo, github_repo};
 pub use resolver::{ApiStatus, AvatarQuery, AvatarResolver, Candidates, RepoContext};

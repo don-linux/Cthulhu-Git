@@ -1,7 +1,7 @@
 //! GitHub CLI as a source of the token (`gh auth token`).
 
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -14,6 +14,24 @@ use super::token::Token;
 
 const GH_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Why GitHub CLI gave no token. No variant holds what gh printed, so the
+/// token never reaches a message.
+#[derive(Debug, thiserror::Error)]
+pub enum GhError {
+    #[error("GitHub CLI (gh) was not found.")]
+    NotFound,
+    #[error("Could not start GitHub CLI: {0}")]
+    Start(#[source] io::Error),
+    #[error("GitHub CLI did not answer in time.")]
+    TimedOut,
+    #[error("GitHub CLI failed: {0}")]
+    Wait(#[source] io::Error),
+    #[error("GitHub CLI is not signed in to github.com (run `gh auth login`).")]
+    SignedOut,
+    #[error("GitHub CLI did not print a token.")]
+    NoToken,
+}
+
 /// Asks GitHub CLI for its github.com token (`gh auth token`). Only absolute
 /// `PATH` entries and the usual install folders are searched, in the
 /// environment `var` reads.
@@ -21,13 +39,12 @@ const GH_TIMEOUT: Duration = Duration::from_secs(5);
     clippy::disallowed_methods,
     reason = "GitHub CLI, found by absolute path, not git"
 )]
-pub fn gh_cli_token(var: impl Fn(&str) -> Option<OsString>) -> Result<Token, String> {
+pub fn gh_cli_token(var: impl Fn(&str) -> Option<OsString>) -> Result<Token, GhError> {
     let home = var("HOME")
         .or_else(|| var("USERPROFILE"))
         .map(PathBuf::from);
     let fallbacks = gh_fallbacks(home.as_deref(), var("ProgramFiles"));
-    let gh = find_gh(var("PATH").as_deref(), fallbacks)
-        .ok_or_else(|| "GitHub CLI (gh) was not found.".to_owned())?;
+    let gh = find_gh(var("PATH").as_deref(), fallbacks).ok_or(GhError::NotFound)?;
     run_gh(
         Command::new(&gh)
             .args(["auth", "token", "--hostname", "github.com"])
@@ -87,7 +104,7 @@ fn is_executable_file(path: &Path) -> bool {
 /// Runs `gh auth token` and reads the token it prints. The child is killed
 /// when it runs past `timeout`. Its output may hold a token, so it is wiped
 /// wherever it is dropped.
-fn run_gh(command: &mut Command, timeout: Duration) -> Result<Token, String> {
+fn run_gh(command: &mut Command, timeout: Duration) -> Result<Token, GhError> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -98,13 +115,12 @@ fn run_gh(command: &mut Command, timeout: Duration) -> Result<Token, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Could not start GitHub CLI: {error}"))?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "GitHub CLI output was not captured.".to_owned())?;
+    let mut child = command.spawn().map_err(GhError::Start)?;
+    #[expect(
+        clippy::expect_used,
+        reason = "stdout is piped above, so `take` cannot come back empty"
+    )]
+    let mut stdout = child.stdout.take().expect("gh stdout is piped");
     // A grandchild of gh may hold the pipe after gh exits, so the reader is
     // waited for only as long as the budget lasts, never joined. A buffer
     // sent after that is wiped with the channel.
@@ -122,27 +138,25 @@ fn run_gh(command: &mut Command, timeout: Duration) -> Result<Token, String> {
                 let _ = child.kill();
                 let _ = child.wait();
                 drop(receiver);
-                return Err("GitHub CLI did not answer in time.".to_owned());
+                return Err(GhError::TimedOut);
             }
             Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(error) => return Err(format!("GitHub CLI failed: {error}")),
+            Err(error) => return Err(GhError::Wait(error)),
         }
     };
     if !success {
-        return Err("GitHub CLI is not signed in to github.com (run `gh auth login`).".to_owned());
+        return Err(GhError::SignedOut);
     }
     let stdout = match receiver.recv_timeout(timeout.saturating_sub(started.elapsed())) {
         Ok(bytes) => bytes,
-        Err(RecvTimeoutError::Timeout) => {
-            return Err("GitHub CLI did not answer in time.".to_owned());
-        }
+        Err(RecvTimeoutError::Timeout) => return Err(GhError::TimedOut),
         Err(RecvTimeoutError::Disconnected) => Zeroizing::default(),
     };
     // Parsed in place, without a copy: text that is not UTF-8 is no token.
     std::str::from_utf8(&stdout)
         .ok()
         .and_then(Token::parse)
-        .ok_or_else(|| "GitHub CLI did not print a token.".to_owned())
+        .ok_or(GhError::NoToken)
 }
 
 #[cfg(all(test, unix))]
@@ -195,7 +209,7 @@ mod tests {
             Command::new("/bin/sh").args(["-c", "sleep 5"]),
             Duration::from_millis(100),
         );
-        assert!(result.is_err());
+        assert!(matches!(result, Err(GhError::TimedOut)), "{result:?}");
         assert!(started.elapsed() < Duration::from_secs(3));
 
         // Only a gh that exits signed in hands over the token it printed.

@@ -168,7 +168,9 @@ fn a_gh_grandchild_holding_stdout_does_not_pin_the_token_import() {
     let dir = tmp.path().as_os_str().to_owned();
     let result = within("setsid gh", Duration::from_secs(20), move || {
         let path = |name: &str| (name == "PATH").then(|| dir.clone());
-        cthulhu_git::github::gh_cli_token(path).map(|token| token.expose().to_owned())
+        cthulhu_git::github::gh_cli_token(path)
+            .map(|token| token.expose().to_owned())
+            .map_err(|error| error.to_string())
     });
     let timed_out = "GitHub CLI did not answer in time.";
     assert_eq!(result.as_ref().map_err(String::as_str), Err(timed_out));
