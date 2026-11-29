@@ -12,9 +12,6 @@ permissions:
 concurrency:
   group: release-${{ github.ref_name }}
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   verify:
     name: release checks
@@ -62,32 +59,11 @@ jobs:
             exit 1
           fi
 
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: zizmor@1.33.1
-      - name: actionlint and zizmor
-        shell: bash
-        env:
-          ACTIONLINT_VERSION: "1.7.12"
-        run: |
-          set -Eeuo pipefail
-          mkdir -p "$RUNNER_TEMP/tools"
-          cd "$RUNNER_TEMP/tools"
-          curl -fsSL -o actionlint.tar.gz \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz" | sha256sum -c
-          tar xzf actionlint.tar.gz actionlint
-          chmod +x actionlint
-          cd "$GITHUB_WORKSPACE"
-          "$RUNNER_TEMP/tools/actionlint" -color
-          zizmor --persona auditor .github/workflows
-      - run: rustup toolchain install
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+  checks:
+    uses: ./.github/workflows/checks.yml
 
   build:
-    needs: verify
+    needs: [verify, checks]
     uses: ./.github/workflows/build.yml
     with:
       label: ${{ github.ref_name }}

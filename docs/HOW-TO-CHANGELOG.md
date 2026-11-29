@@ -111,8 +111,10 @@ Drop the screenshot line when there is no image. The first release has no
    - `version = "X.Y.Z"` in `Cargo.toml` (run `cargo build` so `Cargo.lock`
      follows);
    - `docs/release-notes/vX.Y.Z.md`.
-2. **Wait for CI.** [`ci.yml`](../.github/workflows/ci.yml) runs formatting,
-   Clippy and tests, and builds the three platforms with the same steps as a
+2. **Wait for CI.** [`ci.yml`](../.github/workflows/ci.yml) runs the Linux
+   checks in [`checks.yml`](../.github/workflows/checks.yml) (workflow lint,
+   formatting, dependency policy, Clippy and tests), Clippy and tests on
+   Windows and macOS, and builds the three platforms with the same steps as a
    release. The packages are downloadable from the run's **Artifacts** for 7
    days; try them before tagging.
 3. **Merge** the pull request.
@@ -135,7 +137,9 @@ Before building, the workflow checks that:
 - the tag matches `Cargo.toml`;
 - the notes file exists;
 - the tagged commit is on `main`;
-- formatting, Clippy and tests pass.
+- the Linux checks of a pull request pass again on the tagged commit
+  ([`checks.yml`](../.github/workflows/checks.yml)). The Windows and macOS
+  tests run on pull requests only.
 
 ## If the Release workflow fails
 
