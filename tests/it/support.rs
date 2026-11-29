@@ -6,7 +6,7 @@
 
 #![allow(
     dead_code,
-    reason = "src/ui/adversarial_tests.rs includes this file for `isolate` only"
+    reason = "src/ui/adversarial_tests.rs includes this file for `Repo` only"
 )]
 #![expect(
     clippy::disallowed_methods,
@@ -18,7 +18,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -149,13 +149,7 @@ impl Repo {
 
     /// Trimmed stdout of a git command in `cwd` that must succeed.
     pub fn git_in(&self, cwd: &Path, args: &[&str]) -> String {
-        let output = self.command(cwd).args(args).output().expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        succeeded(self.command(cwd).args(args).output(), args)
     }
 
     pub fn git(&self, args: &[&str]) -> String {
@@ -170,19 +164,10 @@ impl Repo {
     /// is fixed.
     pub fn git_dated(&self, unix: i64, args: &[&str]) -> String {
         let date = format!("{unix} +0000");
-        let output = self
-            .command(&self.root)
-            .env("GIT_AUTHOR_DATE", &date)
-            .env("GIT_COMMITTER_DATE", &date)
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        let mut command = self.command(&self.root);
+        command.env("GIT_AUTHOR_DATE", &date);
+        command.env("GIT_COMMITTER_DATE", &date);
+        succeeded(command.args(args).output(), args)
     }
 
     pub fn commit_at(&self, message: &str, unix: i64) {
@@ -192,32 +177,21 @@ impl Repo {
     /// Writes `object` with `hash-object --literally`, which keeps bytes
     /// `git commit` refuses, such as a NUL in the message.
     pub fn hash_commit(&self, object: &[u8]) -> String {
-        let mut child = self
-            .command(&self.root)
-            .args([
-                "hash-object",
-                "--literally",
-                "-t",
-                "commit",
-                "-w",
-                "--stdin",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("hash-object");
-        child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(object)
-            .expect("write commit object");
-        let output = child.wait_with_output().expect("hash-object output");
-        assert!(output.status.success(), "hash-object failed");
-        String::from_utf8(output.stdout)
-            .expect("utf8")
-            .trim()
-            .to_owned()
+        let args = [
+            "hash-object",
+            "--literally",
+            "-t",
+            "commit",
+            "-w",
+            "--stdin",
+        ];
+        let mut command = self.command(&self.root);
+        command.args(args).stdin(Stdio::piped());
+        let mut child = command.stdout(Stdio::piped()).spawn().expect("hash-object");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(object).expect("write commit object");
+        drop(stdin);
+        succeeded(child.wait_with_output(), &args)
     }
 
     pub fn write(&self, relative: &str, contents: &str) {
@@ -238,6 +212,17 @@ impl Repo {
     pub fn graph(&self, limit: usize) -> Result<HistoryGraph, GitError> {
         graph(&self.git, &self.info(), limit)
     }
+}
+
+/// Trimmed stdout of a fixture git that must have succeeded.
+fn succeeded(output: std::io::Result<Output>, args: &[&str]) -> String {
+    let output = output.expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
 /// The window's graph read: every listed branch checked, plus detached `HEAD`.
@@ -283,8 +268,6 @@ mode=
 [ -f "$0.mode" ] && read -r mode < "$0.mode"
 if [ "${1-}" = --version ]; then
   case $version in
-    broken) exit 1 ;;
-    garbage) printf 'this is not git version output\n\377\376' ;;
     sleep) sleep 30 & echo $! > "$0.pid"; wait ;;
     *) printf 'git version %s\n' "$version" ;;
   esac
@@ -304,7 +287,6 @@ case $mode in
     CTHULHU_HARNESS_SETSID_PIDFILE="$0.pid" @TEST_EXE@ --exact process::harness_setsid_sleeper --include-ignored --test-threads=1 &
     i=0
     while [ ! -s "$0.pid" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i + 1)); done ;;
-  fail) cat "$0.stderr" >&2; exit 128 ;;
   argv) printf '%s\0' "$@" > "$0.argv" ;;
   branches)
     case "$*" in
@@ -493,18 +475,13 @@ pub fn sh_quote(path: &Path) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// One executable per `name` under `CARGO_TARGET_TMPDIR`, mode `0755`.
+/// An executable `name` under `CARGO_TARGET_TMPDIR`, mode `0755`. The
+/// caller publishes it once per process.
 ///
 /// Test processes run in parallel and exec this file while others publish it,
 /// so it is written under a unique temporary name, closed, and then renamed
 /// into place: the published inode is never open for writing (`ETXTBSY`).
 pub fn shared_script(name: &str, body: &str) -> PathBuf {
-    static SCRIPTS: OnceLock<Mutex<std::collections::HashMap<String, PathBuf>>> = OnceLock::new();
-    let scripts = SCRIPTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    let mut guard = scripts.lock().expect("script map");
-    if let Some(path) = guard.get(name) {
-        return path.clone();
-    }
     let root = option_env!("CARGO_TARGET_TMPDIR").unwrap_or_else(|| {
         panic!("CARGO_TARGET_TMPDIR is set when integration tests compile shared_script");
     });
@@ -519,7 +496,6 @@ pub fn shared_script(name: &str, body: &str) -> PathBuf {
     staged
         .persist(&path)
         .unwrap_or_else(|error| panic!("install {}: {error}", path.display()));
-    guard.insert(name.to_owned(), path.clone());
     path
 }
 
