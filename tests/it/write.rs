@@ -2,12 +2,18 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::Duration;
 
+#[cfg(unix)]
+use cthulhu_git::git::Git;
 use cthulhu_git::git::{
     GitError, Head, branches, fetch, latest_commit, pull_ff_only, switch_branch,
 };
 
 use crate::support::{Repo, git_at, sh_quote, write_executable};
+#[cfg(unix)]
+use crate::support::{fake_git, sidecar};
 
 /// `main` has `a.txt=base` and `keep.txt=same`; `other` changes `a.txt`.
 /// HEAD is on `main`.
@@ -28,17 +34,54 @@ fn read(repo: &Repo, name: &str) -> String {
     fs::read_to_string(repo.root.join(name)).expect(name)
 }
 
-/// A post-checkout hook that logs its third argument, 1 for a branch switch.
-/// It goes through the local `core.hooksPath`, which a user's global one
-/// cannot replace.
-fn log_post_checkout(repo: &Repo, log: &Path) {
-    let hooks = repo.tmp.path().join("hooks");
-    let body = format!(
-        "#!/bin/sh\necho \"post-checkout $3\" >> {}\n",
-        sh_quote(log)
-    );
-    write_executable(&hooks.join("post-checkout"), &body);
-    repo.git(&["config", "core.hooksPath", hooks.to_str().expect("utf-8")]);
+/// Logs to `log` what a switch runs: the smudge filter of `a.txt`, then the
+/// post-checkout hook with its third argument, 1 for a branch switch. Both
+/// come from the local config, which a user's global one cannot replace.
+fn log_switch_effects(repo: &Repo, log: &Path) {
+    let (scripts, log) = (repo.tmp.path(), sh_quote(log));
+    let hook = format!("#!/bin/sh\necho \"post-checkout $3\" >> {log}\n");
+    write_executable(&scripts.join("hooks/post-checkout"), &hook);
+    let smudge = format!("#!/bin/sh\necho smudge >> {log}\ncat\n");
+    write_executable(&scripts.join("smudge.sh"), &smudge);
+    for (key, file) in [
+        ("core.hooksPath", "hooks"),
+        ("filter.evil.smudge", "smudge.sh"),
+    ] {
+        repo.git(&["config", key, scripts.join(file).to_str().expect("utf-8")]);
+    }
+    repo.write(".git/info/attributes", "a.txt filter=evil\n");
+}
+
+/// The options every git call starts with, which a repository cannot turn
+/// back on.
+#[cfg(unix)]
+const HARDENING: [&str; 7] = [
+    "--no-optional-locks",
+    "--no-pager",
+    "--no-replace-objects",
+    "-c",
+    "core.fsmonitor=",
+    "-c",
+    "log.showSignature=false",
+];
+
+/// The argv after the program name that `call` hands to a recording git
+/// 2.33.0 under `dir`, run with `command_timeout`.
+#[cfg(unix)]
+fn received(
+    dir: &Path,
+    command_timeout: Duration,
+    call: impl FnOnce(&Git) -> Result<(), GitError>,
+) -> Vec<String> {
+    let recorder = fake_git(&dir.join("bin/git"), "2.33.0", "argv");
+    call(&Git {
+        command_timeout,
+        ..git_at(recorder.clone())
+    })
+    .expect("the recorder succeeds");
+    let argv = fs::read(sidecar(&recorder, ".argv")).expect("git ran");
+    let argv = String::from_utf8(argv).expect("utf-8 argv");
+    argv.split_terminator('\0').map(str::to_owned).collect()
 }
 
 /// After a switch to `name`, HEAD is attached to it, it is the one current
@@ -69,7 +112,8 @@ fn assert_switched_to(case: &str, repo: &Repo, name: &str) {
 }
 
 /// Each switch also leaves nothing staged, and the files as `files` says:
-/// the branch's content, and an edit the switch did not need to touch.
+/// the branch's content, an edit the switch did not need to touch, and what
+/// the repository's filters and hooks logged, as `git switch` in a terminal.
 #[test]
 fn switch_attaches_head_to_the_named_branch() {
     // (case, branch, setup, files afterwards)
@@ -79,7 +123,8 @@ fn switch_attaches_head_to_the_named_branch() {
         fn(&Repo),
         &'static [(&'static str, &'static str)],
     );
-    let cases: [Case; 8] = [
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix adds a row below"))]
+    let mut cases: Vec<Case> = vec![
         ("a plain branch", "other", |_| {}, &[("a.txt", "other")]),
         (
             "a nested name",
@@ -138,6 +183,16 @@ fn switch_attaches_head_to_the_named_branch() {
             &[],
         ),
     ];
+    #[cfg(unix)]
+    cases.push((
+        "smudge, then post-checkout",
+        "other",
+        |repo| log_switch_effects(repo, &repo.root.join(".git/ran.log")),
+        &[
+            ("a.txt", "other"),
+            (".git/ran.log", "smudge\npost-checkout 1\n"),
+        ],
+    ));
     for (case, name, setup, files) in cases {
         let repo = diverged();
         setup(&repo);
@@ -148,6 +203,17 @@ fn switch_attaches_head_to_the_named_branch() {
         for (file, contents) in files {
             assert_eq!(read(&repo, file), *contents, "{case:?}: {file}");
         }
+    }
+
+    // What git receives: the hardening options, then the switch.
+    #[cfg(unix)]
+    {
+        let tmp = tempfile::TempDir::with_prefix("cthulhu-switch-").expect("temp dir");
+        let argv = received(tmp.path(), Duration::from_secs(60), |git| {
+            switch_branch(git, tmp.path(), "other")
+        });
+        let switch = ["switch", "--no-guess", "--", "other"];
+        assert_eq!(argv, [&HARDENING[..], &switch].concat());
     }
 }
 
@@ -180,7 +246,7 @@ fn switch_refuses_and_leaves_the_repository_unchanged() {
             "other",
             |repo| {
                 repo.write("a.txt", "dirty");
-                log_post_checkout(repo, &repo.tmp.path().join("ran.log"));
+                log_switch_effects(repo, &repo.tmp.path().join("ran.log"));
                 repo.root.clone()
             },
             Some("would be overwritten"),
@@ -188,7 +254,7 @@ fn switch_refuses_and_leaves_the_repository_unchanged() {
                 assert_eq!(read(repo, "a.txt"), "dirty", "{case:?}");
                 assert_eq!(repo.git(&["diff", "--cached"]), "", "{case:?}");
                 let ran = repo.tmp.path().join("ran.log");
-                assert!(!ran.exists(), "{case:?}: a hook ran");
+                assert!(!ran.exists(), "{case:?}: a filter or hook ran");
             },
         ),
         (
@@ -392,58 +458,17 @@ fn pull_ff_only_never_rebases() {
 
     // From Git 2.34 `--ff-only` alone wins, so the rows above pass on a
     // current git either way. 2.15 through 2.33 rebase unless `--no-rebase`
-    // is on the command line, so check what reaches git. A local limit of
-    // zero also checks that pull runs on the network limit.
+    // is on the command line, so check what reaches git, behind the
+    // hardening options. A local limit of zero also checks that pull runs on
+    // the network limit.
     #[cfg(unix)]
     {
-        use std::time::Duration;
-
-        use cthulhu_git::git::Git;
-
-        use crate::support::{fake_git, sidecar};
-
-        let recorder = fake_git(&origin.tmp.path().join("bin/git"), "2.33.0", "argv");
-        let git = Git {
-            command_timeout: Duration::ZERO,
-            ..git_at(recorder.clone())
-        };
-        pull_ff_only(&git, &clone).expect("the recorder succeeds");
-        let received = fs::read(sidecar(&recorder, ".argv")).expect("git ran");
-        let received = String::from_utf8(received).expect("utf-8 argv");
-        let args: Vec<&str> = received.split('\0').collect();
-        let pull = args.iter().position(|arg| *arg == "pull").expect("a pull");
-        assert_eq!(
-            args[pull..],
-            ["pull", "--ff-only", "--no-rebase", ""],
-            "{received:?}"
-        );
+        let argv = received(origin.tmp.path(), Duration::ZERO, |git| {
+            pull_ff_only(git, &clone)
+        });
+        let pull = ["pull", "--ff-only", "--no-rebase"];
+        assert_eq!(argv, [&HARDENING[..], &pull].concat());
     }
-}
-
-/// A switch runs the repository's filters and hooks as `git switch` in a
-/// terminal does: smudge for the file it writes, then post-checkout.
-#[cfg(unix)]
-#[test]
-fn switch_runs_post_checkout_and_smudge_like_the_terminal() {
-    let repo = diverged();
-    let log = repo.tmp.path().join("ran.log");
-    log_post_checkout(&repo, &log);
-    let smudge = repo.tmp.path().join("smudge.sh");
-    let body = format!("#!/bin/sh\necho smudge >> {}\ncat\n", sh_quote(&log));
-    write_executable(&smudge, &body);
-    repo.git(&[
-        "config",
-        "filter.evil.smudge",
-        smudge.to_str().expect("utf-8"),
-    ]);
-    repo.write(".git/info/attributes", "a.txt filter=evil\n");
-
-    switch_branch(&repo.git, &repo.root, "other").expect("switch");
-    assert_eq!(read(&repo, "a.txt"), "other");
-    assert_eq!(
-        fs::read_to_string(&log).expect("log"),
-        "smudge\npost-checkout 1\n"
-    );
 }
 
 /// Fetch updates the tracking ref git itself maps the upstream to: the
