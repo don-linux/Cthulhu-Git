@@ -167,12 +167,15 @@ fn detail_column(
     }
 
     let available = ui.available_height();
-    let (detail_h, splitter_h, terminal_h) = split_height(ui, repo.view_id, available);
+    let (detail_h, terminal_h) = split_height(ui, repo.view_id, available);
     ui.allocate_ui(Vec2::new(ui.available_width(), detail_h), |ui| {
         ui.set_min_height(detail_h);
         detail_panel(ui, repo, palette, avatars);
     });
-    let splitter = ui.allocate_response(Vec2::new(ui.available_width(), splitter_h), Sense::drag());
+    let splitter = ui.allocate_response(
+        Vec2::new(ui.available_width(), SPLITTER_HEIGHT),
+        Sense::drag(),
+    );
     if splitter.hovered() || splitter.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
     }
@@ -194,16 +197,16 @@ fn detail_column(
     });
 }
 
-/// Heights of the detail pane, the splitter and the terminal strip, out of
-/// `available`. Dragging the splitter never hides either pane.
-pub fn split_height(ui: &mut Ui, view_id: Id, available: f32) -> (f32, f32, f32) {
+/// Heights of the detail pane and the terminal strip, out of `available`
+/// less the splitter. Dragging the splitter never hides either pane.
+fn split_height(ui: &mut Ui, view_id: Id, available: f32) -> (f32, f32) {
     let usable = (available - SPLITTER_HEIGHT).max(0.0);
     let (_, fraction) = stored_fraction(ui, view_id, usable);
     let terminal = usable * fraction;
-    (usable - terminal, SPLITTER_HEIGHT, terminal)
+    (usable - terminal, terminal)
 }
 
-pub fn drag_split(ui: &mut Ui, view_id: Id, available: f32, drag_y: f32) {
+fn drag_split(ui: &mut Ui, view_id: Id, available: f32, drag_y: f32) {
     let usable = (available - SPLITTER_HEIGHT).max(1.0);
     let (id, fraction) = stored_fraction(ui, view_id, usable);
     let current = fraction * usable;
