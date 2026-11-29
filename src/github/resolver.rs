@@ -381,10 +381,11 @@ mod tests {
         let mut resolver = resolver(&fake);
         let context = context();
         let fernando = ["fernando@example.com".to_owned()];
+        // Answered by address: no commit of their own to look up.
         let query = AvatarQuery {
             emails: &fernando,
             repo: Some(&context),
-            authored: Some("aaa111"),
+            authored: None,
         };
         assert_eq!(
             resolver.resolve(&query, NOW).urls[0],

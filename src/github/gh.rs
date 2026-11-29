@@ -194,10 +194,14 @@ mod tests {
         assert!(matches!(result, Err(GhError::TimedOut)), "{result:?}");
         assert!(started.elapsed() < Duration::from_secs(3));
 
-        // Only a gh that exits signed in hands over the token it printed.
+        // Only a gh that exits signed in hands over the token it printed,
+        // read up to the 64 KiB cap: 60 KiB of blanks before it still fit.
         let token = "ghp_abcdefghijklmnopqrstuvwxyz";
-        for (exit, expected) in [(0, Some(token)), (1, None)] {
-            let script = format!("printf {token}; exit {exit}");
+        for (script, expected) in [
+            (format!("printf {token}; exit 0"), Some(token)),
+            (format!("printf {token}; exit 1"), None),
+            (format!("printf '%61440s' ''; printf {token}"), Some(token)),
+        ] {
             let got = run_gh(
                 Command::new("/bin/sh").args(["-c", &script]),
                 Duration::from_secs(5),
