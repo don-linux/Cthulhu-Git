@@ -285,16 +285,6 @@ mod tests {
     /// nf-oct-terminal. Meslo LGS NF has it; Obel Mono does not.
     const PROMPT_ICON: char = '\u{f120}';
 
-    #[test]
-    fn only_obel_mono_is_in_both_catalogs() {
-        let shared: Vec<_> = UI_FACES
-            .iter()
-            .filter(|face| face_by_id(TERMINAL_FACES, face.id).is_some())
-            .map(|face| face.id)
-            .collect();
-        assert_eq!(shared, ["obel-mono"]);
-    }
-
     /// (saved id, interface face, terminal face). Case and the whitespace
     /// around an id do not matter; anything else that is not a bundled id is
     /// the default. Only `builtin` turns the terminal face off.
@@ -428,7 +418,8 @@ mod tests {
     /// Each pair puts its interface face first in the proportional chain and
     /// its terminal face first in the terminal chain, with egui's monospace
     /// behind it; no terminal face installs no terminal family. Every bundled
-    /// face stays registered under its own name.
+    /// face stays registered under its own name, with its own file: an id in
+    /// both catalogs is one face.
     #[test]
     fn every_face_pair_builds_both_chains_without_clobbering_the_other() {
         let terminal_family = FontFamily::Name(TERMINAL_FAMILY.into());
@@ -456,7 +447,9 @@ mod tests {
                 for face in UI_FACES.iter().chain(TERMINAL_FACES) {
                     let named = FontFamily::Name(face.id.into());
                     assert_eq!(first(&named), Some(face.id), "{case}: {}", face.id);
-                    assert!(fonts.font_data.contains_key(face.id), "{case}: {}", face.id);
+                    let data = fonts.font_data.get(face.id);
+                    let own = data.is_some_and(|data| (*data.font).as_ref() == face.bytes);
+                    assert!(own, "{case}: {} is not registered with its file", face.id);
                 }
             }
         }
