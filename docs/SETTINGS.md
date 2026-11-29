@@ -54,7 +54,7 @@ of writing through it). On Unix the file is private to the user (mode 0600).
 | `src/ui/repo_view.rs` | `show`, `Panels` | The panel toggles and a sidebar dragged shut change which panels are open; showing the terminal also opens the right sidebar |
 | `src/ui/mod.rs` | `CthulhuApp::ui`, `Action::SetPanels` | Stores `branches_sidebar_hidden` (saved as `history_sidebar_hidden`), `detail_sidebar_hidden` and `terminal_hidden` from the panels the repository view reports, and saves |
 | `src/settings.rs` | `HistoryColumns`, `HistoryColumns::normalized` | Width of each history column, validated field by field |
-| `src/ui/history.rs` | `show`, `header`, `drag_column`, `reset_column` | `header` draws the column dividers; `show` reads them: a drag goes through `drag_column`, a double click through `reset_column`, and a release or double click returns the new widths |
+| `src/ui/history.rs` | `show`, `resize_columns`, `header`, `drag_column`, `reset_column` | `header` draws the column dividers; `resize_columns` reads them: a drag goes through `drag_column`, a double click through `reset_column`, and a release or double click returns the new widths, which `show` hands back |
 | `src/ui/mod.rs` | `Action::SetHistoryColumns` | Stores `history_columns` (normalized) and saves, only when it changed |
 | `src/ui/mod.rs` | `Action::SetAuthorAvatars` | Stores `author_avatars`, switches the avatar service, saves |
 | `src/ui/github_auth.rs` | `GitHubAuth`, `Change::InKeychain` | Reads, saves and removes the GitHub token in the system keychain on a worker thread; reports `InKeychain` so the app stores `github_token_in_keyring`. A failed save leaves the flag alone, so a token saved earlier is still read next launch |
