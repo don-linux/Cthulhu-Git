@@ -80,8 +80,8 @@ fn install_svg_loader(ctx: &Context) {
 
 /// An icon that only shows a frame while hovered or pressed.
 ///
-/// The rect is the hovered size from the first frame, so the bar around it
-/// does not grow when the pointer arrives.
+/// egui keeps the hidden frame's margin and stroke width, so the button, and
+/// the bar around it, do not grow when the pointer arrives.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tint: Color32, hover_text: &str) -> Response {
     icon_button_enabled(ui, icon, tint, hover_text, true)
 }
@@ -96,9 +96,7 @@ pub fn icon_button_enabled(
 ) -> Response {
     let mut response = ui.add_enabled(
         enabled,
-        Button::image(icon.image(ui.ctx(), tint))
-            .frame_when_inactive(false)
-            .min_size(icon_button_min_size(ui)),
+        Button::image(icon.image(ui.ctx(), tint)).frame_when_inactive(false),
     );
     // Nothing visible names an icon-only button, so the hover text does.
     ui.ctx()
@@ -176,17 +174,8 @@ pub fn icon_text_button_width(ui: &Ui, text: &str) -> f32 {
     icon_text_min_size(ui, text).x
 }
 
-/// Hovered outer size of an icon button.
-///
-/// egui's full frame totals `button_padding` per side. With
-/// `frame_when_inactive(false)` the inactive path drops the stroke after
-/// `button_style` already subtracted it from `inner_margin`. A 1px inactive
-/// stroke then makes the button, and the bar around it, grow on hover.
-fn icon_button_min_size(ui: &Ui) -> Vec2 {
-    Vec2::splat(ICON_SIZE) + ui.spacing().button_padding * 2.0
-}
-
-/// Same floor as [`icon_button_min_size`], plus the label.
+/// Outer size of [`icon_text_button`]: the icon, the gap and the label inside
+/// egui's `button_padding` on each side.
 ///
 /// The extra inactive stroke on the width is the amount hover would add back
 /// if the measured label is a hair narrower than the button's atoms. Fetch
