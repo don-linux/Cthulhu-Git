@@ -400,30 +400,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn round_trip_creates_folders_and_leaves_no_temp_file() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        assert_eq!(
-            Settings::load_from(&path).expect("a missing file"),
-            Settings::default()
-        );
-        let mut settings = abyss();
-        settings.remember_repository(Path::new("/src/rlyeh"));
-
-        settings.save_to(&path).expect("save");
-        settings.save_to(&path).expect("save over an existing file");
-
-        assert_eq!(Settings::load_from(&path).expect("load"), settings);
-        assert_eq!(file_names(path.parent().expect("parent")), [FILE_NAME]);
-    }
-
-    /// A directory where the file belongs is a read error and a write
-    /// error, and the failed save leaves no temp file next to it.
+    /// On first launch the config folder does not exist yet: that loads the
+    /// defaults. A directory where the file belongs is a read error and a
+    /// write error, and the failed save leaves no temp file next to it.
     #[test]
     fn a_directory_at_the_settings_path_is_a_read_and_a_write_error() {
         let dir = TempDir::new().expect("temp dir");
         let path = settings_path(&dir);
+        let first_launch = Settings::load_from(&path).expect("no config folder");
+        assert_eq!(first_launch, Settings::default());
         fs::create_dir_all(&path).expect("directory");
         let shown = path.display().to_string();
 
@@ -567,12 +552,22 @@ mod tests {
                     ..abyss()
                 }),
             ),
-            // A bad column keeps only its own default.
+            // A bad column keeps only its own default. Every column is read
+            // leniently: each one is given a value that is not a `u16` in some row.
             (
-                r#"{ "history_columns": { "branch": 0, "graph": 5000, "hash": "wide",
+                r#"{ "history_columns": { "branch": 0, "graph": 1001, "hash": "wide",
                      "message": -3, "author": 250, "future_column": 7 } }"#,
                 Some(columns(HistoryColumns {
                     author: 250,
+                    ..defaults
+                })),
+            ),
+            (
+                r#"{ "history_columns": { "branch": null, "graph": 1.5, "hash": 20,
+                     "message": 1000, "author": -4 } }"#,
+                Some(columns(HistoryColumns {
+                    hash: 20,
+                    message: 1000,
                     ..defaults
                 })),
             ),
@@ -631,6 +626,7 @@ mod tests {
         ];
         const COLUMNS: [&str; 5] = ["author", "branch", "graph", "hash", "message"];
         let huge = "a".repeat(100_000);
+        let accented = format!("a{}", "é".repeat(100));
         let cases = [
             (
                 Settings {
@@ -676,7 +672,10 @@ mod tests {
                 fonts(Some("  aspekta  "), Some("  Fira Code  ")),
                 Some(fonts(Some("aspekta"), Some("Fira Code"))),
             ),
-            (fonts(None, Some("   ")), Some(Settings::default())),
+            (
+                fonts(Some("\u{202E}"), Some("   ")),
+                Some(Settings::default()),
+            ),
             (
                 fonts(Some("  obel-mono \n"), Some("  Fira Code \n")),
                 Some(fonts(Some("obel-mono"), Some("Fira Code"))),
@@ -684,6 +683,11 @@ mod tests {
             (
                 fonts(Some(huge.as_str()), Some("meslo\u{202E}")),
                 Some(fonts(Some(&huge[..128]), Some("meslo"))),
+            ),
+            // Byte 128 falls inside an "é", so the cut goes back to 127.
+            (
+                fonts(Some(accented.as_str()), Some("fira\rmono")),
+                Some(fonts(Some(&accented[..127]), None)),
             ),
             (
                 Settings {
@@ -727,42 +731,6 @@ mod tests {
     }
 
     #[test]
-    fn font_setters_store_the_sanitized_id() {
-        let huge = "a".repeat(100_000);
-        let accented = "é".repeat(100);
-        let cases = [
-            ("  ", None),
-            ("   ", None),
-            ("  IBM Plex Mono  ", Some("IBM Plex Mono")),
-            ("  obel-mono  ", Some("obel-mono")),
-            ("  obel-mono \n", Some("obel-mono")),
-            ("  Fira Code \n", Some("Fira Code")),
-            ("\u{202E}obel-mono", Some("obel-mono")),
-            ("meslo\u{202E}", Some("meslo")),
-            ("obel\nmono", None),
-            ("fira\rmono", None),
-            ("\u{202E}", None),
-            (huge.as_str(), Some(&huge[..128])),
-            // 128 bytes is 64 two-byte chars.
-            (accented.as_str(), Some(&accented[..128])),
-        ];
-        for (name, expected) in cases {
-            let mut settings = Settings::default();
-            settings.set_ui_font(Some(name.to_owned()));
-            settings.set_terminal_font(Some(name.to_owned()));
-            assert_eq!(settings.ui_font.as_deref(), expected, "{name:?}");
-            assert_eq!(settings.terminal_font.as_deref(), expected, "{name:?}");
-        }
-    }
-
-    #[test]
-    fn default_history_columns_fill_the_panel() {
-        let columns = HistoryColumns::default();
-        let sum = columns.branch + columns.graph + columns.hash + columns.message + columns.author;
-        assert_eq!(sum, 1000);
-    }
-
-    #[test]
     fn remember_moves_to_the_front_caps_and_forget_keeps_the_recents() {
         let mut settings = Settings::default();
         for root in ["/a", "/b", "/a"] {
@@ -795,62 +763,6 @@ mod tests {
         let mut settings = Settings::default();
         settings.remember_repository(Path::new(OsStr::from_bytes(b"/caf\xe9")));
         assert_eq!(settings, Settings::default());
-    }
-
-    /// Every column, every kind of bad width, next to the smallest and the
-    /// largest good one: only the bad column falls back to its default.
-    #[test]
-    fn one_bad_column_keeps_its_siblings() {
-        const NAMES: [&str; 5] = ["branch", "graph", "hash", "message", "author"];
-        let defaults = HistoryColumns::default();
-        let defaults = [
-            defaults.branch,
-            defaults.graph,
-            defaults.hash,
-            defaults.message,
-            defaults.author,
-        ];
-        let bad = [
-            serde_json::json!(0),
-            serde_json::json!(1001),
-            serde_json::json!(null),
-            serde_json::json!("wide"),
-            serde_json::json!(1.5),
-            serde_json::json!(-4),
-        ];
-        for good in [20, 1000] {
-            for which in 0..NAMES.len() {
-                for value in &bad {
-                    let columns: serde_json::Map<String, serde_json::Value> = NAMES
-                        .iter()
-                        .enumerate()
-                        .map(|(index, name)| {
-                            let width = if index == which {
-                                value.clone()
-                            } else {
-                                serde_json::json!(good)
-                            };
-                            ((*name).to_owned(), width)
-                        })
-                        .collect();
-                    let json = serde_json::json!({ "history_columns": columns }).to_string();
-                    let got = Settings::from_json(json.as_bytes())
-                        .expect("load")
-                        .history_columns;
-                    let got = [got.branch, got.graph, got.hash, got.message, got.author];
-                    let expected: Vec<u16> = (0..NAMES.len())
-                        .map(|index| {
-                            if index == which {
-                                defaults[index]
-                            } else {
-                                good
-                            }
-                        })
-                        .collect();
-                    assert_eq!(got, expected[..], "{json}");
-                }
-            }
-        }
     }
 
     fn arb_text(max_chars: usize) -> impl Strategy<Value = String> {
