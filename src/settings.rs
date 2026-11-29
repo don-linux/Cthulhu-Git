@@ -364,17 +364,6 @@ mod tests {
 
     use super::*;
 
-    fn settings_path(dir: &TempDir) -> PathBuf {
-        dir.path().join("nested").join(FILE_NAME)
-    }
-
-    fn file_names(dir: &Path) -> Vec<std::ffi::OsString> {
-        fs::read_dir(dir)
-            .expect("read dir")
-            .map(|entry| entry.expect("entry").file_name())
-            .collect()
-    }
-
     fn abyss() -> Settings {
         Settings {
             theme: Some("abyss".to_owned()),
@@ -406,7 +395,8 @@ mod tests {
     #[test]
     fn a_directory_at_the_settings_path_is_a_read_and_a_write_error() {
         let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
+        let folder = dir.path().join("nested");
+        let path = folder.join(FILE_NAME);
         let first_launch = Settings::load_from(&path).expect("no config folder");
         assert_eq!(first_launch, Settings::default());
         fs::create_dir_all(&path).expect("directory");
@@ -429,7 +419,11 @@ mod tests {
             "{save}"
         );
         assert!(path.is_dir());
-        assert_eq!(file_names(path.parent().expect("parent")), [FILE_NAME]);
+        let names: Vec<_> = fs::read_dir(&folder)
+            .expect("folder")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(names, [FILE_NAME]);
     }
 
     /// Every way a file is read. `None` is a parse error.
