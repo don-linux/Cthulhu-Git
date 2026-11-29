@@ -300,7 +300,7 @@ pub fn show(
     if rows.is_empty() {
         // The column between the sidebars can be narrower than these sentences.
         // Wrap inside it; truncating would drop the line the loading state shows.
-        ui.add(Label::new(text::wrapped(ui, RichText::new(empty).weak())));
+        text::add_wrapped(ui, RichText::new(empty).weak());
         return HistoryOutput::default();
     }
     if graph.truncated {
