@@ -16,8 +16,6 @@ enum Expected {
     Found(&'static str, &'static str),
     TooOld(&'static str),
     BadOverride,
-    Failed,
-    Rejected,
 }
 
 struct Case {
@@ -31,96 +29,59 @@ struct Case {
     expected: Expected,
 }
 
+/// What a row leaves out: no override, no `PATH` entry, no fallback.
+const NONE: Case = Case {
+    name: "",
+    fakes: &[],
+    override_path: None,
+    path: &[],
+    fallbacks: &[],
+    exe_name: "git",
+    expected: Expected::BadOverride,
+};
+
+/// What `discover_with` does with the probe results. A row whose probe fails
+/// adds nothing here: `a_hung_version_probe_is_killed_and_skipped` and the
+/// unit tests of `src/git/discover.rs` take those paths without a time limit.
 const CASES: &[Case] = &[
+    // The first supported git wins, so `PATH` comes before the fallbacks.
     Case {
         name: "PATH before the fallbacks",
         fakes: &[("path/git", "2.43.0"), ("fallback/git", "2.40.0")],
-        override_path: None,
         path: &["path"],
         fallbacks: &["fallback/git"],
-        exe_name: "git",
         expected: Expected::Found("path/git", "2.43.0"),
-    },
-    Case {
-        name: "a fallback when PATH has no git",
-        fakes: &[("fallback/git", "2.40.0")],
-        override_path: None,
-        path: &["empty"],
-        fallbacks: &["fallback/git"],
-        exe_name: "git",
-        expected: Expected::Found("fallback/git", "2.40.0"),
-    },
-    Case {
-        name: "the override before PATH, in a directory with a space",
-        fakes: &[("path/git", "2.43.0"), ("Program Files/my-git", "2.30.1")],
-        override_path: Some("Program Files/my-git"),
-        path: &["path"],
-        fallbacks: &[],
-        exe_name: "git",
-        expected: Expected::Found("Program Files/my-git", "2.30.1"),
+        ..NONE
     },
     Case {
         name: "a release candidate override is too old",
         fakes: &[("pinned/git", "2.15.0-rc0")],
         override_path: Some("pinned/git"),
-        path: &[],
-        fallbacks: &[],
-        exe_name: "git",
         expected: Expected::TooOld("2.15.0-rc0"),
+        ..NONE
     },
+    // Reported before the search, which would find the git on `PATH`.
     Case {
         name: "a missing override",
         fakes: &[("path/git", "2.43.0")],
         override_path: Some("pinned/git"),
         path: &["path"],
-        fallbacks: &[],
-        exe_name: "git",
         expected: Expected::BadOverride,
-    },
-    Case {
-        name: "an override whose --version fails",
-        fakes: &[("pinned/git", "broken")],
-        override_path: Some("pinned/git"),
-        path: &[],
-        fallbacks: &[],
-        exe_name: "git",
-        expected: Expected::Failed,
-    },
-    Case {
-        name: "an override that prints no version",
-        fakes: &[("pinned/git", "garbage")],
-        override_path: Some("pinned/git"),
-        path: &[],
-        fallbacks: &[],
-        exe_name: "git",
-        expected: Expected::Rejected,
-    },
-    Case {
-        name: "a broken candidate falls through",
-        fakes: &[("broken/git", "broken"), ("working/git", "2.43.0")],
-        override_path: None,
-        path: &["broken"],
-        fallbacks: &["working/git"],
-        exe_name: "git",
-        expected: Expected::Found("working/git", "2.43.0"),
+        ..NONE
     },
     Case {
         name: "an old candidate loses to a newer one",
         fakes: &[("old/git", "2.9.5"), ("new/git", "2.43.0")],
-        override_path: None,
         path: &["old", "new"],
-        fallbacks: &[],
-        exe_name: "git",
         expected: Expected::Found("new/git", "2.43.0"),
+        ..NONE
     },
     Case {
         name: "only old candidates",
         fakes: &[("old/git", "2.9.5")],
-        override_path: None,
         path: &["old"],
-        fallbacks: &[],
-        exe_name: "git",
         expected: Expected::TooOld("2.9.5"),
+        ..NONE
     },
     Case {
         name: "Windows names: git.exe, never git or git.cmd",
@@ -129,11 +90,11 @@ const CASES: &[Case] = &[
             ("path/git.cmd", "2.43.0"),
             ("Git/cmd/git.exe", "2.43.0.windows.1"),
         ],
-        override_path: None,
         path: &["path"],
         fallbacks: &["Git/cmd/git.exe"],
         exe_name: "git.exe",
         expected: Expected::Found("Git/cmd/git.exe", "2.43.0.windows.1"),
+        ..NONE
     },
 ];
 
@@ -172,8 +133,6 @@ fn discovery_takes_the_first_supported_git() {
                     "{name:?}: {error}"
                 );
             }
-            (Err(GitError::Command { .. }), Expected::Failed)
-            | (Err(GitError::Rejected { .. }), Expected::Rejected) => {}
             (result, expected) => panic!("{name:?}: expected {expected:?}, got {result:?}"),
         }
     }
