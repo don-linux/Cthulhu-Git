@@ -13,6 +13,8 @@ use super::icons::{self, Icon};
 use super::theme;
 
 pub const CORNER_RADIUS: u8 = 6;
+/// The corner of a branch or tag chip, smaller than a card's.
+pub const CHIP_RADIUS: u8 = 4;
 
 /// Shared by [`primary_button`] and [`secondary_button`] so a pair lines up.
 const ACTION_BUTTON: Vec2 = Vec2::new(240.0, 40.0);

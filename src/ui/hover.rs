@@ -236,7 +236,7 @@ pub(super) fn tag_chips(ui: &mut Ui, tags: &[String], palette: &Palette) {
 fn chip(ui: &mut Ui, text: RichText, fill: Color32) {
     egui::Frame::new()
         .fill(fill)
-        .corner_radius(4)
+        .corner_radius(widgets::CHIP_RADIUS)
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.label(text);

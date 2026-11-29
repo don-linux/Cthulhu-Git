@@ -1341,7 +1341,7 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip<'_>, palette: &Palette, fade
             .with_clip_rect(chip.rect.intersect(ui.clip_rect()));
         painter.rect_filled(
             chip.rect,
-            4.0,
+            widgets::CHIP_RADIUS,
             chip_fill(palette, chip.branch.color, chip.branch.current, fade),
         );
         icons::paint_icon(&painter, icon_rect, Icon::GitBranch, color);
