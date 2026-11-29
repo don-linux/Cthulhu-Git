@@ -141,12 +141,13 @@ impl AvatarResolver {
         Candidates {
             urls,
             provisional,
-            retry_at: self.status.paused_until.filter(|until| *until > now),
+            retry_at: self.paused_until(now),
         }
     }
 
-    fn paused(&self, now: u64) -> bool {
-        self.status.paused_until.is_some_and(|until| now < until)
+    /// When the API may be asked again, while it is paused.
+    fn paused_until(&self, now: u64) -> Option<u64> {
+        self.status.paused_until.filter(|until| *until > now)
     }
 
     fn ask_api(
@@ -160,13 +161,13 @@ impl AvatarResolver {
             return Answer::Settled;
         };
         let repo = &context.repo;
-        if let Some(found) = self.lookup(repo, emails) {
-            return found.map_or(Answer::Settled, Answer::Found);
+        if let Some(answer) = self.lookup(repo, emails) {
+            return answer;
         }
         if self.state(repo).unavailable {
             return Answer::Settled;
         }
-        if self.paused(now) {
+        if self.paused_until(now).is_some() {
             return Answer::Later;
         }
 
@@ -188,78 +189,65 @@ impl AvatarResolver {
             if let Ok(accounts) = listed {
                 self.learn(repo, &accounts);
             }
-            if let Some(found) = self.lookup(repo, emails) {
-                return found.map_or(Answer::Settled, Answer::Found);
+            if let Some(answer) = self.lookup(repo, emails) {
+                return answer;
             }
         }
 
         let Some(authored) = authored.filter(|oid| !oid.is_empty()) else {
             return Answer::Settled;
         };
-        if let Some(avatar) = self.state(repo).by_commit.get(authored).cloned() {
-            self.state(repo)
-                .known
-                .insert(primary.clone(), avatar.clone());
-            return avatar.map_or(Answer::Settled, |url| Answer::Found(sized(&url)));
-        }
-        if self.state(repo).unavailable || self.state(repo).asked.contains(primary) {
-            return Answer::Settled;
-        }
-        if self.paused(now) {
-            return Answer::Later;
-        }
-        let accounts = match self.ask(repo, Some(authored), 1, now) {
-            Ok(accounts) => accounts,
-            Err(ApiError::UnknownCommit | ApiError::NotFound | ApiError::Forbidden) => {
-                self.state(repo).asked.insert(primary.clone());
+        if !self.state(repo).by_commit.contains_key(authored) {
+            if self.state(repo).unavailable || self.state(repo).asked.contains(primary) {
                 return Answer::Settled;
             }
-            Err(_) => return Answer::Later,
-        };
-        self.state(repo).asked.insert(primary.clone());
-        self.learn(repo, &accounts);
+            if self.paused_until(now).is_some() {
+                return Answer::Later;
+            }
+            match self.ask(repo, Some(authored), 1, now) {
+                Ok(accounts) => self.learn(repo, &accounts),
+                Err(ApiError::UnknownCommit | ApiError::NotFound | ApiError::Forbidden) => {}
+                Err(_) => return Answer::Later,
+            }
+            self.state(repo).asked.insert(primary.clone());
+        }
         // `.mailmap` may have rewritten the address git shows, so the listed
         // commit's own author is this person whatever address GitHub saw.
         let Some(avatar) = self.state(repo).by_commit.get(authored).cloned() else {
             return Answer::Settled;
         };
-        self.state(repo)
-            .known
-            .insert(primary.clone(), avatar.clone());
-        avatar.map_or(Answer::Settled, |url| Answer::Found(sized(&url)))
+        let answer = avatar
+            .as_deref()
+            .map_or(Answer::Settled, |url| Answer::Found(sized(url)));
+        self.state(repo).known.insert(primary.clone(), avatar);
+        answer
     }
 
     fn state(&mut self, repo: &GitHubRepo) -> &mut RepoState {
         self.repos.entry(repo.clone()).or_default()
     }
 
-    /// `Some(Some(url))` when an address has an avatar, `Some(None)` when
-    /// GitHub already said none of them has one, `None` when unknown.
-    #[expect(
-        clippy::option_option,
-        reason = "mirrors `known`, whose `None` value records that GitHub has no avatar"
-    )]
-    fn lookup(&mut self, repo: &GitHubRepo, emails: &[String]) -> Option<Option<String>> {
+    /// What GitHub already said about these addresses: an avatar, or none
+    /// for any of them. `None` when that is not known yet.
+    fn lookup(&mut self, repo: &GitHubRepo, emails: &[String]) -> Option<Answer> {
         let state = self.state(repo);
-        let mut all_unlinked = !emails.is_empty();
+        let mut all_unlinked = true;
         for email in emails {
             match state.known.get(email) {
-                Some(Some(url)) => return Some(Some(sized(url))),
+                Some(Some(url)) => return Some(Answer::Found(sized(url))),
                 Some(None) => {}
                 None => all_unlinked = false,
             }
         }
-        all_unlinked.then_some(None)
+        all_unlinked.then_some(Answer::Settled)
     }
 
     fn learn(&mut self, repo: &GitHubRepo, accounts: &CommitAccounts) {
         let state = self.state(repo);
         for (oid, account) in &accounts.authors {
-            if !oid.is_empty() {
-                state
-                    .by_commit
-                    .insert(oid.clone(), account.avatar_url.clone());
-            }
+            state
+                .by_commit
+                .insert(oid.clone(), account.avatar_url.clone());
         }
         let all = accounts
             .authors
