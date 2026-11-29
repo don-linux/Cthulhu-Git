@@ -369,15 +369,25 @@ mod tests {
         }
     }
 
+    /// Every parameter but the token's name, description and lifetime is a
+    /// permission, and the only one is reading contents.
     #[test]
     fn the_template_link_asks_only_for_read_access() {
-        assert!(
-            TOKEN_TEMPLATE_URL
-                .starts_with("https://github.com/settings/personal-access-tokens/new?")
+        let (form, query) = TOKEN_TEMPLATE_URL.split_once('?').expect("query");
+        assert_eq!(
+            form,
+            "https://github.com/settings/personal-access-tokens/new"
         );
-        assert!(TOKEN_TEMPLATE_URL.contains("contents=read"));
-        assert!(!TOKEN_TEMPLATE_URL.contains("write"));
-        assert!(!TOKEN_TEMPLATE_URL.contains("admin"));
+        let permissions: Vec<&str> = query
+            .split('&')
+            .filter(|pair| {
+                !matches!(
+                    pair.split('=').next(),
+                    Some("name" | "description" | "expires_in")
+                )
+            })
+            .collect();
+        assert_eq!(permissions, ["contents=read"]);
     }
 
     fn parsed_token(value: &str) -> Token {
@@ -549,56 +559,42 @@ mod tests {
 
     /// Its caller was told the token is not saved, so the new token never
     /// stays: a save still reading is never written, a late write is replaced
-    /// by the old value, or the entry is emptied when that is refused.
+    /// by the old value, or the entry is emptied when that is refused. A
+    /// delete queued behind the held save, whose caller gave up too, still
+    /// runs after the undo.
     #[test]
     fn a_save_past_its_deadline_never_stays() {
         let old = parsed_token("ghp_oldtokenvalue_abcdefghij");
         let new = parsed_token("ghp_newtokenvalue_abcdefghij");
-        for (holds_reads, refuse_rewrite, kept, writes) in [
-            (true, false, Some(old.expose()), vec![]),
-            (
-                false,
-                false,
-                Some(old.expose()),
-                vec![new.expose(), old.expose()],
-            ),
-            (false, true, None, vec![new.expose(), "delete"]),
-        ] {
-            let case = (holds_reads, refuse_rewrite);
+        let (old_value, new_value) = (old.expose(), new.expose());
+        // (holds reads, refuses a rewrite, then a delete, what is kept, every write)
+        #[rustfmt::skip]
+        let cases = [
+            (true, false, false, Some(old_value), vec![]),
+            (false, false, false, Some(old_value), vec![new_value, old_value]),
+            (false, true, false, None, vec![new_value, "delete"]),
+            (false, false, true, None, vec![new_value, old_value, "delete"]),
+        ];
+        for (holds_reads, refuse_rewrite, then_delete, kept, writes) in cases {
+            let case = (holds_reads, refuse_rewrite, then_delete);
             let (keychain, gate) = gated_keychain(&old, holds_reads, refuse_rewrite);
             gate.set_closed(true);
             assert!(
                 matches!(keychain.save(&new), Err(TokenStoreError::Locked(_))),
-                "a save held past its deadline must report the keychain as not answering"
+                "{case:?}: a save held past its deadline must report the keychain as not answering"
             );
+            if then_delete {
+                let deleted = keychain.delete();
+                assert!(
+                    matches!(deleted, Err(TokenStoreError::Locked(_))),
+                    "{case:?}"
+                );
+            }
             gate.set_closed(false);
             // Calls run in order, so this load waits for the late write and its undo.
             let stored = keychain.load().expect("load");
             assert_eq!(stored.as_ref().map(Token::expose), kept, "{case:?}");
             assert_eq!(*lock(&gate.writes), writes, "{case:?}");
         }
-    }
-
-    #[test]
-    fn a_late_save_does_not_come_back_after_a_newer_delete() {
-        let old = parsed_token("ghp_oldtokenvalue_abcdefghij");
-        let new = parsed_token("ghp_newtokenvalue_abcdefghij");
-        let (keychain, gate) = gated_keychain(&old, false, false);
-        gate.set_closed(true);
-        assert!(matches!(
-            keychain.save(&new),
-            Err(TokenStoreError::Locked(_))
-        ));
-        // Queued behind the held save before the gate opens.
-        assert!(matches!(keychain.delete(), Err(TokenStoreError::Locked(_))));
-        gate.set_closed(false);
-        assert!(
-            keychain.load().expect("load").is_none(),
-            "the delete must run after the late save, not before it"
-        );
-        assert_eq!(
-            lock(&gate.writes).last().map(String::as_str),
-            Some("delete")
-        );
     }
 }
