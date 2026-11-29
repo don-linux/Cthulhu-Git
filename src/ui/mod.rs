@@ -215,6 +215,17 @@ pub struct Startup {
     pub find_git: fn() -> Result<Git, GitError>,
 }
 
+/// Why a git job left the screen nothing to show. Its text is the error
+/// banner.
+#[derive(Debug, thiserror::Error)]
+enum JobError {
+    #[error(transparent)]
+    Git(GitError),
+    /// The worker ended without an answer; the text names the job.
+    #[error("{0}")]
+    Stopped(&'static str),
+}
+
 /// The git found first, kept so each open does not search and probe again.
 /// A git that a command could not start (moved or uninstalled) is looked
 /// for again on the next find.
@@ -248,22 +259,22 @@ impl GitFinder {
         }
     }
 
-    /// The text the UI shows for `error`.
-    fn describe(&self, error: &GitError) -> String {
-        self.forget_if_gone(error);
-        error.to_string()
+    /// `error` as the screen shows it, after forgetting a git that is gone.
+    fn fail(&self, error: GitError) -> JobError {
+        self.forget_if_gone(&error);
+        JobError::Git(error)
     }
 
-    /// A finished git job as the screen shows it: the error as text, and
-    /// `stopped` when the worker died without an answer.
+    /// A finished git job as the screen shows it, with `stopped` as the
+    /// error when the worker died without an answer.
     fn outcome<T>(
         &self,
         done: Result<Result<T, GitError>, Stopped>,
-        stopped: &str,
-    ) -> Result<T, String> {
+        stopped: &'static str,
+    ) -> Result<T, JobError> {
         match done {
-            Ok(result) => result.map_err(|error| self.describe(&error)),
-            Err(Stopped) => Err(stopped.to_owned()),
+            Ok(result) => result.map_err(|error| self.fail(error)),
+            Err(Stopped) => Err(JobError::Stopped(stopped)),
         }
     }
 
@@ -340,7 +351,7 @@ impl CthulhuApp {
                 .find_git
                 .git()
                 .and_then(|git| reload_repo(git, &path))
-                .map_err(|error| app.find_git.describe(&error));
+                .map_err(|error| app.find_git.fail(error));
             app.finish_open(ctx, &path, result);
         }
         // Home, with no first open or a failed one, scans from the start.
@@ -418,7 +429,12 @@ impl CthulhuApp {
 
     /// Installs the repository and starts reading its history graph, or goes
     /// Home when opening failed.
-    fn finish_open(&mut self, ctx: &egui::Context, path: &Path, result: Result<Refreshed, String>) {
+    fn finish_open(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        result: Result<Refreshed, JobError>,
+    ) {
         match result {
             Ok(refreshed) => {
                 self.error = None;
@@ -456,8 +472,8 @@ impl CthulhuApp {
                     sync: None,
                 };
             }
-            Err(message) => {
-                self.error = Some(message);
+            Err(error) => {
+                self.error = Some(error.to_string());
                 if self.settings.last_repository.as_deref() == Some(path) {
                     self.settings.forget_last_repository();
                     self.save_settings();
@@ -882,7 +898,7 @@ impl CthulhuApp {
                 repo.branches = listed_branches(&repo.branches, refreshed.branches, switched);
                 self.error = None;
             }
-            Err(message) => self.error = Some(message),
+            Err(error) => self.error = Some(error.to_string()),
         }
     }
 
@@ -911,9 +927,9 @@ impl CthulhuApp {
                 repo.graph_requested = load.selection;
                 self.error = None;
             }
-            Err(message) => {
+            Err(error) => {
                 repo.graph_requested = load.selection;
-                self.error = Some(message);
+                self.error = Some(error.to_string());
             }
         }
     }
@@ -1008,7 +1024,7 @@ mod tests {
         let finder = GitFinder::new(search);
         for (step, (error, searches)) in cases.into_iter().enumerate() {
             if let Some(error) = error {
-                finder.describe(&error);
+                finder.fail(error);
             }
             assert!(finder.git().is_ok(), "step {step}");
             assert_eq!(SEARCHES.load(Ordering::SeqCst), searches, "step {step}");
