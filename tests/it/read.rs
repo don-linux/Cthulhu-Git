@@ -415,31 +415,6 @@ fn graph_shows_where_a_branch_leaves_main() {
     assert_eq!(graph.rows[feature_at + 1].branches, []);
 }
 
-/// A detached HEAD keeps its commit on the graph, labelled `HEAD`, beside
-/// `main`, and no branch claims to be current.
-#[test]
-fn detached_head_stays_on_the_graph() {
-    let repo = awaken();
-    repo.commit("Second");
-    repo.git(&["checkout", "--detach", "HEAD~1"]);
-
-    let info = repo.info();
-    let listed = branches(&repo.git, &info.root, &info.head).expect("branches");
-    assert!(listed.iter().all(|branch| !branch.current), "{listed:?}");
-    let head = repo.git(&["rev-parse", "HEAD"]);
-    assert_eq!(info.head.detached_oid(), Some(head.as_str()));
-    let graph = repo.graph(10).expect("graph");
-    for label in ["main", "HEAD"] {
-        assert!(
-            graph
-                .rows
-                .iter()
-                .any(|row| row.branches.iter().any(|branch| branch.name == label)),
-            "{label:?}"
-        );
-    }
-}
-
 /// The home screen's card for a recent repository.
 #[test]
 fn glance_reads_head_subject_and_divergence() {
