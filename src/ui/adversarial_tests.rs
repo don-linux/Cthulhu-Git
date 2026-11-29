@@ -158,11 +158,14 @@ fn opening_a_folder_ends_in_the_repository_or_a_home_error() {
     // The name, and the graph of its one commit.
     const OPENED: &[&str] = &["rlyeh", "Commit history (1)"];
     #[rustfmt::skip]
-    const CASES: [OpenCase; 9] = [
+    const CASES: [OpenCase; 10] = [
         (Seed::Nothing, Some("plain"), false, &["not inside a Git repository"], Saved::NoFile),
         (Seed::Nothing, Some("gone"), false, &["is not a directory"], Saved::NoFile),
         (Seed::Nothing, Some("notes.txt"), false, &["is not a directory"], Saved::NoFile),
         (Seed::Nothing, Some("rlyeh"), true, OPENED, Saved::Last(Some("rlyeh"))),
+        // Opening reads HEAD, not its history, so a history walk that fails
+        // is an error on the repository screen.
+        (Seed::Nothing, Some("detached"), true, &["detached", "`git log --date-order"], Saved::Last(Some("detached"))),
         // A repository that is gone since the last session is forgotten.
         (Seed::Last("gone"), None, false, &["is not a directory"], Saved::Last(None)),
         // A file that could not be read is never replaced, not even after an open.
@@ -174,6 +177,19 @@ fn opening_a_folder_ends_in_the_repository_or_a_home_error() {
     let repo = fixtures::Repo::init("rlyeh");
     repo.commit("Awaken");
     let scratch = repo.tmp.path();
+    // HEAD detached on `child`, whose grandparent is gone: `git log -1`
+    // still reads HEAD, the history walk stops at the gap.
+    let detached = scratch.join("detached");
+    repo.git_in(scratch, &["init", "-b", "main", "detached"]);
+    let git = |args: &[&str]| repo.git_in(&detached, args);
+    git(&["commit", "--allow-empty", "-m", "Awaken"]);
+    git(&["checkout", "--detach"]);
+    git(&["commit", "--allow-empty", "-m", "lost"]);
+    let missing = git(&["rev-parse", "HEAD"]);
+    git(&["commit", "--allow-empty", "-m", "parent"]);
+    git(&["commit", "--allow-empty", "-m", "child"]);
+    let objects = detached.join(".git").join("objects");
+    fs::remove_file(objects.join(&missing[..2]).join(&missing[2..])).expect("loose commit");
     fs::create_dir(scratch.join("plain")).expect("plain dir");
     fs::write(scratch.join("notes.txt"), "not a repository\n").expect("file");
     for (seed, command_line, on_repo, texts, saved) in CASES {
@@ -373,28 +389,6 @@ fn settings_screen(busy: Rc<Cell<bool>>) -> (Harness<'static>, ActionLog) {
     })
 }
 
-const HOME_SIZE: egui::Vec2 = egui::Vec2::new(1100.0, 720.0);
-
-#[test]
-fn the_home_screen_shows_the_version_browses_and_opens_settings() {
-    let recent = vec![PathBuf::from("/repos/rlyeh")];
-    let (mut harness, actions) = home_screen(HOME_SIZE, recent, HashMap::new(), Rc::default());
-    // The brand column centers itself from the previous frame's height.
-    harness.step();
-    for text in [env!("CARGO_PKG_VERSION"), "Recent repositories", "rlyeh"] {
-        assert_shows(&harness, text, "home");
-    }
-    for (button, action) in [
-        ("Open repository…", Action::Browse),
-        ("Settings", Action::OpenSettings),
-        ("/repos/rlyeh", Action::Open(PathBuf::from("/repos/rlyeh"))),
-    ] {
-        harness.get_by_role_and_label(Role::Button, button).click();
-        harness.step();
-        assert_eq!(*actions.borrow(), [action], "{button}");
-    }
-}
-
 #[test]
 fn browse_is_disabled_while_busy() {
     // (screen, the control that browses, one that stays enabled, what it asks for)
@@ -423,7 +417,7 @@ fn browse_is_disabled_while_busy() {
         let busy = Rc::new(Cell::new(false));
         let (mut harness, actions) = match screen {
             "home" => home_screen(
-                HOME_SIZE,
+                egui::vec2(1100.0, 720.0),
                 vec![PathBuf::from("/repos/rlyeh")],
                 HashMap::new(),
                 Rc::clone(&busy),
@@ -443,6 +437,9 @@ fn browse_is_disabled_while_busy() {
         busy.set(true);
         harness.step();
         if screen == "home" {
+            // A recent card is clicked in `opening_a_folder_ends_in_…`.
+            assert_shows(&harness, env!("CARGO_PKG_VERSION"), screen);
+            assert_shows(&harness, "Recent repositories", screen);
             assert_shows(&harness, "Waiting for the folder dialog…", screen);
         }
         let button = harness.get_by_role_and_label(Role::Button, browse);
@@ -537,7 +534,9 @@ fn a_card_shows_the_branch_the_commit_and_the_upstream() {
         ("/repos/innsmouth", &["Can't read this repository"][..]),
     ] {
         let card_rect = harness.get_by_role_and_label(Role::Button, card).rect();
-        for line in lines {
+        // The repository's name heads its card.
+        let name = card.trim_start_matches("/repos/");
+        for line in std::iter::once(&name).chain(lines) {
             let line_rect = harness
                 .query_all_by_role_and_label(Role::Label, line)
                 .next()
