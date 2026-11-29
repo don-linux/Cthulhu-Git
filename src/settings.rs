@@ -208,7 +208,7 @@ impl Settings {
     }
 
     /// A missing file gives the defaults; an unreadable or invalid one is an
-    /// error. The bytes are read by [`Self::from_json`].
+    /// error. The bytes are read by `from_json`.
     pub fn load_from(path: &Path) -> Result<Self, SettingsError> {
         match fs::read(path) {
             Ok(bytes) => Self::from_json(&bytes)
@@ -218,7 +218,7 @@ impl Settings {
         }
     }
 
-    /// Writes [`Self::to_json`] with [`write_atomic`].
+    /// Writes the bytes of `to_json` with [`write_atomic`].
     pub fn save_to(&self, path: &Path) -> Result<(), SettingsError> {
         let fail = |error: io::Error| SettingsError::Write(path.to_path_buf(), error);
         let json = self.to_json().map_err(|error| fail(error.into()))?;
@@ -227,7 +227,7 @@ impl Settings {
 
     /// Settings from the bytes of a settings file. Recents are deduped and
     /// capped, and font ids sanitized, because the file may be hand-edited.
-    pub fn from_json(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+    fn from_json(bytes: &[u8]) -> Result<Self, serde_json::Error> {
         // Notepad on Windows writes a UTF-8 BOM in front of otherwise valid JSON.
         let json = bytes.trim_prefix(b"\xEF\xBB\xBF");
         let mut settings: Self = serde_json::from_slice(json)?;
@@ -242,7 +242,7 @@ impl Settings {
     /// [`Self::from_json`] would read them, so a direct field assignment
     /// writes the same file as the setters. Fails only on a path that is not
     /// valid Unicode, which a JSON string cannot hold.
-    pub fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
+    fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
         let mut stored = self.clone();
         stored.normalize_fonts();
         stored.history_columns = stored.history_columns.normalized();
