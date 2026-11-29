@@ -40,9 +40,9 @@ const NONE: Case = Case {
     expected: Expected::BadOverride,
 };
 
-/// What `discover_with` does with the probe results. A row whose probe fails
-/// adds nothing here: `a_hung_version_probe_is_killed_and_skipped` and the
-/// unit tests of `src/git/discover.rs` take those paths without a time limit.
+/// What `discover_with` does with the probe results. Every probe here answers:
+/// `a_hung_version_probe_is_killed_and_skipped` takes the path of one that
+/// does not, and each probe here can miss its 250 ms limit on a busy machine.
 const CASES: &[Case] = &[
     // The first supported git wins, so `PATH` comes before the fallbacks.
     Case {
