@@ -152,27 +152,28 @@ jobs:
           deb="dist/cthulhu-git-${LABEL}-x86_64.deb"
           rpm="dist/cthulhu-git-${LABEL}-x86_64.rpm"
           appimage="dist/cthulhu-git-${LABEL}-x86_64.AppImage"
+          # In every package: the program, its menu entry and icon, and the
+          # notices the font and icon licenses require.
+          paths=(
+            usr/bin/cthulhu-git
+            usr/share/applications/cthulhu-git.desktop
+            usr/share/icons/hicolor/256x256/apps/cthulhu-git.png
+            usr/share/doc/cthulhu-git/fonts/FONTS.md
+            usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
+            usr/share/doc/cthulhu-git/fonts/egui/UFL.txt
+            usr/share/doc/cthulhu-git/icons/LICENSE
+          )
+          missing() { printf '::error::%s lacks /%s\n' "$1" "$2"; exit 1; }
 
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
           # Proves every declared dependency resolves on the oldest supported Ubuntu.
           sudo apt-get install -y "./$deb"
           test -x /usr/bin/cthulhu-git
-          test -f /usr/share/icons/hicolor/256x256/apps/cthulhu-git.png
-          dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/FONTS.md'
-          dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt'
-          test -f /usr/share/doc/cthulhu-git/fonts/FONTS.md
-          test -f /usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
-          test -f /usr/share/doc/cthulhu-git/fonts/egui/UFL.txt
-          test -f /usr/share/doc/cthulhu-git/icons/LICENSE
 
           rpm -qpi "$rpm"
           rpm -qpR "$rpm"
-          rpm -qpl "$rpm" | grep -qx /usr/share/applications/cthulhu-git.desktop
-          rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/FONTS.md
-          rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
-          rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/egui/UFL.txt
-          rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/icons/LICENSE
+          rpm_files="$(rpm -qpl "$rpm")"
 
           cd "$RUNNER_TEMP"
           rm -rf -- "$RUNNER_TEMP/squashfs-root"
@@ -180,10 +181,12 @@ jobs:
           test -x squashfs-root/AppRun
           test -f squashfs-root/cthulhu-git.desktop
           test -f squashfs-root/.DirIcon
-          test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/FONTS.md
-          test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
-          test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/egui/UFL.txt
-          test -f squashfs-root/usr/share/doc/cthulhu-git/icons/LICENSE
+
+          for path in "${paths[@]}"; do
+            test -f "/$path" || missing deb "$path"
+            grep -qxF "/$path" <<< "$rpm_files" || missing rpm "$path"
+            test -f "squashfs-root/$path" || missing AppImage "$path"
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -352,14 +355,12 @@ jobs:
             -output "$app/Contents/MacOS/cthulhu-git"
           archs="$(lipo -archs "$app/Contents/MacOS/cthulhu-git" | tr '\n' ' ')"
           printf '%s\n' "$archs"
-          case " $archs " in
-            *" x86_64 "*) ;;
-            *) printf 'universal binary missing x86_64: %s\n' "$archs" >&2; exit 1 ;;
-          esac
-          case " $archs " in
-            *" arm64 "*) ;;
-            *) printf 'universal binary missing arm64: %s\n' "$archs" >&2; exit 1 ;;
-          esac
+          for arch in x86_64 arm64; do
+            case " $archs " in
+              *" $arch "*) ;;
+              *) printf 'universal binary missing %s: %s\n' "$arch" "$archs" >&2; exit 1 ;;
+            esac
+          done
           cp "$RUNNER_TEMP/AppIcon.icns" "$app/Contents/Resources/"
           sed "s/__VERSION__/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
