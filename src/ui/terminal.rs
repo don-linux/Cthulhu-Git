@@ -244,7 +244,7 @@ fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<St
         .filter_map(|(name, _)| name.into_string().ok())
         .filter(|name| {
             cthulhu_git::git::inherited_git_var_is_cleared(name)
-                || ["GH_TOKEN", "GITHUB_TOKEN"]
+                || cthulhu_git::github::TOKEN_VARS
                     .iter()
                     .any(|token| cthulhu_git::git::env_names_match(token, name))
         })

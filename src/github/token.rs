@@ -284,13 +284,17 @@ pub fn system_keychain() -> &'static Keychain {
     })
 }
 
-/// `GH_TOKEN`, then `GITHUB_TOKEN`, the names GitHub CLI reads, from the
-/// environment `var` reads.
+/// The variables GitHub CLI reads a token from, in the order it tries them:
+/// `GH_TOKEN` wins.
+pub const TOKEN_VARS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
+
+/// The first of [`TOKEN_VARS`] that holds a token, from the environment `var`
+/// reads.
 ///
 /// The copy read here is not wiped: the environment holds the same value for
 /// the life of the process.
 pub fn token_from_env(var: impl Fn(&str) -> Option<OsString>) -> Option<(&'static str, Token)> {
-    ["GH_TOKEN", "GITHUB_TOKEN"].into_iter().find_map(|name| {
+    TOKEN_VARS.into_iter().find_map(|name| {
         let value = var(name)?;
         Token::parse(value.to_str()?).map(|token| (name, token))
     })

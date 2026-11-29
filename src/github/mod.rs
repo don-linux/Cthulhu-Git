@@ -22,5 +22,6 @@ pub use http::{HttpError, HttpResponse, MAX_BODY, Transport, UreqTransport};
 pub use remote::{GitHubRepo, github_repo};
 pub use resolver::{ApiStatus, AvatarQuery, AvatarResolver, Candidates, RepoContext};
 pub use token::{
-    Keychain, TOKEN_TEMPLATE_URL, Token, TokenStoreError, system_keychain, token_from_env,
+    Keychain, TOKEN_TEMPLATE_URL, TOKEN_VARS, Token, TokenStoreError, system_keychain,
+    token_from_env,
 };
