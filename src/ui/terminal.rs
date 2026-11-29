@@ -595,7 +595,7 @@ fn unix_child_is_alive(pid: u32) -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        cthulhu_git::git::should_signal(pid)
+        cthulhu_git::git::should_signal(pid).is_some()
     }
 }
 

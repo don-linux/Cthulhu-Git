@@ -176,23 +176,10 @@ fn snapshot_ppids() -> HashMap<u32, u32> {
     HashMap::new()
 }
 
-/// `true` when `pid` is a live process we are allowed to signal.
-/// A reaped pid, pid 1, and this process are not.
-#[cfg(unix)]
-pub fn should_signal(pid: u32) -> bool {
-    if pid <= 1 {
-        return false;
-    }
-    let Some(parsed) = i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    else {
-        return false;
-    };
-    if parsed == rustix::process::getpid() || parsed == rustix::process::getpgrp() {
-        return false;
-    }
-    rustix::process::test_kill_process(parsed).is_ok()
+/// `pid` when it is [`signalable`] and still names a live process. A reaped
+/// pid does not.
+pub fn should_signal(pid: u32) -> Option<Pid> {
+    signalable(pid).filter(|&pid| rustix::process::test_kill_process(pid).is_ok())
 }
 
 /// Stop the shell and its descendants. A reaped leader is left alone so the
@@ -201,7 +188,7 @@ pub fn should_signal(pid: u32) -> bool {
 /// still reaped when the leader shares that session, including a child that
 /// called `setsid`.
 pub fn stop_session(leader: u32) {
-    if !should_signal(leader) {
+    if should_signal(leader).is_none() {
         return;
     }
     // Snapshot before anyone is killed. A `setsid` child is absent here
@@ -211,35 +198,26 @@ pub fn stop_session(leader: u32) {
     reap_process_tree(leader);
     if let Some(members) = members {
         for pid in &members {
-            signal_pid(*pid, rustix::process::Signal::HUP);
+            signal_pid(*pid, Signal::HUP);
         }
         thread::sleep(Duration::from_millis(50));
         for pid in members {
-            signal_pid(pid, rustix::process::Signal::KILL);
+            signal_pid(pid, Signal::KILL);
         }
     }
 }
 
 /// The leader's session, when both sessions are known and differ. If ours
 /// cannot be read, the leader's may be ours, so nothing is swept.
-#[cfg(unix)]
 fn session_to_sweep(mine: Option<i32>, leader: Option<i32>) -> Option<i32> {
     let (mine, leader) = (mine?, leader?);
     (leader != mine).then_some(leader)
 }
 
-#[cfg(unix)]
-fn signal_pid(pid: u32, signal: rustix::process::Signal) {
-    if !should_signal(pid) {
-        return;
+fn signal_pid(pid: u32, signal: Signal) {
+    if let Some(pid) = should_signal(pid) {
+        let _ = rustix::process::kill_process(pid, signal);
     }
-    let Some(pid) = i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    else {
-        return;
-    };
-    let _ = rustix::process::kill_process(pid, signal);
 }
 
 /// Session id from a `/proc/<pid>/stat` line. `comm` may contain spaces and
@@ -254,7 +232,6 @@ fn session_from_stat(text: &str) -> Option<i32> {
     fields.next()?.parse().ok()
 }
 
-#[cfg(unix)]
 fn session_of(pid: u32) -> Option<i32> {
     #[cfg(target_os = "linux")]
     {
@@ -291,7 +268,7 @@ fn processes_in_session(session: i32) -> Vec<u32> {
     pids
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 fn processes_in_session(_session: i32) -> Vec<u32> {
     Vec::new()
 }
@@ -309,7 +286,6 @@ mod tests {
 
     /// (our session, the leader's, the session swept). A session that cannot
     /// be read is never swept.
-    #[cfg(unix)]
     #[test]
     fn a_session_that_cannot_be_read_is_never_swept() {
         for (mine, leader, swept) in [
@@ -322,12 +298,11 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_signal_refuses_init_and_this_process() {
-        assert!(!should_signal(0));
-        assert!(!should_signal(1));
-        assert!(!should_signal(std::process::id()));
+        for pid in [0, 1, std::process::id()] {
+            assert_eq!(should_signal(pid), None, "{pid}");
+        }
     }
 
     #[test]
