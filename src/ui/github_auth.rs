@@ -92,7 +92,7 @@ impl GitHubAuth {
 
     /// Reads the token saved by an earlier session.
     pub fn load(&mut self, ctx: &Context) {
-        self.run(ctx, || Outcome::Loaded(github::load_token()));
+        self.run(ctx, || Outcome::Loaded(github::system_keychain().load()));
     }
 
     /// Saves the pasted token. Something that cannot be a token is refused
@@ -107,14 +107,14 @@ impl GitHubAuth {
         };
         self.forget_draft(ctx);
         self.run(ctx, move || {
-            let result = github::save_token(&token);
+            let result = github::system_keychain().save(&token);
             Outcome::Saved(token, result)
         });
     }
 
     pub fn remove(&mut self, ctx: &Context) {
         self.forget_draft(ctx);
-        self.run(ctx, || Outcome::Removed(github::delete_token()));
+        self.run(ctx, || Outcome::Removed(github::system_keychain().delete()));
     }
 
     /// Drops the typed text, its allocation, and the field's undo history,

@@ -275,7 +275,7 @@ fn delete(entry: &keyring::Entry) -> Result<(), TokenStoreError> {
 
 /// The system keychain, opened the first time a token is loaded, saved or
 /// removed.
-fn system_keychain() -> &'static Keychain {
+pub fn system_keychain() -> &'static Keychain {
     static SYSTEM: OnceLock<Keychain> = OnceLock::new();
     SYSTEM.get_or_init(|| {
         // keyring opens the platform's store on the first entry: macOS
@@ -285,21 +285,6 @@ fn system_keychain() -> &'static Keychain {
         };
         Keychain::new(open, KEYCHAIN_TIMEOUT)
     })
-}
-
-/// [`Keychain::load`] on the system keychain.
-pub fn load_token() -> Result<Option<Token>, TokenStoreError> {
-    system_keychain().load()
-}
-
-/// [`Keychain::save`] on the system keychain.
-pub fn save_token(token: &Token) -> Result<(), TokenStoreError> {
-    system_keychain().save(token)
-}
-
-/// [`Keychain::delete`] on the system keychain.
-pub fn delete_token() -> Result<(), TokenStoreError> {
-    system_keychain().delete()
 }
 
 /// `GH_TOKEN`, then `GITHUB_TOKEN`, the names GitHub CLI reads, from the
