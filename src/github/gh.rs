@@ -1,6 +1,6 @@
 //! GitHub CLI as a source of the token (`gh auth token`).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use super::token::Token;
+use crate::git::{is_executable, path_candidates};
 
+const GH_NAME: &str = if cfg!(windows) { "gh.exe" } else { "gh" };
 const GH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Why GitHub CLI gave no token. No variant holds what gh printed, so the
@@ -54,14 +56,10 @@ pub fn gh_cli_token(var: impl Fn(&str) -> Option<OsString>) -> Result<Token, GhE
     )
 }
 
-fn gh_name() -> &'static str {
-    if cfg!(windows) { "gh.exe" } else { "gh" }
-}
-
 fn gh_fallbacks(home: Option<&Path>, program_files: Option<OsString>) -> Vec<PathBuf> {
     let mut paths = if cfg!(windows) {
         program_files
-            .map_or_default(|dir| vec![PathBuf::from(dir).join("GitHub CLI").join("gh.exe")])
+            .map_or_default(|dir| vec![PathBuf::from(dir).join("GitHub CLI").join(GH_NAME)])
     } else {
         ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
             .into_iter()
@@ -69,36 +67,18 @@ fn gh_fallbacks(home: Option<&Path>, program_files: Option<OsString>) -> Vec<Pat
             .collect()
     };
     if let Some(home) = home {
-        paths.push(home.join(".local").join("bin").join(gh_name()));
+        paths.push(home.join(".local").join("bin").join(GH_NAME));
     }
     paths
 }
 
-/// Relative `PATH` entries resolve against the current directory, so a
-/// repository could plant its own `gh`; they are skipped. A file without the
-/// execute bit is skipped too, so an earlier non-executable does not hide
-/// `/usr/bin/gh`.
-fn find_gh(path_var: Option<&std::ffi::OsStr>, fallbacks: Vec<PathBuf>) -> Option<PathBuf> {
-    path_var
-        .into_iter()
-        .flat_map(std::env::split_paths)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(gh_name()))
+/// The first executable `gh` on `PATH`, then among `fallbacks`. A file
+/// without the execute bit is skipped, so an earlier non-executable does not
+/// hide `/usr/bin/gh`.
+fn find_gh(path_var: Option<&OsStr>, fallbacks: Vec<PathBuf>) -> Option<PathBuf> {
+    path_candidates(path_var, GH_NAME)
         .chain(fallbacks)
-        .find(|path| is_executable_file(path))
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
+        .find(|path| is_executable(path))
 }
 
 /// Runs `gh auth token` and reads the token it prints. The child is killed
