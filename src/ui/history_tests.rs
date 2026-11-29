@@ -22,12 +22,10 @@ use super::avatars::AvatarService;
 use super::hover::HoverCache;
 use super::repo_view::{self, Panels, ViewState};
 use super::theme;
-use super::{Action, ListedBranch, OpenedRepo};
+use super::{Action, ListedBranch, MIN_WINDOW, OpenedRepo};
 
 const PIXELS_PER_POINT: f32 = 1.0;
 const HEIGHT: f32 = 640.0;
-/// The app's minimum inner size.
-const MIN_WINDOW: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
 /// The window of the tests that pick and copy commits.
 const PICK_WINDOW: egui::Vec2 = egui::Vec2::new(1400.0, HEIGHT);
 /// Titles and cells are aligned when their left edges differ by at most a point.
