@@ -19,7 +19,7 @@ const MAX_FONT_NAME_BYTES: usize = 128;
 #[serde(default)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "each flag is its own key in settings.json; grouping them would change the file"
+    reason = "five independent keys of settings.json; a flattened sub-struct would keep the file but add a type and conversions that no reader needs"
 )]
 pub struct Settings {
     /// Id of the active theme. `None` or an unknown id means the default theme.
