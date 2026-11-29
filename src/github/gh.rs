@@ -92,8 +92,7 @@ fn run_gh(command: &mut Command, timeout: Duration) -> Result<Token, GhError> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+        command.creation_flags(crate::git::CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().map_err(GhError::Start)?;
     #[expect(
