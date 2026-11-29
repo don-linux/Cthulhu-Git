@@ -3,8 +3,10 @@
 //! Keychain reads and writes, `gh auth token` and the `GET /user` check all
 //! run on a worker thread: each can block, and a keychain may show a prompt.
 
+use std::sync::Arc;
+
 use cthulhu_git::github::{
-    self, ApiError, GhError, GitHubUser, RateLimit, Token, TokenStoreError, UreqTransport,
+    self, ApiError, GhError, GitHubUser, Keychain, RateLimit, Token, TokenStoreError, Transport,
 };
 use eframe::egui::{Context, Id, TextEdit};
 
@@ -17,9 +19,8 @@ pub fn token_field_id() -> Id {
 }
 
 /// Where the token in use lives.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stored {
-    #[default]
     None,
     Keychain,
     /// No keychain could take it: it is forgotten when the app closes.
@@ -49,8 +50,12 @@ pub enum Change {
     InKeychain(bool),
 }
 
-#[derive(Default)]
 pub struct GitHubAuth {
+    /// Carries the `GET /user` check.
+    transport: Arc<dyn Transport>,
+    /// Called on the worker, so the system keychain is opened only when a
+    /// token is loaded, saved or removed.
+    keychain: fn() -> &'static Keychain,
     token: Option<Token>,
     stored: Stored,
     /// The text field. Never logged, and masked in the accessibility tree.
@@ -62,6 +67,20 @@ pub struct GitHubAuth {
 }
 
 impl GitHubAuth {
+    pub fn new(transport: Arc<dyn Transport>, keychain: fn() -> &'static Keychain) -> Self {
+        Self {
+            transport,
+            keychain,
+            token: None,
+            stored: Stored::None,
+            draft: String::new(),
+            notice: None,
+            user: None,
+            rate: None,
+            task: None,
+        }
+    }
+
     pub fn stored(&self) -> Stored {
         self.stored
     }
@@ -92,7 +111,8 @@ impl GitHubAuth {
 
     /// Reads the token saved by an earlier session.
     pub fn load(&mut self, ctx: &Context) {
-        self.run(ctx, || Outcome::Loaded(github::system_keychain().load()));
+        let keychain = self.keychain;
+        self.run(ctx, move || Outcome::Loaded(keychain().load()));
     }
 
     /// Saves the pasted token. Something that cannot be a token is refused
@@ -106,15 +126,17 @@ impl GitHubAuth {
             return;
         };
         self.forget_draft(ctx);
+        let keychain = self.keychain;
         self.run(ctx, move || {
-            let result = github::system_keychain().save(&token);
+            let result = keychain().save(&token);
             Outcome::Saved(token, result)
         });
     }
 
     pub fn remove(&mut self, ctx: &Context) {
         self.forget_draft(ctx);
-        self.run(ctx, || Outcome::Removed(github::system_keychain().delete()));
+        let keychain = self.keychain;
+        self.run(ctx, move || Outcome::Removed(keychain().delete()));
     }
 
     /// Drops the typed text, its allocation, and the field's undo history,
@@ -132,9 +154,10 @@ impl GitHubAuth {
             return;
         };
         self.notice = Some(Notice::Info("Checking the token with GitHub…".to_owned()));
+        let transport = Arc::clone(&self.transport);
         self.run(ctx, move || {
             Outcome::Verified(github::authenticated_user(
-                &UreqTransport::default(),
+                transport.as_ref(),
                 &token,
                 clock::now_unix(),
             ))
@@ -263,82 +286,99 @@ impl GitHubAuth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::test_support::{FakeTransport, no_keychain};
+    use cthulhu_git::github::HttpResponse;
     use eframe::egui::Context;
 
-    /// A keychain write that failed leaves `github_token_in_keyring` alone: a
-    /// token may still be there for the next launch. A save that timed out is
-    /// not kept either: the keychain worker puts the previous value back if
-    /// the write lands late.
+    /// What a row starts: an answer as the worker hands it back, or a call
+    /// that reaches the missing keychain.
+    enum Start {
+        Answer(Outcome),
+        Load,
+        Save,
+        Remove,
+    }
+
+    /// A saved token is checked with GitHub. A keychain write that failed
+    /// leaves `github_token_in_keyring` alone: a token may still be there for
+    /// the next launch. A save that timed out is not kept either: the
+    /// keychain worker puts the previous value back if the write lands late.
     #[test]
-    fn a_failed_keychain_write_keeps_the_flag() {
+    fn each_answer_sets_the_flag_the_token_and_the_notice() {
         let token = || Token::parse("ghp_abcdefghijklmnopqrstuvwxyz").expect("token");
-        let saved = |error| Outcome::Saved(token(), Err(error));
-        // (case, outcome, where the token lives after, token handed on, notice)
+        let handed = || Change::Token(Some(token()));
+        let saved = |result| Start::Answer(Outcome::Saved(token(), result));
+        let locked = |why: &str| saved(Err(TokenStoreError::Locked(why.to_owned())));
+        let github = Arc::new(FakeTransport::new(Ok(HttpResponse {
+            status: 200,
+            headers: vec![("x-ratelimit-remaining".to_owned(), "4999".to_owned())],
+            body: br#"{"login":"cthulhu"}"#.to_vec(),
+        })));
+        let rate = RateLimit {
+            remaining: Some(4999),
+            ..RateLimit::default()
+        };
+        // (case, start, where the token lives after, changes, account, error notice)
+        #[rustfmt::skip]
         let cases = [
-            (
-                "delete refused",
-                Outcome::Removed(Err(TokenStoreError::Locked("locked".to_owned()))),
-                Stored::Keychain,
-                None,
-                "could not delete",
-            ),
-            (
-                "save timed out",
-                saved(TokenStoreError::Locked(
-                    "the keychain did not answer in time".to_owned(),
-                )),
-                Stored::Session,
-                Some(token()),
-                "not saved",
-            ),
-            (
-                "save locked",
-                saved(TokenStoreError::Locked(
-                    "the collection is locked".to_owned(),
-                )),
-                Stored::Session,
-                Some(token()),
-                "not saved",
-            ),
-            (
-                "save refused",
-                saved(TokenStoreError::Failed("refused".to_owned())),
-                Stored::Session,
-                Some(token()),
-                "not saved",
-            ),
-            (
-                "no keychain",
-                saved(TokenStoreError::Unavailable("no keychain".to_owned())),
-                Stored::Session,
-                Some(token()),
-                "not saved",
-            ),
+            ("saved, then checked", saved(Ok(())), Stored::Keychain,
+                vec![handed(), Change::InKeychain(true)], Some(("cthulhu", rate)), None),
+            ("load", Start::Load, Stored::Keychain,
+                vec![], None, Some("Could not read the saved token.")),
+            ("remove", Start::Remove, Stored::Keychain,
+                vec![Change::Token(None)], None, Some("could not delete")),
+            ("save", Start::Save, Stored::Session,
+                vec![handed()], None, Some("not saved")),
+            ("save timed out", locked("the keychain did not answer in time"), Stored::Session,
+                vec![handed()], None, Some("not saved")),
+            ("save locked", locked("the collection is locked"), Stored::Session,
+                vec![handed()], None, Some("not saved")),
+            ("save refused", saved(Err(TokenStoreError::Failed("refused".into()))), Stored::Session,
+                vec![handed()], None, Some("not saved")),
         ];
         let ctx = Context::default();
-        for (case, outcome, stored, handed_on, notice) in cases {
+        for (case, start, stored, expected, account, notice) in cases {
             let mut auth = GitHubAuth {
                 token: Some(token()),
                 stored: Stored::Keychain,
-                ..GitHubAuth::default()
+                draft: token().expose().to_owned(),
+                ..GitHubAuth::new(Arc::clone(&github) as Arc<dyn Transport>, no_keychain)
             };
-            auth.run(&ctx, move || outcome);
-            let changes = (0..500)
-                .find_map(|_| {
-                    let changes = auth.poll(&ctx);
-                    let running = auth.busy();
-                    if running {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    (!running).then_some(changes)
-                })
-                .expect("the worker answered");
-            assert_eq!(changes, [Change::Token(handed_on)], "{case}");
+            let wipes = matches!(start, Start::Save | Start::Remove);
+            match start {
+                Start::Answer(outcome) => auth.run(&ctx, move || outcome),
+                Start::Load => auth.load(&ctx),
+                Start::Save => auth.save_draft(&ctx),
+                Start::Remove => auth.remove(&ctx),
+            }
+            let mut changes = Vec::new();
+            for _ in 0..500 {
+                changes.extend(auth.poll(&ctx));
+                if !auth.busy() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!auth.busy(), "{case}: the worker did not answer");
+            assert_eq!(changes, expected, "{case}");
+            if let Some(Change::Token(handed)) = changes.first() {
+                assert_eq!(auth.has_token(), handed.is_some(), "{case}: the token kept");
+            }
+            assert_eq!(auth.draft.is_empty(), wipes, "{case}: the typed token");
             assert_eq!(auth.stored(), stored, "{case}");
-            let Some(Notice::Error(text)) = auth.notice() else {
-                panic!("{case}: expected an error, got {:?}", auth.notice());
-            };
-            assert!(text.contains(notice), "{case}: {text}");
+            assert_eq!(auth.user().zip(auth.rate()), account, "{case}");
+            match (auth.notice(), notice) {
+                (None, None) => {}
+                (Some(Notice::Error(text)), Some(part)) => {
+                    assert!(text.contains(part), "{case}: {text}");
+                }
+                (shown, _) => panic!("{case}: expected an error with {notice:?}, got {shown:?}"),
+            }
         }
+        assert_eq!(
+            *github.urls.lock().expect("urls"),
+            ["https://api.github.com/user"],
+            "only the saved token was checked, once"
+        );
     }
 }

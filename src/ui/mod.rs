@@ -313,7 +313,8 @@ impl CthulhuApp {
 
         let first_open = command_line.or_else(|| settings.last_repository.clone());
         let avatars = avatars(settings.author_avatars);
-        let mut github = GitHubAuth::default();
+        let mut github =
+            GitHubAuth::new(Arc::new(gh::UreqTransport::default()), gh::system_keychain);
         // Only a user who saved a token ever reaches the keychain.
         if settings.github_token_in_keyring {
             github.load(ctx);

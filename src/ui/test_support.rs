@@ -1,17 +1,19 @@
 //! Fixtures shared by the UI tests.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use cthulhu_git::git::{
     Branch, CommitDetail, Git, GitVersion, GraphCommit, GraphTip, Head, Person, RepoInfo, Upstream,
     layout_graph,
 };
+use cthulhu_git::github::{HttpError, HttpResponse, Keychain, TokenStoreError, Transport};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::NodeT;
 
+use super::github_auth::GitHubAuth;
 use super::{ListedBranch, OpenedRepo, changes, hover};
 
 /// A git that is installed nowhere. Every command it runs fails at once to
@@ -154,4 +156,46 @@ pub fn painted_texts<State>(harness: &Harness<'_, State>) -> Vec<(egui::Rect, Ar
         walk(clipped.clip_rect, &clipped.shape, &mut found);
     }
     found
+}
+
+/// Answers every GET with `reply` and records the URLs asked for. Nothing
+/// reaches the network.
+pub struct FakeTransport {
+    reply: Result<HttpResponse, HttpError>,
+    pub urls: Mutex<Vec<String>>,
+}
+
+impl FakeTransport {
+    pub fn new(reply: Result<HttpResponse, HttpError>) -> Self {
+        Self {
+            reply,
+            urls: Mutex::default(),
+        }
+    }
+}
+
+impl Transport for FakeTransport {
+    fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
+        self.urls.lock().expect("urls").push(url.to_owned());
+        self.reply.clone()
+    }
+}
+
+/// A keychain that is never there: every call fails at once as
+/// `Unavailable`, and nothing reaches the system store.
+pub fn no_keychain() -> &'static Keychain {
+    static KEYCHAIN: OnceLock<Keychain> = OnceLock::new();
+    KEYCHAIN.get_or_init(|| {
+        let missing = || Err(TokenStoreError::Unavailable("no keychain".to_owned()));
+        Keychain::new(missing, Duration::from_secs(5))
+    })
+}
+
+/// In tests, nothing the GitHub Auth page starts leaves the process: GitHub
+/// cannot be reached and there is no keychain.
+impl Default for GitHubAuth {
+    fn default() -> Self {
+        let offline = FakeTransport::new(Err(HttpError::Connect));
+        Self::new(Arc::new(offline), no_keychain)
+    }
 }
