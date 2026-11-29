@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use cthulhu_git::git::RepoGlance;
+use cthulhu_git::git::{self, RepoGlance};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, Frame, Label, Layout, Margin, Rect, RichText,
     ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
@@ -278,7 +278,7 @@ fn paint_card(ui: &Ui, rect: Rect, hovered: bool, enabled: bool, palette: &theme
 fn card_body(ui: &mut Ui, path: &Path, glance: Option<&Glance>, hovered: bool) {
     let palette = theme::current(ui.ctx()).palette;
     ui.spacing_mut().item_spacing.y = 2.0;
-    card_line(ui, RichText::new(display_name(path)));
+    card_line(ui, RichText::new(git::repo_name(path)));
     card_line(ui, RichText::new(path.display().to_string()).small().weak());
     ui.add_space(6.0);
     match glance {
@@ -358,7 +358,7 @@ fn muted_small(text: &str) -> RichText {
 /// Always takes the same height, so the page does not jump while loading.
 fn status_line(ui: &mut Ui, state: &HomeState<'_>) {
     let text = match state.opening {
-        Some(path) => format!("Opening {}…", display_name(path)),
+        Some(path) => format!("Opening {}…", git::repo_name(path)),
         None if state.busy => "Waiting for the folder dialog…".to_owned(),
         None => {
             ui.add_space(ui.spacing().interact_size.y);
@@ -378,11 +378,4 @@ fn status_line(ui: &mut Ui, state: &HomeState<'_>) {
         ui.add(egui::Spinner::new().size(spinner));
         ui.label(galley);
     });
-}
-
-fn display_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }

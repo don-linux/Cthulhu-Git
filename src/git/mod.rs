@@ -35,5 +35,5 @@ pub use log::{
 #[cfg(unix)]
 pub use reap::{should_signal, stop_session};
 pub use remotes::{Remote, remotes};
-pub use repo::{Head, RepoInfo, inspect};
+pub use repo::{Head, RepoInfo, inspect, repo_name};
 pub use sync::{fetch, pull_ff_only, switch_branch};

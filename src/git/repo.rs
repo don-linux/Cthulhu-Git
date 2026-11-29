@@ -39,12 +39,18 @@ impl fmt::Display for Head {
 pub fn inspect(git: &Git, path: &Path) -> Result<RepoInfo, GitError> {
     let dir = require_directory(path)?;
     let root = repository_root(git, &dir)?;
-    let name = root.file_name().map_or_else(
-        || root.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let name = repo_name(&root);
     let head = read_head(git, &root)?;
     Ok(RepoInfo { root, name, head })
+}
+
+/// The name a repository at `path` goes by: its folder's name, or the whole
+/// path when it has none, such as `/` or `C:\`.
+pub fn repo_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 fn require_directory(path: &Path) -> Result<PathBuf, GitError> {
