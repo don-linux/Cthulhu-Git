@@ -246,13 +246,10 @@ fn save(entry: &keyring::Entry, token: &Token, ticket: &Ticket) {
     }
 }
 
-/// Puts back what a cancelled save replaced. When that fails the new token is
-/// deleted rather than kept, since its caller was told it is not saved.
+/// Puts back what a cancelled save replaced. When there was nothing, or that
+/// fails, the new token is deleted, since its caller was told it is not saved.
 fn undo_save(entry: &keyring::Entry, previous: Option<&str>) {
-    let restored = match previous {
-        Some(old) => entry.set_password(old).is_ok(),
-        None => delete(entry).is_ok(),
-    };
+    let restored = previous.is_some_and(|old| entry.set_password(old).is_ok());
     if !restored {
         let _ = entry.delete_credential();
     }
