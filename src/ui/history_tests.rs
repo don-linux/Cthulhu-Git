@@ -4,9 +4,8 @@
 //! history is still loading.
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff,
-    GraphBranch, GraphCommit, GraphRow, GraphTip, Head, HistoryGraph, Person, RepoInfo,
-    SHORT_OID_LEN, Upstream, layout_graph,
+    CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, GraphBranch, GraphCommit,
+    GraphRow, GraphTip, HistoryGraph, Person, SHORT_OID_LEN, layout_graph,
 };
 use cthulhu_git::github::GitHubRepo;
 use cthulhu_git::settings::HistoryColumns;
@@ -19,10 +18,9 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
 
 use super::avatars::AvatarService;
-use super::hover::HoverCache;
 use super::repo_view::{self, Panels, ViewState};
 use super::theme;
-use super::{Action, ListedBranch, MIN_WINDOW, OpenedRepo};
+use super::{Action, MIN_WINDOW, OpenedRepo};
 
 const PIXELS_PER_POINT: f32 = 1.0;
 const HEIGHT: f32 = 640.0;
@@ -117,28 +115,13 @@ fn harness_from(
         )
 }
 
-fn person(name: &str, email: &str) -> Person {
-    Person::new(name, email)
-}
-
 fn short_oid(oid: &str) -> &str {
     &oid[..oid.len().min(SHORT_OID_LEN)]
-}
-
-fn tip(oid: &str) -> GraphTip {
-    GraphTip {
-        name: "main".to_owned(),
-        oid: oid.to_owned(),
-        color: 0,
-        principal: true,
-        current: true,
-    }
 }
 
 /// `commits` newest first, as (oid, summary): one lane by Ada, each commit the
 /// parent of the one above it, and `main` on the newest.
 fn opened(name: &str, commits: &[(String, String)], truncated: bool) -> OpenedRepo {
-    let author = person("Ada Lovelace", "ada@example.invalid");
     let inputs: Vec<GraphCommit> = commits
         .iter()
         .enumerate()
@@ -148,66 +131,29 @@ fn opened(name: &str, commits: &[(String, String)], truncated: bool) -> OpenedRe
             parents: commits
                 .get(index + 1)
                 .map_or_default(|(parent, _)| vec![parent.clone()]),
-            author: author.clone(),
+            author: Person::new("Ada Lovelace", "ada@example.invalid"),
             co_authors: Vec::new(),
         })
         .collect();
-    let oid = commits.first().map(|(oid, _)| oid.clone());
-    let tips = oid.iter().map(|oid| tip(oid)).collect::<Vec<_>>();
-    let mut graph = layout_graph(&inputs, &tips);
-    graph.truncated = truncated;
-    OpenedRepo {
-        git: super::test_support::absent_git(),
-        info: RepoInfo {
-            root: std::path::PathBuf::from("/repos").join(name),
-            name: name.to_owned(),
-            head: Head::Branch("main".to_owned()),
-        },
-        graph,
-        graph_selection: tips.clone(),
-        graph_requested: tips,
-        branches: vec![ListedBranch {
-            branch: Branch {
-                name: "main".to_owned(),
-                oid,
-                committer_time: Some(1_700_000_000),
-                commit_count: commits.len() as u64,
-                upstream: Upstream::None,
-                current: true,
-            },
-            checked: true,
-        }],
-        latest: commits.first().map(|(oid, summary)| CommitDetail {
-            oid: oid.clone(),
-            author: author.clone(),
-            co_authors: Vec::new(),
-            authored_at: "2026-01-01 00:00".to_owned(),
-            message: summary.clone(),
-        }),
-        selected_commit: None,
-        lit_branch: None,
-        view_id: egui::Id::unique(("agent-history", name)),
-        terminal: None,
-        github: None,
-        hover: HoverCache::default(),
-        diffs: super::changes::DiffCache::default(),
-        changes: None,
-    }
+    let mut repo = super::test_support::opened(name, inputs[0].clone());
+    repo.graph = layout_graph(&inputs, &repo.graph_selection);
+    repo.graph.truncated = truncated;
+    repo
 }
 
+/// `graph` as it is, its newest row the latest commit.
 fn opened_graph(name: &str, graph: HistoryGraph) -> OpenedRepo {
-    let first = graph.rows.first().map(|row| row.oid.clone());
-    let oid = first.unwrap_or_else(|| "0".repeat(40));
-    let mut repo = opened(name, &[(oid, "placeholder".to_owned())], false);
-    if let Some(row) = graph.rows.first() {
-        repo.latest = Some(CommitDetail {
+    let row = &graph.rows[0];
+    let mut repo = super::test_support::opened(
+        name,
+        GraphCommit {
             oid: row.oid.clone(),
+            summary: row.summary.clone(),
+            parents: Vec::new(),
             author: row.author.clone(),
             co_authors: row.co_authors.clone(),
-            authored_at: "2026-01-01 00:00".to_owned(),
-            message: row.summary.clone(),
-        });
-    }
+        },
+    );
     repo.graph = graph;
     repo
 }
@@ -250,10 +196,6 @@ fn row_text(repo: &OpenedRepo) -> RowText {
             .collect::<Vec<_>>()
             .join("\n"),
     }
-}
-
-fn message_min() -> f32 {
-    super::history::column_mins(0.0, 1)[super::history::Column::Message as usize]
 }
 
 fn label_rects(harness: &Harness<'_, Screen>, exact: &str) -> Vec<egui::Rect> {
@@ -681,54 +623,43 @@ fn assert_scrolled_together(before: &[Edge], after: &[Edge], expect_movement: bo
     );
 }
 
-/// (window width, both sidebars open, shares fill the panel, Author culled).
-/// A wide window gives each column its share; at 900 the minimums push the
-/// columns past the panel, and with both sidebars Author sits past the right
-/// edge; 520 is the app's minimum window.
+/// (window width, both sidebars open, shares fill the panel, Author culled,
+/// scrolled sideways). A wide window gives each column its share; at 900 the
+/// minimums push the columns past the panel, and with both sidebars Author
+/// sits past the right edge and the table scrolls; 520 is the app's minimum
+/// window. The wheel changes the scroll offset after the rows are placed, and
+/// the header uses that same placement. Titles and cells agree on the wheel
+/// frame; on the next one both have moved left.
 #[test]
 fn titles_line_up_with_their_cells_at_several_widths() {
-    for (width, sidebars, proportional, author_culled) in [
-        (2600.0, false, true, false),
-        (900.0, false, false, false),
-        (900.0, true, false, true),
-        (MIN_WINDOW.x, true, false, false),
+    for (width, sidebars, proportional, author_culled, scrolls) in [
+        (2600.0, false, true, false, false),
+        (900.0, false, false, false, false),
+        (900.0, true, false, true, true),
+        (MIN_WINDOW.x, true, false, false, false),
     ] {
         let repo = one_commit("field notes from the estuary");
         let row = row_text(&repo);
-        let harness = harness(
+        let mut harness = harness(
             egui::vec2(width, HEIGHT),
             screen(repo, HistoryColumns::default(), sidebars, sidebars),
         );
         let case = format!("width {width}, sidebars {sidebars}");
-        let _ = aligned_edges(&harness, &case, &row, true, author_culled);
+        let before = aligned_edges(&harness, &case, &row, true, author_culled);
         if proportional {
             panel_width(&header_row(&harness), HistoryColumns::default());
         }
+        if scrolls {
+            let at = pointer_over_history(&harness, HEIGHT);
+            wheel_x(&mut harness, at, -80.0);
+            let during = aligned_edges(&harness, "wheel frame", &row, false, false);
+            assert_scrolled_together(&before, &during, false);
+            move_pointer(&mut harness, Pos2::new(2.0, 2.0));
+            harness.step();
+            let after = aligned_edges(&harness, "after the wheel", &row, false, false);
+            assert_scrolled_together(&before, &after, true);
+        }
     }
-}
-
-/// The wheel changes the scroll offset after the rows are placed, and the
-/// header uses that same placement. Titles and cells agree on the wheel
-/// frame; on the next one both have moved left.
-#[test]
-fn titles_follow_their_cells_through_a_sideways_scroll() {
-    let repo = one_commit("field notes from the estuary");
-    let row = row_text(&repo);
-    // Both sidebars on a 900px window force the minimums past the panel,
-    // so the table can actually scroll sideways.
-    let mut harness = harness(
-        egui::vec2(900.0, HEIGHT),
-        screen(repo, HistoryColumns::default(), true, true),
-    );
-    let before = aligned_edges(&harness, "before the wheel", &row, true, true);
-    let at = pointer_over_history(&harness, HEIGHT);
-    wheel_x(&mut harness, at, -80.0);
-    let during = aligned_edges(&harness, "wheel frame", &row, false, false);
-    assert_scrolled_together(&before, &during, false);
-    move_pointer(&mut harness, Pos2::new(2.0, 2.0));
-    harness.step();
-    let after = aligned_edges(&harness, "after the wheel", &row, false, false);
-    assert_scrolled_together(&before, &after, true);
 }
 
 /// The message divider, dragged wider, reset by a double click, then dragged
@@ -816,7 +747,7 @@ fn the_message_divider_resizes_and_resets_only_its_column() {
     // Past its minimum the column stops there, and the stored share is the
     // minimum's, not the pointer's.
     let before = after;
-    let minimum = message_min();
+    let minimum = super::history::column_mins(0.0, 1)[super::history::Column::Message as usize];
     let from = divider(&harness, "Commit Message");
     let column_left = title_left(&before, "Commit Message") - super::history::CELL_PAD;
     let to = Pos2::new(column_left - 80.0, from.y);
@@ -901,15 +832,15 @@ fn long_cells_stay_inside_their_columns() {
         format!("wip/{}", "p".repeat(300)),
         format!("experiment/{}", "q".repeat(300)),
     ];
-    let author = person(
+    let author = Person::new(
         "Ada Lovelace of the Analytical Engine",
         "ada@example.invalid",
     );
     let co_authors: Vec<Person> = (0..8)
         .map(|index| {
-            person(
-                &format!("Co-author {index} with an unnecessarily long display name"),
-                &format!("co{index}@example.invalid"),
+            Person::new(
+                format!("Co-author {index} with an unnecessarily long display name"),
+                format!("co{index}@example.invalid"),
             )
         })
         .collect();
@@ -1020,35 +951,47 @@ struct PaintedText {
     elided: bool,
 }
 
-fn painted_text(harness: &Harness<'_, Screen>, exact: &str) -> Vec<PaintedText> {
+/// Every shape of the last frame and its clip, nested `Shape::Vec`s flattened.
+fn shapes<'h>(harness: &'h Harness<'_, Screen>) -> Vec<(egui::Rect, &'h egui::Shape)> {
+    fn flatten<'s>(
+        clip: egui::Rect,
+        shape: &'s egui::Shape,
+        found: &mut Vec<(egui::Rect, &'s egui::Shape)>,
+    ) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|one| flatten(clip, one, found)),
+            _ => found.push((clip, shape)),
+        }
+    }
     let mut found = Vec::new();
     for clipped in &harness.output().shapes {
-        collect_painted_text(&clipped.shape, clipped.clip_rect, exact, &mut found);
+        flatten(clipped.clip_rect, &clipped.shape, &mut found);
     }
     found
 }
 
-fn collect_painted_text(
-    shape: &egui::Shape,
-    clip: egui::Rect,
-    exact: &str,
-    found: &mut Vec<PaintedText>,
-) {
-    match shape {
-        egui::Shape::Text(text) if text.galley.text() == exact => {
-            found.push(PaintedText {
+fn painted_text(harness: &Harness<'_, Screen>, exact: &str) -> Vec<PaintedText> {
+    let texts = shapes(harness)
+        .into_iter()
+        .filter_map(|(clip, shape)| match shape {
+            egui::Shape::Text(text) if text.galley.text() == exact => Some(PaintedText {
                 clip,
                 bounds: text.galley.rect.translate(text.pos.to_vec2()),
                 elided: text.galley.elided,
-            });
-        }
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_painted_text(shape, clip, exact, found);
-            }
-        }
-        _ => {}
-    }
+            }),
+            _ => None,
+        });
+    texts.collect()
+}
+
+fn rects_filled(harness: &Harness<'_, Screen>, color: egui::Color32) -> Vec<egui::Rect> {
+    let rects = shapes(harness)
+        .into_iter()
+        .filter_map(|(_, shape)| match shape {
+            egui::Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+            _ => None,
+        });
+    rects.collect()
 }
 
 fn assert_inside_panel(what: &str, rect: egui::Rect, panel: egui::Rect, window: egui::Vec2) {
@@ -1237,7 +1180,7 @@ fn hovering_a_panel_toggle_does_not_grow_the_top_bar() {
 /// `main` on the spine, `mains` commits down to the root, and `feature` on its
 /// own color, forking off the root below all of them.
 fn fork_graph(mains: u8) -> HistoryGraph {
-    let author = person("Ada Lovelace", "ada@example.invalid");
+    let author = Person::new("Ada Lovelace", "ada@example.invalid");
     let commit = |oid: u8, summary: &str, parents: &[u8]| GraphCommit {
         oid: format!("{oid:040x}"),
         summary: summary.to_owned(),
@@ -1526,28 +1469,9 @@ fn graph_point(harness: &Harness<'_, Screen>, row_y: f32) -> Pos2 {
 }
 
 fn selection_rows(harness: &Harness<'_, Screen>) -> Vec<egui::Rect> {
-    let color = theme::DEFAULT_THEME.palette.selection;
-    let mut found = Vec::new();
-    for clipped in &harness.output().shapes {
-        collect_selection(&clipped.shape, color, &mut found);
-    }
-    found
-}
-
-fn collect_selection(shape: &egui::Shape, color: egui::Color32, found: &mut Vec<egui::Rect>) {
-    match shape {
-        egui::Shape::Rect(rect)
-            if rect.fill == color && rect.rect.height() >= 30.0 && rect.rect.width() >= 80.0 =>
-        {
-            found.push(rect.rect);
-        }
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_selection(shape, color, found);
-            }
-        }
-        _ => {}
-    }
+    let mut rows = rects_filled(harness, theme::DEFAULT_THEME.palette.selection);
+    rows.retain(|rect| rect.height() >= 30.0 && rect.width() >= 80.0);
+    rows
 }
 
 fn assert_selected(harness: &Harness<'_, Screen>, oid: &str) {
@@ -1638,12 +1562,21 @@ fn each_click_in_the_history_picks_keeps_or_releases_the_commit() {
     );
 
     // Another message switches the commit and the row fill, which stays when
-    // the pointer leaves the row.
+    // the pointer leaves the row. Double-clicked, it copies nothing. Waiting
+    // out egui's 0.3 s double-click delay first keeps the graph click from
+    // turning the two into a triple click.
+    harness.run_steps(20);
     let message = harness.get_by_label("older estuary note").rect().center();
-    click_at(&mut harness, message);
+    double_click_at(&mut harness, message);
+    assert!(
+        copied_texts(&harness).is_empty(),
+        "the message column copied {:?}",
+        copied_texts(&harness)
+    );
     move_pointer(&mut harness, Pos2::new(8.0, 8.0));
     settle(&mut harness);
     assert_selected(&harness, &older);
+    assert!(harness.query_by_label(&copied_notice(&older)).is_none());
     assert!(
         harness.query_by_label(&newer).is_none(),
         "the sidebar kept the previous commit"
@@ -1710,8 +1643,8 @@ fn selected_commit_shows_the_hover_details() {
     let now = super::clock::now_unix().cast_signed();
     let hover = CommitHover {
         oid: newer.clone(),
-        author: person("Ada Lovelace", "ada@example.invalid"),
-        co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
+        author: Person::new("Ada Lovelace", "ada@example.invalid"),
+        co_authors: vec![Person::new("Grace Hopper", "grace@example.invalid")],
         // Three hours back: a clock that read 0 would say "just now".
         authored_unix: now - 3 * 60 * 60,
         authored_at: "2024-05-01 09:30".to_owned(),
@@ -1784,36 +1717,12 @@ fn double_clicking_the_hash_copies_it_and_keeps_the_commit() {
     assert_selected(&harness, &newer);
     assert_eq!(panel_changes(&harness.state().actions[before..]), 0);
     harness.get_by_label(&copied_notice(&newer));
-}
 
-#[test]
-fn double_clicking_the_message_does_not_copy_the_hash() {
-    let (repo, _, older) = two_commits();
-    let mut harness = pick_harness(repo, true);
-    let message = harness.get_by_label("older estuary note").rect().center();
-    double_click_at(&mut harness, message);
-    assert!(
-        copied_texts(&harness).is_empty(),
-        "the message column copied {:?}",
-        copied_texts(&harness)
-    );
-    settle(&mut harness);
-    assert_selected(&harness, &older);
-    assert!(harness.query_by_label_contains("Copied ").is_none());
-}
-
-#[test]
-fn clicking_the_sidebar_hash_copies_it() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = pick_harness(repo, true);
-    pick_hash(&mut harness, &newer[..SHORT_OID_LEN]);
-    settle(&mut harness);
-    assert_selected(&harness, &newer);
+    // One click on the sidebar's full hash copies it too.
     harness.get_by_label(&newer).click_accesskit();
     harness.step();
-    assert_eq!(copied_texts(&harness), vec![newer.clone()]);
+    assert_eq!(copied_texts(&harness), vec![newer.clone()], "sidebar hash");
     settle(&mut harness);
-    harness.get_by_label(&copied_notice(&newer));
     assert_selected(&harness, &newer);
 }
 
@@ -1870,8 +1779,8 @@ fn view_changes_shows_tags_and_a_colored_diff() {
     let path = format!("notes/{}seal.txt", "deep/".repeat(12));
     let hover = CommitHover {
         oid: oid.clone(),
-        author: person("Ada Lovelace", "ada@example.invalid"),
-        co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
+        author: Person::new("Ada Lovelace", "ada@example.invalid"),
+        co_authors: vec![Person::new("Grace Hopper", "grace@example.invalid")],
         authored_unix: 1_700_000_000,
         authored_at: "2024-05-01 09:30".to_owned(),
         message: "field notes from the estuary".to_owned(),
@@ -1977,26 +1886,6 @@ fn view_changes_shows_tags_and_a_colored_diff() {
         harness.state().repo.changes.is_none(),
         "the changes stayed open"
     );
-}
-
-fn rects_filled(harness: &Harness<'_, Screen>, color: egui::Color32) -> Vec<egui::Rect> {
-    let mut found = Vec::new();
-    for clipped in &harness.output().shapes {
-        collect_filled(&clipped.shape, color, &mut found);
-    }
-    found
-}
-
-fn collect_filled(shape: &egui::Shape, color: egui::Color32, found: &mut Vec<egui::Rect>) {
-    match shape {
-        egui::Shape::Rect(rect) if rect.fill == color => found.push(rect.rect),
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_filled(shape, color, found);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// The two icon buttons in the top bar, not the ones in the bottom bar.
