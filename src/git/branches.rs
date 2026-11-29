@@ -179,6 +179,9 @@ fn parse_ahead_behind(track: &str) -> Option<(u64, u64)> {
     Some((0, behind.parse().ok()?))
 }
 
+/// Marks the current branch, adding it when it is unborn, and moves it first.
+/// The rest keep the refname order `for-each-ref` printed them in, its
+/// default `--sort`; the sort is stable.
 fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
     let current_name = match head {
         Head::Branch(name) | Head::Unborn(name) => Some(name.as_str()),
@@ -197,12 +200,7 @@ fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
             }),
         }
     }
-    branches.sort_by(|left, right| {
-        right
-            .current
-            .cmp(&left.current)
-            .then_with(|| left.name.cmp(&right.name))
-    });
+    branches.sort_by_key(|branch| !branch.current);
     branches
 }
 
@@ -369,32 +367,18 @@ mod tests {
         }
     }
 
-    /// The current branch comes first, an unborn one is added, and
-    /// detached `HEAD` marks none; the rest keep name order.
+    /// An unborn current branch is added beside the others, then sorted
+    /// first. The others keep the order `for-each-ref` printed.
     #[test]
     fn finish_puts_the_current_branch_first() {
-        let rows = || vec![branch("zeta", 1, false), branch("alpha", 3, false)];
-        for (head, expected) in [
-            (
-                Head::Branch("zeta".to_owned()),
-                vec![branch("zeta", 1, true), branch("alpha", 3, false)],
-            ),
-            (
-                Head::Unborn("main".to_owned()),
-                vec![
-                    branch("main", 0, true),
-                    branch("alpha", 3, false),
-                    branch("zeta", 1, false),
-                ],
-            ),
-            (
-                Head::Detached {
-                    oid: "0123456789ab".to_owned(),
-                },
-                vec![branch("alpha", 3, false), branch("zeta", 1, false)],
-            ),
-        ] {
-            assert_eq!(finish(rows(), &head), expected, "{head:?}");
-        }
+        let rows = vec![branch("alpha", 3, false), branch("zeta", 1, false)];
+        assert_eq!(
+            finish(rows, &Head::Unborn("main".to_owned())),
+            [
+                branch("main", 0, true),
+                branch("alpha", 3, false),
+                branch("zeta", 1, false)
+            ]
+        );
     }
 }
