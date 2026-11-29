@@ -622,7 +622,6 @@ fn pty_pid(pty: &Pty) -> u32 {
 )]
 fn kill_process_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if pid <= 1 {
         return;
     }
@@ -640,7 +639,7 @@ fn kill_process_tree(pid: u32) {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(cthulhu_git::git::CREATE_NO_WINDOW)
         .status();
 }
 
