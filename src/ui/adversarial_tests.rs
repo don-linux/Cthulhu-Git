@@ -825,3 +825,47 @@ fn every_button_and_checkbox_has_an_accessible_name() {
         );
     }
 }
+
+/// Hiding the terminal, or the sidebar that holds it, takes the keyboard from
+/// the strip, also while the sidebar slides out and still draws it. A stand-in
+/// drawn every frame holds the strip's focus id, so egui never drops that
+/// focus by itself and only the repository screen decides. The real strip
+/// never takes the id: the fixture's root does not exist, so no shell starts.
+#[test]
+fn hiding_the_terminal_or_its_sidebar_takes_the_keyboard() {
+    // (terminal shown, its sidebar shown, the strip keeps the keyboard)
+    let cases = [
+        (true, true, true),
+        (false, true, false),
+        (true, false, false),
+        (false, false, false),
+    ];
+    for (terminal, detail, kept) in cases {
+        let mut repo = opened("focus", commit("one"));
+        // The id `terminal::show` gives the strip.
+        let strip = repo.view_id.with("terminal");
+        let mut avatars = AvatarService::disabled();
+        let (mut harness, _) = draw(MIN_WINDOW, move |ui| {
+            let view = ViewState {
+                error: None,
+                panels: Panels {
+                    branches: false,
+                    detail,
+                    terminal,
+                },
+                syncing: None,
+                columns: HistoryColumns::default(),
+                history_loading: false,
+                busy: false,
+            };
+            let actions = repo_view::show(ui, &mut repo, &view, &mut avatars);
+            let corner = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(8.0));
+            let _ = ui.interact(corner, strip, egui::Sense::click());
+            actions
+        });
+        harness.ctx.memory_mut(|memory| memory.request_focus(strip));
+        harness.step();
+        let focused = harness.ctx.memory(|memory| memory.has_focus(strip));
+        assert_eq!(focused, kept, "terminal {terminal}, sidebar {detail}");
+    }
+}
