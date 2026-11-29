@@ -344,16 +344,11 @@ mod tests {
         }
     }
 
+    /// Git for Windows ends the count with CRLF. Plain counts and refused
+    /// ones are the `parse_digits` rows of `empty_and_malformed_hover_records`.
     #[test]
     fn counts_are_unsigned_integers() {
-        for (stdout, count) in [
-            (&b"12\n"[..], Some(12)),
-            (b"0\r\n", Some(0)),
-            (b"\n", None),
-            (b"12 commits\n", None),
-        ] {
-            assert_eq!(parse_count(stdout), count, "{stdout:?}");
-        }
+        assert_eq!(parse_count(b"0\r\n"), Some(0));
     }
 
     fn branch(name: &str, count: u64, current: bool) -> Branch {

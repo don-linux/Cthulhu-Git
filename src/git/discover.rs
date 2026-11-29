@@ -291,20 +291,18 @@ mod tests {
         path
     }
 
-    /// An override that is missing or not a file is reported before any
-    /// search.
+    /// An override that exists but is not a file is reported before any
+    /// search. A missing one is a case of `tests/it/discover.rs`.
     #[test]
     fn a_bad_override_is_reported_before_searching() {
         let dir = TempDir::with_prefix("cthulhu-override-").expect("temp dir");
-        for requested in [Path::new("/no/such/cthulhu-git"), dir.path()] {
-            let mut inputs = inputs(None, Vec::new());
-            inputs.override_path = Some(requested.into());
-            let error = discover_with(&inputs).expect_err("not a git");
-            assert!(
-                matches!(&error, GitError::BadOverride(path) if path == requested),
-                "{requested:?}: {error:?}"
-            );
-        }
+        let mut inputs = inputs(None, Vec::new());
+        inputs.override_path = Some(dir.path().into());
+        let error = discover_with(&inputs).expect_err("not a git");
+        assert!(
+            matches!(&error, GitError::BadOverride(path) if path == dir.path()),
+            "{error:?}"
+        );
     }
 
     /// PATH entries and fallbacks, with what is searched and what is found.

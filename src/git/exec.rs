@@ -779,6 +779,11 @@ mod tests {
 
     const VERSIONS: &[(&str, Version)] = &[
         ("git version 2.43.0\n", Some(((2, 43, 0), "2.43.0", true))),
+        // Space around the line and after the prefix is not part of the version.
+        (
+            "  git version  2.43.0 \r\n",
+            Some(((2, 43, 0), "2.43.0", true)),
+        ),
         (
             "git version 2.43.0.windows.1",
             Some(((2, 43, 0), "2.43.0.windows.1", true)),
