@@ -39,6 +39,8 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/tools/actionlint" -color
           zizmor --persona auditor .github/workflows
+      # actionlint shellchecks only the inline run: scripts.
+      - run: shellcheck packaging/*.sh
       - run: rustup toolchain install
       - run: git --version
       - run: cargo fmt --check

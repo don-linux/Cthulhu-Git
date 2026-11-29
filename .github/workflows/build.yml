@@ -92,7 +92,8 @@ jobs:
 
       # PNG only: KDE draws SVG icons with Qt SVG, which lacks feTurbulence and
       # feDropShadow, so installing icon.svg itself would render it broken.
-      - name: Icons
+      # target/share becomes share/ in the tar.gz and usr/share/ in the AppImage.
+      - name: Icons and share tree
         run: |
           set -Eeuo pipefail
           for size in 16 22 24 32 48 64 128 256 512; do
@@ -101,30 +102,18 @@ jobs:
             resvg -w "$size" -h "$size" assets/icon.svg "$dir/cthulhu-git.png"
           done
           desktop-file-validate packaging/linux/cthulhu-git.desktop
+          mkdir -p target/share/applications target/share/icons
+          cp packaging/linux/cthulhu-git.desktop target/share/applications/
+          cp -R target/icons/hicolor target/share/icons/
+          bash packaging/stage-notices.sh target/share/doc/cthulhu-git
 
       - name: Archive
         run: |
           set -Eeuo pipefail
-          stage_font_licenses() {
-            local dest="$1"
-            local licence rel family
-            mkdir -p "$dest"
-            while IFS= read -r -d '' licence; do
-              rel="${licence#assets/fonts/}"
-              family="$(dirname "$rel")"
-              mkdir -p "$dest/$family"
-              cp "$licence" "$dest/$family/"
-            done < <(find assets/fonts -type f -name '*.txt' -print0)
-            cp docs/FONTS.md "$dest/FONTS.md"
-          }
           name="cthulhu-git-${LABEL}-$TARGET"
-          mkdir -p "dist/$name/share/applications" "dist/$name/share/icons"
+          mkdir -p "dist/$name"
           cp "target/$TARGET/release/cthulhu-git" README.md LICENSE "dist/$name/"
-          cp packaging/linux/cthulhu-git.desktop "dist/$name/share/applications/"
-          cp -R target/icons/hicolor "dist/$name/share/icons/"
-          stage_font_licenses "dist/$name/share/doc/cthulhu-git/fonts"
-          mkdir -p "dist/$name/share/doc/cthulhu-git/icons"
-          cp assets/icons/LICENSE "dist/$name/share/doc/cthulhu-git/icons/"
+          cp -R target/share "dist/$name/"
           tar czf "dist/$name.tar.gz" -C dist "$name"
           rm -rf "dist/$name"
 
@@ -145,27 +134,11 @@ jobs:
       - name: AppImage
         run: |
           set -Eeuo pipefail
-          stage_font_licenses() {
-            local dest="$1"
-            local licence rel family
-            mkdir -p "$dest"
-            while IFS= read -r -d '' licence; do
-              rel="${licence#assets/fonts/}"
-              family="$(dirname "$rel")"
-              mkdir -p "$dest/$family"
-              cp "$licence" "$dest/$family/"
-            done < <(find assets/fonts -type f -name '*.txt' -print0)
-            cp docs/FONTS.md "$dest/FONTS.md"
-          }
           appdir="$RUNNER_TEMP/AppDir"
-          mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/icons"
+          mkdir -p "$appdir/usr/bin"
           cp "target/$TARGET/release/cthulhu-git" "$appdir/usr/bin/"
+          cp -R target/share "$appdir/usr/"
           cp packaging/linux/cthulhu-git.desktop "$appdir/"
-          cp packaging/linux/cthulhu-git.desktop "$appdir/usr/share/applications/"
-          cp -R target/icons/hicolor "$appdir/usr/share/icons/"
-          stage_font_licenses "$appdir/usr/share/doc/cthulhu-git/fonts"
-          mkdir -p "$appdir/usr/share/doc/cthulhu-git/icons"
-          cp assets/icons/LICENSE "$appdir/usr/share/doc/cthulhu-git/icons/"
           cp target/icons/hicolor/256x256/apps/cthulhu-git.png "$appdir/cthulhu-git.png"
           ln -sfn cthulhu-git.png "$appdir/.DirIcon"
           ln -sfn usr/bin/cthulhu-git "$appdir/AppRun"
@@ -307,24 +280,10 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          stage_font_licenses() {
-            local dest="$1"
-            local licence rel family
-            mkdir -p "$dest"
-            while IFS= read -r -d '' licence; do
-              rel="${licence#assets/fonts/}"
-              family="$(dirname "$rel")"
-              mkdir -p "$dest/$family"
-              cp "$licence" "$dest/$family/"
-            done < <(find assets/fonts -type f -name '*.txt' -print0)
-            cp docs/FONTS.md "$dest/FONTS.md"
-          }
           name="cthulhu-git-${LABEL}-$TARGET"
           mkdir -p "dist/$name"
           cp "target/$TARGET/release/cthulhu-git.exe" README.md LICENSE "dist/$name/"
-          stage_font_licenses "dist/$name/fonts"
-          mkdir -p "dist/$name/icons"
-          cp assets/icons/LICENSE "dist/$name/icons/"
+          bash packaging/stage-notices.sh "dist/$name"
           cd dist
           7z a "$name.zip" "$name"
 
@@ -455,26 +414,12 @@ jobs:
       - name: Disk image
         run: |
           set -Eeuo pipefail
-          stage_font_licenses() {
-            local dest="$1"
-            local licence rel family
-            mkdir -p "$dest"
-            while IFS= read -r -d '' licence; do
-              rel="${licence#assets/fonts/}"
-              family="$(dirname "$rel")"
-              mkdir -p "$dest/$family"
-              cp "$licence" "$dest/$family/"
-            done < <(find assets/fonts -type f -name '*.txt' -print0)
-            cp docs/FONTS.md "$dest/FONTS.md"
-          }
           staging="$RUNNER_TEMP/dmg"
           mkdir -p "$staging"
           cp -R "dist/Cthulhu Git.app" "$staging/"
           ln -sfn /Applications "$staging/Applications"
           cp README.md LICENSE "$staging/"
-          stage_font_licenses "$staging/fonts"
-          mkdir -p "$staging/icons"
-          cp assets/icons/LICENSE "$staging/icons/"
+          bash packaging/stage-notices.sh "$staging"
           dmg="dist/cthulhu-git-${LABEL}-macos-universal.dmg"
           # With -srcfolder, hdiutil(1) sizes the volume as the source data
           # plus some padding, and that padding is sometimes too small for the
