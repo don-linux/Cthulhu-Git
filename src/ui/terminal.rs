@@ -8,6 +8,7 @@
 //! and Ctrl+L erase the screen. It starts the first time the strip is shown
 //! and dies with the [`OpenedRepo`](super::OpenedRepo).
 
+mod input;
 mod launch;
 
 use std::borrow::Cow;
@@ -20,23 +21,22 @@ use std::thread::{self, JoinHandle};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State};
-use alacritty_terminal::grid::{Dimensions, GridIterator, Indexed, Scroll};
-use alacritty_terminal::index::{Column, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::grid::{Dimensions, GridIterator, Indexed};
+use alacritty_terminal::index::Point;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{
-    Config as TermConfig, Osc52, RenderableCursor, Term, TermMode, color, point_to_viewport,
-    viewport_to_point,
+    Config as TermConfig, Osc52, RenderableCursor, Term, color, point_to_viewport,
 };
 use alacritty_terminal::tty::{self, Pty};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Event, EventFilter, FocusDirection, FontId, Id, Key,
-    Modifiers, Painter, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+    self, Align2, Color32, CursorIcon, EventFilter, FocusDirection, FontId, Id, Key, Modifiers,
+    Painter, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
 
 use super::theme::Palette;
+use input::{handle_keys, handle_pointer};
 #[cfg(any(windows, test))]
 use launch::windows_file;
 use launch::{ensure_cwd, shell, shell_env};
@@ -895,434 +895,6 @@ fn ansi_color(index: u8) -> Color32 {
     Color32::from_gray(gray)
 }
 
-fn handle_pointer(
-    ui: &mut Ui,
-    session: &mut ShellSession,
-    response: &egui::Response,
-    rect: Rect,
-    metrics: &Metrics,
-) {
-    let (pressed, released, down, scroll_y, modifiers) = ui.input(|input| {
-        let pointer = &input.pointer;
-        (
-            [
-                pointer.button_pressed(PointerButton::Primary),
-                pointer.button_pressed(PointerButton::Middle),
-                pointer.button_pressed(PointerButton::Secondary),
-            ],
-            [
-                pointer.button_released(PointerButton::Primary),
-                pointer.button_released(PointerButton::Middle),
-                pointer.button_released(PointerButton::Secondary),
-            ],
-            pointer.button_down(PointerButton::Primary),
-            input.smooth_scroll_delta.y,
-            input.modifiers,
-        )
-    });
-    let (mouse_mode, offset) = {
-        let term = session.term.lock();
-        let mouse_mode = term.mode().intersects(TermMode::MOUSE_MODE);
-        (mouse_mode, term.grid().display_offset())
-    };
-    let selecting = !mouse_mode || modifiers.shift;
-    let over = response.hovered() || response.dragged();
-    let Some(pos) = response
-        .interact_pointer_pos()
-        .or_else(|| ui.input(|input| input.pointer.hover_pos()))
-    else {
-        if released[0] {
-            session.anchor = None;
-        }
-        return;
-    };
-    if !over && scroll_y == 0.0 && !pressed.iter().any(|pressed| *pressed) && !released[0] {
-        return;
-    }
-    let hit = hit_at(rect, pos, metrics, offset);
-
-    if selecting {
-        if pressed[0] {
-            session.anchor = Some(hit.point);
-            session.term.lock().selection = None;
-        } else if down
-            && response.dragged()
-            && let Some(anchor) = session.anchor
-        {
-            let mut term = session.term.lock();
-            if term.selection.is_none() {
-                term.selection = Some(Selection::new(SelectionType::Simple, anchor, Side::Left));
-            }
-            if let Some(selection) = term.selection.as_mut() {
-                selection.update(hit.point, Side::Right);
-            }
-        }
-        if released[0] {
-            session.anchor = None;
-        }
-    } else if over {
-        report_buttons(session, hit.col, hit.row, pressed, released, modifiers);
-        if response.dragged() && down {
-            session.write(sgr(button_code(0, modifiers) + 32, hit.col, hit.row, false));
-        }
-    }
-
-    if over && scroll_y != 0.0 {
-        ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
-        scroll_or_report(
-            session,
-            scroll_y,
-            metrics.cell_h,
-            hit.col,
-            hit.row,
-            modifiers,
-            mouse_mode,
-        );
-    }
-}
-
-fn report_buttons(
-    session: &ShellSession,
-    col: usize,
-    row: usize,
-    pressed: [bool; 3],
-    released: [bool; 3],
-    modifiers: Modifiers,
-) {
-    for (index, code) in [0_u8, 1, 2].into_iter().enumerate() {
-        if pressed[index] {
-            session.write(sgr(button_code(code, modifiers), col, row, false));
-        }
-        if released[index] {
-            session.write(sgr(button_code(code, modifiers), col, row, true));
-        }
-    }
-}
-
-fn scroll_or_report(
-    session: &mut ShellSession,
-    scroll_y: f32,
-    cell_h: f32,
-    col: usize,
-    row: usize,
-    modifiers: Modifiers,
-    mouse_mode: bool,
-) {
-    let steps = ((scroll_y.abs() / cell_h).round() as i32).clamp(1, 8);
-    if mouse_mode {
-        let button = if scroll_y > 0.0 { 64 } else { 65 };
-        let code = button_code(button, modifiers);
-        for _ in 0..steps {
-            session.write(sgr(code, col, row, false));
-        }
-        return;
-    }
-    let mut term = session.term.lock();
-    if term.mode().contains(TermMode::ALT_SCREEN) {
-        return;
-    }
-    let delta = if scroll_y > 0.0 { steps } else { -steps };
-    term.scroll_display(Scroll::Delta(delta));
-}
-
-struct CellHit {
-    point: Point,
-    col: usize,
-    row: usize,
-}
-
-/// The cell under `pos`, clamped to the screen, and its grid point while the
-/// view is scrolled `offset` lines back.
-fn hit_at(rect: Rect, pos: Pos2, metrics: &Metrics, offset: usize) -> CellHit {
-    let col = ((pos.x - rect.min.x) / metrics.cell_w).floor();
-    let row = ((pos.y - rect.min.y) / metrics.cell_h).floor();
-    let col = col.clamp(0.0, (metrics.cols - 1) as f32) as usize;
-    let row = row.clamp(0.0, (metrics.rows - 1) as f32) as usize;
-    CellHit {
-        point: viewport_to_point(offset, Point::new(row, Column(col))),
-        col,
-        row,
-    }
-}
-
-fn button_code(button: u8, modifiers: Modifiers) -> u8 {
-    let mut code = button;
-    if modifiers.shift {
-        code += 4;
-    }
-    if modifiers.alt {
-        code += 8;
-    }
-    if modifiers.ctrl {
-        code += 16;
-    }
-    code
-}
-
-fn sgr(button: u8, col: usize, row: usize, release: bool) -> Vec<u8> {
-    let action = if release { 'm' } else { 'M' };
-    format!("\x1b[<{button};{};{}{action}", col + 1, row + 1).into_bytes()
-}
-
-fn handle_keys(ui: &mut Ui, session: &mut ShellSession) {
-    let modifiers = ui.input(|input| input.modifiers);
-    let mut events = ui.input_mut(|input| std::mem::take(&mut input.events));
-    // egui emits `Key` before `Text`. Option+key produces a composed
-    // character; writing ESC+letter as well would discard it.
-    let composed = events
-        .iter()
-        .any(|event| matches!(event, Event::Text(text) if option_text_is_composed(text)));
-    let mut kept = Vec::new();
-    for event in events.drain(..) {
-        if composed && alt_letter_key_is_redundant(&event) {
-            continue;
-        }
-        if consumes(&event) {
-            apply_key(ui.ctx(), session, event, modifiers);
-        } else {
-            kept.push(event);
-        }
-    }
-    ui.input_mut(|input| input.events = kept);
-}
-
-fn consumes(event: &Event) -> bool {
-    match event {
-        Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut => true,
-        Event::Key { modifiers, .. } => !(cfg!(target_os = "macos") && modifiers.command),
-        _ => false,
-    }
-}
-
-fn apply_key(ctx: &egui::Context, session: &mut ShellSession, event: Event, modifiers: Modifiers) {
-    match event {
-        Event::Text(text) => {
-            if let Some(bytes) = text_input_bytes(&text, modifiers) {
-                session.write(bytes);
-            }
-        }
-        Event::Paste(text) => session.write(paste_bytes(&text, bracketed(session))),
-        Event::Copy => copy_or_interrupt(ctx, session),
-        Event::Cut => {
-            if !cfg!(target_os = "macos") {
-                session.write(b"\x18");
-            }
-        }
-        Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } => {
-            let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
-            if let Some(bytes) = encode_key(key, modifiers, app_cursor) {
-                session.write(bytes);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn bracketed(session: &ShellSession) -> bool {
-    session
-        .term
-        .lock()
-        .mode()
-        .contains(TermMode::BRACKETED_PASTE)
-}
-
-fn copy_or_interrupt(ctx: &egui::Context, session: &mut ShellSession) {
-    let text = session.term.lock().selection_to_string();
-    if let Some(text) = text.filter(|text| !text.is_empty()) {
-        ctx.copy_text(text);
-        return;
-    }
-    if !cfg!(target_os = "macos") {
-        session.write(b"\x03");
-    }
-}
-
-fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    // Bracketed paste ends at ESC [201~. A paste that contains that sequence
-    // is then typed as a command. C0 controls other than tab and newline are
-    // removed before the markers are added. CR is the newline the PTY uses.
-    let sanitized: String = text
-        .chars()
-        .filter(|ch| paste_char_is_allowed(*ch))
-        .collect();
-    let mut payload = sanitized.replace("\r\n", "\r").replace('\n', "\r");
-    if bracketed {
-        payload = format!("\x1b[200~{payload}\x1b[201~");
-    }
-    payload.into_bytes()
-}
-
-/// Bytes for `Event::Text`. Option's composed character is that text.
-/// A plain ASCII letter with Alt still belongs to the ESC+letter path.
-fn text_input_bytes(text: &str, modifiers: Modifiers) -> Option<Vec<u8>> {
-    if modifiers.ctrl || text.is_empty() {
-        return None;
-    }
-    if modifiers.alt && !option_text_is_composed(text) {
-        return None;
-    }
-    Some(text.as_bytes().to_vec())
-}
-
-fn option_text_is_composed(text: &str) -> bool {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(ch) if chars.next().is_none() && ch.is_ascii_alphabetic() => false,
-        Some(_) => true,
-        None => false,
-    }
-}
-
-fn alt_letter_key_is_redundant(event: &Event) -> bool {
-    match event {
-        Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } => modifiers.alt && !modifiers.ctrl && letter(*key).is_some(),
-        _ => false,
-    }
-}
-
-fn paste_char_is_allowed(ch: char) -> bool {
-    match u32::from(ch) {
-        0x09 | 0x0A | 0x0D => true,
-        code if code < 0x20 => false,
-        _ => true,
-    }
-}
-
-/// The bytes xterm sends for `key`. `app_cursor` is the terminal's
-/// application cursor mode (DECCKM). A plain letter is text, not a key, so it
-/// sends nothing here.
-fn encode_key(key: Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
-    let modified = xterm_mod(modifiers);
-    let bytes = match key {
-        Key::Enter => enter_bytes(modified),
-        Key::Backspace => backspace_bytes(modifiers),
-        Key::Tab => tab_bytes(modified),
-        Key::Escape => vec![0x1b],
-        Key::ArrowUp => cursor_key(b'A', modified, app_cursor),
-        Key::ArrowDown => cursor_key(b'B', modified, app_cursor),
-        Key::ArrowRight => cursor_key(b'C', modified, app_cursor),
-        Key::ArrowLeft => cursor_key(b'D', modified, app_cursor),
-        Key::Home => cursor_key(b'H', modified, app_cursor),
-        Key::End => cursor_key(b'F', modified, app_cursor),
-        Key::PageUp => csi_tilde(5, modified),
-        Key::PageDown => csi_tilde(6, modified),
-        Key::Delete => csi_tilde(3, modified),
-        Key::Insert => csi_tilde(2, modified),
-        // F1–F4 are SS3 alone (`kf1`) and `CSI 1;<mod>` with modifiers
-        // (`kf13`, `kf25`, …), as xterm's terminfo describes them.
-        Key::F1 => cursor_key(b'P', modified, true),
-        Key::F2 => cursor_key(b'Q', modified, true),
-        Key::F3 => cursor_key(b'R', modified, true),
-        Key::F4 => cursor_key(b'S', modified, true),
-        Key::F5 => csi_tilde(15, modified),
-        Key::F6 => csi_tilde(17, modified),
-        Key::F7 => csi_tilde(18, modified),
-        Key::F8 => csi_tilde(19, modified),
-        Key::F9 => csi_tilde(20, modified),
-        Key::F10 => csi_tilde(21, modified),
-        Key::F11 => csi_tilde(23, modified),
-        Key::F12 => csi_tilde(24, modified),
-        _ => return letter_key(key, modifiers),
-    };
-    Some(bytes)
-}
-
-fn enter_bytes(modified: u8) -> Vec<u8> {
-    if modified == 1 {
-        vec![b'\r']
-    } else {
-        format!("\x1b[27;{modified};13~").into_bytes()
-    }
-}
-
-fn backspace_bytes(modifiers: Modifiers) -> Vec<u8> {
-    if modifiers.alt {
-        vec![0x1b, 0x7f]
-    } else {
-        vec![0x7f]
-    }
-}
-
-fn tab_bytes(modified: u8) -> Vec<u8> {
-    if modified == 1 {
-        vec![b'\t']
-    } else if modified == 2 {
-        b"\x1b[Z".to_vec()
-    } else {
-        format!("\x1b[27;{modified};9~").into_bytes()
-    }
-}
-
-/// The arrows, Home and End, as xterm sends them: `CSI <letter>`, or SS3
-/// (`ESC O <letter>`) in application cursor mode. With modifiers,
-/// `CSI 1;<mod> <letter>` in either mode.
-fn cursor_key(letter: u8, modified: u8, app_cursor: bool) -> Vec<u8> {
-    if modified == 1 {
-        if app_cursor {
-            vec![0x1b, b'O', letter]
-        } else {
-            vec![0x1b, b'[', letter]
-        }
-    } else {
-        format!("\x1b[1;{modified}{}", letter as char).into_bytes()
-    }
-}
-
-fn csi_tilde(number: u8, modified: u8) -> Vec<u8> {
-    if modified == 1 {
-        format!("\x1b[{number}~").into_bytes()
-    } else {
-        format!("\x1b[{number};{modified}~").into_bytes()
-    }
-}
-
-fn xterm_mod(modifiers: Modifiers) -> u8 {
-    let mut value = 1;
-    if modifiers.shift {
-        value += 1;
-    }
-    if modifiers.alt {
-        value += 2;
-    }
-    if modifiers.ctrl {
-        value += 4;
-    }
-    value
-}
-
-/// Ctrl and a letter is that letter's control code, A as 1 through Z as 26;
-/// Alt puts ESC before it, or before the letter itself.
-fn letter_key(key: Key, modifiers: Modifiers) -> Option<Vec<u8>> {
-    let letter = letter(key)?;
-    let escape = modifiers.alt.then_some(0x1b);
-    if modifiers.ctrl {
-        return Some(escape.into_iter().chain([letter - b'a' + 1]).collect());
-    }
-    let letter = if modifiers.shift {
-        letter.to_ascii_uppercase()
-    } else {
-        letter
-    };
-    escape.map(|escape| vec![escape, letter])
-}
-
-/// The lowercase letter of `A` to `Z`, which egui declares in order.
-fn letter(key: Key) -> Option<u8> {
-    (Key::A..=Key::Z)
-        .contains(&key)
-        .then(|| b'a' + (key as u8 - Key::A as u8))
-}
-
 /// Heights of the detail pane, the splitter and the terminal strip, out of
 /// `available`. Dragging the splitter never hides either pane.
 pub fn split_height(ui: &mut Ui, view_id: Id, available: f32) -> (f32, f32, f32) {
@@ -1362,6 +934,11 @@ fn clamp_fraction(fraction: f32, usable: f32) -> f32 {
 mod tests {
     #[cfg(unix)]
     use std::time::Duration;
+
+    #[cfg(target_os = "linux")]
+    use alacritty_terminal::index::Column;
+    #[cfg(unix)]
+    use eframe::egui::Event;
 
     use super::*;
 
@@ -1666,84 +1243,7 @@ END
         }
     }
 
-    /// (key, modifiers, application cursor mode, bytes), as xterm sends them.
-    /// A plain letter is text, not a key, so it sends nothing here.
-    #[test]
-    fn keys_send_the_xterm_sequences() {
-        const NONE: Modifiers = Modifiers::NONE;
-        const SHIFT: Modifiers = Modifiers::SHIFT;
-        const ALT: Modifiers = Modifiers::ALT;
-        const CTRL: Modifiers = Modifiers::CTRL;
-        #[rustfmt::skip]
-        const KEYS: &[(Key, Modifiers, bool, &[u8])] = &[
-            (Key::Enter, NONE, false, b"\r"),
-            (Key::Enter, CTRL.plus(ALT).plus(SHIFT), false, b"\x1b[27;8;13~"),
-            (Key::Backspace, NONE, false, b"\x7f"),
-            (Key::Backspace, ALT, false, b"\x1b\x7f"),
-            (Key::Tab, NONE, false, b"\t"),
-            (Key::Tab, SHIFT, false, b"\x1b[Z"),
-            (Key::Tab, CTRL, false, b"\x1b[27;5;9~"),
-            (Key::Escape, NONE, false, b"\x1b"),
-            (Key::ArrowUp, NONE, false, b"\x1b[A"),
-            (Key::ArrowDown, NONE, true, b"\x1bOB"),
-            (Key::ArrowRight, NONE, false, b"\x1b[C"),
-            (Key::ArrowLeft, NONE, true, b"\x1bOD"),
-            (Key::ArrowLeft, CTRL, true, b"\x1b[1;5D"),
-            (Key::Home, NONE, false, b"\x1b[H"),
-            (Key::Home, NONE, true, b"\x1bOH"),
-            (Key::End, NONE, true, b"\x1bOF"),
-            (Key::End, NONE, false, b"\x1b[F"),
-            (Key::Home, CTRL, true, b"\x1b[1;5H"),
-            (Key::End, SHIFT, false, b"\x1b[1;2F"),
-            (Key::PageUp, NONE, false, b"\x1b[5~"),
-            (Key::PageDown, ALT, false, b"\x1b[6;3~"),
-            (Key::Delete, NONE, false, b"\x1b[3~"),
-            (Key::Insert, NONE, false, b"\x1b[2~"),
-            (Key::F1, NONE, true, b"\x1bOP"),
-            (Key::F1, SHIFT, false, b"\x1b[1;2P"),
-            (Key::F1, CTRL, false, b"\x1b[1;5P"),
-            (Key::F2, NONE, false, b"\x1bOQ"),
-            (Key::F2, SHIFT, false, b"\x1b[1;2Q"),
-            (Key::F3, NONE, false, b"\x1bOR"),
-            (Key::F4, NONE, false, b"\x1bOS"),
-            (Key::F4, SHIFT, false, b"\x1b[1;2S"),
-            (Key::F5, NONE, false, b"\x1b[15~"),
-            (Key::F6, NONE, false, b"\x1b[17~"),
-            (Key::F7, NONE, false, b"\x1b[18~"),
-            (Key::F8, NONE, false, b"\x1b[19~"),
-            (Key::F9, NONE, false, b"\x1b[20~"),
-            (Key::F10, NONE, false, b"\x1b[21~"),
-            (Key::F11, NONE, false, b"\x1b[23~"),
-            (Key::F12, CTRL.plus(SHIFT), false, b"\x1b[24;6~"),
-            (Key::A, CTRL.plus(ALT), false, b"\x1b\x01"),
-            (Key::B, ALT, false, b"\x1bb"),
-            (Key::B, ALT.plus(SHIFT), false, b"\x1bB"),
-            (Key::C, NONE, false, b""),
-            (Key::Space, NONE, false, b""),
-        ];
-        for &(key, modifiers, app_cursor, expected) in KEYS {
-            let bytes = encode_key(key, modifiers, app_cursor);
-            assert_eq!(
-                bytes.unwrap_or_default(),
-                expected,
-                "{key:?} {modifiers:?}, application cursor {app_cursor}"
-            );
-        }
-        // Ctrl and a letter is that letter's control code, A as 1 through Z as 26.
-        let letters: Vec<(Key, u8)> = Key::ALL
-            .iter()
-            .filter_map(|key| match key.name().as_bytes() {
-                [byte] if byte.is_ascii_uppercase() => Some((*key, byte - b'@')),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(letters.len(), 26);
-        for (key, code) in letters {
-            assert_eq!(letter_key(key, CTRL), Some(vec![code]), "Ctrl+{key:?}");
-        }
-    }
-
-    fn grid_metrics(cols: usize, rows: usize, cell_w: f32, cell_h: f32) -> Metrics {
+    pub(super) fn grid_metrics(cols: usize, rows: usize, cell_w: f32, cell_h: f32) -> Metrics {
         Metrics {
             cols,
             rows,
@@ -1792,54 +1292,6 @@ END
         assert!(windows_taskkill_path(Some("Windows"), present).is_none());
         assert!(windows_taskkill_path(None, present).is_none());
         assert!(windows_taskkill_path(Some(r"C:\Windows"), |_| false).is_none());
-    }
-
-    #[test]
-    fn option_text_is_the_composed_character() {
-        let bytes = text_input_bytes(
-            "å",
-            Modifiers {
-                alt: true,
-                ..Modifiers::NONE
-            },
-        )
-        .expect("composed text");
-        assert_eq!(bytes, "å".as_bytes());
-        assert!(!bytes.contains(&0x1b));
-        assert!(!bytes.windows(2).any(|pair| pair == [0x1b, b'a']));
-    }
-
-    #[test]
-    fn paste_bytes_rejects_bracketed_breakout() {
-        let bytes = paste_bytes("\x1b[201~touch pwned\r", true);
-        let open = b"\x1b[200~";
-        let close = b"\x1b[201~";
-        assert!(bytes.starts_with(open), "{bytes:?}");
-        assert!(bytes.ends_with(close), "{bytes:?}");
-        let payload = &bytes[open.len()..bytes.len() - close.len()];
-        assert!(!payload.contains(&0x1b), "{payload:?}");
-        let outside = [&bytes[..open.len()], &bytes[bytes.len() - close.len()..]];
-        for region in outside {
-            assert!(
-                !region
-                    .windows(b"touch pwned".len())
-                    .any(|window| window == b"touch pwned"),
-                "{region:?}"
-            );
-        }
-        // The command text stays inside the paste, where the terminal will not execute it.
-        assert!(
-            payload
-                .windows(b"touch pwned".len())
-                .any(|window| window == b"touch pwned")
-        );
-        assert!(payload.ends_with(b"\r"));
-
-        let kept = paste_bytes("a\tb\nc", false);
-        assert!(kept.contains(&b'\t'));
-        assert!(kept.contains(&b'\r'));
-        assert!(!kept.contains(&b'\n'));
-        assert!(!kept.contains(&0x1b));
     }
 
     #[test]
@@ -2108,25 +1560,6 @@ END
             let cell = cell_rect(Pos2::new(100.0, 50.0), &metrics, col, row, wide);
             let expected = Rect::from_x_y_ranges(left..=right, top..=top + 16.0);
             assert_eq!(cell, expected, "{col},{row} wide {wide}");
-        }
-    }
-
-    /// (pointer, row, column, grid line) on an 80x24 screen of 8x16 cells
-    /// at (100, 50), scrolled 2 lines back. Outside the screen the hit
-    /// clamps to the nearest cell.
-    #[test]
-    fn a_pointer_hits_the_cell_under_it() {
-        let metrics = grid_metrics(80, 24, 8.0, 16.0);
-        let rect = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(640.0, 390.0));
-        for (x, y, row, col, line) in [
-            (100.0, 50.0, 0, 0, -2),
-            (125.0, 90.0, 2, 3, 0),
-            (0.0, 0.0, 0, 0, -2),
-            (900.0, 437.0, 23, 79, 21),
-        ] {
-            let hit = hit_at(rect, Pos2::new(x, y), &metrics, 2);
-            let point = Point::new(alacritty_terminal::index::Line(line), Column(col));
-            assert_eq!((hit.row, hit.col, hit.point), (row, col, point), "{x},{y}");
         }
     }
 
