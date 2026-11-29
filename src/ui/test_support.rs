@@ -95,7 +95,6 @@ pub fn opened(name: &str, commit: GraphCommit) -> OpenedRepo {
         graph: layout_graph(&[commit], &tips),
         graph_selection: tips.clone(),
         graph_requested: tips,
-        detached_oid: None,
         branches: vec![main],
         latest: Some(latest),
         selected_commit: None,

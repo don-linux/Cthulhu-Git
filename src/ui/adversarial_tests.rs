@@ -715,7 +715,7 @@ fn the_branch_menu_checks_out_only_another_branch() {
     let main = || Head::Branch("main".to_owned());
     let unborn = || Head::Unborn("new".to_owned());
     let detached = Head::Detached {
-        short_oid: "abc1234def56".to_owned(),
+        oid: "abc1234def56".to_owned(),
     };
     // Each branch and whether it is the current one.
     let pair: &[(&str, bool)] = &[("main", true), ("feature", false)];

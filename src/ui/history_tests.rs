@@ -166,7 +166,6 @@ fn opened(name: &str, commits: &[(String, String)], truncated: bool) -> OpenedRe
         graph,
         graph_selection: tips.clone(),
         graph_requested: tips,
-        detached_oid: None,
         branches: vec![ListedBranch {
             branch: Branch {
                 name: "main".to_owned(),

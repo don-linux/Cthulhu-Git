@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cthulhu_git::git::{GitError, GraphTip, Head, SHORT_OID_LEN, branch_graph, inspect};
+use cthulhu_git::git::{GitError, GraphTip, Head, branch_graph, inspect};
 
 use crate::support::{Repo, graph, summaries};
 
@@ -67,8 +67,7 @@ fn opening_a_path_finds_its_repository_head_and_graph() {
             repo.commit("Second");
             repo.git(&["checkout", "--detach", "HEAD~1"]);
             let oid = repo.git(&["rev-parse", "HEAD"]);
-            let short_oid = oid[..SHORT_OID_LEN].to_owned();
-            on(repo, Head::Detached { short_oid }, vec!["Second", "Awaken"])
+            on(repo, Head::Detached { oid }, vec!["Second", "Awaken"])
         }),
         ("an unborn branch", || {
             on(Repo::init("cthulhu-demo"), unborn("main"), vec![])
@@ -274,10 +273,7 @@ fn detached_head_opens_when_the_history_walk_fails() {
     fs::remove_file(&object).expect("the parent must be a loose object");
 
     let info = repo.info();
-    let detached = Head::Detached {
-        short_oid: tip[..SHORT_OID_LEN].to_owned(),
-    };
-    assert_eq!(info.head, detached);
+    assert_eq!(info.head, Head::Detached { oid: tip.clone() });
 
     let tips = [GraphTip {
         name: "HEAD".to_owned(),

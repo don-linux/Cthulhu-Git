@@ -951,7 +951,7 @@ mod tests {
         };
         let unborn = Head::Unborn("main".to_owned());
         let detached = Head::Detached {
-            short_oid: "abc".to_owned(),
+            oid: "abc".to_owned(),
         };
         #[rustfmt::skip]
         let cases = [

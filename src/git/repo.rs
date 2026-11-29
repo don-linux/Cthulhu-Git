@@ -2,16 +2,27 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::exec::{Cr, Git, GitError, trim_eol};
-use super::log::short_oid;
+use super::log::{is_oid, short_oid};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Head {
     Branch(String),
     /// A branch with no commits yet, e.g. right after `git init`.
     Unborn(String),
+    /// The full hash of the commit checked out. That commit stays in the
+    /// graph with no branch checkbox of its own.
     Detached {
-        short_oid: String,
+        oid: String,
     },
+}
+
+impl Head {
+    pub fn detached_oid(&self) -> Option<&str> {
+        match self {
+            Self::Detached { oid } => Some(oid),
+            Self::Branch(_) | Self::Unborn(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +37,7 @@ impl fmt::Display for Head {
         match self {
             Self::Branch(name) => f.write_str(name),
             Self::Unborn(name) => write!(f, "{name} (no commits yet)"),
-            Self::Detached { short_oid } => write!(f, "Detached HEAD at {short_oid}"),
+            Self::Detached { oid } => write!(f, "Detached HEAD at {}", short_oid(oid)),
         }
     }
 }
@@ -117,16 +128,12 @@ fn branch_name(stdout: &[u8]) -> String {
 }
 
 fn detached_head(git: &Git, root: &Path) -> Result<Head, GitError> {
-    let output = git.require_ok(root, &["rev-parse", "--verify", "HEAD"])?;
-    let oid = stdout_text(&output.stdout);
-    if oid.is_empty() {
-        return Err(super::exec::rejected(
-            "git rev-parse --verify HEAD",
-            "empty output",
-        ));
-    }
-    Ok(Head::Detached {
-        short_oid: short_oid(&oid).to_owned(),
+    let args = ["rev-parse", "--verify", "HEAD"];
+    git.read(root, &args, "rev-parse", |stdout| {
+        let oid = trim_eol(stdout, Cr::Any);
+        is_oid(oid).then(|| Head::Detached {
+            oid: String::from_utf8_lossy(oid).into_owned(),
+        })
     })
 }
 
@@ -158,7 +165,7 @@ mod tests {
         );
         assert_eq!(
             Head::Detached {
-                short_oid: "abc1234def56".to_owned()
+                oid: "abc1234def567890abc1234def567890abc12345".to_owned()
             }
             .to_string(),
             "Detached HEAD at abc1234def56"

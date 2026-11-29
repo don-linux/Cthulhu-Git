@@ -389,7 +389,7 @@ mod tests {
             ),
             (
                 Head::Detached {
-                    short_oid: "0123456789ab".to_owned(),
+                    oid: "0123456789ab".to_owned(),
                 },
                 vec![branch("alpha", 3, false), branch("zeta", 1, false)],
             ),

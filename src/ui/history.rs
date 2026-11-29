@@ -278,7 +278,7 @@ pub fn show(
     let empty = if loading {
         "Opening history…"
     } else {
-        empty_history(&repo.branches, repo.detached_oid.is_some())
+        empty_history(&repo.branches, repo.info.head.detached_oid().is_some())
     };
     repo.hover.poll(ui.ctx(), &repo.git, &repo.info.root);
     let OpenedRepo {

@@ -39,8 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use cthulhu_git::git::{
-    self, Branch, CommitDetail, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph,
-    RepoInfo,
+    self, Branch, CommitDetail, Git, GitError, GraphCandidate, GraphTip, HistoryGraph, RepoInfo,
 };
 use cthulhu_git::github::{self as gh, GitHubRepo};
 use cthulhu_git::settings::{HistoryColumns, Settings};
@@ -66,8 +65,6 @@ pub struct OpenedRepo {
     /// Last selection asked of git. After a failure it stays, so the next
     /// frame does not ask again until the checkboxes change.
     pub graph_requested: Vec<GraphTip>,
-    /// Full hash when HEAD is detached. That commit stays in the graph.
-    pub detached_oid: Option<String>,
     pub branches: Vec<ListedBranch>,
     pub latest: Option<CommitDetail>,
     /// The commit the detail sidebar shows instead of the latest one, picked
@@ -438,7 +435,6 @@ impl CthulhuApp {
                     graph: HistoryGraph::default(),
                     graph_selection: Vec::new(),
                     graph_requested: Vec::new(),
-                    detached_oid: refreshed.detached_oid,
                     branches: listed_branches(&[], refreshed.branches, true),
                     latest: refreshed.latest,
                     selected_commit: None,
@@ -696,7 +692,6 @@ struct Refreshed {
     info: RepoInfo,
     branches: Vec<Branch>,
     latest: Option<CommitDetail>,
-    detached_oid: Option<String>,
     github: Option<GitHubRepo>,
 }
 
@@ -735,10 +730,6 @@ fn reload_repo(git: Git, path: &Path) -> Result<Refreshed, GitError> {
     let info = git::inspect(&git, path)?;
     let branches = git::branches(&git, &info.root, &info.head)?;
     let latest = git::latest_commit(&git, &info.root, &info.head)?;
-    let detached_oid = match &info.head {
-        Head::Detached { .. } => Some(git::head_commit_oid(&git, &info.root)?),
-        Head::Branch(_) | Head::Unborn(_) => None,
-    };
     // Remotes only enable avatars and links, so an unreadable config is not an error.
     let github = git::remotes(&git, &info.root)
         .ok()
@@ -748,7 +739,6 @@ fn reload_repo(git: Git, path: &Path) -> Result<Refreshed, GitError> {
         info,
         branches,
         latest,
-        detached_oid,
         github,
     })
 }
@@ -815,7 +805,7 @@ impl OpenedRepo {
                 checked: listed.checked,
             })
             .collect();
-        git::graph_tips(&candidates, self.detached_oid.as_deref())
+        git::graph_tips(&candidates, self.info.head.detached_oid())
     }
 }
 
@@ -887,7 +877,6 @@ impl CthulhuApp {
             Ok(refreshed) => {
                 repo.info = refreshed.info;
                 repo.latest = refreshed.latest;
-                repo.detached_oid = refreshed.detached_oid;
                 repo.github = refreshed.github;
                 let switched = job.kind == SyncKind::Checkout;
                 repo.branches = listed_branches(&repo.branches, refreshed.branches, switched);
@@ -1239,7 +1228,6 @@ mod tests {
                 .map(|name| listed(name, name == current).branch)
                 .into(),
             latest: None,
-            detached_oid: None,
             github: None,
         };
         let ctx = egui::Context::default();
