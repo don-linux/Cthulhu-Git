@@ -23,8 +23,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cthulhu_git::git::{
-    Git, GitError, GitVersion, GraphCandidate, Head, HistoryGraph, RepoInfo, branch_graph,
-    branches, graph_tips, head_commit_oid, inspect,
+    Git, GitError, GitVersion, GraphCandidate, HistoryGraph, RepoInfo, branch_graph, branches,
+    graph_tips, inspect,
 };
 use tempfile::TempDir;
 
@@ -243,10 +243,6 @@ impl Repo {
 /// The window's graph read: every listed branch checked, plus detached `HEAD`.
 pub fn graph(git: &Git, info: &RepoInfo, limit: usize) -> Result<HistoryGraph, GitError> {
     let listed = branches(git, &info.root, &info.head)?;
-    let detached = match info.head {
-        Head::Detached { .. } => Some(head_commit_oid(git, &info.root)?),
-        Head::Branch(_) | Head::Unborn(_) => None,
-    };
     let candidates: Vec<GraphCandidate<'_>> = listed
         .iter()
         .map(|branch| GraphCandidate {
@@ -257,7 +253,7 @@ pub fn graph(git: &Git, info: &RepoInfo, limit: usize) -> Result<HistoryGraph, G
             checked: true,
         })
         .collect();
-    let tips = graph_tips(&candidates, detached.as_deref());
+    let tips = graph_tips(&candidates, info.head.detached_oid());
     branch_graph(git, &info.root, &tips, limit)
 }
 
