@@ -41,11 +41,6 @@ use launch::windows_file;
 use launch::{ensure_cwd, shell, shell_env};
 use paint::{paint, reported_color};
 
-const DETAIL_MIN_HEIGHT: f32 = 120.0;
-const TERMINAL_MIN_HEIGHT: f32 = 80.0;
-const SPLITTER_HEIGHT: f32 = 6.0;
-const INITIAL_FRACTION: f32 = 0.40;
-
 /// Why the strip shows a message instead of a shell. The UI shows the text as
 /// is.
 #[derive(Debug, thiserror::Error)]
@@ -740,41 +735,6 @@ fn cell_size(ui: &Ui) -> (FontId, f32, f32) {
         )
     });
     (font, cell_w, cell_h)
-}
-
-/// Heights of the detail pane, the splitter and the terminal strip, out of
-/// `available`. Dragging the splitter never hides either pane.
-pub fn split_height(ui: &mut Ui, view_id: Id, available: f32) -> (f32, f32, f32) {
-    let usable = (available - SPLITTER_HEIGHT).max(0.0);
-    let (_, fraction) = stored_fraction(ui, view_id, usable);
-    let terminal = usable * fraction;
-    (usable - terminal, SPLITTER_HEIGHT, terminal)
-}
-
-pub fn drag_split(ui: &mut Ui, view_id: Id, available: f32, drag_y: f32) {
-    let usable = (available - SPLITTER_HEIGHT).max(1.0);
-    let (id, fraction) = stored_fraction(ui, view_id, usable);
-    let current = fraction * usable;
-    let fraction = clamp_fraction((current - drag_y) / usable, usable);
-    ui.data_mut(|data| data.insert_temp(id, fraction));
-}
-
-/// Where the strip's share of `usable` is kept, and that share, clamped.
-fn stored_fraction(ui: &Ui, view_id: Id, usable: f32) -> (Id, f32) {
-    let id = view_id.with("terminal-fraction");
-    let stored = ui.data(|data| data.get_temp::<f32>(id));
-    let fraction = clamp_fraction(stored.unwrap_or(INITIAL_FRACTION), usable);
-    (id, fraction)
-}
-
-fn clamp_fraction(fraction: f32, usable: f32) -> f32 {
-    if usable <= 0.0 {
-        return INITIAL_FRACTION;
-    }
-    let terminal_min = TERMINAL_MIN_HEIGHT.min(usable * 0.5);
-    let detail_min = DETAIL_MIN_HEIGHT.min(usable * 0.5);
-    let height = (usable * fraction).clamp(terminal_min, (usable - detail_min).max(terminal_min));
-    height / usable
 }
 
 #[cfg(test)]

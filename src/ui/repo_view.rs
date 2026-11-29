@@ -10,8 +10,8 @@ use cthulhu_git::git::{Branch, CommitFile, CommitStats, GraphBranch, Head, Perso
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{
-    self, Align, Button, Color32, CursorIcon, Frame, Label, Layout, Margin, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, Vec2, containers::menu::MenuButton,
+    self, Align, Button, Color32, CursorIcon, Frame, Id, Label, Layout, Margin, Pos2, Rect,
+    RichText, ScrollArea, Sense, Stroke, Ui, Vec2, containers::menu::MenuButton,
 };
 
 use super::avatars::AvatarService;
@@ -32,6 +32,10 @@ const SIDEBAR_DEFAULT_SHARE: f32 = 0.22;
 const SIDEBAR_MIN_WIDTH: f32 = 220.0;
 const SIDEBAR_MAX_WIDTH: f32 = 560.0;
 const DETAIL_AVATAR: f32 = 28.0;
+const DETAIL_MIN_HEIGHT: f32 = 120.0;
+const TERMINAL_MIN_HEIGHT: f32 = 80.0;
+const SPLITTER_HEIGHT: f32 = 6.0;
+const INITIAL_FRACTION: f32 = 0.40;
 
 /// Which sidebars and the terminal strip are open.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +167,7 @@ fn detail_column(
     }
 
     let available = ui.available_height();
-    let (detail_h, splitter_h, terminal_h) = terminal::split_height(ui, repo.view_id, available);
+    let (detail_h, splitter_h, terminal_h) = split_height(ui, repo.view_id, available);
     ui.allocate_ui(Vec2::new(ui.available_width(), detail_h), |ui| {
         ui.set_min_height(detail_h);
         detail_panel(ui, repo, palette, avatars);
@@ -176,7 +180,7 @@ fn detail_column(
     ui.painter()
         .hline(splitter.rect.x_range(), y, Stroke::new(1.0, palette.border));
     if splitter.dragged() {
-        terminal::drag_split(ui, repo.view_id, available, splitter.drag_delta().y);
+        drag_split(ui, repo.view_id, available, splitter.drag_delta().y);
     }
     ui.allocate_ui(Vec2::new(ui.available_width(), terminal_h), |ui| {
         ui.set_min_height(terminal_h);
@@ -188,6 +192,41 @@ fn detail_column(
             palette,
         );
     });
+}
+
+/// Heights of the detail pane, the splitter and the terminal strip, out of
+/// `available`. Dragging the splitter never hides either pane.
+pub fn split_height(ui: &mut Ui, view_id: Id, available: f32) -> (f32, f32, f32) {
+    let usable = (available - SPLITTER_HEIGHT).max(0.0);
+    let (_, fraction) = stored_fraction(ui, view_id, usable);
+    let terminal = usable * fraction;
+    (usable - terminal, SPLITTER_HEIGHT, terminal)
+}
+
+pub fn drag_split(ui: &mut Ui, view_id: Id, available: f32, drag_y: f32) {
+    let usable = (available - SPLITTER_HEIGHT).max(1.0);
+    let (id, fraction) = stored_fraction(ui, view_id, usable);
+    let current = fraction * usable;
+    let fraction = clamp_fraction((current - drag_y) / usable, usable);
+    ui.data_mut(|data| data.insert_temp(id, fraction));
+}
+
+/// Where the strip's share of `usable` is kept, and that share, clamped.
+fn stored_fraction(ui: &Ui, view_id: Id, usable: f32) -> (Id, f32) {
+    let id = view_id.with("terminal-fraction");
+    let stored = ui.data(|data| data.get_temp::<f32>(id));
+    let fraction = clamp_fraction(stored.unwrap_or(INITIAL_FRACTION), usable);
+    (id, fraction)
+}
+
+fn clamp_fraction(fraction: f32, usable: f32) -> f32 {
+    if usable <= 0.0 {
+        return INITIAL_FRACTION;
+    }
+    let terminal_min = TERMINAL_MIN_HEIGHT.min(usable * 0.5);
+    let detail_min = DETAIL_MIN_HEIGHT.min(usable * 0.5);
+    let height = (usable * fraction).clamp(terminal_min, (usable - detail_min).max(terminal_min));
+    height / usable
 }
 
 /// Home, the folder dialog and Settings; the current branch, whose menu
