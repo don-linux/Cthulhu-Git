@@ -11,7 +11,7 @@ use cthulhu_git::github::{
 use eframe::egui::{Context, Id, TextEdit};
 
 use super::clock;
-use super::task::Task;
+use super::task::{Task, take_finished};
 
 /// The token field, so its undo history can be cleared.
 pub fn token_field_id() -> Id {
@@ -183,10 +183,9 @@ impl GitHubAuth {
     }
 
     pub fn poll(&mut self, ctx: &Context) -> Vec<Change> {
-        let Some(done) = self.task.as_ref().and_then(Task::poll) else {
+        let Some((_, done)) = take_finished(&mut self.task, |task| task) else {
             return Vec::new();
         };
-        self.task = None;
         let Ok(outcome) = done else {
             self.notice = Some(Notice::Error(
                 "The request stopped unexpectedly.".to_owned(),
