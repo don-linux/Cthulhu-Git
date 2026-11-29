@@ -314,3 +314,35 @@ fn text_format(color: Color32, font_id: FontId) -> TextFormat {
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use cthulhu_git::git::CommitFile;
+
+    use super::Changes;
+
+    /// No files, no modal. A click on a row asks for that file's patch; a
+    /// row past the list changes nothing.
+    #[test]
+    fn a_clicked_file_is_the_patch_asked_for() {
+        let file = |path: &str| CommitFile {
+            path: path.to_owned(),
+            previous: None,
+            insertions: Some(1),
+            deletions: None,
+        };
+        assert!(Changes::new("c0ffee".to_owned(), Vec::new()).is_none());
+        let files = vec![file("old"), file("new")];
+        let mut changes = Changes::new("c0ffee".to_owned(), files).expect("two files");
+        // (row clicked, row selected, path asked for)
+        for (row, selected, path) in [(0, 0, "old"), (1, 1, "new"), (2, 1, "new")] {
+            changes.select(row);
+            let key = (
+                changes.selected,
+                changes.key.oid.as_str(),
+                changes.key.path.as_str(),
+            );
+            assert_eq!(key, (selected, "c0ffee", path), "row {row}");
+        }
+    }
+}
