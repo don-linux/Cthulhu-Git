@@ -16,6 +16,7 @@ jobs:
   verify:
     name: release checks
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -72,6 +73,7 @@ jobs:
     name: GitHub release
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write # release assets; tag push is the publish gate (F1/F2)
     steps:
