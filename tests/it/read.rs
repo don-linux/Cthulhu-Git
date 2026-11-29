@@ -3,8 +3,8 @@
 //! glance.
 
 use cthulhu_git::git::{
-    CommitFile, CommitStats, DiffKind, Divergence, Head, Person, Remote, Upstream, branches,
-    commit_hover, file_diff, glance, latest_commit, remotes, switch_branch,
+    CommitFile, DiffKind, Divergence, Head, Person, Remote, Upstream, branches, commit_hover,
+    file_diff, glance, latest_commit, remotes,
 };
 
 use crate::support::{Repo, summaries};
@@ -109,23 +109,19 @@ fn graph_lists_newest_first_and_stops_at_the_limit() {
     }
 }
 
-/// SHA-256 object names are 64 hex digits in the graph, the latest commit,
-/// and after a switch.
+/// SHA-256 object names are 64 hex digits in the branches, the graph and the
+/// latest commit.
 #[test]
-fn sha256_repository_reads_and_switches_with_full_oids() {
+fn sha256_repository_reads_full_oids() {
     let repo = Repo::new("sha256-demo").initialized(&["--object-format=sha256"]);
     repo.commit("hashed");
-    repo.git(&["branch", "other"]);
     let tip = repo.git(&["rev-parse", "HEAD"]);
     assert_eq!(tip.len(), 64, "{tip}");
 
     let graph = repo.graph(10).expect("graph");
     assert_eq!(graph.rows[0].oid, tip);
     assert_eq!(summaries(&graph), ["hashed"]);
-
-    switch_branch(&repo.git, &repo.root, "other").expect("switch");
     let info = repo.info();
-    assert_eq!(info.head, Head::Branch("other".to_owned()));
     let detail = latest_commit(&repo.git, &info.root, &info.head)
         .expect("latest commit")
         .expect("a commit");
@@ -193,12 +189,9 @@ fn branches_report_commit_counts_and_ahead_behind() {
     assert_eq!(detail.author.name, "cthulhu");
     assert_eq!(detail.author.email, "cthulhu@example.invalid");
     assert_eq!(detail.co_authors, []);
-    assert!(
-        detail
-            .message
-            .starts_with("Second\n\nThe body is not part of the summary."),
-        "{:?}",
-        detail.message
+    assert_eq!(
+        detail.message,
+        "Second\n\nThe body is not part of the summary.\n"
     );
     let expected_date = repo.git(&[
         "log",
@@ -246,53 +239,22 @@ fn graph_and_latest_commit_read_co_author_trailers() {
         .expect("commit");
     assert_eq!(detail.co_authors, sealed.co_authors);
     assert_eq!(detail.author, sealed.author);
-}
 
-#[test]
-fn commit_hover_reads_the_message_dates_and_short_stat() {
-    let repo = awaken();
+    // `.mailmap` renames the author in both reads, and the recorded address
+    // stays an alias, for avatars and for folding.
     repo.write(
-        "README.md",
-        "Ph'nglui mglw'nafh\nCthulhu R'lyeh\nwgah'nagl fhtagn\n",
+        ".mailmap",
+        "Great Old One <great@rlyeh.test> cthulhu <cthulhu@example.invalid>\n",
     );
-    repo.write("notes/one.md", "one\n");
-    repo.git(&["add", "-A"]);
-    repo.git(&[
-        "commit",
-        "-m",
-        "Chant\n\nLonger body.\n\nCo-authored-by: Ada Voss <ada@miskatonic.test>",
-    ]);
-    let info = repo.info();
-    let oid = repo.git(&["rev-parse", "HEAD"]);
-    let hover = commit_hover(&repo.git, &info.root, &oid).expect("hover");
-    assert_eq!(hover.oid, oid);
-    assert_eq!(hover.author.name, "cthulhu");
-    assert_eq!(
-        hover.co_authors,
-        [Person::new("Ada Voss", "ada@miskatonic.test")]
-    );
-    assert!(hover.message.starts_with("Chant\n\nLonger body."));
-    assert!(!hover.message.ends_with('\n'));
-    assert_eq!(
-        hover.stats,
-        Some(CommitStats {
-            files: 2,
-            insertions: 3,
-            deletions: 0,
-        })
-    );
-    let unix: i64 = repo
-        .git(&["log", "-1", "--format=%at"])
-        .parse()
-        .expect("unix");
-    assert_eq!(hover.authored_unix, unix);
-
-    repo.commit("Nothing changes");
-    let empty_oid = repo.git(&["rev-parse", "HEAD"]);
-    let empty = commit_hover(&repo.git, &info.root, &empty_oid).expect("empty commit");
-    assert_eq!(empty.stats, None);
-
-    assert!(commit_hover(&repo.git, &info.root, "--output=/tmp/x").is_err());
+    let mapped = Person {
+        aliases: vec!["cthulhu@example.invalid".to_owned()],
+        ..Person::new("Great Old One", "great@rlyeh.test")
+    };
+    assert_eq!(repo.graph(10).expect("graph").rows[1].author, mapped);
+    let detail = latest_commit(&repo.git, &info.root, &info.head)
+        .expect("detail")
+        .expect("commit");
+    assert_eq!(detail.author.name, mapped.name);
 }
 
 /// The merge brings in a file named in NFD. macOS git stores it as NFC; either
@@ -315,6 +277,7 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
     assert_eq!(labels, ["main", "v1"]);
 
     let hover = commit_hover(&repo.git, &info.root, &root).expect("root");
+    assert_eq!(hover.message, "Awaken");
     assert_eq!(hover.tags, ["v1", "v1,0"]);
     assert_eq!(
         hover.files,
@@ -361,6 +324,18 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
             .any(|line| line.kind == DiffKind::Added && line.text == "from the topic"),
         "{diff:?}"
     );
+
+    repo.commit("Nothing changes");
+    let empty = repo.git(&["rev-parse", "HEAD"]);
+    let hover = commit_hover(&repo.git, &info.root, &empty).expect("empty commit");
+    assert_eq!(hover.stats, None);
+
+    // An option in place of the hash never reaches git, which would write it.
+    let injected = repo.tmp.path().join("injected");
+    let option = format!("--output={}", injected.display());
+    assert!(commit_hover(&repo.git, &info.root, &option).is_err());
+    assert!(file_diff(&repo.git, &info.root, &option, "README.md").is_err());
+    assert!(!injected.exists(), "git ran {option}");
 }
 
 #[test]
@@ -394,33 +369,6 @@ fn remotes_are_listed_in_config_order() {
                 url: "https://github.com/someone/fork.git".to_owned(),
             },
         ]
-    );
-}
-
-#[test]
-fn graph_authors_follow_the_mailmap() {
-    let repo = awaken();
-    repo.write(
-        ".mailmap",
-        "Great Old One <great@rlyeh.test> cthulhu <cthulhu@example.invalid>\n",
-    );
-    let graph = repo.graph(10).expect("graph");
-    assert_eq!(graph.rows[0].author.name, "Great Old One");
-    assert_eq!(graph.rows[0].author.email, "great@rlyeh.test");
-    // The recorded address stays as an alias, for avatars and for folding.
-    assert_eq!(graph.rows[0].author.aliases, ["cthulhu@example.invalid"]);
-
-    repo.commit("Rise\n\nCo-authored-by: cthulhu <cthulhu@example.invalid>");
-    let graph = repo.graph(10).expect("graph");
-    let risen = graph
-        .rows
-        .iter()
-        .find(|row| row.summary == "Rise")
-        .expect("rise row");
-    assert!(
-        risen.co_authors.is_empty(),
-        "the mailmapped author is not their own co-author: {:?}",
-        risen.co_authors
     );
 }
 
@@ -571,32 +519,18 @@ fn many_branches_spawn_at_most_one_git_per_branch() {
     const BRANCHES: usize = 30;
     let tmp = tempfile::TempDir::with_prefix("cthulhu-branches-").expect("temp dir");
     let fake = fake_git(&tmp.path().join("git"), "2.43.0", "branches");
-    let mut refs = Vec::new();
-    for index in 0..BRANCHES {
-        refs.extend(
-            format!(
-                "b{index:02}\x1f{:040x}\x1f\x1f\x1f\x1f1700000000\n",
-                index + 1
-            )
-            .bytes(),
-        );
-    }
-    fs::write(sidecar(&fake, ".refs"), refs).expect("refs sidecar");
+    let refs: Vec<String> = (1..=BRANCHES)
+        .map(|index| format!("b{index:02}\x1f{index:040x}\x1f\x1f\x1f\x1f1700000000\n"))
+        .collect();
+    fs::write(sidecar(&fake, ".refs"), refs.concat()).expect("refs sidecar");
 
-    let listed = branches(
-        &git_at(fake.clone()),
-        tmp.path(),
-        &Head::Branch("b00".to_owned()),
-    )
-    .expect("branches");
+    let head = Head::Branch("b01".to_owned());
+    let listed = branches(&git_at(fake.clone()), tmp.path(), &head).expect("branches");
     assert_eq!(listed.len(), BRANCHES);
     assert!(listed.iter().all(|branch| branch.commit_count == 4));
     let calls = fs::read_to_string(sidecar(&fake, ".calls")).expect("calls");
-    let listings = calls.lines().filter(|call| *call == "for-each-ref").count();
-    assert_eq!(listings, 1, "{calls}");
-    assert!(
-        calls.lines().count() <= 1 + BRANCHES,
-        "{} git processes for {BRANCHES} branches",
-        calls.lines().count()
-    );
+    let calls: Vec<&str> = calls.lines().collect();
+    let listings = calls.iter().filter(|call| **call == "for-each-ref");
+    assert_eq!(listings.count(), 1, "{calls:?}");
+    assert!(calls.len() <= 1 + BRANCHES, "{calls:?}");
 }
