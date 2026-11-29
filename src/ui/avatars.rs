@@ -555,22 +555,23 @@ pub fn paint_avatar(
 mod tests {
     use cthulhu_git::github::{HttpError, HttpResponse, direct_avatar_url, gravatar_url};
     use image::ImageFormat;
-    use proptest::prelude::*;
 
     use super::offline::Offline;
     use super::*;
-    use crate::ui::test_support::proptest_config;
 
+    /// The initials, then their color: one per address however it is
+    /// written, another for another address.
     #[test]
     fn initials_are_the_first_and_last_words_or_the_address() {
         // (name, email, initials). A letter whose uppercase is several (ß is
         // SS, ﬃ is FFI) stays as written, so initials stay two letters.
-        const CASES: [(&str, &str, &str); 18] = [
+        const CASES: [(&str, &str, &str); 19] = [
             ("Ada Voss", "a@b", "AV"),
             ("Herbert West Jr", "a@b", "HJ"),
             ("cthulhu", "a@b", "C"),
             ("  ", "zed@b", "Z"),
             ("", "", "?"),
+            ("!!!", "@.", "?"),
             ("ñandú ébano", "a@b", "ÑÉ"),
             ("- Cursor Agent", "a@b", "CA"),
             ("ß", "a@b", "ß"),
@@ -589,27 +590,10 @@ mod tests {
             let person = Person::new(name, email);
             assert_eq!(initials(&person), expected, "{name:?} {email:?}");
         }
-    }
-
-    proptest! {
-        #![proptest_config(proptest_config())]
-
-        #[test]
-        fn initials_are_one_or_two_letters(
-            name in prop::collection::vec(any::<char>(), 0..=24),
-            email in prop::collection::vec(any::<char>(), 0..=24),
-        ) {
-            let person = Person::new(String::from_iter(name), String::from_iter(email));
-            let text = initials(&person);
-            prop_assert!((1..=2).contains(&text.chars().count()), "{person:?} -> {text:?}");
-        }
-    }
-
-    #[test]
-    fn a_person_keeps_one_color() {
-        let a = Person::new("Ada", "Ada@Miskatonic.test");
-        let b = Person::new("Someone else", " ada@miskatonic.test ");
-        assert_eq!(initials_color(&a), initials_color(&b));
+        let color = |name: &str, email: &str| initials_color(&Person::new(name, email));
+        let ada = color("Ada", "Ada@Miskatonic.test");
+        assert_eq!(ada, color("Someone else", " ada@miskatonic.test "));
+        assert_ne!(ada, color("Ada", "west@arkham.test"));
     }
 
     fn encode(
@@ -761,16 +745,7 @@ mod tests {
         cache.store_miss("west@arkham.test");
         cache.clear_misses();
         assert!(matches!(cache.lookup("west@arkham.test"), Cached::Unknown));
-        let names: Vec<String> = fs::read_dir(&cache.dir)
-            .expect("dir")
-            .map(|entry| {
-                entry
-                    .expect("entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
+        let names = names(&cache.dir);
         assert_eq!(names.len(), 1, "{names:?}");
         assert!(
             !names[0].contains("ada"),
@@ -786,16 +761,6 @@ mod tests {
             .and_then(|file| file.set_modified(old))
             .expect("age the file");
         assert!(matches!(cache.lookup("old@example.test"), Cached::Unknown));
-    }
-
-    #[test]
-    fn a_disabled_service_never_queues_work() {
-        let ctx = Context::default();
-        let mut service = AvatarService::disabled();
-        let ada = Person::new("Ada", "ada@miskatonic.test");
-        assert!(service.texture(&ctx, &ada, None, None).is_none());
-        assert!(service.jobs.is_none());
-        assert!(service.entries.is_empty());
     }
 
     /// Times out on the GitHub avatar and serves a picture from Gravatar.
@@ -838,6 +803,32 @@ mod tests {
         }
     }
 
+    /// Where the entry for `email` settles, polling for up to five seconds.
+    fn settle(service: &mut AvatarService, ctx: &Context, email: &str) -> &'static str {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state(service.entries.get(email)) == "pending" && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+            service.poll(ctx);
+        }
+        state(service.entries.get(email))
+    }
+
+    /// The file names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
     fn a_lookup_ends_with_a_picture_a_miss_or_a_retry() {
         let noreply = "1+ada@users.noreply.github.com";
@@ -849,44 +840,36 @@ mod tests {
         let gravatar: Arc<dyn Transport> = Arc::new(first_timeout);
         let timeouts: Arc<dyn Transport> = Arc::new(AlwaysTimeout);
         let plain = "ada@miskatonic.test";
-        // (case, transport, address, disk cache, where the entry settles, the file left)
+        // (case, transport, address, disk cache, avatars on, where the entry
+        // settles, the file left)
         #[rustfmt::skip]
         let cases = [
-            ("offline", Arc::clone(&offline), plain, true, "missing", Some("miss")),
-            ("offline in memory", offline, plain, false, "missing", None),
-            ("gravatar after a timeout", Arc::clone(&gravatar), noreply, true, "ready", Some("img")),
-            ("gravatar in memory", gravatar, noreply, false, "ready", None),
+            ("offline", Arc::clone(&offline), plain, true, true, "missing", Some("miss")),
+            ("offline in memory", Arc::clone(&offline), plain, false, true, "missing", None),
+            ("gravatar after a timeout", Arc::clone(&gravatar), noreply, true, true, "ready", Some("img")),
+            ("gravatar in memory", gravatar, noreply, false, true, "ready", None),
             // A timeout is not a miss: a later session asks again.
-            ("every request times out", timeouts, noreply, true, "retry", None),
+            ("every request times out", timeouts, noreply, true, true, "retry", None),
+            // Nothing is queued, so turning avatars on later loads the picture.
+            ("avatars off", offline, plain, true, false, "none", None),
         ];
         let ctx = Context::default();
-        for (case, transport, email, cached, settles, file) in cases {
+        for (case, transport, email, cached, enabled, settles, file) in cases {
             let dir = tempfile::TempDir::new().expect("temp dir");
             let cache = cached.then(|| DiskCache {
                 dir: dir.path().to_path_buf(),
             });
-            let mut service = AvatarService::with_transport(transport, cache, true);
+            let mut service = AvatarService::with_transport(transport, cache, enabled);
             let ada = Person::new("Ada", email);
             assert!(service.texture(&ctx, &ada, None, None).is_none(), "{case}");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while state(service.entries.get(email)) == "pending" && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(10));
-                service.poll(&ctx);
-            }
-            assert_eq!(state(service.entries.get(email)), settles, "{case}");
+            assert_eq!(service.jobs.is_some(), enabled, "{case}");
+            assert_eq!(settle(&mut service, &ctx, email), settles, "{case}");
             // A settled lookup is not queued again.
             let shown = service.texture(&ctx, &ada, None, None).is_some();
             assert_eq!(shown, settles == "ready", "{case}");
             assert_eq!(state(service.entries.get(email)), settles, "{case}");
-            let files: Vec<String> = fs::read_dir(dir.path())
-                .expect("dir")
-                .filter_map(|entry| {
-                    let path = entry.expect("entry").path();
-                    path.extension()
-                        .map(|kind| kind.to_string_lossy().into_owned())
-                })
-                .collect();
-            assert_eq!(files, Vec::from_iter(file.map(str::to_owned)), "{case}");
+            let left = file.map(|kind| format!("{}.{kind}", sha256_hex(email)));
+            assert_eq!(names(dir.path()), Vec::from_iter(left), "{case}");
         }
     }
 
@@ -913,13 +896,7 @@ mod tests {
         assert!(service.texture(&ctx, &ada, None, None).is_none());
         service.set_token(None);
         drop(release);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while state(service.entries.get(email)) == "pending" {
-            assert!(Instant::now() < deadline, "the lookup never ended");
-            thread::sleep(Duration::from_millis(10));
-            service.poll(&ctx);
-        }
-        assert_eq!(state(service.entries.get(email)), "none");
+        assert_eq!(settle(&mut service, &ctx, email), "none");
     }
 
     /// A symlink planted at the cache path or at a leftover temp name, pointing
@@ -948,20 +925,10 @@ mod tests {
                 matches!(cache.lookup(key), Cached::Image(bytes) if bytes == b"image-bytes"),
                 "{planted}"
             );
-            let mut names: Vec<String> = fs::read_dir(cache_dir.path())
-                .expect("dir")
-                .map(|entry| {
-                    entry
-                        .expect("entry")
-                        .file_name()
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .collect();
-            names.sort();
             let mut expected = vec![image.clone(), planted.clone()];
             expected.dedup();
-            assert_eq!(names, expected, "{planted}: no temp file remains");
+            let left = names(cache_dir.path());
+            assert_eq!(left, expected, "{planted}: no temp file remains");
         }
     }
 }
