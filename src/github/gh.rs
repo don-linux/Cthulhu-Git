@@ -149,25 +149,36 @@ mod tests {
     fn gh_is_found_only_on_absolute_path_entries() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::TempDir::new().expect("temp dir");
-        let gh = dir.path().join("gh");
-        std::fs::write(&gh, "#!/bin/sh\n").expect("write");
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let path = std::env::join_paths([PathBuf::from("relative/bin"), dir.path().to_path_buf()])
-            .expect("join");
-        assert_eq!(find_gh(Some(&path), Vec::new()), Some(gh.clone()));
+        let plant = |folder: &Path, mode| {
+            std::fs::create_dir_all(folder).expect("dir");
+            let gh = folder.join("gh");
+            std::fs::write(&gh, "#!/bin/sh\n").expect("write");
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(mode)).expect("chmod");
+            gh
+        };
+        // A relative entry that reaches an executable gh from the current
+        // directory, as a repository's own `bin` would: only the absolute
+        // filter skips it.
+        let planted = dir.path().join("planted");
+        plant(&planted, 0o755);
+        let cwd = std::env::current_dir().expect("current dir");
+        let relative = cwd
+            .components()
+            .skip(1)
+            .map(|_| std::path::Component::ParentDir)
+            .collect::<PathBuf>()
+            .join(planted.strip_prefix("/").expect("absolute temp dir"));
+        assert!(is_executable(&relative.join("gh")), "{relative:?}");
 
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let gh = plant(dir.path(), 0o755);
+        let path = std::env::join_paths([relative.as_path(), dir.path()]).expect("join");
+        assert_eq!(find_gh(Some(&path), Vec::new()), Some(gh));
+
+        plant(dir.path(), 0o644);
         let later = dir.path().join("later");
-        std::fs::create_dir(&later).expect("dir");
-        let next = later.join("gh");
-        std::fs::write(&next, "#!/bin/sh\n").expect("write");
-        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let path = std::env::join_paths([
-            PathBuf::from("relative/bin"),
-            dir.path().to_path_buf(),
-            later,
-        ])
-        .expect("join");
+        let next = plant(&later, 0o755);
+        let path =
+            std::env::join_paths([relative.as_path(), dir.path(), later.as_path()]).expect("join");
         assert_eq!(find_gh(Some(&path), Vec::new()), Some(next));
 
         // The user-local install is listed under an absolute home only: a
