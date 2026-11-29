@@ -573,29 +573,19 @@ fn should_resize(current: WindowSize, size: WindowSize, alive: impl FnOnce() -> 
 }
 
 fn child_can_be_resized(pid: u32) -> bool {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
-        unix_child_is_alive(pid)
+        pid > 1 && linux_pid_is_alive(pid)
+    }
+    // No `/proc` to tell a zombie apart: a pid that still answers counts.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        cthulhu_git::git::should_signal(pid).is_some()
     }
     #[cfg(not(unix))]
     {
         let _ = pid;
         true
-    }
-}
-
-#[cfg(unix)]
-fn unix_child_is_alive(pid: u32) -> bool {
-    if pid <= 1 {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_pid_is_alive(pid)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        cthulhu_git::git::should_signal(pid).is_some()
     }
 }
 
@@ -1710,12 +1700,12 @@ mod tests {
         cthulhu_git::git::stop_session(leader);
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(1)
-            && (process_is_running(sleep_pid) || process_is_running(leader))
+            && (linux_pid_is_alive(sleep_pid) || linux_pid_is_alive(leader))
         {
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(!process_is_running(sleep_pid), "background sleep survived");
-        assert!(!process_is_running(leader), "session leader survived");
+        assert!(!linux_pid_is_alive(sleep_pid), "background sleep survived");
+        assert!(!linux_pid_is_alive(leader), "session leader survived");
         let _ = child.wait();
     }
 
@@ -1826,11 +1816,11 @@ mod tests {
         let control_pid = wait_for_shell_pid(&control, &session);
         let escaped_pid = wait_for_shell_pid(&escaped, &session);
         assert!(
-            process_is_running(control_pid),
+            linux_pid_is_alive(control_pid),
             "control sleep was not alive"
         );
         assert!(
-            process_is_running(escaped_pid),
+            linux_pid_is_alive(escaped_pid),
             "setsid sleep was not alive"
         );
         assert_eq!(
@@ -1851,16 +1841,16 @@ mod tests {
 
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(2)
-            && (process_is_running(control_pid) || process_is_running(escaped_pid))
+            && (linux_pid_is_alive(control_pid) || linux_pid_is_alive(escaped_pid))
         {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(
-            !process_is_running(escaped_pid),
+            !linux_pid_is_alive(escaped_pid),
             "setsid sleep survived dropping the shell"
         );
         assert!(
-            !process_is_running(control_pid),
+            !linux_pid_is_alive(control_pid),
             "same-session sleep survived dropping the shell"
         );
     }
@@ -2029,18 +2019,6 @@ END
             current = parent;
         }
         false
-    }
-
-    #[cfg(target_os = "linux")]
-    fn process_is_running(pid: u32) -> bool {
-        let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return false;
-        };
-        let Some((_, rest)) = text.rsplit_once(')') else {
-            return false;
-        };
-        let state = rest.split_whitespace().next().unwrap_or("");
-        matches!(state, "R" | "S" | "D" | "T")
     }
 
     #[cfg(target_os = "linux")]
@@ -2395,6 +2373,9 @@ END
             assert_eq!(decided, resize, "{case}");
             assert!(!(asked.get() && case == "same size"), "{case}");
         }
+        // Init is alive, but it is never the shell.
+        #[cfg(unix)]
+        assert!(!child_can_be_resized(1), "init");
     }
 
     /// Typing reaches the shell. Escape, Tab and the arrows belong to it too
