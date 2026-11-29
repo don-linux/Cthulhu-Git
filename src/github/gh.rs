@@ -69,6 +69,9 @@ fn gh_fallbacks(home: Option<&Path>, program_files: Option<OsString>) -> Vec<Pat
     if let Some(home) = home {
         paths.push(home.join(".local").join("bin").join(GH_NAME));
     }
+    // A relative home or `ProgramFiles` would resolve against the current
+    // directory, where a repository could plant its own gh.
+    paths.retain(|path| path.is_absolute());
     paths
 }
 
@@ -167,17 +170,17 @@ mod tests {
         .expect("join");
         assert_eq!(find_gh(Some(&path), Vec::new()), Some(next));
 
-        let home = tempfile::TempDir::new().expect("home");
-        let local = home.path().join(".local").join("bin").join("gh");
-        std::fs::create_dir_all(local.parent().expect("parent")).expect("dir");
-        std::fs::write(&local, "#!/bin/sh\n").expect("write");
-        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        assert!(
-            gh_fallbacks(Some(home.path()), None)
-                .iter()
-                .any(|path| path == &local),
-            "the user-local gh install must be on the fallback list"
-        );
+        // The user-local install is listed under an absolute home only: a
+        // relative one would resolve against the current directory.
+        for (home, listed) in [("/home/ada", true), ("rel", false), ("", false)] {
+            let fallbacks = gh_fallbacks(Some(Path::new(home)), None);
+            let local = Path::new(home).join(".local").join("bin").join("gh");
+            assert_eq!(fallbacks.contains(&local), listed, "{home:?}");
+            assert!(
+                fallbacks.iter().all(|path| path.is_absolute()),
+                "{home:?}: {fallbacks:?}"
+            );
+        }
     }
 
     #[test]
