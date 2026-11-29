@@ -28,8 +28,6 @@ pub(crate) fn reap_process_tree(pid: u32) {
         return;
     };
     kill_descendants(pid);
-    // A fork that lands after the first snapshot is still a child of `pid`.
-    // Record it before the parent is killed, or that child is reparented to init.
     kill_descendants(pid);
     kill_group_of(leader);
 }
@@ -180,11 +178,12 @@ pub fn should_signal(pid: u32) -> Option<Pid> {
     signalable(pid).filter(|&pid| rustix::process::test_kill_process(pid).is_ok())
 }
 
-/// Stop the shell and its descendants. A reaped leader is left alone so the
-/// pid cannot be recycled into an unrelated process. The caller's own session
-/// is never signaled, nor a session that cannot be read. Descendants are
-/// still reaped when the leader shares that session, including a child that
-/// called `setsid`.
+/// Stop a terminal's shell `leader`, its descendants and its session. A
+/// leader that no longer exists is left alone. The caller's own session is
+/// never signaled, nor a session that cannot be read. Descendants are still
+/// reaped when the leader shares that session, including a child that called
+/// `setsid`. Never pass a leader that has been reaped: its pid may name an
+/// unrelated process by then.
 pub fn stop_session(leader: u32) {
     if should_signal(leader).is_none() {
         return;
