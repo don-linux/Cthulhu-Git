@@ -16,8 +16,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use cthulhu_git::git::{
-    GitError, Head, branches, commit_hover, fetch, file_diff, glance, head_commit_oid, inspect,
-    latest_commit, remotes,
+    GitError, Head, branches, commit_hover, fetch, file_diff, glance, inspect, latest_commit,
+    remotes,
 };
 use tempfile::TempDir;
 
@@ -123,8 +123,6 @@ fn hostile_repository_config_never_runs_on_reads() {
     let latest = latest_commit(git, root, &info.head).expect("latest commit");
     quiet("latest_commit");
     assert_eq!(latest.map(|detail| detail.oid), Some(signed.clone()));
-    assert_eq!(head_commit_oid(git, root).expect("head oid"), signed);
-    quiet("head_commit_oid");
     assert_eq!(remotes(git, root).expect("remotes"), []);
     quiet("remotes");
     let glanced = glance(git, root).expect("glance");
@@ -144,6 +142,11 @@ fn hostile_repository_config_never_runs_on_reads() {
             "{name:?}: {diff:?}"
         );
     }
+    // Detached, inspect also reads the full hash of HEAD.
+    fs::write(root.join(".git").join("HEAD"), format!("{signed}\n")).expect("detach HEAD");
+    let detached = inspect(git, root).expect("inspect a detached HEAD");
+    quiet("inspect a detached HEAD");
+    assert_eq!(detached.head.detached_oid(), Some(signed.as_str()));
 
     // Plain git, without the app's options, runs every one of them.
     let controls: [(&[&str], &[&str]); 4] = [

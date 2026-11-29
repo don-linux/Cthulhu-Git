@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use super::exec::{Cr, Git, GitError, trim_eol};
+use super::exec::{Git, GitError};
 use super::log::{Person, TRAILER_SEPARATOR, author_and_co_authors, is_oid, split_fields};
 
 /// Oid, parents, author after and before `.mailmap`, subject, then the
@@ -146,20 +146,6 @@ struct ExtraParent {
     parent: usize,
     color: usize,
     into_top: Option<usize>,
-}
-
-/// Full hash of `HEAD`. Used when HEAD is detached, so that commit stays in
-/// the graph with no branch checkbox of its own.
-pub fn head_commit_oid(git: &Git, root: &Path) -> Result<String, GitError> {
-    git.read(
-        root,
-        &["rev-parse", "--verify", "HEAD"],
-        "rev-parse",
-        |stdout| {
-            let oid = trim_eol(stdout, Cr::Any);
-            is_oid(oid).then(|| String::from_utf8_lossy(oid).into_owned())
-        },
-    )
 }
 
 /// Checked branches, in sidebar order, plus detached `HEAD`.

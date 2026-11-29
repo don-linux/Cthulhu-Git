@@ -4,7 +4,7 @@
 
 use cthulhu_git::git::{
     CommitFile, CommitStats, DiffKind, Divergence, Head, Person, Remote, Upstream, branches,
-    commit_hover, file_diff, glance, head_commit_oid, latest_commit, remotes, switch_branch,
+    commit_hover, file_diff, glance, latest_commit, remotes, switch_branch,
 };
 
 use crate::support::{Repo, summaries};
@@ -478,8 +478,8 @@ fn detached_head_stays_on_the_graph() {
     let info = repo.info();
     let listed = branches(&repo.git, &info.root, &info.head).expect("branches");
     assert!(listed.iter().all(|branch| !branch.current), "{listed:?}");
-    let head = head_commit_oid(&repo.git, &info.root).expect("head oid");
-    assert_eq!(head, repo.git(&["rev-parse", "HEAD"]));
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(info.head.detached_oid(), Some(head.as_str()));
     let graph = repo.graph(10).expect("graph");
     for label in ["main", "HEAD"] {
         assert!(
