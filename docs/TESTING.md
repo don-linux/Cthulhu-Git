@@ -2,11 +2,12 @@
 
 Unit tests live next to the code (`#[cfg(test)]`). Their shared fixtures are
 `src/test_support.rs` for the library (`FakeTransport`, the proptest config)
-and `src/ui/test_support.rs` for the window. The integration tests are one
-crate, `tests/it/main.rs`, with a module per feature and the shared fixtures
-in `tests/it/support.rs`. `discover` and `hardening` are Unix only. The window
-tests in `src/ui/adversarial_tests.rs` include the same `support.rs` as
-`fixtures`.
+and `src/ui/test_support.rs` for the window (its own `FakeTransport`,
+`no_keychain`, and an offline `GitHubAuth::default()`). The integration tests
+are one crate, `tests/it/main.rs`, with a module per feature and the shared
+fixtures in `tests/it/support.rs`. `discover` and `hardening` are Unix only.
+The window tests in `src/ui/adversarial_tests.rs` include the same
+`support.rs` as `fixtures`.
 
 Run an adversarial pass before a release that changes the Git layer
 (`src/git/`), the network layer (`src/github/`, `src/ui/avatars.rs`),
@@ -92,9 +93,11 @@ coverage and mutation workflow.
 - Never read or write `Settings::default_path()`. Every settings file lives
   under `tempfile`; the window gets its own through a `Sandbox` and
   `Startup`.
-- Never touch the network or the real keychain. Requests go through
-  `FakeTransport`, the window gets `AvatarService::disabled()`, and the
-  keychain tests hand `Keychain` an entry from keyring-core's mock store.
+- Never touch the network or the real keychain. Requests go through a
+  `FakeTransport` (one in each `test_support.rs`), the window gets
+  `AvatarService::disabled()` and `GitHubAuth::default()` (offline, with
+  `no_keychain`), and the keychain tests hand `Keychain` an entry from
+  keyring-core's mock store.
 - `cargo fmt` and `cargo clippy --all-targets -- -D warnings` stay clean.
 - One area owns its files. Two passes must not edit the same file. The
   shared fixtures in `tests/it/support.rs` are no area's: change them in a
