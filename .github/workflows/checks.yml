@@ -25,7 +25,6 @@ jobs:
         with:
           tool: zizmor@1.33.1,cargo-nextest@0.9.152,cargo-deny@0.22.1,cargo-shear@1.14.1
       - name: actionlint and zizmor
-        shell: bash
         env:
           ACTIONLINT_VERSION: "1.7.12"
         run: |
@@ -41,15 +40,7 @@ jobs:
           "$RUNNER_TEMP/tools/actionlint" -color
           zizmor --persona auditor .github/workflows
       - run: rustup toolchain install
-      - name: Tool versions
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          sw_vers || true
-          xcode-select -p || true
-          command -v git && git --version
-          /usr/bin/git --version || true
-          rustc --version
+      - run: git --version
       - run: cargo fmt --check
       # Advisories change without a commit here; advisories.yml checks them weekly.
       - run: cargo deny --locked check licenses bans sources

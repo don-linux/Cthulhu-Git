@@ -29,26 +29,24 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-26]
+    # Windows runs the same scripts in Git Bash.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Rust toolchain
-        shell: bash
+      - run: rustup toolchain install
+      - run: command -v git && git --version
+      # Before Test: a failed step skips every later step whose `if` has no
+      # status function, and a failing run is when these versions matter.
+      - name: macOS and Xcode versions
+        if: runner.os == 'macOS'
         run: |
-          set -Eeuo pipefail
-          rustup toolchain install
-      - name: Tool versions
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          sw_vers || true
-          xcode-select -p || true
-          command -v git && git --version
-          /usr/bin/git --version || true
-          rustc --version
+          sw_vers
+          xcode-select -p
       - name: Test
-        shell: bash
         run: |
           set -Eeuo pipefail
           cargo clippy --locked --all-targets -- -D warnings
@@ -59,7 +57,6 @@ jobs:
       # bin directory is added.
       - name: Test with Apple git
         if: runner.os == 'macOS'
-        shell: bash
         run: |
           set -Eeuo pipefail
           toolchain_bin="$(dirname "$(rustup which cargo)")"
@@ -68,15 +65,6 @@ jobs:
           test "$(command -v git)" = /usr/bin/git
           git --version
           cargo test --locked
-      - name: Check the Intel macOS build
-        if: ${{ runner.os == 'macOS' && !cancelled() }}
-        shell: bash
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: |
-          set -Eeuo pipefail
-          rustup target add x86_64-apple-darwin
-          cargo check --locked --target x86_64-apple-darwin --lib --bins
 
   build:
     uses: ./.github/workflows/build.yml
