@@ -19,8 +19,7 @@ fn main() -> eframe::Result {
     }
 
     // A folder given on the command line (or by the Linux desktop entry's
-    // `%f`) opens instead of the last repository. macOS Finder also passes
-    // `-psn_…`, which is not a folder.
+    // `%f`) opens instead of the last repository.
     let command_line = startup_folder(first_argument);
 
     let options = eframe::NativeOptions {
