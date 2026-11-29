@@ -13,7 +13,7 @@ use super::token::Token;
 const USER_AGENT: &str = concat!("cthulhu-git/", env!("CARGO_PKG_VERSION"));
 /// Avatars are a few kilobytes and a page of 100 commits well under a megabyte.
 pub const MAX_BODY: u64 = 2 * 1024 * 1024;
-pub const API_HOST: &str = "api.github.com";
+const API_HOST: &str = "api.github.com";
 const API_VERSION: &str = "2022-11-28";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REDIRECTS: usize = 3;
@@ -175,7 +175,7 @@ fn read_capped(reader: &mut impl Read, limit: usize) -> Result<Vec<u8>, HttpErro
 
 /// GETs `url`, following up to three redirects inside [`ALLOWED_HOSTS`].
 /// `token` is sent only to [`API_HOST`], so a redirect cannot carry it away.
-pub fn get(
+pub(super) fn get(
     transport: &dyn Transport,
     url: &str,
     token: Option<&Token>,
@@ -204,7 +204,7 @@ pub fn get(
 
 /// The lowercase host of an HTTPS URL on the default port, without
 /// credentials, when it is one of [`ALLOWED_HOSTS`].
-pub fn allowed_host(url: &str) -> Result<String, HttpError> {
+pub(super) fn allowed_host(url: &str) -> Result<String, HttpError> {
     let uri: Uri = url.parse().map_err(|_| HttpError::NotAllowed)?;
     if uri.scheme_str() != Some("https") {
         return Err(HttpError::NotAllowed);

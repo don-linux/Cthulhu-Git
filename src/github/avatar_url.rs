@@ -28,14 +28,14 @@ pub fn sha256_hex(text: &str) -> String {
 
 /// `{id}+{login}@users.noreply.github.com`, the form GitHub has used since
 /// 2017. Same rule as VS Code's GitHub extension.
-pub fn noreply_user_id(email_key: &str) -> Option<&str> {
+fn noreply_user_id(email_key: &str) -> Option<&str> {
     let local = email_key.strip_suffix(NOREPLY_DOMAIN)?;
     let (id, login) = local.split_once('+')?;
     (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) && !login.is_empty())
         .then_some(id)
 }
 
-pub fn github_user_avatar(id: &str) -> String {
+fn github_user_avatar(id: &str) -> String {
     format!("https://avatars.githubusercontent.com/u/{id}?s={AVATAR_PX}")
 }
 
@@ -67,7 +67,7 @@ pub fn gravatar_url(email_key: &str) -> String {
 }
 
 /// An `avatar_url` from the API, asked at [`AVATAR_PX`].
-pub fn sized(avatar_url: &str) -> String {
+pub(super) fn sized(avatar_url: &str) -> String {
     let separator = if avatar_url.contains('?') { '&' } else { '?' };
     format!("{avatar_url}{separator}s={AVATAR_PX}")
 }

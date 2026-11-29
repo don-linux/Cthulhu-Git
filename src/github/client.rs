@@ -20,7 +20,7 @@ pub struct RateLimit {
 }
 
 impl RateLimit {
-    pub fn from_response(response: &HttpResponse) -> Self {
+    fn from_response(response: &HttpResponse) -> Self {
         let header = |name: &str| response.header(name).map(str::trim);
         Self {
             limit: header("x-ratelimit-limit").and_then(|value| value.parse().ok()),
@@ -56,7 +56,7 @@ pub enum ApiError {
 
 /// Maps a status to an error, reading the rate-limit headers GitHub documents
 /// for 403 and 429. `now` is Unix seconds.
-pub fn check(response: &HttpResponse, now: u64) -> Result<RateLimit, ApiError> {
+fn check(response: &HttpResponse, now: u64) -> Result<RateLimit, ApiError> {
     let limit = RateLimit::from_response(response);
     let retry_after = response
         .header("retry-after")
