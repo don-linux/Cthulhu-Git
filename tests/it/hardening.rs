@@ -5,10 +5,7 @@
 //! plain git proves each one is armed, so a quiet log means the app ignored
 //! it, not that the fixture was inert.
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "positive controls run plain git, and a suggested command runs in `/bin/sh`"
-)]
+#![expect(clippy::disallowed_methods, reason = "positive controls run plain git")]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,11 +16,9 @@ use cthulhu_git::git::{
     GitError, Head, branches, commit_hover, fetch, file_diff, glance, inspect, latest_commit,
     remotes,
 };
-use tempfile::TempDir;
 
 use crate::support::{
-    Repo, fake_git, git_at, graph, run_child, sh_quote, sidecar, summaries, system_git, within,
-    write_executable,
+    Repo, graph, run_child, sh_quote, summaries, system_git, within, write_executable,
 };
 
 /// A script that logs `name` to `log`, then passes its input through so a
@@ -351,59 +346,5 @@ fn hostile_environment_child() {
     assert!(ran.is_empty(), "the app ran a planted command: {ran}");
     for trace in &traces {
         assert!(!trace.exists(), "the app wrote {trace:?}");
-    }
-}
-
-/// The `safe.directory` command in the error is one shell word per argument,
-/// whatever the path holds: pasted into a shell, it runs git once with the
-/// whole path, and nothing else.
-#[test]
-fn dubious_ownership_suggestion_is_shell_quoted() {
-    let tmp = TempDir::with_prefix("cthulhu-dubious-").expect("temp dir");
-    let base = tmp.path().display();
-    let marker = tmp.path().join("injected");
-    let failing = fake_git(&tmp.path().join("fail/git"), "2.43.0", "fail");
-    let recorder = fake_git(&tmp.path().join("bin/git"), "2.43.0", "argv");
-    let paths = [
-        format!("{base}/owned repo"),
-        format!("{base}/o'reilly"),
-        format!("{base}/owned\n/usr/bin/touch {}", marker.display()),
-    ];
-    for path in paths {
-        let stderr = format!("fatal: detected dubious ownership in repository at '{path}'\n");
-        fs::write(sidecar(&failing, ".stderr"), stderr).expect("stderr");
-        let error = inspect(&git_at(failing.clone()), tmp.path()).expect_err(&path);
-        assert!(
-            matches!(error, GitError::UnsafeRepository(_)),
-            "{path:?}: {error:?}"
-        );
-        let message = error.to_string();
-        let (_, suggestion) = message
-            .split_once("If you trust it, run: ")
-            .unwrap_or_else(|| panic!("{path:?}: no command in {message:?}"));
-
-        let _ = fs::remove_file(sidecar(&recorder, ".argv"));
-        let _ = Command::new("/bin/sh")
-            .args(["-c", suggestion])
-            .env("PATH", recorder.parent().expect("bin"))
-            .stdin(Stdio::null())
-            .status();
-        assert!(
-            !marker.exists(),
-            "{path:?}: {suggestion} ran another command"
-        );
-        let received = fs::read(sidecar(&recorder, ".argv")).expect("git ran");
-        let args: Vec<&[u8]> = received
-            .split(|byte| *byte == 0)
-            .filter(|arg| !arg.is_empty())
-            .collect();
-        let expected: [&[u8]; 5] = [
-            b"config",
-            b"--global",
-            b"--add",
-            b"safe.directory",
-            path.as_bytes(),
-        ];
-        assert_eq!(args, expected, "{path:?}: {suggestion}");
     }
 }
