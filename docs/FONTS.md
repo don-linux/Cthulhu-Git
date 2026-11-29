@@ -98,7 +98,10 @@ font notices.
 ## Add a face
 
 1. Put the unmodified Regular file and its license text in a new directory
-   under `assets/fonts/<id>/`. Do not rename the font inside the file.
+   under `assets/fonts/<id>/`. Do not rename the font inside the file. Name
+   the license text `*.txt`: every package ships `assets/fonts/*/*.txt`, the
+   deb and rpm through `Cargo.toml`, the others through
+   `packaging/stage-notices.sh`.
 2. Add a `Face` to `UI_FACES` or `TERMINAL_FACES` in `src/ui/fonts.rs`.
    The `id` is what settings store. A monospaced face that is already bundled
    may use that same id in the other catalog; share one `include_bytes!`.
