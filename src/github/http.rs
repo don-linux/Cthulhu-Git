@@ -147,10 +147,7 @@ impl Transport for UreqTransport {
                     .map(|value| (name.as_str().to_ascii_lowercase(), value.to_owned()))
             })
             .collect();
-        // ureq applies the limit to the decoded body (after gzip). read_capped
-        // keeps the same cap for any reader handed to it.
-        let mut reader = response.body_mut().with_config().limit(MAX_BODY).reader();
-        let body = read_capped(&mut reader, MAX_BODY as usize)?;
+        let body = read_body(response.body_mut())?;
         Ok(HttpResponse {
             status,
             headers,
@@ -159,18 +156,21 @@ impl Transport for UreqTransport {
     }
 }
 
-/// Reads at most `limit` bytes; a longer body is an error, not a truncation.
-/// One byte past the limit is read to tell the two apart.
-fn read_capped(reader: &mut impl Read, limit: usize) -> Result<Vec<u8>, HttpError> {
-    let mut body = Vec::new();
-    reader
-        .take((limit as u64).saturating_add(1))
-        .read_to_end(&mut body)
+/// The decoded body (after gzip), at most [`MAX_BODY`] bytes: a longer one is
+/// an error, not a truncation. ureq's limit refuses it; the `take` keeps the
+/// cap even without that limit, reading one byte past it to tell the two apart.
+fn read_body(body: &mut ureq::Body) -> Result<Vec<u8>, HttpError> {
+    let mut bytes = Vec::new();
+    body.with_config()
+        .limit(MAX_BODY)
+        .reader()
+        .take(MAX_BODY + 1)
+        .read_to_end(&mut bytes)
         .map_err(classify_io)?;
-    if body.len() > limit {
+    if bytes.len() as u64 > MAX_BODY {
         return Err(HttpError::TooLarge);
     }
-    Ok(body)
+    Ok(bytes)
 }
 
 /// GETs `url`, following up to three redirects inside [`ALLOWED_HOSTS`].
@@ -257,38 +257,50 @@ mod tests {
         }
     }
 
-    #[test]
-    fn body_read_errors_are_classified_like_request_errors() {
-        use std::io::{Error, ErrorKind};
-        // The body reader hands ureq's own errors back wrapped in an io::Error.
-        for (error, expected) in [
-            (
-                ureq::Error::BodyExceedsLimit(MAX_BODY).into_io(),
-                HttpError::TooLarge,
-            ),
-            (
-                ureq::Error::Timeout(ureq::Timeout::Global).into_io(),
-                HttpError::TimedOut,
-            ),
-            (Error::from(ErrorKind::TimedOut), HttpError::TimedOut),
-            (Error::from(ErrorKind::ConnectionReset), HttpError::Connect),
-        ] {
-            let shown = format!("{error:?}");
-            assert_eq!(classify_io(error), expected, "{shown}");
+    /// A body source whose first read fails with its error.
+    struct Broken(Option<std::io::Error>);
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            self.0.take().map_or(Ok(0), Err)
         }
     }
 
+    /// Through ureq's own body reader: one byte past the cap is refused, and
+    /// the errors it hands back inside an `io::Error` (its limit, a timeout)
+    /// are classified like errors from the request itself.
     #[test]
-    fn bodies_are_capped_after_decompression() {
-        let big = vec![0u8; 10_000];
-        assert_eq!(
-            read_capped(&mut big.as_slice(), 10_000).map(|body| body.len()),
-            Ok(10_000)
-        );
-        assert!(matches!(
-            read_capped(&mut big.as_slice(), 9_999),
-            Err(HttpError::TooLarge)
-        ));
+    fn bodies_past_the_cap_are_refused_and_read_errors_classified() {
+        use std::io::ErrorKind;
+        let cap = MAX_BODY as usize;
+        let body = |len: usize| ureq::Body::builder().reader(std::io::Cursor::new(vec![7u8; len]));
+        let broken = |error| ureq::Body::builder().reader(Broken(Some(error)));
+        for (case, mut body, expected) in [
+            ("short", body(2), Ok(2)),
+            ("at the cap", body(cap), Ok(cap)),
+            ("past the cap", body(cap + 1), Err(HttpError::TooLarge)),
+            (
+                "ureq timeout",
+                broken(ureq::Error::Timeout(ureq::Timeout::Global).into_io()),
+                Err(HttpError::TimedOut),
+            ),
+            (
+                "timeout",
+                broken(ErrorKind::TimedOut.into()),
+                Err(HttpError::TimedOut),
+            ),
+            (
+                "reset",
+                broken(ErrorKind::ConnectionReset.into()),
+                Err(HttpError::Connect),
+            ),
+        ] {
+            assert_eq!(
+                read_body(&mut body).map(|bytes| bytes.len()),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     /// A URL and the host it may reach; `None` is refused and never requested.
