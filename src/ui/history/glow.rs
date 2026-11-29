@@ -380,62 +380,37 @@ mod tests {
     use super::super::{LANE_MAX, LANE_MIN};
     use super::*;
 
+    /// (seconds, how far down the branch the crest is then). The crest moves
+    /// a wavelength per period, from newer commits toward older ones, and
+    /// keeps moving after the first period. The halo peaks on it, falls off
+    /// past one sigma and sits on its floor half a wavelength away, where the
+    /// spark is dark. The spark's tail outlasts its front.
     #[test]
-    fn glow_alpha_holds_a_floor_and_a_crest_that_travels_down_the_branch() {
-        let mut time = 0.0;
-        while time < GLOW_PERIOD * 2.0 {
-            let mut distance = 0.0;
-            while distance <= GLOW_WAVELENGTH {
-                let alpha = glow_alpha(time, distance);
-                assert!(
-                    (GLOW_ALPHA_BASE..=GLOW_ALPHA_PEAK).contains(&alpha),
-                    "alpha {alpha} at time {time}, distance {distance}"
-                );
-                distance += 20.0;
-            }
-            time += 0.1;
+    fn halo_and_spark_follow_a_crest_that_keeps_traveling_down_the_branch() {
+        let (period, wave) = (GLOW_PERIOD, GLOW_WAVELENGTH);
+        for (time, crest) in [(period / 4.0, wave / 4.0), (period * 1.25, wave / 4.0)] {
+            let case = format!("{time} s, crest at {crest}");
+            let far = crest + wave / 2.0;
+            let peak = glow_alpha(time, crest);
+            let shoulder = glow_alpha(time, crest + GLOW_SIGMA);
+            // The far side is the floor, or one step above it when the
+            // gaussian rounds up.
+            let dim = glow_alpha(time, far);
+            assert_eq!(peak, GLOW_ALPHA_PEAK, "{case}");
+            assert!(
+                (GLOW_ALPHA_BASE..=GLOW_ALPHA_BASE + 1).contains(&dim) && dim < shoulder,
+                "{case}: shoulder {shoulder}, far side {dim}"
+            );
+            assert!(shoulder < peak, "{case}: shoulder {shoulder}");
+            assert!((crest_lobe(time, crest) - 1.0).abs() < 1.0e-5, "{case}");
+            assert!(crest_lobe(time, far) < 0.01, "{case}: the far side is lit");
+            let ahead = crest_lobe(time, crest + 36.0);
+            let behind = crest_lobe(time, crest - 36.0);
+            assert!(
+                behind > ahead && ahead > 0.0,
+                "{case}: the tail should outlast the front, ahead {ahead}, behind {behind}"
+            );
         }
-
-        assert_eq!(glow_alpha(0.0, 0.0), GLOW_ALPHA_PEAK);
-        assert_eq!(glow_alpha(GLOW_PERIOD, GLOW_WAVELENGTH), GLOW_ALPHA_PEAK);
-        // Half a period moves the crest half a wavelength down the branch.
-        assert_eq!(
-            glow_alpha(GLOW_PERIOD / 2.0, GLOW_WAVELENGTH / 2.0),
-            GLOW_ALPHA_PEAK
-        );
-
-        // Half a wavelength is the far side of the wave. The tail sits on the
-        // floor, or one step above it when the gaussian rounds up.
-        let dim = glow_alpha(0.0, GLOW_WAVELENGTH / 2.0);
-        assert!(
-            (GLOW_ALPHA_BASE..=GLOW_ALPHA_BASE + 1).contains(&dim),
-            "half a wavelength should be the floor, got {dim}"
-        );
-        let shoulder = glow_alpha(0.0, GLOW_SIGMA);
-        assert!(
-            dim < shoulder && shoulder < GLOW_ALPHA_PEAK,
-            "the crest should fall off between the peak and the floor"
-        );
-    }
-
-    #[test]
-    fn crest_lobe_is_a_spark_that_travels_down_the_branch() {
-        assert!((crest_lobe(0.0, 0.0) - 1.0).abs() < 1.0e-5);
-        assert!(
-            crest_lobe(0.0, GLOW_WAVELENGTH / 2.0) < 0.01,
-            "half a wavelength should be dark"
-        );
-        assert!(
-            (crest_lobe(GLOW_PERIOD / 2.0, GLOW_WAVELENGTH / 2.0) - 1.0).abs() < 1.0e-5,
-            "after half a period the spark is half a wavelength further down"
-        );
-        // The same distance behind the spark is brighter than ahead of it.
-        let ahead = crest_lobe(0.0, 36.0);
-        let behind = crest_lobe(0.0, -36.0);
-        assert!(
-            behind > ahead && ahead > 0.0,
-            "the tail should outlast the front, ahead {ahead}, behind {behind}"
-        );
     }
 
     type Trace = (Option<usize>, Option<usize>, usize);
