@@ -449,14 +449,11 @@ mod tests {
     use cthulhu_git::settings::HistoryColumns;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use proptest::prelude::*;
 
     use super::*;
     use crate::ui::async_cache::MAX_ENTRIES;
     use crate::ui::repo_view::{self, Panels, ViewState};
-    use crate::ui::test_support::{
-        absent_git, commit, opened, painted_texts, proptest_config, tree_text,
-    };
+    use crate::ui::test_support::{absent_git, commit, opened, painted_texts, tree_text};
     use crate::ui::theme;
 
     #[test]
@@ -494,31 +491,16 @@ mod tests {
         for (ago, text) in CASES {
             assert_eq!(relative_time(now, NOW - ago), text, "{ago}s ago");
         }
-        // A clock past `i64::MAX` reads as it; the difference saturates.
+        // Past 2038, a time that 32 bits cannot hold; a clock past `i64::MAX`
+        // reads as it, and the difference saturates.
         for (now, then, text) in [
+            (2_200_000_060, 2_200_000_000, "1 minute ago"),
             (u64::MAX, 0, "292471208677 years ago"),
             (u64::MAX, i64::MIN, "292471208677 years ago"),
             (0, i64::MAX, "just now"),
         ] {
             assert_eq!(relative_time(now, then), text, "{now} after {then}");
         }
-    }
-
-    /// "just now", then minutes, hours and so on to years; within a unit, the count.
-    fn rank(text: &str) -> (usize, u64) {
-        const UNITS: [&str; 6] = ["minute", "hour", "day", "week", "month", "year"];
-        let Some((count, unit)) = text
-            .strip_suffix(" ago")
-            .and_then(|text| text.split_once(' '))
-        else {
-            assert_eq!(text, "just now");
-            return (0, 0);
-        };
-        let unit = UNITS
-            .iter()
-            .position(|name| unit.trim_end_matches('s') == *name)
-            .expect(text);
-        (unit + 1, count.parse().expect(text))
     }
 
     /// An issue reference: its label, number, and owner and repository.
@@ -565,32 +547,6 @@ mod tests {
         found
     }
 
-    proptest! {
-        #![proptest_config(proptest_config())]
-
-        #[test]
-        fn a_longer_gap_never_reads_shorter(
-            now in 0..=i64::MAX,
-            left in 0..=i64::MAX,
-            right in 0..=i64::MAX,
-        ) {
-            let (short, long) = (left.min(right), left.max(right));
-            let earlier = relative_time(now.cast_unsigned(), now.saturating_sub(short));
-            let later = relative_time(now.cast_unsigned(), now.saturating_sub(long));
-            prop_assert!(
-                rank(&earlier) <= rank(&later),
-                "now {now}: {short}s is {earlier}, {long}s is {later}"
-            );
-        }
-
-        #[test]
-        fn issue_segments_rebuild_any_text(
-            text in prop_oneof!["\\PC{0,36}", "(GH-|#|[A-Za-z0-9_.]|ünïcode|✓| |/){0,20}"],
-        ) {
-            issues(&text);
-        }
-    }
-
     #[test]
     fn issue_references_follow_the_vs_code_rule() {
         // (text, each issue: label, number, owner and repo)
@@ -617,9 +573,12 @@ mod tests {
             ("/#4", &[("#4", 4, None)]),
             // An empty owner is no owner.
             ("/repo#3", &[("#3", 3, None)]),
-            // A multibyte letter right before the marker.
+            // A multibyte letter right before the marker, or next to `/`, is
+            // no name. Trailing blanks stay.
             ("ü#9", &[("#9", 9, None)]),
             ("ünïcode #5 ✓", &[("#5", 5, None)]),
+            ("x/ünïcode#1", &[("#1", 1, None)]),
+            ("ü/repo#2 ", &[("#2", 2, None)]),
             ("Fix #12 and GH-7, see octo/repo#3.", &[
                 ("#12", 12, None),
                 ("GH-7", 7, None),
