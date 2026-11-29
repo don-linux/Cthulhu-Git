@@ -77,38 +77,28 @@ fn window_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
     use super::*;
 
+    /// (first argument, version flag, startup folder). Only the exact flags
+    /// are the version, which main checks before the leading dash rule.
     /// Finder's `-psn_…` and every other leading dash is not a folder; a
     /// relative folder is taken from the directory the app started in.
     #[test]
-    fn startup_folder_is_absolute_and_never_a_flag() {
+    fn the_first_argument_is_the_version_flag_or_an_absolute_folder() {
         let cwd = env::current_dir().expect("current directory");
-        for (arg, folder) in [
-            (None, None),
-            (Some("-psn_0_12345"), None),
-            (Some("--help"), None),
-            // main checks version_flag first.
-            (Some("--version"), None),
-            (Some("-V"), None),
-            (Some("repo"), Some(cwd.join("repo"))),
+        for (arg, version, folder) in [
+            (None, false, None),
+            (Some("-psn_0_12345"), false, None),
+            (Some("--help"), false, None),
+            (Some("--version"), true, None),
+            (Some("-V"), true, None),
+            (Some("-v"), false, None),
+            (Some("repo"), false, Some(cwd.join("repo"))),
         ] {
+            assert_eq!(version_flag(arg.map(OsStr::new)), version, "{arg:?}");
             assert_eq!(startup_folder(arg.map(Into::into)), folder, "{arg:?}");
-        }
-    }
-
-    #[test]
-    fn version_flag_is_exact_so_main_can_exit_before_the_leading_dash_rule() {
-        for (arg, version) in [
-            (Some("--version"), true),
-            (Some("-V"), true),
-            (Some("--help"), false),
-            (Some("-v"), false),
-            (Some("-psn_0_12345"), false),
-            (None, false),
-        ] {
-            let arg = arg.map(std::ffi::OsStr::new);
-            assert_eq!(version_flag(arg), version, "{arg:?}");
         }
     }
 }
