@@ -157,9 +157,13 @@ where
     D: Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value::<HistoryColumns>(value)
-        .unwrap_or_default()
-        .normalized())
+    // serde would also read an array, field by field in order.
+    let columns = if value.is_object() {
+        serde_json::from_value(value).unwrap_or_default()
+    } else {
+        HistoryColumns::default()
+    };
+    Ok(columns.normalized())
 }
 
 impl Default for Settings {
@@ -607,8 +611,9 @@ mod tests {
             ),
             (r#"{ "history_columns": null }"#, Some(Settings::default())),
             (r#"{ "history_columns": 12 }"#, Some(Settings::default())),
+            // Widths in range, but not under their names: serde would read them in order.
             (
-                r#"{ "history_columns": [1, 2, 3] }"#,
+                r#"{ "history_columns": [300, 300, 300] }"#,
                 Some(Settings::default()),
             ),
         ];
