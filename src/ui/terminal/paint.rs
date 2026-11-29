@@ -1,3 +1,6 @@
+//! The terminal grid painted cell by cell, the cursor on top, and the
+//! colors the shell asks for answered from the same palette.
+
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{RenderableCursor, color};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};

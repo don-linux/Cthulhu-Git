@@ -1,3 +1,8 @@
+//! Which shell the terminal starts, and the environment and working folder
+//! it starts in. Only an absolute shell runs, so a repository cannot plant
+//! one. On Unix the names the git commands scrub are unset for the shell
+//! too.
+
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::ffi::{OsStr, OsString};

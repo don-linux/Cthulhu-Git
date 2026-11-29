@@ -1,3 +1,7 @@
+//! The pointer and the keyboard turned into bytes for the shell: mouse
+//! reports, wheel scrolling, selection, copy and paste, and the key
+//! encodings xterm programs expect.
+
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};

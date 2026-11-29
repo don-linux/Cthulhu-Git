@@ -1,3 +1,7 @@
+//! The graph column's lanes and commit dots, and the light that travels
+//! down a lit branch. It paints with a `Painter` and meshes only: no widgets,
+//! no input. A golden digest pins the meshes bit for bit.
+
 use cthulhu_git::git::GraphRow;
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Stroke, Vec2};
 
