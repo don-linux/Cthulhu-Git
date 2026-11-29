@@ -43,13 +43,11 @@ pub struct Settings {
     pub terminal_hidden: bool,
     /// Interface typeface. `None`, blank, or an unknown id keeps Ubuntu.
     /// An id from the bundled catalog, not a file path or a system family.
-    /// A value that is not a string is ignored, so the rest of the file loads.
     #[serde(deserialize_with = "lenient_font")]
     pub ui_font: Option<String>,
     /// Font drawn in the terminal. `None`, blank, or an unknown id keeps
     /// Meslo LGS NF. `builtin` keeps the monospace shipped with the app.
     /// Any other value is an id from the bundled catalog, not a file path.
-    /// A value that is not a string is ignored, so the rest of the file loads.
     #[serde(deserialize_with = "lenient_font")]
     pub terminal_font: Option<String>,
     /// Width of each commit history column. A value that is not an object
@@ -139,8 +137,8 @@ where
         .unwrap_or(0))
 }
 
-/// A non-string is not a font id. `null` and any other JSON type become
-/// `None`, which is the same as a missing field.
+/// A non-string is not a font id: `null` and any other JSON type become
+/// `None`, the same as a missing field, so the rest of the file loads.
 fn lenient_font<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
