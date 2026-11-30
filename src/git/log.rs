@@ -957,59 +957,47 @@ mod tests {
         out
     }
 
+    /// A numstat entry. `lines` is `None` for a binary file.
+    fn file(path: &str, previous: Option<&str>, lines: Option<(u64, u64)>) -> CommitFile {
+        CommitFile {
+            path: path.to_owned(),
+            previous: previous.map(str::to_owned),
+            insertions: lines.map(|(added, _)| added),
+            deletions: lines.map(|(_, removed)| removed),
+        }
+    }
+
     #[test]
     fn parses_the_hover_record_and_its_numstat() {
+        let message = "Seal the vault\n\nBody with \x1f, \x1e and \x1d inside.\n\n\
+                       Co-authored-by: Cursor Agent <cursoragent@cursor.com>";
         let stdout = hover_record(
-            b"Seal the vault\n\nBody with \x1f, \x1e and \x1d inside.\n\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>\n",
+            format!("{message}\n").as_bytes(),
             b"\x00\n10\t2\ta.rs\x0032\t5\tb.rs\x000\t0\tc.rs\x00",
         );
-        let hover = parse_commit_hover(&stdout).expect("parsable");
-        assert_eq!(hover.oid, OID_A);
-        assert_eq!(hover.author, Person::new("Ada Voss", "ada@miskatonic.test"));
+        let stats = CommitStats {
+            files: 3,
+            insertions: 42,
+            deletions: 7,
+        };
         assert_eq!(
-            hover.co_authors,
-            [Person::new("Cursor Agent", "cursoragent@cursor.com")]
-        );
-        assert_eq!(hover.authored_unix, 1_792_598_400);
-        assert_eq!(hover.authored_at, "2026-10-21 11:10");
-        assert!(
-            hover
-                .message
-                .starts_with("Seal the vault\n\nBody with \u{1f}")
-        );
-        assert!(hover.message.ends_with("<cursoragent@cursor.com>"));
-        assert_eq!(
-            hover.files,
-            [
-                CommitFile {
-                    path: "a.rs".to_owned(),
-                    previous: None,
-                    insertions: Some(10),
-                    deletions: Some(2),
-                },
-                CommitFile {
-                    path: "b.rs".to_owned(),
-                    previous: None,
-                    insertions: Some(32),
-                    deletions: Some(5),
-                },
-                CommitFile {
-                    path: "c.rs".to_owned(),
-                    previous: None,
-                    insertions: Some(0),
-                    deletions: Some(0),
-                },
-            ]
-        );
-        assert_eq!(
-            hover.stats,
-            Some(CommitStats {
-                files: 3,
-                insertions: 42,
-                deletions: 7,
+            parse_commit_hover(&stdout),
+            Some(CommitHover {
+                oid: OID_A.to_owned(),
+                author: Person::new("Ada Voss", "ada@miskatonic.test"),
+                co_authors: vec![Person::new("Cursor Agent", "cursoragent@cursor.com")],
+                authored_unix: 1_792_598_400,
+                authored_at: "2026-10-21 11:10".to_owned(),
+                message: message.to_owned(),
+                files: vec![
+                    file("a.rs", None, Some((10, 2))),
+                    file("b.rs", None, Some((32, 5))),
+                    file("c.rs", None, Some((0, 0))),
+                ],
+                stats: Some(stats),
+                tags: Vec::new(),
             })
         );
-        assert_eq!(hover.tags, [] as [String; 0]);
     }
 
     #[test]
@@ -1017,29 +1005,12 @@ mod tests {
         let files =
             parse_numstat(b"\n1\t0\t\x00old name\x00new name\x00-\t-\tbin.dat\x001\t0\ta\nb\x00")
                 .expect("parsable");
-        assert_eq!(
-            files,
-            [
-                CommitFile {
-                    path: "new name".to_owned(),
-                    previous: Some("old name".to_owned()),
-                    insertions: Some(1),
-                    deletions: Some(0),
-                },
-                CommitFile {
-                    path: "bin.dat".to_owned(),
-                    previous: None,
-                    insertions: None,
-                    deletions: None,
-                },
-                CommitFile {
-                    path: "a\nb".to_owned(),
-                    previous: None,
-                    insertions: Some(1),
-                    deletions: Some(0),
-                },
-            ]
-        );
+        let expected = [
+            file("new name", Some("old name"), Some((1, 0))),
+            file("bin.dat", None, None),
+            file("a\nb", None, Some((1, 0))),
+        ];
+        assert_eq!(files, expected);
         assert!(files[1].is_binary());
     }
 
@@ -1059,39 +1030,19 @@ mod tests {
             "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -1,2 +1,2 @@\n kept\n-old line\n+new line\n\\ No newline at end of file\n",
         );
         assert_eq!(diff.notice, None);
+        let lines: Vec<_> = diff
+            .lines
+            .iter()
+            .map(|line| (line.kind, line.old, line.new, line.text.as_str()))
+            .collect();
         assert_eq!(
-            diff.lines,
+            lines,
             [
-                DiffLine {
-                    kind: DiffKind::Hunk,
-                    old: None,
-                    new: None,
-                    text: "@@ -1,2 +1,2 @@".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Context,
-                    old: Some(1),
-                    new: Some(1),
-                    text: "kept".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Removed,
-                    old: Some(2),
-                    new: None,
-                    text: "old line".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Added,
-                    old: None,
-                    new: Some(2),
-                    text: "new line".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Meta,
-                    old: None,
-                    new: None,
-                    text: "No newline at end of file".to_owned(),
-                },
+                (DiffKind::Hunk, None, None, "@@ -1,2 +1,2 @@"),
+                (DiffKind::Context, Some(1), Some(1), "kept"),
+                (DiffKind::Removed, Some(2), None, "old line"),
+                (DiffKind::Added, None, Some(2), "new line"),
+                (DiffKind::Meta, None, None, "No newline at end of file"),
             ]
         );
         // A side that starts at 0 is empty, so a stray line there has no number.
@@ -1186,19 +1137,17 @@ mod tests {
         assert_eq!(merge.files, []);
         assert_eq!(merge.stats, None);
 
-        assert_eq!(parse_commit_hover(b""), None);
-        assert_eq!(parse_commit_hover(b"no record end"), None);
-        assert_eq!(
-            parse_commit_hover(&hover_record(b"m", b"\nnot-numstat")),
-            None
-        );
-        let mut bad_time = hover_record(b"m", b"");
-        let at = bad_time
-            .windows(10)
-            .position(|window| window == b"1792598400")
-            .expect("time");
-        bad_time[at] = b'x';
-        assert_eq!(parse_commit_hover(&bad_time), None);
+        let bad_time = String::from_utf8(hover_record(b"m", b""))
+            .expect("ASCII record")
+            .replace("1792598400", "x792598400");
+        for stdout in [
+            &b""[..],
+            b"no record end",
+            &hover_record(b"m", b"\nnot-numstat"),
+            bad_time.as_bytes(),
+        ] {
+            assert_eq!(parse_commit_hover(stdout), None, "{stdout:?}");
+        }
 
         // The detail, which shares the record, also needs a hash and a date.
         for (oid, date) in [("not-hex", "2026-10-07 18:43"), (OID_A, "")] {
