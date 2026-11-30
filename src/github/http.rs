@@ -3,7 +3,6 @@
 //! Redirects are followed here, not by ureq, so every hop is checked against
 //! [`ALLOWED_HOSTS`]. The GitHub token is attached only on `api.github.com`.
 
-use std::io::Read;
 use std::time::Duration;
 
 use ureq::http::Uri;
@@ -80,13 +79,6 @@ fn classify_ureq(error: ureq::Error) -> HttpError {
     }
 }
 
-/// The body reader reports ureq's own errors (body limit, timeouts,
-/// decompression) wrapped in an `io::Error`; ureq's `From` unwraps them so they
-/// are classified like errors from the request itself.
-fn classify_io(error: std::io::Error) -> HttpError {
-    classify_ureq(ureq::Error::from(error))
-}
-
 fn classify_io_kind(error: &std::io::Error) -> HttpError {
     match error.kind() {
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => HttpError::TimedOut,
@@ -156,21 +148,16 @@ impl Transport for UreqTransport {
     }
 }
 
-/// The decoded body (after gzip), at most [`MAX_BODY`] bytes: a longer one is
-/// an error, not a truncation. ureq's limit refuses it; the `take` keeps the
-/// cap even without that limit, reading one byte past it to tell the two apart.
+/// The decoded body (after gzip), at most [`MAX_BODY`] bytes. ureq refuses a
+/// longer one with `BodyExceedsLimit` instead of truncating it, after reading
+/// one byte past the limit. Its reader hands its own errors (that limit, a
+/// timeout, decompression) back inside an `io::Error`; `read_to_vec` unwraps
+/// them, so they are classified like errors from the request itself.
 fn read_body(body: &mut ureq::Body) -> Result<Vec<u8>, HttpError> {
-    let mut bytes = Vec::new();
     body.with_config()
         .limit(MAX_BODY)
-        .reader()
-        .take(MAX_BODY + 1)
-        .read_to_end(&mut bytes)
-        .map_err(classify_io)?;
-    if bytes.len() > MAX_BODY as usize {
-        return Err(HttpError::TooLarge);
-    }
-    Ok(bytes)
+        .read_to_vec()
+        .map_err(classify_ureq)
 }
 
 /// GETs `url`, following up to three redirects inside [`ALLOWED_HOSTS`].
@@ -260,7 +247,7 @@ mod tests {
     /// A body source whose first read fails with its error.
     struct Broken(Option<std::io::Error>);
 
-    impl Read for Broken {
+    impl std::io::Read for Broken {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
             self.0.take().map_or(Ok(0), Err)
         }
