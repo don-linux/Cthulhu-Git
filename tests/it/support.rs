@@ -268,6 +268,8 @@ mode=
 [ -f "$0.mode" ] && read -r mode < "$0.mode"
 if [ "${1-}" = --version ]; then
   case $version in
+    broken) exit 1 ;;
+    garbage) printf 'this is not git version output\n\377\376' ;;
     sleep) sleep 30 & echo $! > "$0.pid"; wait ;;
     *) printf 'git version %s\n' "$version" ;;
   esac

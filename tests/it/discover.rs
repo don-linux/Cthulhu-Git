@@ -16,6 +16,9 @@ enum Expected {
     Found(&'static str, &'static str),
     TooOld(&'static str),
     BadOverride,
+    /// `--version` exits non-zero, or prints no version: the probe's error.
+    Failed,
+    Rejected,
 }
 
 struct Case {
@@ -67,6 +70,20 @@ const CASES: &[Case] = &[
         override_path: Some("pinned/git"),
         path: &["path"],
         expected: Expected::BadOverride,
+        ..NONE
+    },
+    Case {
+        name: "an override whose --version fails",
+        fakes: &[("pinned/git", "broken")],
+        override_path: Some("pinned/git"),
+        expected: Expected::Failed,
+        ..NONE
+    },
+    Case {
+        name: "an override that prints no version",
+        fakes: &[("pinned/git", "garbage")],
+        override_path: Some("pinned/git"),
+        expected: Expected::Rejected,
         ..NONE
     },
     Case {
@@ -131,6 +148,17 @@ fn discovery_takes_the_first_supported_git() {
                         .to_string()
                         .starts_with(&format!("{OVERRIDE_VAR} is set to ")),
                     "{name:?}: {error}"
+                );
+            }
+            (Err(GitError::Command { command, .. }), Expected::Failed) => {
+                assert_eq!(command, "git --version", "{name:?}");
+            }
+            (Err(GitError::Rejected { command, reason }), Expected::Rejected) => {
+                assert_eq!(command, "git --version", "{name:?}");
+                assert!(
+                    reason
+                        .starts_with("unrecognized version output: this is not git version output"),
+                    "{name:?}: {reason}"
                 );
             }
             (result, expected) => panic!("{name:?}: expected {expected:?}, got {result:?}"),
