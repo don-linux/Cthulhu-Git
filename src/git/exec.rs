@@ -960,6 +960,17 @@ mod tests {
             "Git refuses to open /tmp/a\0b because it is owned by another user. \
              If you trust it, run: git config --global --add safe.directory '/tmp/a\0b'",
         ),
+        // A newline stays inside the quotes: pasted into a shell, the
+        // command runs git once with the whole path, and nothing else.
+        (
+            "/cwd",
+            &["status"],
+            128,
+            "fatal: detected dubious ownership in repository at '/srv/owned\n/usr/bin/touch /tmp/x'\n",
+            "Git refuses to open /srv/owned\n/usr/bin/touch /tmp/x because it is owned by another \
+             user. If you trust it, run: git config --global --add safe.directory \
+             '/srv/owned\n/usr/bin/touch /tmp/x'",
+        ),
         // Empty quotes are not a path: the directory git ran in is.
         (
             "/actual/cwd",

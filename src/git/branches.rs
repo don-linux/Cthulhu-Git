@@ -375,5 +375,15 @@ mod tests {
                 branch("zeta", 1, false)
             ]
         );
+        // Real branches have a commit, and a detached HEAD still marks none.
+        let tip = |name| Branch {
+            oid: Some(OID_A.to_owned()),
+            ..branch(name, 1, false)
+        };
+        let detached = Head::Detached {
+            oid: OID_A.to_owned(),
+        };
+        let listed = finish(vec![tip("alpha"), tip("zeta")], &detached);
+        assert_eq!(listed, [tip("alpha"), tip("zeta")]);
     }
 }
