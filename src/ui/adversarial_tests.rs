@@ -22,7 +22,7 @@ use std::time::Duration;
 use cthulhu_git::git::{CommitGlance, Divergence, Git, Head, RepoGlance};
 use cthulhu_git::github::ApiStatus;
 use cthulhu_git::settings::{HistoryColumns, Settings};
-use eframe::egui::{self, accesskit::Role, accesskit::Toggled};
+use eframe::egui::{self, CursorIcon, accesskit::Role, accesskit::Toggled};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
 use tempfile::TempDir;
@@ -430,6 +430,19 @@ fn browse_is_disabled_while_busy() {
             ),
             _ => settings_screen(Rc::clone(&busy)),
         };
+        // A recent card under the pointer is a link only while nothing is busy.
+        let card_cursor = |harness: &mut Harness<'_>| {
+            let card = harness
+                .get_by_role_and_label(Role::Button, "/repos/rlyeh")
+                .rect()
+                .center();
+            harness.hover_at(card);
+            harness.step();
+            harness.output().platform_output.cursor_icon
+        };
+        if screen == "home" {
+            assert_eq!(card_cursor(&mut harness), CursorIcon::PointingHand);
+        }
         harness.get_by_role_and_label(Role::Button, browse).click();
         harness.step();
         assert_eq!(*actions.borrow(), [Action::Browse], "{screen}");
@@ -441,6 +454,7 @@ fn browse_is_disabled_while_busy() {
             assert_shows(&harness, env!("CARGO_PKG_VERSION"), screen);
             assert_shows(&harness, "Recent repositories", screen);
             assert_shows(&harness, "Waiting for the folder dialog…", screen);
+            assert_ne!(card_cursor(&mut harness), CursorIcon::PointingHand);
         }
         let button = harness.get_by_role_and_label(Role::Button, browse);
         assert!(button.accesskit_node().is_disabled(), "{screen}");
