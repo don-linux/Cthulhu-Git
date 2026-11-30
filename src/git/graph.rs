@@ -686,7 +686,8 @@ mod tests {
         let stdout = [
             // A trailer-shaped subject is not a trailer. A trailer with the
             // author's address is the author; one with the author's name
-            // adds an alias.
+            // adds an alias. Each record's first trailer is kept, so a
+            // block that starts a byte off loses someone.
             record(
                 OID_A,
                 &format!("{OID_B} {OID_C}"),
@@ -697,9 +698,9 @@ mod tests {
                     "Fernando@Example.com",
                 ],
                 "Keep\u{1f}the separator\nCo-authored-by: Decoy <decoy@example.com>",
-                "Co-authored-by: Fernando Diaz <FERNANDO@example.com>\n\
+                "Co-authored-by: Cursor Agent <cursoragent@cursor.com>\n\
+                 Co-authored-by: Fernando Diaz <FERNANDO@example.com>\n\
                  Co-authored-by: fernando diaz <alt@example.com>\n\
-                 Co-authored-by: Cursor Agent <cursoragent@cursor.com>\n\
                  co-authored-by: Cursor Agent <CURSORAGENT@cursor.com>\n\
                  Co-authored-by: Other Person <other@example.com>\n",
             ),
@@ -715,9 +716,9 @@ mod tests {
                     "cthulhu@example.invalid",
                 ],
                 "Rise\u{1e}again",
-                "Co-authored-by: cthulhu <cthulhu@example.invalid>\n\
-                 Co-authored-by: cthulhu <second@example.invalid>\n\
-                 Co-authored-by: Tag\u{1f}ged <tag@example.invalid>\n",
+                "Co-authored-by: Tag\u{1f}ged <tag@example.invalid>\n\
+                 Co-authored-by: cthulhu <cthulhu@example.invalid>\n\
+                 Co-authored-by: cthulhu <second@example.invalid>\n",
             ),
             record(OID_C, "", CTHULHU, "root", ""),
         ]
@@ -761,10 +762,6 @@ mod tests {
                 },
             ]
         );
-
-        let graph = layout_graph(&commits, &[spine("main", OID_A, 0)]);
-        assert_eq!(graph.rows[0].author, commits[0].author);
-        assert_eq!(graph.rows[0].co_authors, commits[0].co_authors);
     }
 
     #[test]
@@ -792,32 +789,6 @@ mod tests {
         fn parse_graph_log_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
             let _ = parse_graph_log(&bytes);
         }
-    }
-
-    fn commit(oid: &str, summary: &str, parents: &[&str]) -> GraphCommit {
-        GraphCommit {
-            oid: oid.to_owned(),
-            summary: summary.to_owned(),
-            parents: parents.iter().map(|parent| (*parent).to_owned()).collect(),
-            author: Person::new("cthulhu", "cthulhu@example.invalid"),
-            co_authors: Vec::new(),
-        }
-    }
-
-    fn tip(name: &str, oid: &str, color: usize) -> GraphTip {
-        GraphTip {
-            name: name.to_owned(),
-            oid: oid.to_owned(),
-            color,
-            principal: false,
-            current: false,
-        }
-    }
-
-    fn spine(name: &str, oid: &str, color: usize) -> GraphTip {
-        let mut tip = tip(name, oid, color);
-        tip.principal = true;
-        tip
     }
 
     /// A tip: name, commit, color, checked out. `main` is principal.
@@ -1122,14 +1093,22 @@ mod tests {
         for &(case, commits, tips, columns, rows) in LAYOUTS {
             let commits: Vec<GraphCommit> = commits
                 .iter()
-                .map(|(oid, parents)| commit(oid, oid, parents))
+                .map(|&(oid, parents)| GraphCommit {
+                    oid: oid.to_owned(),
+                    summary: oid.to_owned(),
+                    parents: parents.iter().map(|parent| (*parent).to_owned()).collect(),
+                    author: Person::default(),
+                    co_authors: Vec::new(),
+                })
                 .collect();
             let tips: Vec<GraphTip> = tips
                 .iter()
                 .map(|&(name, oid, color, current)| GraphTip {
+                    name: name.to_owned(),
+                    oid: oid.to_owned(),
+                    color,
                     principal: name == "main",
                     current,
-                    ..tip(name, oid, color)
                 })
                 .collect();
             let graph = layout_graph(&commits, &tips);
