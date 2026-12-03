@@ -32,10 +32,10 @@ pub(crate) fn reap_process_tree(pid: u32) {
     kill_group_of(leader);
 }
 
-/// Kill the process group that `pid` led, after `pid` has exited and been
-/// reaped. Walking `PPid` would no longer find its descendants, and could
-/// find those of an unrelated process that got the number, so only the group
-/// is signaled.
+/// Kill the process group that `pid` led, after `pid` has exited and before
+/// it is reaped: until then no other process can get the number, as a pid or
+/// as a group id. Its descendants were reparented when it exited, so walking
+/// `PPid` would no longer find them; only the group is signaled.
 pub(crate) fn kill_group(pid: u32) {
     if let Some(leader) = signalable(pid) {
         kill_group_of(leader);
@@ -246,6 +246,10 @@ fn processes_in_session(_session: i32) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::CommandExt;
+
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+
     use super::*;
 
     /// (stat line, parent pid and session). `comm` may hold `)` and whole
@@ -290,24 +294,20 @@ mod tests {
         reason = "a short-lived process to reap, not git"
     )]
     fn killing_the_group_after_the_leader_has_exited_returns() {
+        // A group leader, as `exec::command` starts git.
         let mut child = std::process::Command::new("true")
+            .process_group(0)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("true");
-        let pid = child.id();
+        // Exited, as `capture` sees git before it stops the group: not reaped.
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        let exited = waitid(WaitId::Pid(Pid::from_child(&child)), options).expect("waitid");
+        assert!(exited.is_some(), "true has exited");
+        // The group holds only the exited leader, and the call still returns.
+        super::kill_group(child.id());
         child.wait().expect("reap true");
-
-        let raw = i32::try_from(pid).expect("pid fits in i32");
-        let parsed = rustix::process::Pid::from_raw(raw).expect("nonzero pid");
-        assert_eq!(
-            rustix::process::getpgid(Some(parsed)).expect_err("pid is gone"),
-            rustix::io::Errno::SRCH
-        );
-        // ESRCH must not skip the group signal: an exited leader can still
-        // have grandchildren. `kill_process_group` is a no-op when the group
-        // is already empty, which is this `true` process.
-        super::kill_group(pid);
     }
 }

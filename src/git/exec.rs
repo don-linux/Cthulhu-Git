@@ -554,22 +554,22 @@ fn capture(
         |slots: &[Option<Drained>; 2]| slots.iter().any(|slot| matches!(slot, Some(Ok(None))));
 
     let started = Instant::now();
-    let status = loop {
+    loop {
         if past_cap(&slots) {
             // Stop git now instead of waiting for it to write the rest.
             stop_running(&mut child);
             return Err(output_limit(args));
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() >= timeout => {
+        match has_exited(&mut child) {
+            Ok(true) => break,
+            Ok(false) if started.elapsed() >= timeout => {
                 stop_running(&mut child);
                 return Err(GitError::TimedOut {
                     command: command_line(args),
                     limit: timeout,
                 });
             }
-            Ok(None) => {}
+            Ok(false) => {}
             Err(error) => {
                 stop_running(&mut child);
                 return Err(GitError::Spawn(error));
@@ -580,10 +580,12 @@ fn capture(
         if let Ok((slot, drained)) = rx.recv_timeout(POLL) {
             slots[slot] = Some(drained);
         }
-    };
+    }
 
     // git has exited, but a helper left in its group can still hold a pipe.
     // Give the readers a moment, stop the group, and give them one more.
+    // git is reaped only after that, so its pid, which is its group's id,
+    // cannot name another process while the group is being stopped.
     let mut stopped = false;
     while slots.iter().any(Option::is_none) {
         match rx.recv_timeout(READER_BUDGET) {
@@ -598,20 +600,35 @@ fn capture(
     let [stdout, stderr] = slots.map(|slot| {
         slot.unwrap_or_else(|| Err(io::Error::other("git output reader did not finish")))
     });
+    if !matches!((&stdout, &stderr), (Ok(Some(_)), Ok(Some(_)))) {
+        stop_leftovers(pid);
+    }
+    // Returns at once: git has exited.
+    let status = child.wait().map_err(GitError::Spawn)?;
     match (stdout, stderr) {
         (Ok(Some(stdout)), Ok(Some(stderr))) => Ok(GitOutput {
             stdout,
             stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
             status,
         }),
-        (Err(error), _) | (_, Err(error)) => {
-            stop_leftovers(pid);
-            Err(GitError::Spawn(error))
-        }
-        _ => {
-            stop_leftovers(pid);
-            Err(output_limit(args))
-        }
+        (Err(error), _) | (_, Err(error)) => Err(GitError::Spawn(error)),
+        _ => Err(output_limit(args)),
+    }
+}
+
+/// Whether git has exited. On Unix it is left unreaped (`WNOWAIT`), so its
+/// pid and its group's id stay its own until `wait` reaps it.
+fn has_exited(child: &mut Child) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        Ok(waitid(WaitId::Pid(Pid::from_child(child)), options)?.is_some())
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows keeps the pid while the `Child` holds its handle.
+        Ok(child.try_wait()?.is_some())
     }
 }
 
@@ -637,9 +654,9 @@ fn stop_running(child: &mut Child) {
     }
 }
 
-/// After git has exited and been reaped: kill what is left in its process
-/// group. A `setsid` grandchild was reparented when git exited and is out of
-/// reach. Windows has no group to stop.
+/// After git has exited, before it is reaped: kill what is left in its
+/// process group. A `setsid` grandchild was reparented when git exited and is
+/// out of reach. Windows has no group to stop.
 fn stop_leftovers(pid: u32) {
     #[cfg(unix)]
     {
