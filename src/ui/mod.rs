@@ -394,7 +394,7 @@ impl CthulhuApp {
     fn poll_github(&mut self, ctx: &egui::Context) {
         for change in self.github.poll(ctx) {
             match change {
-                github_auth::Change::Token(token) => self.avatars.set_token(token),
+                github_auth::Change::Token(token) => self.avatars.set_token(ctx, token),
                 github_auth::Change::InKeychain(stored) => {
                     if self.settings.github_token_in_keyring != stored {
                         self.settings.github_token_in_keyring = stored;
