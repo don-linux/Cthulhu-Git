@@ -620,6 +620,9 @@ fn parse_file_diff(text: &str) -> FileDiff {
                 Some(b'+') => (DiffKind::Added, &line[1..]),
                 Some(b'-') => (DiffKind::Removed, &line[1..]),
                 Some(b' ') => (DiffKind::Context, &line[1..]),
+                // `diff.suppressBlankEmpty` prints a blank context line
+                // without its space; `git apply` reads it as context too.
+                None => (DiffKind::Context, ""),
                 Some(b'\\') => (DiffKind::Meta, "No newline at end of file"),
                 _ => continue,
             }
@@ -1027,7 +1030,8 @@ mod tests {
     #[test]
     fn unified_diff_numbers_lines_and_keeps_the_no_newline_marker() {
         let diff = parse_file_diff(
-            "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -1,2 +1,2 @@\n kept\n-old line\n+new line\n\\ No newline at end of file\n",
+            // The empty line is a blank context line under `diff.suppressBlankEmpty`.
+            "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -1,3 +1,3 @@\n kept\n\n-old line\n+new line\n\\ No newline at end of file\n",
         );
         assert_eq!(diff.notice, None);
         let lines: Vec<_> = diff
@@ -1038,10 +1042,11 @@ mod tests {
         assert_eq!(
             lines,
             [
-                (DiffKind::Hunk, None, None, "@@ -1,2 +1,2 @@"),
+                (DiffKind::Hunk, None, None, "@@ -1,3 +1,3 @@"),
                 (DiffKind::Context, Some(1), Some(1), "kept"),
-                (DiffKind::Removed, Some(2), None, "old line"),
-                (DiffKind::Added, None, Some(2), "new line"),
+                (DiffKind::Context, Some(2), Some(2), ""),
+                (DiffKind::Removed, Some(3), None, "old line"),
+                (DiffKind::Added, None, Some(3), "new line"),
                 (DiffKind::Meta, None, None, "No newline at end of file"),
             ]
         );
