@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -53,7 +54,6 @@ struct Job {
     emails: Vec<String>,
     repo: Option<RepoContext>,
     authored: Option<String>,
-    generation: u64,
 }
 
 enum Loaded {
@@ -65,7 +65,8 @@ enum Loaded {
 struct Done {
     key: String,
     loaded: Loaded,
-    /// The token generation the lookup ran with.
+    /// The generation of the token behind the answer, which may be older
+    /// than the one the job was queued with.
     generation: u64,
 }
 
@@ -78,11 +79,17 @@ pub struct AvatarService {
     cache: Option<DiskCache>,
     /// Held by a worker for a whole API round trip. The UI thread never locks it.
     resolver: Arc<Mutex<AvatarResolver>>,
+    /// The generation of the token the resolver holds. Stored only with the
+    /// resolver locked, once the misses found with older tokens are off the
+    /// disk, so a lookup knows which token its answer, or a miss it read,
+    /// belongs to.
+    applied: Arc<AtomicU64>,
+    /// The last token handed to [`Self::set_token`] and its generation.
+    latest: Arc<Mutex<(u64, Option<Token>)>>,
     /// Copied out of the resolver after each lookup, for the settings page.
     status: Arc<Mutex<ApiStatus>>,
-    /// Bumped by [`Self::set_token`], so a lookup that ran with the old token
-    /// does not leave a stale "no avatar". Only this thread reads it; a job
-    /// carries its copy to the worker and back.
+    /// Bumped by [`Self::set_token`], so a lookup that ran with an older token
+    /// does not leave a stale "no avatar". Only this thread reads it.
     generation: u64,
     entries: HashMap<String, Entry>,
     ready: VecDeque<String>,
@@ -111,6 +118,8 @@ impl AvatarService {
             enabled,
             cache,
             resolver: Arc::new(Mutex::new(AvatarResolver::new(transport))),
+            applied: Arc::new(AtomicU64::new(0)),
+            latest: Arc::new(Mutex::new((0, None))),
             status: Arc::new(Mutex::new(ApiStatus::default())),
             generation: 0,
             entries: HashMap::new(),
@@ -131,21 +140,24 @@ impl AvatarService {
     /// because a worker may be holding it for a request.
     pub fn set_token(&mut self, token: Option<Token>) {
         self.generation += 1;
+        *lock(&self.latest) = (self.generation, token);
         self.entries
             .retain(|_, entry| !matches!(entry, Entry::Missing | Entry::Retry(_)));
         let resolver = Arc::clone(&self.resolver);
+        let latest = Arc::clone(&self.latest);
+        let applied = Arc::clone(&self.applied);
         let status = Arc::clone(&self.status);
         let cache = self.cache.clone();
         thread::spawn(move || {
-            let fresh = {
-                let mut resolver = lock(&resolver);
-                resolver.set_token(token);
-                resolver.status().clone()
-            };
-            *lock(&status) = fresh;
+            let mut resolver = lock(&resolver);
+            // The newest token, even when an older call's thread gets here last.
+            let (generation, token) = lock(&latest).clone();
+            resolver.set_token(token);
             if let Some(cache) = cache {
                 cache.clear_misses();
             }
+            applied.store(generation, Ordering::Release);
+            *lock(&status) = resolver.status().clone();
         });
     }
 
@@ -166,7 +178,7 @@ impl AvatarService {
                         TextureOptions::LINEAR,
                     ))
                 }
-                // Asked with a token that has since changed: ask again.
+                // Answered for a token that has since changed: ask again.
                 Loaded::Missing | Loaded::RetryAt(_) if done.generation != self.generation => {
                     self.entries.remove(&done.key);
                     continue;
@@ -213,7 +225,6 @@ impl AvatarService {
             emails: person.emails(),
             repo: repo.cloned(),
             authored: authored.map(str::to_owned),
-            generation: self.generation,
         };
         if self
             .sender(ctx)
@@ -231,6 +242,7 @@ impl AvatarService {
             for index in 0..WORKERS {
                 let receiver = Arc::clone(&receiver);
                 let resolver = Arc::clone(&self.resolver);
+                let applied = Arc::clone(&self.applied);
                 let status = Arc::clone(&self.status);
                 let cache = self.cache.clone();
                 let done = self.done_tx.clone();
@@ -242,12 +254,13 @@ impl AvatarService {
                             let Ok(job) = lock(&receiver).recv() else {
                                 return;
                             };
-                            let loaded = load(&job, &resolver, &status, cache.as_ref());
+                            let (loaded, generation) =
+                                load(&job, &resolver, &applied, &status, cache.as_ref());
                             if done
                                 .send(Done {
                                     key: job.key,
                                     loaded,
-                                    generation: job.generation,
+                                    generation,
                                 })
                                 .is_err()
                             {
@@ -272,23 +285,29 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The picture, the miss or the retry for `job`, and the generation of the
+/// token they belong to.
 fn load(
     job: &Job,
     resolver: &Mutex<AvatarResolver>,
+    applied: &AtomicU64,
     status: &Mutex<ApiStatus>,
     cache: Option<&DiskCache>,
-) -> Loaded {
+) -> (Loaded, u64) {
+    // Read before the disk: the misses of older tokens were gone by then, so
+    // a miss found there belongs to this generation or a later one.
+    let seen = applied.load(Ordering::Acquire);
     match cache.map(|cache| cache.lookup(&job.key)) {
         Some(Cached::Image(bytes)) => {
             if let Some(image) = decode(&bytes) {
-                return Loaded::Image(image);
+                return (Loaded::Image(image), seen);
             }
         }
-        Some(Cached::Miss) => return Loaded::Missing,
+        Some(Cached::Miss) => return (Loaded::Missing, seen),
         Some(Cached::Unknown) | None => {}
     }
     let now = now_unix();
-    let (answer, transport) = {
+    let (answer, transport, generation) = {
         let mut resolver = lock(resolver);
         let answer = resolver.resolve(
             &AvatarQuery {
@@ -299,7 +318,11 @@ fn load(
             now,
         );
         *lock(status) = resolver.status().clone();
-        (answer, resolver.transport())
+        (
+            answer,
+            resolver.transport(),
+            applied.load(Ordering::Relaxed),
+        )
     };
     let mut retryable = false;
     for url in &answer.urls {
@@ -309,7 +332,7 @@ fn load(
                     if let Some(cache) = cache {
                         cache.store_image(&job.key, &bytes);
                     }
-                    return Loaded::Image(image);
+                    return (Loaded::Image(image), generation);
                 }
             }
             Err(FetchError::Missing) => {}
@@ -317,7 +340,7 @@ fn load(
         }
     }
     if retryable {
-        return Loaded::RetryAt(Instant::now() + RETRY_AFTER);
+        return (Loaded::RetryAt(Instant::now() + RETRY_AFTER), generation);
     }
     if answer.provisional {
         // The API may still find this person: do not remember a miss.
@@ -327,12 +350,17 @@ fn load(
                 Duration::from_secs(at.saturating_sub(now))
             })
             .max(Duration::from_secs(1));
-        return Loaded::RetryAt(Instant::now() + wait);
+        return (Loaded::RetryAt(Instant::now() + wait), generation);
     }
     if let Some(cache) = cache {
-        cache.store_miss(&job.key);
+        // Under the lock that clears the misses, so a miss found with a token
+        // that has since been replaced never lands after that clear.
+        let _resolver = lock(resolver);
+        if applied.load(Ordering::Relaxed) == generation {
+            cache.store_miss(&job.key);
+        }
     }
-    Loaded::Missing
+    (Loaded::Missing, generation)
 }
 
 /// PNG or JPEG within [`MAX_SIDE`], cropped square and scaled to
@@ -553,7 +581,9 @@ pub fn paint_avatar(
 
 #[cfg(test)]
 mod tests {
-    use cthulhu_git::github::{HttpError, HttpResponse, direct_avatar_url, gravatar_url};
+    use cthulhu_git::github::{
+        GitHubRepo, HttpError, HttpResponse, direct_avatar_url, gravatar_url,
+    };
     use image::ImageFormat;
 
     use super::offline::Offline;
@@ -873,30 +903,79 @@ mod tests {
         }
     }
 
-    /// Holds every request until the test drops the sender, then refuses it.
-    struct Gate(Mutex<mpsc::Receiver<()>>);
+    /// Holds every request until the test drops `release`, then refuses it.
+    /// Each request reports on `arrived` before it waits.
+    struct Gate {
+        arrived: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
 
     impl Transport for Gate {
         fn get_once(&self, _: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
-            let _ = lock(&self.0).recv();
+            let _ = self.arrived.send(());
+            let _ = lock(&self.release).recv();
             Err(HttpError::NotAllowed)
         }
     }
 
-    /// A miss found with the old token is not kept: the new one may reach
-    /// the picture, so the next frame asks again.
+    /// A miss found with an older token is not kept, whether the API said so
+    /// or the disk did before the new token reached the resolver: the new
+    /// token may reach the picture, so the next frame asks again. Once the
+    /// newest token is in, whichever call's thread ran last, the misses left
+    /// on disk are gone.
     #[test]
     fn a_miss_from_before_a_token_change_is_forgotten() {
         let ctx = Context::default();
+        let (arrived, requests) = mpsc::channel();
         let (release, gate) = mpsc::channel();
-        let gate: Arc<dyn Transport> = Arc::new(Gate(Mutex::new(gate)));
-        let mut service = AvatarService::with_transport(gate, None, true);
+        let gate = Gate {
+            arrived,
+            release: Mutex::new(gate),
+        };
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let cache = DiskCache {
+            dir: dir.path().to_path_buf(),
+        };
+        let west = "west@arkham.test";
+        cache.store_miss(west);
+        let mut service = AvatarService::with_transport(Arc::new(gate), Some(cache), true);
         let email = "ada@miskatonic.test";
+        let repo = RepoContext {
+            repo: GitHubRepo {
+                owner: "miskatonic".to_owned(),
+                name: "library".to_owned(),
+            },
+            head: "a".repeat(40),
+        };
         let ada = Person::new("Ada", email);
-        assert!(service.texture(&ctx, &ada, None, None).is_none());
+        assert!(service.texture(&ctx, &ada, Some(&repo), None).is_none());
+        // Ada's API request holds the resolver, so both tokens wait.
+        requests.recv().expect("the API request");
+        service.set_token(Some(
+            Token::parse("ghp_abcdefghijklmnopqrstuvwxyz").expect("token"),
+        ));
         service.set_token(None);
+        let west_person = Person::new("West", west);
+        assert!(service.texture(&ctx, &west_person, None, None).is_none());
+        assert_eq!(settle(&mut service, &ctx, west), "none", "the miss on disk");
         drop(release);
-        assert_eq!(settle(&mut service, &ctx, email), "none");
+        assert_eq!(
+            settle(&mut service, &ctx, email),
+            "none",
+            "the API's answer"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while service.applied.load(Ordering::Acquire) != service.generation
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            service.applied.load(Ordering::Acquire),
+            2,
+            "the newest token"
+        );
+        assert_eq!(names(dir.path()), [] as [String; 0]);
     }
 
     /// A symlink planted at the cache path or at a leftover temp name, pointing
