@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::thread;
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, waitid};
+use rustix::process::{Pid, Signal};
 
 /// How far to walk `PPid` before giving up. A cycle must not spin.
 const MAX_PPID_STEPS: usize = 64;
@@ -178,15 +178,14 @@ pub fn should_signal(pid: u32) -> Option<Pid> {
     signalable(pid).filter(|&pid| rustix::process::test_kill_process(pid).is_ok())
 }
 
-/// Stop a terminal's shell `leader`, its descendants and its session, while
-/// the leader is a child of this process that has not exited. Its owner may
-/// reap it at any time (alacritty does, on its own thread, before it reports
-/// the exit), and after that its pid may name an unrelated process, so any
-/// other leader is left alone. The caller's own session is never signaled,
-/// nor a session that cannot be read. Descendants are still reaped when the
-/// leader shares that session, including a child that called `setsid`.
+/// Stop a terminal's shell `leader`, its descendants and its session. A
+/// leader that no longer exists is left alone. The caller's own session is
+/// never signaled, nor a session that cannot be read. Descendants are still
+/// reaped when the leader shares that session, including a child that called
+/// `setsid`. Never pass a leader that has been reaped: its pid may name an
+/// unrelated process by then.
 pub fn stop_session(leader: u32) {
-    if !signalable(leader).is_some_and(running_child) {
+    if should_signal(leader).is_none() {
         return;
     }
     // Snapshot before anyone is killed. A `setsid` child is absent here
@@ -203,14 +202,6 @@ pub fn stop_session(leader: u32) {
             signal_pid(pid, Signal::KILL);
         }
     }
-}
-
-/// `pid` is a child of this process that has not exited. `WNOWAIT` leaves an
-/// exited child for its owner to reap, and one already reaped is no child:
-/// `ECHILD`, whatever process has its number now.
-fn running_child(pid: Pid) -> bool {
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    matches!(waitid(WaitId::Pid(pid), options), Ok(None))
 }
 
 /// The leader's session, when both sessions are known and differ. If ours
@@ -257,7 +248,7 @@ fn processes_in_session(_session: i32) -> Vec<u32> {
 mod tests {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
 
-    use rustix::process::kill_process;
+    use rustix::process::{WaitId, WaitIdOptions, kill_process, waitid};
 
     use super::*;
 

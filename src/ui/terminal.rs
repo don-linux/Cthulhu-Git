@@ -17,6 +17,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 
@@ -81,14 +82,20 @@ pub(crate) struct StartingShell {
 pub struct ShellSession {
     term: Arc<FairMutex<Term<Bridge>>>,
     io: EventLoopSender,
-    join: Option<JoinHandle<(EventLoop<Pty, Bridge>, State)>>,
     pid: u32,
     size: WindowSize,
     notices: Receiver<Notice>,
     anchor: Option<Point>,
-    /// Set once alacritty reported the exit. It reaps the child first, so
-    /// on Unix the pid may already name another process.
+    /// Set once alacritty reported the exit.
     child_exited: bool,
+}
+
+/// Closes the PTY once its event loop has stopped: after the shell exited, or
+/// on `Msg::Shutdown` when the session is dropped.
+struct Closer {
+    join: JoinHandle<(EventLoop<Pty, Bridge>, State)>,
+    pid: u32,
+    reaped: Arc<AtomicBool>,
 }
 
 struct GridSize {
@@ -123,6 +130,8 @@ struct Metrics {
 struct Bridge {
     ctx: egui::Context,
     tx: mpsc::Sender<Notice>,
+    /// alacritty reports the exit only after it reaped the shell.
+    reaped: Arc<AtomicBool>,
 }
 
 enum Notice {
@@ -136,7 +145,10 @@ impl EventListener for Bridge {
     fn send_event(&self, event: TermEvent) {
         let notice = match event {
             TermEvent::PtyWrite(text) => Some(Notice::Write(text)),
-            TermEvent::Exit | TermEvent::ChildExit(_) => Some(Notice::Exited),
+            TermEvent::Exit | TermEvent::ChildExit(_) => {
+                self.reaped.store(true, Ordering::Relaxed);
+                Some(Notice::Exited)
+            }
             TermEvent::ColorRequest(index, format) => Some(Notice::Color(index, format)),
             TermEvent::TextAreaSizeRequest(format) => Some(Notice::Size(format)),
             TermEvent::Wakeup
@@ -157,46 +169,49 @@ impl EventListener for Bridge {
 
 impl Drop for ShellSession {
     fn drop(&mut self) {
-        // alacritty reaps the shell before it reports the exit, so after an
-        // exit, polled or not, the pid may already name another process, even
-        // another child of this app. An exit not reported yet is left to
-        // `stop_session`, which asks the kernel on the drop thread. Windows
-        // keeps the child's handle open while the PTY lives, so the pid cannot
-        // be reused there.
-        let exited = cfg!(unix)
-            && (self.child_exited
-                || self
-                    .notices
-                    .try_iter()
-                    .any(|notice| matches!(notice, Notice::Exited)));
-        // Join on a side thread: waiting here would freeze the window.
+        // The `Closer` stops the shell once the event loop has ended: waiting
+        // for that here would freeze the window.
+        let _ = self.io.send(Msg::Shutdown);
+    }
+}
+
+impl Closer {
+    /// Wait for the event loop, then stop the shell unless alacritty reaped
+    /// it. The loop is the only one that reaps it until the PTY is dropped, so
+    /// once it has ended, whether it did cannot change. A reaped shell's pid
+    /// may name another process, even a child of this app; std's
+    /// `Child::kill` refuses to signal one for the same reason. Windows keeps
+    /// the pid while the PTY holds the child's handle.
+    fn run(self) {
+        let Ok((event_loop, _)) = self.join.join() else {
+            return;
+        };
+        // `join` orders the loop's last store before this load.
+        if cfg!(windows) || !self.reaped.load(Ordering::Relaxed) {
+            #[cfg(unix)]
+            cthulhu_git::git::stop_session(self.pid);
+            #[cfg(windows)]
+            kill_process_tree(self.pid);
+        }
         // Stop the session before the PTY is closed. Dropping the PTY
         // SIGHUPs the leader and waits for it, which reparents a `setsid`
         // child before that child can be reaped.
-        let pid = self.pid;
-        let join = self.join.take();
-        let io = self.io.clone();
-        thread::spawn(move || {
-            if !exited {
-                #[cfg(unix)]
-                cthulhu_git::git::stop_session(pid);
-                #[cfg(windows)]
-                kill_process_tree(pid);
-            }
-            let _ = io.send(Msg::Shutdown);
-            if let Some(join) = join {
-                let _ = join.join();
-            }
-        });
+        drop(event_loop);
     }
 }
 
 impl ShellSession {
-    fn spawn(cwd: &Path, ctx: &egui::Context, metrics: &Metrics) -> Result<Self, TerminalError> {
+    fn spawn(
+        cwd: &Path,
+        ctx: &egui::Context,
+        metrics: &Metrics,
+    ) -> Result<(Self, Closer), TerminalError> {
         let (tx, notices) = mpsc::channel();
+        let reaped = Arc::new(AtomicBool::new(false));
         let bridge = Bridge {
             ctx: ctx.clone(),
             tx,
+            reaped: Arc::clone(&reaped),
         };
         let grid = GridSize {
             columns: metrics.cols,
@@ -225,16 +240,16 @@ impl ShellSession {
             .map_err(TerminalError::Spawn)?;
         let io = event_loop.channel();
         let join = event_loop.spawn();
-        Ok(Self {
+        let session = Self {
             term,
             io,
-            join: Some(join),
             pid,
             size,
             notices,
             anchor: None,
             child_exited: false,
-        })
+        };
+        Ok((session, Closer { join, pid, reaped }))
     }
 
     fn poll(&mut self, ctx: &egui::Context) -> bool {
@@ -691,11 +706,16 @@ fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
     let ctx = ctx.clone();
     let cwd = cwd.to_path_buf();
     let metrics = metrics.clone();
-    thread::spawn(move || {
-        let result = ShellSession::spawn(&cwd, &ctx, &metrics);
-        // A dropped receiver means the repository closed first. Drop the
-        // session on this worker, not on the egui thread.
-        let _ = tx.send(result);
+    thread::spawn(move || match ShellSession::spawn(&cwd, &ctx, &metrics) {
+        Ok((session, closer)) => {
+            // A dropped receiver means the repository closed first. Drop the
+            // session on this worker, not on the egui thread.
+            let _ = tx.send(Ok(session));
+            closer.run();
+        }
+        Err(error) => {
+            let _ = tx.send(Err(error));
+        }
     });
     Terminal::Starting(StartingShell { rx })
 }
@@ -797,8 +817,8 @@ mod tests {
         let escaped = dir.path().join("escaped");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let mut session = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
-            Ok(session) => session,
+        let (mut session, closer) = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
+            Ok(started) => started,
             Err(error) => panic!("{error}"),
         };
         assert_eq!(std::env::var_os("SHELL"), shell_before);
@@ -851,6 +871,7 @@ mod tests {
             "setsid sleep is not a descendant of the shell"
         );
         drop(session);
+        closer.run();
 
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(2)
@@ -869,84 +890,49 @@ mod tests {
     }
 
     /// alacritty reaps the shell before it reports the exit, so the pid may
-    /// already name another process. Dropping the session spares it: after a
-    /// report, polled or not, even a child of this app that took the pid;
-    /// before the report, any process the kernel says is no child of this one.
+    /// already name another process, even a child of this app. Once the
+    /// report is in, closing the PTY spares it.
     #[cfg(target_os = "linux")]
     #[test]
     #[expect(
         clippy::disallowed_methods,
         reason = "a process that took the shell's pid, not git"
     )]
-    fn dropping_an_exited_shell_spares_the_process_that_took_its_pid() {
-        use std::os::unix::process::CommandExt;
+    fn closing_an_exited_shell_spares_the_process_that_took_its_pid() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
 
-        for reported in [true, false] {
-            let dir = tempfile::TempDir::new().expect("temp dir");
-            // A group leader, so a stop through its pid would kill it.
-            let (recycled, mut child) = if reported {
-                let child = std::process::Command::new("/bin/sleep")
-                    .arg("600")
-                    .process_group(0)
-                    .spawn()
-                    .expect("sleep");
-                (child.id(), Some(child))
-            } else {
-                // Started by a shell that exits, so not a child of this process.
-                let pid_file = dir.path().join("recycled");
-                let script = format!("setsid /bin/sleep 600 & echo $! > '{}'", pid_file.display());
-                let status = std::process::Command::new("/bin/sh")
-                    .args(["-c", &script])
-                    .status()
-                    .expect("sh");
-                assert!(status.success(), "{status}");
-                (wait_for_pid(&pid_file), None)
-            };
-            let ctx = egui::Context::default();
-            let mut session = match ShellSession::spawn(dir.path(), &ctx, &test_metrics()) {
-                Ok(session) => session,
-                Err(error) => panic!("{error}"),
-            };
-            wait_for_shell_output(&session);
-            session.write(b"exit\r");
-            // The event loop ends after it reaped the shell and sent the exit.
-            let started = std::time::Instant::now();
-            while !session.join.as_ref().is_some_and(JoinHandle::is_finished) {
-                assert!(
-                    started.elapsed() < Duration::from_secs(5),
-                    "the shell did not exit"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
-            if !reported {
-                // As if the drop came between alacritty's reap and its report.
-                while session.notices.try_recv().is_ok() {}
-            }
-            session.pid = recycled;
-            let io = session.io.clone();
-            drop(session);
-            // The drop thread closes the event loop's channel after the stop.
-            while io.send(Msg::Input(Cow::Borrowed(&[]))).is_ok() {
-                assert!(
-                    started.elapsed() < Duration::from_secs(10),
-                    "the session was not dropped"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
-            let spared = linux_pid_is_alive(recycled);
-            let pid = i32::try_from(recycled)
-                .ok()
-                .and_then(rustix::process::Pid::from_raw);
-            let _ =
-                rustix::process::kill_process(pid.expect("a pid"), rustix::process::Signal::KILL);
-            if let Some(child) = child.as_mut() {
-                let _ = child.wait();
-            }
-            assert!(
-                spared,
-                "reported {reported}: the pid was signaled after the shell exited"
-            );
-        }
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        // A group leader, so a stop through its pid would kill it.
+        let mut recycled = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .process_group(0)
+            .spawn()
+            .expect("sleep");
+        let ctx = egui::Context::default();
+        let (session, mut closer) = match ShellSession::spawn(dir.path(), &ctx, &test_metrics()) {
+            Ok(started) => started,
+            Err(error) => panic!("{error}"),
+        };
+        wait_for_shell_output(&session);
+        session.write(b"exit\r");
+        closer.pid = recycled.id();
+        let (finished, done) = mpsc::channel();
+        thread::spawn(move || {
+            closer.run();
+            let _ = finished.send(());
+        });
+        let exited = done.recv_timeout(Duration::from_secs(10));
+        // A kill sent before this one already fixed how the process ends.
+        let term = rustix::process::Signal::TERM;
+        let pid = rustix::process::Pid::from_child(&recycled);
+        let _ = rustix::process::kill_process(pid, term);
+        let signal = recycled.wait().ok().and_then(|status| status.signal());
+        assert!(exited.is_ok(), "the shell did not exit");
+        assert_eq!(
+            signal,
+            Some(term.as_raw()),
+            "the pid was signaled after the shell exited"
+        );
     }
 
     #[cfg(unix)]

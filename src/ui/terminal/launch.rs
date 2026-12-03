@@ -402,8 +402,8 @@ mod tests {
         let marker = dir.join("marker");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let session = match ShellSession::spawn(&dir, &ctx, &metrics) {
-            Ok(session) => session,
+        let (session, closer) = match ShellSession::spawn(&dir, &ctx, &metrics) {
+            Ok(started) => started,
             Err(error) => panic!("{error}"),
         };
         thread::sleep(Duration::from_millis(400));
@@ -412,6 +412,7 @@ mod tests {
             "relative SHELL executed the planted binary"
         );
         drop(session);
+        closer.run();
     }
 
     /// A folder the shell cannot enter ends the terminal before a shell starts.
