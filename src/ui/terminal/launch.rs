@@ -414,10 +414,16 @@ mod tests {
         drop(session);
     }
 
+    /// A folder the shell cannot enter ends the terminal before a shell starts.
     #[test]
     fn missing_cwd_is_not_a_usable_shell_directory() {
         let missing = std::env::temp_dir().join("cthulhu-missing-cwd-does-not-exist");
-        let error = ensure_cwd(&missing).expect_err("missing");
+        let metrics = crate::ui::terminal::tests::grid_metrics(80, 24, 8.0, 16.0);
+        let ctx = eframe::egui::Context::default();
+        let terminal = crate::ui::terminal::begin_shell(&ctx, &missing, &metrics);
+        let crate::ui::terminal::Terminal::Exited(error) = terminal else {
+            panic!("a shell was started in a missing folder");
+        };
         #[cfg(unix)]
         let expected = format!(
             "Cannot enter {}: {}",
