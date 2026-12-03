@@ -557,13 +557,13 @@ fn capture(
     loop {
         if past_cap(&slots) {
             // Stop git now instead of waiting for it to write the rest.
-            stop_running(&mut child);
+            stop_running(child);
             return Err(output_limit(args));
         }
         match has_exited(&mut child) {
             Ok(true) => break,
             Ok(false) if started.elapsed() >= timeout => {
-                stop_running(&mut child);
+                stop_running(child);
                 return Err(GitError::TimedOut {
                     command: command_line(args),
                     limit: timeout,
@@ -571,7 +571,7 @@ fn capture(
             }
             Ok(false) => {}
             Err(error) => {
-                stop_running(&mut child);
+                stop_running(child);
                 return Err(GitError::Spawn(error));
             }
         }
@@ -633,10 +633,10 @@ fn has_exited(child: &mut Child) -> io::Result<bool> {
 }
 
 /// While git has not been reaped: kill it, its descendants (a `setsid`
-/// grandchild included) and its process group, then briefly `try_wait` the
-/// direct child. `wait` is not used: a process stuck in uninterruptible I/O
-/// would pin the caller, which is the stall this timeout exists to bound.
-fn stop_running(child: &mut Child) {
+/// grandchild included) and its process group, then reap it on a thread of
+/// its own. The caller does not wait: a process stuck in uninterruptible I/O
+/// would pin it, which is the stall this timeout exists to bound.
+fn stop_running(mut child: Child) {
     #[cfg(unix)]
     {
         super::reap::reap_process_tree(child.id());
@@ -648,10 +648,11 @@ fn stop_running(child: &mut Child) {
         // they need unsafe, which this crate forbids.
         let _ = child.kill();
     }
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_millis(50) && matches!(child.try_wait(), Ok(None)) {
-        thread::sleep(POLL);
-    }
+    // If the thread cannot start, `child` is dropped unreaped and stays a
+    // zombie until this process exits.
+    let _ = thread::Builder::new()
+        .name("git reaper".to_owned())
+        .spawn(move || child.wait());
 }
 
 /// After git has exited, before it is reaped: kill what is left in its
