@@ -255,7 +255,9 @@ fn processes_in_session(_session: i32) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::process::CommandExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    use rustix::process::kill_process;
 
     use super::*;
 
@@ -295,26 +297,50 @@ mod tests {
         }
     }
 
+    /// A process left in the group of a leader that has exited, and is not
+    /// reaped yet, is stopped: what `capture` does with git's helpers.
     #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "a short-lived process to reap, not git"
+        reason = "a short-lived process group to stop, not git"
     )]
-    fn killing_the_group_after_the_leader_has_exited_returns() {
-        // A group leader, as `exec::command` starts git.
-        let mut child = std::process::Command::new("true")
-            .process_group(0)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("true");
-        // Exited, as `capture` sees git before it stops the group: not reaped.
+    fn killing_the_group_after_the_leader_has_exited_stops_what_is_left() {
+        let sleep = |group: u32| {
+            let pgid = i32::try_from(group).expect("pgid");
+            std::process::Command::new("sleep")
+                .arg("600")
+                .process_group(pgid)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("sleep")
+        };
+        // A group leader, as `exec::command` starts git, and a helper in its group.
+        let mut leader = sleep(0);
+        let mut helper = sleep(leader.id());
+        let pid = Pid::from_child(&leader);
+        kill_process(pid, Signal::KILL).expect("stop the leader");
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-        let exited = waitid(WaitId::Pid(Pid::from_child(&child)), options).expect("waitid");
-        assert!(exited.is_some(), "true has exited");
-        // The group holds only the exited leader, and the call still returns.
-        super::kill_group(child.id());
-        child.wait().expect("reap true");
+        let exited = waitid(WaitId::Pid(pid), options).expect("waitid");
+        assert!(exited.is_some(), "the leader has exited");
+
+        super::kill_group(leader.id());
+
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = helper.try_wait().expect("try_wait") {
+                break Some(status);
+            }
+            if started.elapsed() > Duration::from_secs(2) {
+                let _ = helper.kill();
+                let _ = helper.wait();
+                break None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        leader.wait().expect("reap the leader");
+        let signal = status.and_then(|status| status.signal());
+        assert_eq!(signal, Some(9), "the helper was left running: {status:?}");
     }
 }
