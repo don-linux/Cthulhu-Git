@@ -65,15 +65,14 @@ impl Git {
 pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
     if let Some(raw) = &inputs.override_path {
         let requested = PathBuf::from(raw);
-        if !is_executable(&requested) {
-            return Err(GitError::BadOverride(requested));
-        }
-        // A bare name such as `git` passes the cwd metadata check, but
-        // `Command` would search PATH and might run a different executable.
-        // Spawn `./git` and still report the path the user set.
-        let mut git = Git::probe(&override_spawn_path(&requested))?;
-        git.path = requested;
-        return supported(git);
+        // Anchored to the working directory once, here. Every command runs in
+        // its repository, where `Command` would look a bare `git` up on PATH
+        // and a relative `bin/git` up inside the repository (std recommends an
+        // absolute program path with `current_dir`).
+        return match std::path::absolute(&requested) {
+            Ok(path) if is_executable(&path) => Git::probe(&path).and_then(supported),
+            _ => Err(GitError::BadOverride(requested)),
+        };
     }
 
     let candidates = find_git_in(inputs);
@@ -95,16 +94,6 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
             tried: candidates.searched,
         },
     })
-}
-
-/// `git` with no slash is one relative component. `./git` already has a slash.
-fn override_spawn_path(path: &Path) -> PathBuf {
-    let bare = path.is_relative() && path.components().count() == 1;
-    if bare {
-        Path::new(".").join(path)
-    } else {
-        path.to_path_buf()
-    }
 }
 
 fn supported(git: Git) -> Result<Git, GitError> {

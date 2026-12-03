@@ -3,7 +3,6 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::path::Path;
 
 use cthulhu_git::git::{DiscoverInputs, GitError, OVERRIDE_VAR, discover_with};
 use tempfile::TempDir;
@@ -169,8 +168,9 @@ fn discovery_takes_the_first_supported_git() {
 const CHILD_PATH: &str = "CTHULHU_IT_DECOY_PATH";
 
 /// A relative `CTHULHU_GIT` names the file in the working directory, with or
-/// without a slash, even when a bare `git` would be found on `PATH`. The
-/// working directory belongs to the child, never to this process.
+/// without a slash, even when a bare `git` would be found on `PATH`. It is
+/// kept absolute, so commands that run inside a repository run the same file.
+/// The working directory belongs to the child, never to this process.
 #[test]
 fn relative_override_runs_the_git_in_the_working_directory() {
     let tmp = TempDir::with_prefix("cthulhu-discover-").expect("temp dir");
@@ -194,6 +194,7 @@ fn relative_override_child() {
     let Some(decoy) = env::var_os(CHILD_PATH) else {
         return;
     };
+    let cwd = env::current_dir().expect("working directory");
     for case in ["git", "./git"] {
         let git = discover_with(&DiscoverInputs {
             override_path: Some(case.into()),
@@ -203,7 +204,7 @@ fn relative_override_child() {
             skip_paths: Vec::new(),
         })
         .expect(case);
-        assert_eq!(git.path, Path::new(case), "{case:?}: reported as given");
+        assert_eq!(git.path, cwd.join("git"), "{case:?}: left relative");
         assert_eq!(git.version.raw, "2.43.0", "{case:?}: ran the git on PATH");
     }
 }

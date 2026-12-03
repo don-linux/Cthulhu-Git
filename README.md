@@ -180,8 +180,9 @@ executable and answers `git --version` with 2.15+ wins. A candidate that fails
 does not stop the search.
 
 1. `CTHULHU_GIT`, if set. If it does not point to an executable file, that is
-   reported as an error instead of silently falling back. A bare name such as
-   `git` is run from the working directory (`./git`), not looked up on `PATH`.
+   reported as an error instead of silently falling back. A relative path,
+   even a bare name such as `git`, names the file in the folder the app was
+   started from, never one on `PATH` or inside the opened repository.
    `--version` must answer within a quarter of a second or that candidate is
    skipped. A pre-release such as `2.15.0-rc0` does not meet the 2.15.0 floor;
    vendor suffixes (`.windows.1`, `.vfs`, Apple Git) do.
