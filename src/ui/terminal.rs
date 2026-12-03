@@ -158,9 +158,11 @@ impl EventListener for Bridge {
 impl Drop for ShellSession {
     fn drop(&mut self) {
         // alacritty reaps the shell before it reports the exit, so after an
-        // exit, polled or not, the pid may already name another process.
-        // Windows keeps the child's handle open while the PTY lives, so the
-        // pid cannot be reused there.
+        // exit, polled or not, the pid may already name another process, even
+        // another child of this app. An exit not reported yet is left to
+        // `stop_session`, which asks the kernel on the drop thread. Windows
+        // keeps the child's handle open while the PTY lives, so the pid cannot
+        // be reused there.
         let exited = cfg!(unix)
             && (self.child_exited
                 || self
@@ -867,8 +869,9 @@ mod tests {
     }
 
     /// alacritty reaps the shell before it reports the exit, so the pid may
-    /// already name another process. Dropping the session spares it, even
-    /// when the exit was never polled.
+    /// already name another process. Dropping the session spares it: after a
+    /// report, polled or not, even a child of this app that took the pid;
+    /// before the report, any process the kernel says is no child of this one.
     #[cfg(target_os = "linux")]
     #[test]
     #[expect(
@@ -878,44 +881,72 @@ mod tests {
     fn dropping_an_exited_shell_spares_the_process_that_took_its_pid() {
         use std::os::unix::process::CommandExt;
 
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        // A group leader, so a stop through its pid would kill it.
-        let mut recycled = std::process::Command::new("/bin/sleep")
-            .arg("600")
-            .process_group(0)
-            .spawn()
-            .expect("sleep");
-        let ctx = egui::Context::default();
-        let mut session = match ShellSession::spawn(dir.path(), &ctx, &test_metrics()) {
-            Ok(session) => session,
-            Err(error) => panic!("{error}"),
-        };
-        wait_for_shell_output(&session);
-        session.write(b"exit\r");
-        // The event loop ends after it reaped the shell and sent the exit.
-        let started = std::time::Instant::now();
-        while !session.join.as_ref().is_some_and(JoinHandle::is_finished) {
+        for reported in [true, false] {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            // A group leader, so a stop through its pid would kill it.
+            let (recycled, mut child) = if reported {
+                let child = std::process::Command::new("/bin/sleep")
+                    .arg("600")
+                    .process_group(0)
+                    .spawn()
+                    .expect("sleep");
+                (child.id(), Some(child))
+            } else {
+                // Started by a shell that exits, so not a child of this process.
+                let pid_file = dir.path().join("recycled");
+                let script = format!("setsid /bin/sleep 600 & echo $! > '{}'", pid_file.display());
+                let status = std::process::Command::new("/bin/sh")
+                    .args(["-c", &script])
+                    .status()
+                    .expect("sh");
+                assert!(status.success(), "{status}");
+                (wait_for_pid(&pid_file), None)
+            };
+            let ctx = egui::Context::default();
+            let mut session = match ShellSession::spawn(dir.path(), &ctx, &test_metrics()) {
+                Ok(session) => session,
+                Err(error) => panic!("{error}"),
+            };
+            wait_for_shell_output(&session);
+            session.write(b"exit\r");
+            // The event loop ends after it reaped the shell and sent the exit.
+            let started = std::time::Instant::now();
+            while !session.join.as_ref().is_some_and(JoinHandle::is_finished) {
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "the shell did not exit"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            if !reported {
+                // As if the drop came between alacritty's reap and its report.
+                while session.notices.try_recv().is_ok() {}
+            }
+            session.pid = recycled;
+            let io = session.io.clone();
+            drop(session);
+            // The drop thread closes the event loop's channel after the stop.
+            while io.send(Msg::Input(Cow::Borrowed(&[]))).is_ok() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "the session was not dropped"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            let spared = linux_pid_is_alive(recycled);
+            let pid = i32::try_from(recycled)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw);
+            let _ =
+                rustix::process::kill_process(pid.expect("a pid"), rustix::process::Signal::KILL);
+            if let Some(child) = child.as_mut() {
+                let _ = child.wait();
+            }
             assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the shell did not exit"
+                spared,
+                "reported {reported}: the pid was signaled after the shell exited"
             );
-            thread::sleep(Duration::from_millis(10));
         }
-        session.pid = recycled.id();
-        let io = session.io.clone();
-        drop(session);
-        // The drop thread closes the event loop's channel after the stop.
-        while io.send(Msg::Input(Cow::Borrowed(&[]))).is_ok() {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "the session was not dropped"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-        let spared = recycled.try_wait().expect("try_wait").is_none();
-        let _ = recycled.kill();
-        let _ = recycled.wait();
-        assert!(spared, "the pid was signaled after the shell exited");
     }
 
     #[cfg(unix)]
