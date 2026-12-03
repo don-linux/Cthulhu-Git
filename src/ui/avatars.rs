@@ -78,8 +78,9 @@ struct Done {
 /// disk cache if they scroll back into view.
 const MAX_TEXTURES: usize = 512;
 
-pub struct AvatarService {
-    enabled: bool,
+/// What the lookup workers and the token thread share; a clone shares it.
+#[derive(Clone)]
+struct Shared {
     cache: Option<DiskCache>,
     /// Held by a worker for a whole API round trip. The UI thread never locks it.
     resolver: Arc<Mutex<AvatarResolver>>,
@@ -88,14 +89,19 @@ pub struct AvatarService {
     /// are off the disk, so a lookup knows which token its answer, or a miss
     /// it read, belongs to.
     applied: Arc<AtomicU64>,
-    /// The last token handed to [`Self::set_token`] and its generation.
-    latest: Arc<Mutex<(u64, Option<Token>)>>,
     /// Held to write or clear the "no avatar" marks on disk, never across a
     /// request, so a miss found with a replaced token cannot land after the
     /// clear.
     marks: Arc<Mutex<()>>,
     /// Copied out of the resolver after each lookup, for the settings page.
     status: Arc<Mutex<ApiStatus>>,
+}
+
+pub struct AvatarService {
+    enabled: bool,
+    shared: Shared,
+    /// The last token handed to [`Self::set_token`] and its generation.
+    latest: Arc<Mutex<(u64, Option<Token>)>>,
     /// Bumped by [`Self::set_token`], so a lookup that ran with an older token
     /// does not leave a stale "no avatar". Only this thread reads it.
     generation: u64,
@@ -124,12 +130,14 @@ impl AvatarService {
         let (done_tx, done_rx) = mpsc::channel();
         Self {
             enabled,
-            cache,
-            resolver: Arc::new(Mutex::new(AvatarResolver::new(transport))),
-            applied: Arc::new(AtomicU64::new(0)),
+            shared: Shared {
+                cache,
+                resolver: Arc::new(Mutex::new(AvatarResolver::new(transport))),
+                applied: Arc::new(AtomicU64::new(0)),
+                marks: Arc::new(Mutex::new(())),
+                status: Arc::new(Mutex::new(ApiStatus::default())),
+            },
             latest: Arc::new(Mutex::new((0, None))),
-            marks: Arc::new(Mutex::new(())),
-            status: Arc::new(Mutex::new(ApiStatus::default())),
             generation: 0,
             entries: HashMap::new(),
             ready: VecDeque::new(),
@@ -153,36 +161,32 @@ impl AvatarService {
         *lock(&self.latest) = (self.generation, token);
         self.entries
             .retain(|_, entry| !matches!(entry, Entry::Missing | Entry::Retry(_)));
-        let resolver = Arc::clone(&self.resolver);
+        let shared = self.shared.clone();
         let latest = Arc::clone(&self.latest);
-        let applied = Arc::clone(&self.applied);
-        let marks = Arc::clone(&self.marks);
-        let status = Arc::clone(&self.status);
-        let cache = self.cache.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let mut resolver = lock(&resolver);
+            let mut resolver = lock(&shared.resolver);
             // The newest token, even when an older call's thread gets here last.
             let (generation, token) = lock(&latest).clone();
             // Applied already by a later call's thread: setting it again would
             // drop what the resolver learned since, such as a rate-limit pause.
-            if applied.load(Ordering::Relaxed) == generation {
+            if shared.applied.load(Ordering::Relaxed) == generation {
                 return;
             }
             resolver.set_token(token);
-            *lock(&status) = resolver.status().clone();
-            let _marks = lock(&marks);
-            if let Some(cache) = cache {
+            *lock(&shared.status) = resolver.status().clone();
+            let _marks = lock(&shared.marks);
+            if let Some(cache) = &shared.cache {
                 cache.clear_misses();
             }
-            applied.store(generation, Ordering::Release);
+            shared.applied.store(generation, Ordering::Release);
             ctx.request_repaint();
         });
     }
 
     /// Never waits on a request in flight.
     pub fn api_status(&self) -> ApiStatus {
-        lock(&self.status).clone()
+        lock(&self.shared.status).clone()
     }
 
     /// Uploads the pictures that finished downloading. Call once per frame.
@@ -234,7 +238,9 @@ impl AvatarService {
             Some(Entry::Ready(texture)) => return Some(texture.clone()),
             Some(Entry::Pending | Entry::Missing) => return None,
             Some(Entry::Retry(at)) if Instant::now() < *at => return None,
-            Some(Entry::Stale) if self.applied.load(Ordering::Acquire) != self.generation => {
+            Some(Entry::Stale)
+                if self.shared.applied.load(Ordering::Acquire) != self.generation =>
+            {
                 return None;
             }
             Some(Entry::Retry(_) | Entry::Stale) | None => {}
@@ -261,11 +267,7 @@ impl AvatarService {
             let receiver = Arc::new(Mutex::new(receiver));
             for index in 0..WORKERS {
                 let receiver = Arc::clone(&receiver);
-                let resolver = Arc::clone(&self.resolver);
-                let applied = Arc::clone(&self.applied);
-                let marks = Arc::clone(&self.marks);
-                let status = Arc::clone(&self.status);
-                let cache = self.cache.clone();
+                let shared = self.shared.clone();
                 let done = self.done_tx.clone();
                 let ctx = ctx.clone();
                 let spawned = thread::Builder::new()
@@ -275,8 +277,7 @@ impl AvatarService {
                             let Ok(job) = lock(&receiver).recv() else {
                                 return;
                             };
-                            let (loaded, generation) =
-                                load(&job, &resolver, &applied, &marks, &status, cache.as_ref());
+                            let (loaded, generation) = load(&job, &shared);
                             if done
                                 .send(Done {
                                     key: job.key,
@@ -308,14 +309,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The picture, the miss or the retry for `job`, and the generation of the
 /// token they belong to.
-fn load(
-    job: &Job,
-    resolver: &Mutex<AvatarResolver>,
-    applied: &AtomicU64,
-    marks: &Mutex<()>,
-    status: &Mutex<ApiStatus>,
-    cache: Option<&DiskCache>,
-) -> (Loaded, u64) {
+fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
+    let Shared {
+        cache,
+        resolver,
+        applied,
+        marks,
+        status,
+    } = shared;
+    let cache = cache.as_ref();
     // Read before the disk: the misses of older tokens were gone by then, so
     // a miss found there belongs to this generation or a later one.
     let seen = applied.load(Ordering::Acquire);
@@ -999,13 +1001,13 @@ mod tests {
         release.send(()).expect("release the API request");
         requests.recv().expect("the Gravatar request");
         let deadline = Instant::now() + Duration::from_secs(5);
-        while service.applied.load(Ordering::Acquire) != service.generation
+        while service.shared.applied.load(Ordering::Acquire) != service.generation
             && Instant::now() < deadline
         {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(
-            service.applied.load(Ordering::Acquire),
+            service.shared.applied.load(Ordering::Acquire),
             2,
             "the newest token"
         );
