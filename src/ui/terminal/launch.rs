@@ -241,8 +241,8 @@ pub(super) fn ensure_cwd(path: &Path) -> Result<(), TerminalError> {
 /// process; `tty::Options.env` sets them for the child only.
 ///
 /// A Dock launch leaves `LANG`, `LC_ALL`, and `LC_CTYPE` unset, and the shell
-/// then treats the stream as ASCII. An existing locale is left alone so the
-/// child inherits it.
+/// then treats the stream as ASCII: it gets [`FALLBACK_LOCALE`]. An existing
+/// locale is left alone so the child inherits it.
 pub(super) fn shell_env(
     lang: Option<&str>,
     lc_all: Option<&str>,
@@ -254,10 +254,21 @@ pub(super) fn shell_env(
     ]);
     let blank = |value: Option<&str>| value.is_none_or(str::is_empty);
     if blank(lang) && blank(lc_all) && blank(lc_ctype) {
-        env.insert("LANG".to_owned(), "en_US.UTF-8".to_owned());
+        env.insert("LANG".to_owned(), FALLBACK_LOCALE.to_owned());
     }
     env
 }
+
+/// The locale a shell started without one gets. Linux systems ship `C.UTF-8`
+/// (Debian and Fedora long before glibc 2.35 added it, and musl needs no
+/// locale files), but have `en_US.UTF-8` only where it was generated: bash
+/// warns that it cannot set a locale that is missing. macOS ships
+/// `en_US.UTF-8`.
+const FALLBACK_LOCALE: &str = if cfg!(target_os = "linux") {
+    "C.UTF-8"
+} else {
+    "en_US.UTF-8"
+};
 
 #[cfg(test)]
 mod tests {
@@ -446,17 +457,22 @@ mod tests {
     }
 
     /// (`LANG`, `LC_ALL`, `LC_CTYPE`, `LANG` for the shell). A Dock launch has no
-    /// locale, so the shell gets UTF-8; a locale that is set is inherited.
+    /// locale, so the shell gets UTF-8, the one every Linux system ships there;
+    /// a locale that is set is inherited.
     #[test]
     fn shell_env_names_the_terminal_and_fills_a_missing_locale() {
-        const UTF8: Option<&str> = Some("en_US.UTF-8");
+        let utf8 = Some(if cfg!(target_os = "linux") {
+            "C.UTF-8"
+        } else {
+            "en_US.UTF-8"
+        });
         #[rustfmt::skip]
         let cases = [
-            (None, None, None, UTF8),
-            (Some(""), Some(""), Some(""), UTF8),
+            (None, None, None, utf8),
+            (Some(""), Some(""), Some(""), utf8),
             (Some("fr_FR.UTF-8"), None, None, None),
             (None, Some("C"), None, None),
-            (None, None, UTF8, None),
+            (None, None, Some("en_US.UTF-8"), None),
         ];
         for (lang, lc_all, lc_ctype, given) in cases {
             let env = shell_env(lang, lc_all, lc_ctype);
