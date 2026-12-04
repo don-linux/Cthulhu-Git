@@ -6,8 +6,12 @@
 //! `Options.env` with the parent environment, so no name can be removed
 //! there: the two token names are given empty, and `GIT_*` are inherited.
 //! It is given `TERM` and `COLORTERM` so `clear` and Ctrl+L erase the
-//! screen. It starts the first time the strip is shown and dies with the
-//! [`OpenedRepo`](super::OpenedRepo), or with the app ([`close_all`]).
+//! screen. It starts the first time the strip is shown. Closing the
+//! [`OpenedRepo`](super::OpenedRepo) or the app ([`close_all`]) stops the
+//! shell and every job it started, also one run with `nohup` or `setsid`.
+//! After the shell exits on its own nothing is stopped: its background jobs
+//! live or die by the shell's rules (bash keeps them, zsh hangs them up), as
+//! in any terminal, and its pid may already name another process.
 
 mod input;
 mod launch;
@@ -331,8 +335,8 @@ fn window_size(metrics: &Metrics, pixels_per_point: f32) -> WindowSize {
     }
 }
 
-/// Rounded pixels, at least one. `as u16` would turn NaN into 0, and a zero
-/// cell size makes `TIOCSWINSZ` fail and alacritty exit the process.
+/// Rounded pixels, at least one, so a cell is never reported 0 pixels wide.
+/// `as u16` would turn NaN into 0.
 fn px(points: f32) -> u16 {
     if points.is_finite() {
         points.round().clamp(1.0, f32::from(u16::MAX)) as u16
@@ -348,12 +352,13 @@ fn clamp_cell_px(cells: u16, cell_px: u16) -> u16 {
 }
 
 /// Whether the PTY should take `size`. `Msg::Resize` runs `TIOCSWINSZ` on
-/// the event-loop thread, and alacritty exits the process when that ioctl
-/// fails: EINVAL for a 0-size, which [`window_size`] never reports, and EIO
-/// after the slave hangs up, so an exited or dead child is left alone. Cell
-/// pixels count, so a move between 1x and 2x still updates `ws_xpixel`. The
-/// size is compared first: it is the same on almost every frame, and `alive`
-/// reads `/proc`.
+/// the event-loop thread, and alacritty exits the process if that ioctl
+/// fails. On a PTY master neither Linux (`pty_resize`) nor macOS
+/// (`ttioctl_locked`) fails it, for a zero size or after the slave hung up;
+/// other systems were not checked, so a child that is gone is left alone.
+/// Cell pixels count, so a move between 1x and 2x still updates
+/// `ws_xpixel`. The size is compared first: it is the same on almost every
+/// frame, and `alive` reads `/proc`.
 fn should_resize(current: WindowSize, size: WindowSize, alive: impl FnOnce() -> bool) -> bool {
     let same = current.num_cols == size.num_cols
         && current.num_lines == size.num_lines
