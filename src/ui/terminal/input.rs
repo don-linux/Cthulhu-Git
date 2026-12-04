@@ -443,8 +443,119 @@ fn letter(key: Key) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    use alacritty_terminal::vte::ansi::Processor;
+    #[cfg(unix)]
+    use egui::PointerButton::{Middle, Primary, Secondary};
+    #[cfg(unix)]
+    use egui_kittest::Harness;
+
     use super::*;
     use crate::ui::terminal::tests::grid_metrics;
+    #[cfg(unix)]
+    use crate::ui::terminal::tests::{Strip, click, live_strip};
+
+    /// Ends what one row sent. No report or key sequence contains it.
+    #[cfg(unix)]
+    const SENT_END: &str = "|end|";
+
+    /// A strip whose shell is `cat -v` on a raw tty, so the screen shows the
+    /// bytes a program would read.
+    #[cfg(unix)]
+    fn echo_strip(dir: &std::path::Path) -> Harness<'static, Strip> {
+        let mut harness = live_strip(dir);
+        let inside = harness.state().at(1.5, 1.5);
+        click(&mut harness, inside, Primary);
+        assert!(
+            harness.state().focused(&harness.ctx),
+            "a click focuses the terminal"
+        );
+        let setup = "stty raw -echo; printf 'ready-%d' $((6 * 7)); exec cat -v\r";
+        harness.state().session().write(setup.as_bytes().to_vec());
+        sent_until(&harness, "ready-42");
+        harness
+    }
+
+    /// The screen up to `end`, once it is there.
+    #[cfg(unix)]
+    fn sent_until(harness: &Harness<'_, Strip>, end: &str) -> String {
+        let started = Instant::now();
+        loop {
+            let text: String = {
+                let term = harness.state().session().term.lock();
+                term.grid().display_iter().map(|cell| cell.c).collect()
+            };
+            if let Some(at) = text.find(end) {
+                return text[..at].to_owned();
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "{text}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The bytes `act` sends, as `cat -v` shows them, after the screen is
+    /// reset and a program set `modes`.
+    #[cfg(unix)]
+    fn sent(
+        harness: &mut Harness<'_, Strip>,
+        modes: &[u8],
+        act: &dyn Fn(&mut Harness<'_, Strip>),
+    ) -> String {
+        {
+            let mut term = harness.state().session().term.lock();
+            <Processor>::new().advance(&mut *term, b"\x1bc");
+            <Processor>::new().advance(&mut *term, modes);
+        }
+        act(harness);
+        harness.state().session().write(SENT_END.as_bytes());
+        sent_until(harness, SENT_END)
+    }
+
+    /// (case, modes a program set, input, what the program reads) on a
+    /// real shell.
+    #[cfg(unix)]
+    #[test]
+    fn programs_read_the_bytes_xterm_sends() {
+        type Row<'a> = (
+            &'a str,
+            &'a [u8],
+            &'a dyn Fn(&mut Harness<'_, Strip>),
+            &'a str,
+        );
+        let mac = cfg!(target_os = "macos");
+        let cell = |harness: &Harness<'_, Strip>| harness.state().at(3.5, 2.5);
+        let event = |harness: &mut Harness<'_, Strip>, event: Event| {
+            harness.event(event);
+            harness.step();
+        };
+        let with =
+            |harness: &mut Harness<'_, Strip>, modifiers, act: &dyn Fn(&mut Harness<'_, Strip>)| {
+                harness.event(Event::ModifiersChanged(modifiers));
+                act(harness);
+                harness.event(Event::ModifiersChanged(Modifiers::NONE));
+                harness.step();
+            };
+        let sgr = b"\x1b[?1000h\x1b[?1006h".as_slice();
+        #[rustfmt::skip]
+        let rows: [Row; 8] = [
+            ("click", sgr, &|h| click(h, cell(h), Primary), "^[[<0;4;3M^[[<0;4;3m"),
+            ("middle click", sgr, &|h| click(h, cell(h), Middle), "^[[<1;4;3M^[[<1;4;3m"),
+            ("right click", sgr, &|h| click(h, cell(h), Secondary), "^[[<2;4;3M^[[<2;4;3m"),
+            ("Ctrl+Alt click", sgr, &|h| with(h, Modifiers::CTRL | Modifiers::ALT, &|h| click(h, cell(h), Primary)), "^[[<24;4;3M^[[<24;4;3m"),
+            ("paste", b"", &|h| event(h, Event::Paste("x".to_owned())), "x"),
+            ("bracketed paste", b"\x1b[?2004h", &|h| event(h, Event::Paste("x".to_owned())), "^[[200~x^[[201~"),
+            ("copy, nothing selected", b"", &|h| event(h, Event::Copy), if mac { "" } else { "^C" }),
+            ("cut", b"", &|h| event(h, Event::Cut), if mac { "" } else { "^X" }),
+        ];
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let mut harness = echo_strip(dir.path());
+        for (case, modes, act, expected) in rows {
+            assert_eq!(sent(&mut harness, modes, act), expected, "{case}");
+        }
+    }
 
     /// (key, modifiers, application cursor mode, bytes), as xterm sends them.
     /// A plain letter is text, not a key, so it sends nothing here.

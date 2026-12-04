@@ -1207,31 +1207,64 @@ END
         assert!(!child_can_be_resized(1), "init");
     }
 
-    /// Typing reaches the shell. Escape, Tab and the arrows belong to it too
-    /// (vim, completion, history), so they must not move focus out of the
-    /// terminal. Ctrl+Tab does, so the keyboard is never trapped. The app's
-    /// exit waits for the shell.
+    /// The strip of a [`live_strip`] harness, with where it is drawn and how
+    /// big its cells are, so a test can point at a cell.
     #[cfg(unix)]
-    #[test]
-    fn focused_terminal_keeps_escape_tab_and_arrows_until_ctrl_tab() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let cwd = dir.path().to_owned();
-        let view_id = Id::unique("focus test");
+    pub(super) struct Strip {
+        pub(super) terminal: Option<Terminal>,
+        pub(super) view_id: Id,
+        rect: Rect,
+        cell: Vec2,
+    }
+
+    #[cfg(unix)]
+    impl Strip {
+        /// The point `col` cells right and `row` cells down from the strip's
+        /// top left corner.
+        pub(super) fn at(&self, col: f32, row: f32) -> Pos2 {
+            self.rect.min + Vec2::new(col * self.cell.x, row * self.cell.y)
+        }
+
+        pub(super) fn session(&self) -> &ShellSession {
+            match &self.terminal {
+                Some(Terminal::Live(session)) => session,
+                _ => panic!("the shell is not live"),
+            }
+        }
+
+        pub(super) fn focused(&self, ctx: &egui::Context) -> bool {
+            ctx.memory(|memory| memory.has_focus(focus_id(self.view_id)))
+        }
+    }
+
+    /// A button above a live shell in `dir`.
+    #[cfg(unix)]
+    pub(super) fn live_strip(dir: &Path) -> egui_kittest::Harness<'static, Strip> {
+        let cwd = dir.to_owned();
+        let strip = Strip {
+            terminal: None,
+            view_id: Id::unique("strip test"),
+            rect: Rect::NOTHING,
+            cell: Vec2::ZERO,
+        };
         // The user's prompt may use glyphs the test fonts lack.
         let mut harness = egui_kittest::Harness::builder()
             .with_size(Vec2::new(640.0, 320.0))
             .with_step_dt(1.0 / 60.0)
             .allow_missing_glyphs()
             .build_ui_state(
-                move |ui, terminal: &mut Option<Terminal>| {
+                move |ui, strip: &mut Strip| {
                     let _ = ui.button("Above");
+                    strip.rect = ui.available_rect_before_wrap();
+                    let (_, cell_w, cell_h) = cell_size(ui);
+                    strip.cell = Vec2::new(cell_w, cell_h);
                     let palette = super::super::theme::DEFAULT_THEME.palette;
-                    show(ui, terminal, &cwd, view_id, &palette);
+                    show(ui, &mut strip.terminal, &cwd, strip.view_id, &palette);
                 },
-                None,
+                strip,
             );
         let started = std::time::Instant::now();
-        while !matches!(harness.state(), Some(Terminal::Live(_))) {
+        while !matches!(harness.state().terminal, Some(Terminal::Live(_))) {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
                 "shell did not start"
@@ -1239,39 +1272,63 @@ END
             harness.step();
             thread::sleep(Duration::from_millis(10));
         }
+        harness
+    }
+
+    /// One frame with `button` pressed or released at `pos`.
+    #[cfg(unix)]
+    pub(super) fn press(
+        harness: &mut egui_kittest::Harness<'_, Strip>,
+        pos: Pos2,
+        button: egui::PointerButton,
+        pressed: bool,
+    ) {
+        harness.event(Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        harness.step();
+    }
+
+    /// Hover `pos`, then press and release `button` there.
+    #[cfg(unix)]
+    pub(super) fn click(
+        harness: &mut egui_kittest::Harness<'_, Strip>,
+        pos: Pos2,
+        button: egui::PointerButton,
+    ) {
+        harness.hover_at(pos);
+        press(harness, pos, button, true);
+        press(harness, pos, button, false);
+        harness.step();
+    }
+
+    /// Typing reaches the shell. Escape, Tab and the arrows belong to it too
+    /// (vim, completion, history), so they must not move focus out of the
+    /// terminal. Ctrl+Tab does, so the keyboard is never trapped. The app's
+    /// exit waits for the shell.
+    #[cfg(unix)]
+    #[test]
+    fn focused_terminal_keeps_escape_tab_and_arrows_until_ctrl_tab() {
+        use egui::PointerButton::Primary;
+
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let mut harness = live_strip(dir.path());
+        let started = std::time::Instant::now();
         let inside = Pos2::new(320.0, 200.0);
-        let press = |harness: &mut egui_kittest::Harness<'_, _>, pos, pressed| {
-            harness.event(Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
-            harness.step();
-        };
-        let click = |harness: &mut egui_kittest::Harness<'_, _>| {
-            harness.hover_at(inside);
-            press(harness, inside, true);
-            press(harness, inside, false);
-            harness.step();
-        };
-        click(&mut harness);
-        let focused = |harness: &egui_kittest::Harness<'_, Option<Terminal>>| {
-            harness
-                .ctx
-                .memory(|memory| memory.has_focus(focus_id(view_id)))
-        };
+        click(&mut harness, inside, Primary);
+        let focused =
+            |harness: &egui_kittest::Harness<'_, Strip>| harness.state().focused(&harness.ctx);
         assert!(focused(&harness), "a click focuses the terminal");
         // Text and Enter reach the shell: only the command's output has 42.
         harness.event(Event::Text("echo cthulhu-$((6 * 7))".to_owned()));
         harness.key_press(Key::Enter);
-        let shown = |harness: &egui_kittest::Harness<'_, Option<Terminal>>| match harness.state() {
-            Some(Terminal::Live(session)) => {
-                let term = session.term.lock();
-                let cells = term.renderable_content().display_iter;
-                cells.map(|cell| cell.c).collect::<String>()
-            }
-            _ => String::new(),
+        let shown = |harness: &egui_kittest::Harness<'_, Strip>| {
+            let term = harness.state().session().term.lock();
+            let cells = term.renderable_content().display_iter;
+            cells.map(|cell| cell.c).collect::<String>()
         };
         while !shown(&harness).contains("cthulhu-42") {
             let late = started.elapsed() > Duration::from_secs(10);
@@ -1283,12 +1340,9 @@ END
         for (at, pressed) in [(Pos2::new(20.0, 40.0), true), (inside, false)] {
             harness.hover_at(at);
             harness.step();
-            press(&mut harness, at, pressed);
+            press(&mut harness, at, Primary, pressed);
         }
-        let selected = match harness.state() {
-            Some(Terminal::Live(session)) => session.term.lock().selection_to_string(),
-            _ => None,
-        };
+        let selected = harness.state().session().term.lock().selection_to_string();
         assert!(selected.is_some_and(|text| text.contains("cthulhu-42")));
         for key in [Key::Escape, Key::Tab, Key::ArrowUp, Key::ArrowLeft] {
             harness.key_press(key);
@@ -1308,14 +1362,11 @@ END
                 harness.ctx.memory(egui::Memory::focused).is_some(),
                 "{modifiers:?}+Tab dropped focus instead of moving it"
             );
-            click(&mut harness);
+            click(&mut harness, inside, Primary);
         }
         // The app's exit returns once the shell is stopped and reaped.
-        let Some(Terminal::Live(session)) = harness.state() else {
-            panic!("the shell is gone before the exit");
-        };
-        let pid = session.pid;
-        close_all(harness.state_mut().take(), Duration::from_secs(10));
+        let pid = harness.state().session().pid;
+        close_all(harness.state_mut().terminal.take(), Duration::from_secs(10));
         let gone = cthulhu_git::git::should_signal(pid).is_none();
         assert!(gone, "the shell outlived the app's exit");
     }
