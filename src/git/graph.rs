@@ -13,13 +13,13 @@ use std::path::Path;
 use super::exec::{Git, GitError};
 use super::log::{
     Person, TRAILER_SEPARATOR, UTF8_OUTPUT, author_and_co_authors, is_oid, split_fields,
+    split_idents,
 };
 
 /// Oid, parents, author after and before `.mailmap`, subject, then the
 /// trailer block. `%(trailers)` with `only` and `unfold` exists since Git
 /// 2.15, the minimum this app accepts.
-const GRAPH_FORMAT: &str =
-    "--format=%H%x1f%P%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%s%x1e%(trailers:only,unfold)";
+const GRAPH_FORMAT: &str = "--format=%H%x1f%P%x1f%aN<%aE>%an<%ae>%x1f%s%x1e%(trailers:only,unfold)";
 
 /// How many lane colors the history view cycles. Principal is always `0`.
 /// The theme paints `color % LANE_COLORS`, so this is the palette length too.
@@ -282,9 +282,10 @@ pub fn branch_graph(
 
 /// Parses `git log -z` records written with [`GRAPH_FORMAT`].
 ///
-/// Parents are space-separated. The first six unit separators split the
-/// fixed fields and the last record separator starts the trailer block, so a
-/// unit separator inside the summary stays in the summary.
+/// Parents are space-separated. Unit separators split the fixed fields, the
+/// author's four parts end at `<` and `>` ([`split_idents`]), and the last
+/// record separator starts the trailer block, so a unit separator inside the
+/// summary or a name stays there.
 fn parse_graph_log(stdout: &[u8]) -> Option<Vec<GraphCommit>> {
     stdout
         .split(|byte| *byte == 0)
@@ -294,7 +295,8 @@ fn parse_graph_log(stdout: &[u8]) -> Option<Vec<GraphCommit>> {
 }
 
 fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
-    let [oid, parents, mapped_name, mapped_email, name, email, rest] = split_fields(record)?;
+    let [oid, parents, rest] = split_fields(record)?;
+    let ([mapped_name, mapped_email, name, email], rest) = split_idents(rest)?;
     let split = rest.iter().rposition(|byte| *byte == TRAILER_SEPARATOR)?;
     let (summary, trailers) = (&rest[..split], &rest[split + 1..]);
     if !is_oid(oid) {
@@ -640,7 +642,6 @@ fn commit_colors(
 mod tests {
     use proptest::prelude::*;
 
-    use super::super::log::FIELD_SEPARATOR;
     use super::*;
     use crate::test_support::{OID_A, OID_B, OID_C};
 
@@ -653,13 +654,11 @@ mod tests {
         summary: &str,
         trailers: &str,
     ) -> Vec<u8> {
-        let mut out = oid.as_bytes().to_vec();
-        for field in [parents].into_iter().chain(identity) {
-            out.push(FIELD_SEPARATOR);
-            out.extend_from_slice(field.as_bytes());
-        }
-        out.push(FIELD_SEPARATOR);
-        out.extend_from_slice(summary.as_bytes());
+        let [mapped_name, mapped_email, name, email] = identity;
+        let mut out = format!(
+            "{oid}\x1f{parents}\x1f{mapped_name}<{mapped_email}>{name}<{email}>\x1f{summary}"
+        )
+        .into_bytes();
         out.push(TRAILER_SEPARATOR);
         out.extend_from_slice(trailers.as_bytes());
         out.push(0);

@@ -260,21 +260,24 @@ fn graph_and_latest_commit_read_co_author_trailers() {
     let hover = commit_hover(&repo.git, &info.root, &detail.oid).expect("hover");
     assert_eq!(hover.co_authors, sealed.co_authors);
 
-    // `.mailmap` renames the author in both reads, and the recorded address
-    // stays an alias, for avatars and for folding.
+    // `.mailmap` renames the author in every read, and the recorded address
+    // stays an alias, for avatars and for folding. A unit separator inside
+    // the name stays in the name.
     repo.write(
         ".mailmap",
-        "Great Old One <great@rlyeh.test> cthulhu <cthulhu@example.invalid>\n",
+        "Great\u{1f}Old One <great@rlyeh.test> cthulhu <cthulhu@example.invalid>\n",
     );
     let mapped = Person {
         aliases: vec!["cthulhu@example.invalid".to_owned()],
-        ..Person::new("Great Old One", "great@rlyeh.test")
+        ..Person::new("Great\u{1f}Old One", "great@rlyeh.test")
     };
     assert_eq!(repo.graph(10).expect("graph").rows[1].author, mapped);
     let detail = latest_commit(&repo.git, &info.root, &info.head)
         .expect("detail")
         .expect("commit");
     assert_eq!(detail.author.name, mapped.name);
+    let hover = commit_hover(&repo.git, &info.root, &detail.oid).expect("hover");
+    assert_eq!(hover.author, detail.author);
 }
 
 /// The merge brings in a file named in NFD. macOS git stores it as NFC; either

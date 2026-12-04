@@ -16,7 +16,9 @@ pub(crate) const FIELD_SEPARATOR: u8 = 0x1f;
 /// Between free text and `%(trailers:only,unfold)`: the graph prints the
 /// subject then the trailers, the detail and the hover the trailers then the
 /// message. A different byte from [`FIELD_SEPARATOR`], so a unit separator in
-/// either one stays put.
+/// either one stays put. A trailer that holds this byte itself, which only a
+/// hand-made message does, is cut there: the graph then loses the co-authors
+/// before it and the hover those after it.
 pub(crate) const TRAILER_SEPARATOR: u8 = 0x1e;
 
 /// The first `N` fields of `record`, split on [`FIELD_SEPARATOR`].
@@ -25,6 +27,21 @@ pub(crate) const TRAILER_SEPARATOR: u8 = 0x1e;
 pub(crate) fn split_fields<const N: usize>(record: &[u8]) -> Option<[&[u8]; N]> {
     let fields: Vec<&[u8]> = record.splitn(N, |byte| *byte == FIELD_SEPARATOR).collect();
     fields.try_into().ok()
+}
+
+/// The author after and before `.mailmap`, written `%aN<%aE>%an<%ae>` and
+/// followed by a [`FIELD_SEPARATOR`], then the bytes after that separator.
+/// git ends a name at its first `<` and an address at its first `>`, so
+/// neither can hold the byte that ends it, while either may hold `0x1f`.
+pub(crate) fn split_idents(record: &[u8]) -> Option<([&[u8]; 4], &[u8])> {
+    let mut rest = record;
+    let mut idents = [&rest[..0]; 4];
+    for (ident, end) in idents.iter_mut().zip(*b"<><>") {
+        let at = rest.iter().position(|byte| *byte == end)?;
+        *ident = &rest[..at];
+        rest = &rest[at + 1..];
+    }
+    Some((idents, rest.strip_prefix(&[FIELD_SEPARATOR])?))
 }
 
 /// A full or abbreviated object name: hex digits, at least one. A name that
@@ -201,11 +218,11 @@ pub struct CommitDetail {
     pub message: String,
 }
 
-/// Oid, author after and before `.mailmap`, author time in Unix seconds and
-/// in the local zone, the trailer block, then the message. The detail and the
-/// hover both read it with [`parse_commit`].
+/// Oid, author after and before `.mailmap` ([`split_idents`]), author time in
+/// Unix seconds and in the local zone, the trailer block, then the message.
+/// The detail and the hover both read it with [`parse_commit`].
 const COMMIT_FORMAT: &str =
-    "--format=%H%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B";
+    "--format=%H%x1f%aN<%aE>%an<%ae>%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B";
 
 /// One [`COMMIT_FORMAT`] record, before a view applies its own rules.
 struct CommitRecord<'a> {
@@ -217,20 +234,13 @@ struct CommitRecord<'a> {
     message: &'a [u8],
 }
 
-/// The first seven unit separators split the fixed fields, the first record
-/// separator ends the trailer block, and the rest is the message, so
-/// separators inside the message are kept.
+/// Unit separators split the fixed fields, the first record separator ends
+/// the trailer block, and the rest is the message, so separators inside the
+/// message are kept.
 fn parse_commit(record: &[u8]) -> Option<CommitRecord<'_>> {
-    let [
-        oid,
-        mapped_name,
-        mapped_email,
-        name,
-        email,
-        unix,
-        authored_at,
-        rest,
-    ] = split_fields(record)?;
+    let [oid, rest] = split_fields(record)?;
+    let ([mapped_name, mapped_email, name, email], rest) = split_idents(rest)?;
+    let [unix, authored_at, rest] = split_fields(rest)?;
     let (trailers, message) = split_trailers(rest)?;
     if !is_oid(oid) {
         return None;
@@ -1004,12 +1014,9 @@ mod tests {
     /// A [`COMMIT_FORMAT`] record by Ada Voss, with git's record newline.
     fn detail_record(oid: &str, date: &str, message: &[u8]) -> Vec<u8> {
         let (name, email) = ("Ada Voss", "ada@miskatonic.test");
-        let mut out = oid.as_bytes().to_vec();
-        for field in [name, email, name, email, "1792598400", date] {
-            out.push(FIELD_SEPARATOR);
-            out.extend_from_slice(field.as_bytes());
-        }
-        out.push(FIELD_SEPARATOR);
+        let mut out =
+            format!("{oid}\x1f{name}<{email}>{name}<{email}>\x1f1792598400\x1f{date}\x1f")
+                .into_bytes();
         out.extend_from_slice(&trailer_lines(message));
         out.push(TRAILER_SEPARATOR);
         out.extend_from_slice(message);
