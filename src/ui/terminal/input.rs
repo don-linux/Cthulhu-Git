@@ -334,25 +334,29 @@ fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     payload.into_bytes()
 }
 
-/// Bytes for `Event::Text`. Option's composed character is that text.
-/// A plain ASCII letter with Alt still belongs to the ESC+letter path.
+/// Bytes for `Event::Text`. Alt and an ASCII letter is sent by its key event
+/// as ESC+letter, so the text adds nothing. Other text with Alt is Option's
+/// composed character on macOS, and goes after ESC elsewhere, as xterm sends
+/// Alt+. or Alt+1 for readline.
 fn text_input_bytes(text: &str, modifiers: Modifiers) -> Option<Vec<u8>> {
     if modifiers.ctrl || text.is_empty() {
         return None;
     }
-    if modifiers.alt && !option_text_is_composed(text) {
-        return None;
+    if !modifiers.alt || option_text_is_composed(text) {
+        return Some(text.as_bytes().to_vec());
     }
-    Some(text.as_bytes().to_vec())
+    (!is_ascii_letter(text)).then(|| [b"\x1b", text.as_bytes()].concat())
 }
 
+/// Text that macOS composed with Option, such as å or ≥: anything but a plain
+/// ASCII letter.
 fn option_text_is_composed(text: &str) -> bool {
+    cfg!(target_os = "macos") && !text.is_empty() && !is_ascii_letter(text)
+}
+
+fn is_ascii_letter(text: &str) -> bool {
     let mut chars = text.chars();
-    match chars.next() {
-        Some(ch) if chars.next().is_none() && ch.is_ascii_alphabetic() => false,
-        Some(_) => true,
-        None => false,
-    }
+    matches!((chars.next(), chars.next()), (Some(ch), None) if ch.is_ascii_alphabetic())
 }
 
 fn alt_letter_key_is_redundant(event: &Event) -> bool {
@@ -813,19 +817,50 @@ mod tests {
         }
     }
 
+    /// (text, modifiers, bytes on macOS, bytes elsewhere). Alt and an ASCII
+    /// letter is its key's ESC+letter, so the text sends nothing. Other text
+    /// with Alt is Option's composed character on macOS, and comes after ESC
+    /// elsewhere. Only a composed character drops its key's ESC+letter.
     #[test]
-    fn option_text_is_the_composed_character() {
-        let bytes = text_input_bytes(
-            "å",
-            Modifiers {
-                alt: true,
-                ..Modifiers::NONE
-            },
-        )
-        .expect("composed text");
-        assert_eq!(bytes, "å".as_bytes());
-        assert!(!bytes.contains(&0x1b));
-        assert!(!bytes.windows(2).any(|pair| pair == [0x1b, b'a']));
+    fn text_with_alt_is_composed_only_on_macos() {
+        const NONE: Modifiers = Modifiers::NONE;
+        const ALT: Modifiers = Modifiers::ALT;
+        let mac = cfg!(target_os = "macos");
+        #[rustfmt::skip]
+        let rows: [(&str, Modifiers, Option<&str>, Option<&str>); 8] = [
+            ("a", NONE, Some("a"), Some("a")),
+            ("a", Modifiers::CTRL, None, None),
+            ("", NONE, None, None),
+            ("a", ALT, None, None),
+            ("A", ALT.plus(Modifiers::SHIFT), None, None),
+            ("å", ALT, Some("å"), Some("\x1bå")),
+            ("ab", ALT, Some("ab"), Some("\x1bab")),
+            ("1", ALT, Some("1"), Some("\x1b1")),
+        ];
+        for (text, modifiers, on_mac, elsewhere) in rows {
+            let expected = if mac { on_mac } else { elsewhere }.map(str::as_bytes);
+            let bytes = text_input_bytes(text, modifiers);
+            assert_eq!(bytes.as_deref(), expected, "{text:?} {modifiers:?}");
+            let composed = mac && modifiers.alt && on_mac.is_some();
+            assert_eq!(option_text_is_composed(text), composed, "{text:?}");
+        }
+        let key = |key, modifiers, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        for (event, redundant) in [
+            (key(Key::A, ALT, true), true),
+            (key(Key::A, ALT.plus(Modifiers::CTRL), true), false),
+            (key(Key::A, NONE, true), false),
+            (key(Key::Enter, ALT, true), false),
+            (key(Key::A, ALT, false), false),
+            (Event::Text("a".to_owned()), false),
+        ] {
+            assert_eq!(alt_letter_key_is_redundant(&event), redundant, "{event:?}");
+        }
     }
 
     #[test]
