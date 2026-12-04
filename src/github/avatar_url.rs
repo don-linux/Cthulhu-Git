@@ -13,7 +13,8 @@ const AVATAR_PX: u32 = 96;
 const NOREPLY_DOMAIN: &str = "@users.noreply.github.com";
 
 /// Addresses whose GitHub account is known but not derivable from the address.
-/// Each id was checked against `https://github.com/{login}.png`.
+/// Each id is the one `https://github.com/{login}.png` redirects to, so the
+/// picture is the account's own.
 const KNOWN_ACCOUNTS: [(&str, &str); 1] = [("cursoragent@cursor.com", "199161495")];
 
 /// Lowercase hex SHA-256 of `text`.
