@@ -114,15 +114,17 @@ fn run_gh(command: &mut Command, timeout: Duration) -> Result<Token, GhError> {
     });
     let started = Instant::now();
     let success = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if started.elapsed() >= timeout => {
+        match crate::git::has_exited(&mut child) {
+            // Returns at once: gh has exited.
+            Ok(true) => break child.wait().map_err(GhError::Wait)?.success(),
+            Ok(false) if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 drop(receiver);
                 return Err(GhError::TimedOut);
             }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Ok(false) => thread::sleep(Duration::from_millis(10)),
+            // The pid may no longer be gh's: nothing is signaled.
             Err(error) => return Err(GhError::Wait(error)),
         }
     };

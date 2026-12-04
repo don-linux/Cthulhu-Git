@@ -571,10 +571,8 @@ fn capture(
                 });
             }
             Ok(false) => {}
-            Err(error) => {
-                stop_running(child);
-                return Err(GitError::Spawn(error));
-            }
+            // The pid may no longer be git's (see `has_exited`).
+            Err(error) => return Err(GitError::Spawn(error)),
         }
         // This thread still holds `tx`, so the channel never disconnects:
         // once both readers are done this waits one `POLL` instead of spinning.
@@ -617,14 +615,22 @@ fn capture(
     }
 }
 
-/// Whether git has exited. On Unix it is left unreaped (`WNOWAIT`), so its
-/// pid and its group's id stay its own until `wait` reaps it.
-fn has_exited(child: &mut Child) -> io::Result<bool> {
+/// Whether `child` (git, or `gh` for the token import) has exited. On Unix
+/// it is left unreaped (`WNOWAIT`), so its pid and its group's id stay its
+/// own until `wait` reaps it.
+///
+/// An interrupted wait is retried. With `WNOHANG` the only other failure is
+/// ECHILD: something else reaped the child, as an ignored `SIGCHLD` does, so
+/// its pid may already name another process. After an error the caller
+/// returns without signaling anything.
+pub(crate) fn has_exited(child: &mut Child) -> io::Result<bool> {
     #[cfg(unix)]
     {
+        use rustix::io::retry_on_intr;
         use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        Ok(waitid(WaitId::Pid(Pid::from_child(child)), options)?.is_some())
+        let pid = Pid::from_child(child);
+        Ok(retry_on_intr(|| waitid(WaitId::Pid(pid), options))?.is_some())
     }
     #[cfg(not(unix))]
     {

@@ -7,6 +7,10 @@
 //! list has to be taken while the parent is still alive: after it exits, the
 //! child is reparented to init and walking `PPid` no longer reaches the git
 //! process.
+//!
+//! Nothing here is called after a wait on the process failed: other than
+//! EINTR, which is retried, that failure is ECHILD, and the pid may already
+//! name another process (`exec::has_exited`).
 
 use std::collections::HashMap;
 use std::thread;

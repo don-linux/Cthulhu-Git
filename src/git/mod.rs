@@ -22,6 +22,7 @@ pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
 pub(crate) use discover::{is_executable, path_candidates};
 #[cfg(windows)]
 pub use exec::CREATE_NO_WINDOW;
+pub(crate) use exec::has_exited;
 pub use exec::{Git, GitError, GitVersion, env_names_match, inherited_git_var_is_cleared};
 pub use glance::{CommitGlance, Divergence, RepoGlance, glance};
 pub use graph::{
