@@ -10,7 +10,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -27,6 +27,7 @@ use eframe::egui::{
 };
 
 use super::clock::now_unix;
+use super::lock;
 use super::theme::Palette;
 
 const WORKERS: usize = 4;
@@ -302,12 +303,6 @@ impl AvatarService {
         }
         self.jobs.as_ref()
     }
-}
-
-/// A poisoned lock only means a worker panicked mid-request; the state is
-/// still usable.
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The picture, the miss or the retry for `job`, and the generation of the

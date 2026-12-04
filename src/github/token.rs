@@ -72,6 +72,9 @@ fn store_error(error: &keyring::Error) -> TokenStoreError {
     }
 }
 
+/// A poisoned lock only means a thread panicked while it held the lock; what
+/// it guards is whole. The bin has its own copy in `ui/mod.rs`: the lib and
+/// the bin share no private helper.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

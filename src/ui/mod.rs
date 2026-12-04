@@ -35,7 +35,7 @@ mod widgets;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -249,17 +249,17 @@ impl GitFinder {
     /// The lock is not held while searching, so the UI thread never waits
     /// for a search running on a worker.
     fn git(&self) -> Result<Git, GitError> {
-        if let Some(git) = self.found().clone() {
+        if let Some(git) = lock(&self.found).clone() {
             return Ok(git);
         }
         let git = (self.find)()?;
-        *self.found() = Some(git.clone());
+        *lock(&self.found) = Some(git.clone());
         Ok(git)
     }
 
     fn forget_if_gone(&self, error: &GitError) {
         if matches!(error, GitError::Spawn(_)) {
-            *self.found() = None;
+            *lock(&self.found) = None;
         }
     }
 
@@ -280,11 +280,6 @@ impl GitFinder {
             Ok(result) => result.map_err(|error| self.fail(error)),
             Err(Stopped) => Err(JobError::Stopped(stopped)),
         }
-    }
-
-    fn found(&self) -> std::sync::MutexGuard<'_, Option<Git>> {
-        // A panic elsewhere cannot leave a half-written `Option<Git>` behind.
-        self.found.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -559,6 +554,13 @@ impl CthulhuApp {
 /// that could not be read or parsed is the user's: the window shows the
 /// error and keeps the defaults in memory, and nothing is ever written over
 /// it, including recents, the theme, and `github_token_in_keyring`.
+/// A poisoned lock only means a thread panicked while it held the lock; what
+/// it guards is whole, so the window keeps going. `github/token.rs` has its
+/// own copy: the lib and the bin share no private helper.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn load_settings(path: Option<PathBuf>) -> (Settings, Option<PathBuf>, Option<String>) {
     let Some(path) = path else {
         let error = "No home folder was found, so settings will not be saved.";
