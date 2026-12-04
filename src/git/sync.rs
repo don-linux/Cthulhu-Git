@@ -228,12 +228,11 @@ fn branch_name_is_switchable(name: &str) -> bool {
     })
 }
 
-/// ASCII controls, whitespace, and the characters git treats specially in a
-/// ref name or a refspec.
+/// ASCII controls, the ASCII space, and the characters git treats specially
+/// in a ref name or a refspec. git checks bytes, so a Unicode space such as
+/// U+3000 or U+00A0 is a legal ref name.
 fn ref_char_forbidden(ch: char) -> bool {
-    ch.is_ascii_control()
-        || ch.is_whitespace()
-        || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    ch.is_ascii_control() || matches!(ch, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\')
 }
 
 #[cfg(test)]
@@ -277,6 +276,12 @@ mod tests {
         ("origin", MAIN, "", None),
         ("origin", MAIN, "refs/heads/main", None),
         ("origin", MAIN, "refs/remotes/origin/m*", None),
+        (
+            "origin",
+            "refs/heads/ma\u{3000}in",
+            "refs/remotes/origin/ma\u{3000}in",
+            Some("+refs/heads/ma\u{3000}in:refs/remotes/origin/ma\u{3000}in"),
+        ),
     ];
 
     #[test]
@@ -344,6 +349,12 @@ mod tests {
             Some(&["switch", "--no-guess", "--", "--guess"]),
         ),
         (SWITCH, "-B", Some(&["switch", "--no-guess", "--", "-B"])),
+        // git checks bytes: a Unicode space is part of a legal name.
+        (
+            SWITCH,
+            "ma\u{a0}in\u{2003}\u{85}",
+            Some(&["switch", "--no-guess", "--", "ma\u{a0}in\u{2003}\u{85}"]),
+        ),
         // Before 2.23 checkout would read a leading `-` as an option.
         (OLD, "main", Some(&["checkout", "main", "--"])),
         (OLD, "feature/foo", Some(&["checkout", "feature/foo", "--"])),
