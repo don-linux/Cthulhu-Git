@@ -175,11 +175,15 @@ const MACOS_MACPORTS_GIT: &str = "/opt/local/bin/git";
 const MACOS_CLT_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 const MACOS_XCODE_GIT: &str = "/Applications/Xcode.app/Contents/Developer/usr/bin/git";
 const MACOS_SHIM_GIT: &str = "/usr/bin/git";
+/// The git of the developer folder `xcode-select -s` chose, through the link
+/// it writes. That folder may be an Xcode under another name, such as
+/// `Xcode-beta.app`.
+const MACOS_SELECTED_GIT: &str = "/var/db/xcode_select_link/usr/bin/git";
 
 /// Finder starts the app with a `PATH` that has no Homebrew. `/usr/bin/git`
 /// on macOS is a stub that opens the Command Line Tools installer and often
 /// never exits, so it is searched only when a real developer git is already
-/// installed. MacPorts lives at `/opt/local/bin/git`, after Homebrew and
+/// installed or selected. MacPorts lives at `/opt/local/bin/git`, after Homebrew and
 /// `/usr/local`. `exists` is injected so Linux tests can lock the table.
 fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let clt = Path::new(MACOS_CLT_GIT);
@@ -195,7 +199,7 @@ fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     if exists(xcode) {
         paths.push(xcode.to_path_buf());
     }
-    if exists(clt) || exists(xcode) {
+    if exists(clt) || exists(xcode) || exists(Path::new(MACOS_SELECTED_GIT)) {
         paths.push(PathBuf::from(MACOS_SHIM_GIT));
     }
     paths
@@ -429,6 +433,16 @@ mod tests {
                     USR_LOCAL_GIT,
                     MACOS_MACPORTS_GIT,
                     MACOS_XCODE_GIT,
+                    MACOS_SHIM_GIT,
+                ]),
+            ),
+            (
+                "macos: the stub for an xcode selected under another name",
+                macos_fallback_paths(only(MACOS_SELECTED_GIT)),
+                paths(&[
+                    HOMEBREW_GIT,
+                    USR_LOCAL_GIT,
+                    MACOS_MACPORTS_GIT,
                     MACOS_SHIM_GIT,
                 ]),
             ),

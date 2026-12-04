@@ -201,7 +201,8 @@ does not stop the search.
      `/opt/local/bin/git` (MacPorts), then the Command Line Tools or Xcode
      `git` when that file exists. `/usr/bin/git` is the Xcode stub that opens
      the installer, so it is tried only after one of those developer copies
-     is present.
+     is present, or when the folder `xcode-select -s` chose has a `git`, such
+     as an Xcode under another name.
    - Windows: `%ProgramFiles%\Git\cmd\git.exe`, `%ProgramFiles%\Git\bin\git.exe`,
      `%ProgramFiles(x86)%\Git\cmd\git.exe`,
      `%LOCALAPPDATA%\Programs\Git\cmd\git.exe`, `%USERPROFILE%\scoop\shims\git.exe`,
