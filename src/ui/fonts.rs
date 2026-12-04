@@ -1,11 +1,10 @@
 //! Bundled faces for the interface and the terminal.
 //!
 //! Each face is compiled into the binary. Behind it in every chain come
-//! egui's bundled icon and monochrome emoji fonts, so most emoji look the same
-//! on every system. Only a character none of them has comes from the system
-//! fonts eframe looks up (its `system_fonts` feature): CJK, and emoji newer
-//! than egui's Noto Emoji, such as 🧪 or 🩹, drawn in color when the system's
-//! emoji font is.
+//! egui's icon font, Noto Color Emoji and egui's own monochrome emoji fonts,
+//! so every emoji (every gitmoji among them) is drawn in color and looks the
+//! same on every system. Only a character none of them has comes from the
+//! system fonts eframe looks up (its `system_fonts` feature), such as CJK.
 //!
 //! egui loads `set_fonts` at once when no text has been laid out yet in the
 //! pass, otherwise on the next pass. A named family egui has not loaded draws
@@ -35,6 +34,19 @@ pub const BUILTIN_TERMINAL_ID: &str = "builtin";
 
 /// Departure Mono is a pixel face. 11pt lands on its grid.
 const DEPARTURE_SIZE: f32 = 11.0;
+
+/// Noto Color Emoji 2.057, its `COLRv1` build. egui's own emoji font is
+/// monochrome and an older cut that lacks 15 of the 76 gitmoji, such as 🧪,
+/// 🩹 and 🏗; the system's emoji font differs from one OS to the next, or is
+/// missing.
+const NOTO_COLOR_EMOJI: &[u8] =
+    include_bytes!("../../assets/fonts/noto-color-emoji/Noto-COLRv1.ttf");
+
+/// The id of [`NOTO_COLOR_EMOJI`] in egui's font map.
+const NOTO_COLOR_EMOJI_ID: &str = "noto-color-emoji";
+
+/// egui's emoji font. [`NOTO_COLOR_EMOJI`] goes right in front of it.
+const EGUI_EMOJI_ID: &str = "NotoEmoji-Regular";
 
 /// One copy of the file. Appearance and Terminal both offer this face.
 const OBEL_MONO: &[u8] = include_bytes!("../../assets/fonts/obel-mono/ObelMono-Regular.ttf");
@@ -224,6 +236,19 @@ pub fn terminal_font_id(ui: &egui::Ui) -> FontId {
 /// egui's icon and emoji fallbacks stay at the end of each chain.
 fn definitions(ui_id: &str, terminal_id: Option<&str>) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
+    // In egui's chains, so every chain built from them below has it too.
+    // Unscaled, as eframe draws a system font.
+    fonts.font_data.insert(
+        NOTO_COLOR_EMOJI_ID.to_owned(),
+        Arc::new(FontData::from_static(NOTO_COLOR_EMOJI)),
+    );
+    for chain in fonts.families.values_mut() {
+        let at = chain
+            .iter()
+            .position(|name| name == EGUI_EMOJI_ID)
+            .unwrap_or(chain.len());
+        chain.insert(at, NOTO_COLOR_EMOJI_ID.to_owned());
+    }
     let fallbacks = proportional_fallbacks(&fonts);
     let monospace = fonts
         .families
@@ -264,7 +289,7 @@ fn definitions(ui_id: &str, terminal_id: Option<&str>) -> FontDefinitions {
 }
 
 /// egui's proportional list starts with Ubuntu Light. The rest are its icon
-/// and monochrome emoji fonts.
+/// font and the monochrome emoji fonts.
 fn proportional_fallbacks(fonts: &FontDefinitions) -> Vec<String> {
     fonts
         .families
@@ -286,6 +311,10 @@ mod tests {
 
     /// nf-oct-terminal. Meslo LGS NF has it; Obel Mono does not.
     const PROMPT_ICON: char = '\u{f120}';
+
+    /// Every code point of the 76 gitmoji (gitmoji.dev, without the variation
+    /// selectors and the joiner of 🧑‍💻).
+    const GITMOJI: &str = "🎨⚡🔥🐛🚑✨📝🚀💄🎉✅🔒🔐🔖🚨🚧💚⬇⬆📌👷📈♻➕➖🔧🔨🌐✏💩⏪🔀📦👽🚚📄💥🍱♿💡🍻💬🗃🔊🔇👥🚸🏗📱🤡🥚🙈📸⚗🔍🏷🌱🚩🥅💫🗑🛂🩹🧐⚰🧪👔🩺🧱🧑💻💸🧵🦺✈🦖";
 
     /// (saved id, interface face, terminal face). Case and the whitespace
     /// around an id do not matter; anything else that is not a bundled id is
@@ -421,7 +450,9 @@ mod tests {
     /// its terminal face first in the terminal chain, with egui's monospace
     /// behind it; no terminal face installs no terminal family. Every bundled
     /// face stays registered under its own name, with its own file: an id in
-    /// both catalogs is one face.
+    /// both catalogs is one face. Every chain has Noto Color Emoji right
+    /// in front of egui's, and every gitmoji has a glyph without the system's
+    /// fonts.
     #[test]
     fn every_face_pair_builds_both_chains_without_clobbering_the_other() {
         let terminal_family = FontFamily::Name(TERMINAL_FAMILY.into());
@@ -453,11 +484,16 @@ mod tests {
                     let own = data.is_some_and(|data| (*data.font).as_ref() == face.bytes);
                     assert!(own, "{case}: {} is not registered with its file", face.id);
                 }
+                for (family, chain) in &fonts.families {
+                    let at = |id| chain.iter().position(|name| name == id);
+                    let before_egui = at(NOTO_COLOR_EMOJI_ID).map(|ours| ours + 1);
+                    assert_eq!(before_egui, at(EGUI_EMOJI_ID), "{case}: {family:?}");
+                }
             }
         }
 
-        // One real load. A missing glyph measures zero wide, so Meslo's prompt
-        // icon is its own glyph, not a fallback's, and the emoji is egui's.
+        // One real load, without the system's fonts. A missing glyph measures
+        // zero wide, so Meslo's prompt icon is its own glyph, not a fallback's.
         let ctx = egui::Context::default();
         ctx.begin_pass(egui::RawInput::default());
         FontService::default().sync(&ctx, None, Some(DEFAULT_TERMINAL_ID));
@@ -467,7 +503,17 @@ mod tests {
             assert!(fonts.glyph_width(&obel, 'M') > 0.0);
             assert!(fonts.glyph_width(&meslo, PROMPT_ICON) > 0.0);
             assert_eq!(fonts.glyph_width(&obel, PROMPT_ICON), 0.0);
-            assert!(fonts.glyph_width(&FontId::proportional(14.0), '\u{1f419}') > 0.0);
+            let terminal = FontId::new(14.0, FontFamily::Name(TERMINAL_FAMILY.into()));
+            for font in [
+                FontId::proportional(14.0),
+                FontId::monospace(14.0),
+                terminal,
+            ] {
+                for emoji in GITMOJI.chars() {
+                    let width = fonts.glyph_width(&font, emoji);
+                    assert!(width > 0.0, "{emoji} has no glyph in {:?}", font.family);
+                }
+            }
         });
         finish_pass(&ctx);
     }

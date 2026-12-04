@@ -9,11 +9,10 @@ font.
 
 The operating system's fonts are used only for a character no bundled face
 has, such as Chinese, Japanese or Korean text. eframe looks them up through
-its default `system_fonts` feature. egui's monochrome emoji fonts sit at the
-end of every chain, so most emoji look the same on every system. An emoji
-newer than those fonts, such as 🧪, 🩹 or 🏗, comes from the system's emoji
-font instead: in color when that font is, such as Noto Color Emoji on most
-Linux desktops, and as a box on a system with no emoji font.
+its default `system_fonts` feature. Emoji never get that far: Noto Color
+Emoji and then egui's monochrome emoji fonts sit at the end of every chain,
+so every emoji, every gitmoji among them, is drawn in color and looks the
+same on every system.
 
 ## How it works
 
@@ -44,6 +43,7 @@ the Regular cut of each family is bundled.
 | `src/ui/fonts.rs` | `DEFAULT_UI_ID` | Ubuntu |
 | `src/ui/fonts.rs` | `DEFAULT_TERMINAL_ID` | Meslo LGS NF |
 | `src/ui/fonts.rs` | `BUILTIN_TERMINAL_ID` | `builtin`, the monospace shipped with egui |
+| `src/ui/fonts.rs` | `NOTO_COLOR_EMOJI` | The color emoji face, in front of egui's emoji fonts in every chain |
 | `src/ui/fonts.rs` | `FontService::sync` | Installs both choices with one `set_fonts`, only when either changed |
 | `src/ui/fonts.rs` | `terminal_font_id`, `preview_font` | Read the faces egui has loaded, so the terminal grid and the specimens never draw a family that is not there yet |
 | `src/ui/settings.rs` | Appearance page | Interface choice |
@@ -76,6 +76,24 @@ the Regular cut of each family is bundled.
 app. Departure Mono is drawn at 11 pt so its pixels sit on the grid. Meslo
 LGS NF is the face that includes prompt icons.
 
+## Emoji
+
+| Id | Name | File | License |
+| -- | ---- | ---- | ------- |
+| `noto-color-emoji` | Noto Color Emoji 2.057 | `assets/fonts/noto-color-emoji/Noto-COLRv1.ttf` | SIL OFL 1.1 |
+
+The file is `2D/fonts/Noto-COLRv1.ttf` from
+[googlefonts/noto-emoji](https://github.com/googlefonts/noto-emoji) at commit
+`1ffdd21` (Emoji 18), unchanged. `OFL.txt` is the `LICENSE` beside it. It is
+the COLRv1 build, about half the size of the bitmap one, and egui paints it
+in color with `vello_cpu`; egui's text shaping joins flags and sequences such
+as 🧑‍💻 into one emoji. It covers the 76 gitmoji (1 508 code points, against 887
+in egui's Noto Emoji). `definitions` puts it right in front of egui's Noto
+Emoji in every chain: the interface, the terminal and the built-in monospace.
+It is drawn unscaled, as eframe draws a system font. A symbol the chosen face
+already has, such as `©`, still comes from that face. It is not a face to
+choose, and settings do not name it.
+
 ## Faces egui ships
 
 egui's default fonts (crate `epaint_default_fonts`) are compiled in as well.
@@ -88,7 +106,7 @@ upgraded.
 | Face | Used for | License file |
 | ---- | -------- | ------------ |
 | Hack | hashes, diffs, the `builtin` terminal face | `Hack-Regular.txt` (MIT, Bitstream Vera) |
-| Noto Emoji | emoji fallback | `OFL.txt` (SIL OFL 1.1) |
+| Noto Emoji | monochrome fallback behind Noto Color Emoji | `OFL.txt` (SIL OFL 1.1) |
 | emoji-icon-font | symbol fallback | `emoji-icon-font-mit-license.txt` (MIT) |
 | egui-icons | the logos in `egui::special_emojis`, a subset of emoji-icon-font | `emoji-icon-font-mit-license.txt` (MIT) |
 | Ubuntu Light | fallback after Hack for symbols such as `√` | `UFL.txt` (Ubuntu Font Licence 1.0) |

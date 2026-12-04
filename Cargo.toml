@@ -16,8 +16,8 @@ dunce = "1.0.5"
 # window position, restored size, and whether it was maximized.
 eframe = { version = "0.37.0", features = ["persistence"] }
 # Only for this feature, which eframe does not forward: egui bundles its
-# monochrome emoji fonts again, so emoji look the same on every system
-# instead of coming from the system's color emoji font.
+# monochrome emoji fonts again. They sit behind Noto Color Emoji in
+# assets/fonts, for the symbols only they have.
 egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 # The SVG loader alone: the interface icons and the logo are rendered at the
 # size and scale they are drawn at.
