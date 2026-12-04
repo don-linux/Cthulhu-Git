@@ -942,7 +942,9 @@ mod tests {
     }
 
     /// `cwd`, args, raw exit status, stderr, and the message of the error.
-    /// `{status}` stands for the exit status.
+    /// `{status}` stands for the exit status, and `{root}` for what makes a
+    /// path absolute here: nothing, or a drive on Windows, where git writes
+    /// `C:/…`.
     const FAILURES: &[(&str, &[&str], i32, &str, &str)] = &[
         (
             "/tmp/somewhere",
@@ -991,14 +993,14 @@ mod tests {
         ),
         // The path comes from git's safe.directory hint, then from the quotes.
         (
-            "/srv/shared/repo/sub",
+            "{root}/srv/shared/repo/sub",
             &["rev-parse"],
             128,
-            "fatal: detected dubious ownership in repository at '/srv/shared/repo'\n\
+            "fatal: detected dubious ownership in repository at '{root}/srv/shared/repo'\n\
              To add an exception for this directory, call:\n\n\
-             \tgit config --global --add safe.directory /srv/shared/repo",
-            "Git refuses to open /srv/shared/repo because it is owned by another user. \
-             If you trust it, run: git config --global --add safe.directory /srv/shared/repo",
+             \tgit config --global --add safe.directory {root}/srv/shared/repo",
+            "Git refuses to open {root}/srv/shared/repo because it is owned by another user. \
+             If you trust it, run: git config --global --add safe.directory {root}/srv/shared/repo",
         ),
         (
             "/home/not a git repository",
@@ -1012,14 +1014,15 @@ mod tests {
              '/home/not a git repository'",
         ),
         (
-            "/srv/o'brien/repo/src",
+            "{root}/srv/o'brien/repo/src",
             &["rev-parse", "--show-toplevel"],
             128,
-            "fatal: detected dubious ownership in repository at '/srv/o'brien/repo'\n\
+            "fatal: detected dubious ownership in repository at '{root}/srv/o'brien/repo'\n\
              To add an exception for this directory, call:\n\n\
-             \tgit config --global --add safe.directory '/srv/o'\\''brien/repo'",
-            "Git refuses to open /srv/o'brien/repo because it is owned by another user. \
-             If you trust it, run: git config --global --add safe.directory '/srv/o'\\''brien/repo'",
+             \tgit config --global --add safe.directory '{root}/srv/o'\\''brien/repo'",
+            "Git refuses to open {root}/srv/o'brien/repo because it is owned by another user. \
+             If you trust it, run: git config --global --add safe.directory \
+             '{root}/srv/o'\\''brien/repo'",
         ),
         (
             "/tmp/a\0b",
@@ -1099,11 +1102,15 @@ mod tests {
 
     #[test]
     fn classify_failure_table() {
+        let root = if cfg!(windows) { "C:" } else { "" };
         for &(cwd, args, raw, stderr, message) in FAILURES {
-            let case = (cwd, args, stderr);
+            let (cwd, stderr) = (cwd.replace("{root}", root), stderr.replace("{root}", root));
+            let case = (&cwd, args, &stderr);
             let status = status_raw(raw);
-            let error = classify_failure(Path::new(cwd), args, status, stderr);
-            let expected = message.replace("{status}", &status.to_string());
+            let error = classify_failure(Path::new(&cwd), args, status, &stderr);
+            let expected = message
+                .replace("{status}", &status.to_string())
+                .replace("{root}", root);
             assert_eq!(error.to_string(), expected, "{case:?}");
         }
 
