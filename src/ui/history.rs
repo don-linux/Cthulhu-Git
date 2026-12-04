@@ -12,7 +12,7 @@ mod glow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cthulhu_git::git::{GraphBranch, GraphRow, Person};
+use cthulhu_git::git::{GraphBranch, GraphRow, MAX_TIPS, Person};
 use cthulhu_git::github::RepoContext;
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -244,6 +244,15 @@ pub fn show(
     }
     if graph.truncated {
         ui.label(RichText::new(format!("Showing the latest {} commits.", rows.len())).weak());
+        ui.add_space(4.0);
+    }
+    if graph.tips_left_out > 0 {
+        let left_out = graph.tips_left_out;
+        let notice = format!(
+            "The history follows {MAX_TIPS} checked branches; uncheck some to follow the \
+             other {left_out}."
+        );
+        text::add_wrapped(ui, RichText::new(notice).weak());
         ui.add_space(4.0);
     }
 

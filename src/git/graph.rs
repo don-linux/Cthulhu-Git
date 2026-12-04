@@ -72,6 +72,8 @@ pub struct GraphCommit {
 pub struct HistoryGraph {
     pub rows: Vec<GraphRow>,
     pub truncated: bool,
+    /// Checked tips past [`MAX_TIPS`], whose history was not asked for.
+    pub tips_left_out: usize,
     /// Widest row, so the hash column lines up down the list.
     pub columns: usize,
 }
@@ -229,10 +231,16 @@ fn lane_color(sidebar_index: usize, principal: bool) -> usize {
     }
 }
 
+/// The most tips one `git log` names. Windows caps a command line at 32 767
+/// characters, and a SHA-256 tip takes 65 with its space.
+pub const MAX_TIPS: usize = 300;
+
 /// Commits reachable from `tips`, newest first, laid out into lanes.
 ///
 /// An empty tip list or a limit of zero does not run git. Passing the same
 /// commit twice (two branches on one tip) keeps both labels and asks git once.
+/// git is asked for [`MAX_TIPS`] tips at most, the principal and the current
+/// ones first; the others still get their labels on commits that are shown.
 pub fn branch_graph(
     git: &Git,
     root: &Path,
@@ -268,7 +276,14 @@ pub fn branch_graph(
         max_count.as_str(),
     ];
     // Two tips on one commit name it twice; git lists it once.
-    args.extend(tips.iter().map(|tip| tip.oid.as_str()));
+    let (first, rest): (Vec<_>, Vec<_>) = tips.iter().partition(|tip| tip.principal || tip.current);
+    args.extend(
+        first
+            .iter()
+            .chain(&rest)
+            .take(MAX_TIPS)
+            .map(|tip| tip.oid.as_str()),
+    );
     args.push("--");
 
     let mut commits = git.read(root, &args, "log", parse_graph_log)?;
@@ -277,6 +292,7 @@ pub fn branch_graph(
 
     let mut graph = layout_graph(&commits, tips);
     graph.truncated = truncated;
+    graph.tips_left_out = tips.len().saturating_sub(MAX_TIPS);
     Ok(graph)
 }
 
@@ -356,8 +372,8 @@ pub fn layout_graph(commits: &[GraphCommit], tips: &[GraphTip]) -> HistoryGraph 
     let columns = rows.iter().map(row_span).max().unwrap_or(0);
     HistoryGraph {
         rows,
-        truncated: false,
         columns,
+        ..HistoryGraph::default()
     }
 }
 

@@ -791,9 +791,11 @@ fn a_thousand_commits_stay_virtualized() {
     let commits: Vec<(String, String)> = (0..1000)
         .map(|index| (format!("{index:040x}"), format!("row-{index:04}")))
         .collect();
-    let repo = opened("bulk-history", &commits, true);
+    let mut repo = opened("bulk-history", &commits, true);
+    // More branches checked than git follows: a line says how many.
+    repo.graph.tips_left_out = 6;
     let row = row_text(&repo);
-    let harness = harness(
+    let mut harness = harness(
         egui::vec2(1400.0, HEIGHT),
         screen(repo, HistoryColumns::default(), false, false),
     );
@@ -807,6 +809,8 @@ fn a_thousand_commits_stay_virtualized() {
             .query_by_label_contains("Showing the latest 1000 commits.")
             .is_some()
     );
+    let left_out = "uncheck some to follow the other 6.";
+    assert!(harness.query_by_label_contains(left_out).is_some());
     let _ = aligned_edges(&harness, "virtualized history", &row, true, false);
     let rendered = harness.query_all_by_label_contains("row-").count();
     assert!(
@@ -816,6 +820,9 @@ fn a_thousand_commits_stay_virtualized() {
     assert!(harness.query_by_label("row-0000").is_some());
     assert!(harness.query_by_label("row-0400").is_none());
     assert!(harness.query_by_label("row-0999").is_none());
+    harness.state_mut().repo.graph.tips_left_out = 0;
+    harness.step();
+    assert!(harness.query_by_label_contains("uncheck some").is_none());
 }
 
 #[test]
@@ -864,8 +871,8 @@ fn long_cells_stay_inside_their_columns() {
             commit_color: 0,
             traces: Vec::new(),
         }],
-        truncated: false,
         columns: 1,
+        ..HistoryGraph::default()
     };
     let repo = opened_graph("long-cells", graph);
     let row = row_text(&repo);

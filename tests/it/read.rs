@@ -3,8 +3,8 @@
 //! glance.
 
 use cthulhu_git::git::{
-    CommitFile, DiffKind, Divergence, Head, Person, Remote, Upstream, branches, commit_hover,
-    file_diff, glance, latest_commit, remotes,
+    CommitFile, DiffKind, Divergence, GraphTip, Head, MAX_TIPS, Person, Remote, Upstream,
+    branch_graph, branches, commit_hover, file_diff, glance, latest_commit, remotes,
 };
 
 use crate::support::{Repo, summaries};
@@ -109,6 +109,35 @@ fn graph_lists_newest_first_and_stops_at_the_limit() {
             assert_eq!(graph.rows[0].oid, head, "{limit:?}");
         }
     }
+}
+
+/// Past `MAX_TIPS` checked branches, git follows the principal and the
+/// current one first, and the graph says how many it left out.
+#[test]
+fn graph_follows_at_most_max_tips_branches() {
+    let repo = awaken();
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-q", "-c", "zzz"]);
+    repo.commit("lost");
+    let lost = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.commit("main tip");
+    let main = repo.git(&["rev-parse", "HEAD"]);
+    let tip = |name: String, oid: &str, principal: bool| GraphTip {
+        name,
+        oid: oid.to_owned(),
+        color: 0,
+        principal,
+        current: principal,
+    };
+    let mut tips: Vec<GraphTip> = (0..MAX_TIPS)
+        .map(|index| tip(format!("fan/{index:03}"), &base, false))
+        .collect();
+    tips.push(tip("main".to_owned(), &main, true));
+    tips.push(tip("zzz".to_owned(), &lost, false));
+    let graph = branch_graph(&repo.git, &repo.info().root, &tips, 10).expect("graph");
+    assert_eq!(summaries(&graph), ["main tip", "Awaken"]);
+    assert_eq!(graph.tips_left_out, 2);
 }
 
 /// SHA-256 object names are 64 hex digits in the branches, the graph and the
