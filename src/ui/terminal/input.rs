@@ -392,9 +392,10 @@ fn paste_char_is_allowed(ch: char) -> bool {
 fn encode_key(key: Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
     let modified = xterm_mod(modifiers);
     let bytes = match key {
-        Key::Enter => enter_bytes(modified),
-        Key::Backspace => backspace_bytes(modifiers),
-        Key::Tab => tab_bytes(modified),
+        Key::Enter => meta(modifiers, b"\r"),
+        Key::Backspace => meta(modifiers, b"\x7f"),
+        Key::Tab if modifiers.shift => meta(modifiers, b"\x1b[Z"),
+        Key::Tab => meta(modifiers, b"\t"),
         Key::Escape => vec![0x1b],
         Key::ArrowUp => cursor_key(b'A', modified, app_cursor),
         Key::ArrowDown => cursor_key(b'B', modified, app_cursor),
@@ -425,30 +426,13 @@ fn encode_key(key: Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<u8
     Some(bytes)
 }
 
-fn enter_bytes(modified: u8) -> Vec<u8> {
-    if modified == 1 {
-        vec![b'\r']
-    } else {
-        format!("\x1b[27;{modified};13~").into_bytes()
-    }
-}
-
-fn backspace_bytes(modifiers: Modifiers) -> Vec<u8> {
-    if modifiers.alt {
-        vec![0x1b, 0x7f]
-    } else {
-        vec![0x7f]
-    }
-}
-
-fn tab_bytes(modified: u8) -> Vec<u8> {
-    if modified == 1 {
-        vec![b'\t']
-    } else if modified == 2 {
-        b"\x1b[Z".to_vec()
-    } else {
-        format!("\x1b[27;{modified};9~").into_bytes()
-    }
+/// `bytes`, after ESC when Alt is held, as xterm sends Enter, Tab and
+/// Backspace. Ctrl and Shift would change them only under xterm's
+/// modifyOtherKeys, which no program can turn on here: alacritty's `Term`
+/// does not track it.
+fn meta(modifiers: Modifiers, bytes: &[u8]) -> Vec<u8> {
+    let escape: &[u8] = if modifiers.alt { b"\x1b" } else { b"" };
+    [escape, bytes].concat()
 }
 
 /// The arrows, Home and End, as xterm sends them: `CSI <letter>`, or SS3
@@ -813,12 +797,16 @@ mod tests {
         #[rustfmt::skip]
         const KEYS: &[(Key, Modifiers, bool, &[u8])] = &[
             (Key::Enter, NONE, false, b"\r"),
-            (Key::Enter, CTRL.plus(ALT).plus(SHIFT), false, b"\x1b[27;8;13~"),
+            (Key::Enter, SHIFT, false, b"\r"),
+            (Key::Enter, CTRL, false, b"\r"),
+            (Key::Enter, CTRL.plus(ALT).plus(SHIFT), false, b"\x1b\r"),
             (Key::Backspace, NONE, false, b"\x7f"),
             (Key::Backspace, ALT, false, b"\x1b\x7f"),
             (Key::Tab, NONE, false, b"\t"),
             (Key::Tab, SHIFT, false, b"\x1b[Z"),
-            (Key::Tab, CTRL, false, b"\x1b[27;5;9~"),
+            (Key::Tab, CTRL, false, b"\t"),
+            (Key::Tab, ALT, false, b"\x1b\t"),
+            (Key::Tab, ALT.plus(SHIFT), false, b"\x1b\x1b[Z"),
             (Key::Escape, NONE, false, b"\x1b"),
             (Key::ArrowUp, NONE, false, b"\x1b[A"),
             (Key::ArrowDown, NONE, true, b"\x1bOB"),
