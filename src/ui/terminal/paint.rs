@@ -1,12 +1,13 @@
 //! The terminal grid painted cell by cell, the cursor on top, and the
 //! colors the shell asks for answered from the same palette.
 
+use alacritty_terminal::event::EventListener;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{RenderableCursor, color};
+use alacritty_terminal::term::{RenderableCursor, Term, color};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, Stroke, Vec2};
 
-use super::{Metrics, ShellSession, screen_cells};
+use super::{Metrics, screen_cells};
 use crate::ui::theme::Palette;
 
 /// The strength alacritty gives a dim color it derives from a normal one
@@ -14,14 +15,13 @@ use crate::ui::theme::Palette;
 const DIM_FACTOR: f32 = 0.66;
 
 /// The screen, its top-left cell at `origin`.
-pub(super) fn paint(
+pub(super) fn paint<T: EventListener>(
     painter: &Painter,
-    session: &ShellSession,
+    term: &Term<T>,
     origin: Pos2,
     metrics: &Metrics,
     palette: &Palette,
 ) {
-    let term = session.term.lock();
     let content = term.renderable_content();
     let offset = content.display_offset;
     let cursor = content.cursor;
@@ -54,13 +54,18 @@ pub(super) fn paint(
         if bg != palette.background || selected || on_cursor {
             painter.rect_filled(cell, 0.0, bg);
         }
-        if !indexed.flags.contains(Flags::HIDDEN) && indexed.c != ' ' {
-            let mut text = String::new();
-            text.push(indexed.c);
-            if let Some(extra) = indexed.zerowidth() {
-                text.extend(extra);
+        if !indexed.flags.contains(Flags::HIDDEN) {
+            if indexed.c != ' ' {
+                let mut text = String::new();
+                text.push(indexed.c);
+                if let Some(extra) = indexed.zerowidth() {
+                    text.extend(extra);
+                }
+                painter.text(cell.min, Align2::LEFT_TOP, text, metrics.font.clone(), fg);
             }
-            painter.text(cell.min, Align2::LEFT_TOP, text, metrics.font.clone(), fg);
+            for line in text_lines(indexed.flags, cell) {
+                painter.rect_filled(line, 0.0, fg);
+            }
         }
         if on_cursor && cursor.shape != CursorShape::Block {
             paint_cursor(painter, cell, cursor, fg);
@@ -81,6 +86,20 @@ fn paint_cursor(painter: &Painter, cell: Rect, cursor: RenderableCursor, color: 
         CursorShape::Block | CursorShape::Hidden => return,
     };
     painter.rect_filled(rect, 0.0, color);
+}
+
+/// The lines SGR draws across a cell, one point thick: one under it for SGR 4
+/// (its double, curly, dotted and dashed styles look the same here), and one
+/// through its middle for SGR 9.
+fn text_lines(flags: Flags, cell: Rect) -> impl Iterator<Item = Rect> {
+    let under = flags
+        .intersects(Flags::ALL_UNDERLINES)
+        .then(|| Rect::from_min_max(Pos2::new(cell.min.x, cell.max.y - 1.0), cell.max));
+    let through = flags.contains(Flags::STRIKEOUT).then(|| {
+        let y = cell.center().y;
+        Rect::from_x_y_ranges(cell.x_range(), y - 0.5..=y + 0.5)
+    });
+    under.into_iter().chain(through)
 }
 
 /// SGR 2: the color at alacritty's [`DIM_FACTOR`] of its strength.
@@ -249,6 +268,53 @@ mod tests {
                 expected,
                 "{index}"
             );
+        }
+    }
+
+    /// (case, bytes, painted texts, painted rectangles), with the cursor
+    /// hidden. Hidden text (SGR 8) paints nothing. Every underline and SGR 9
+    /// draw a line across each cell, a space too.
+    #[test]
+    fn paint_draws_the_text_and_the_lines_of_visible_cells() {
+        use alacritty_terminal::vte::ansi::Processor;
+
+        use crate::ui::terminal::{GridSize, term_config};
+
+        #[rustfmt::skip]
+        let cases: [(&str, &[u8], &[&str], usize); 8] = [
+            ("hidden", b"\x1b[8msecret\x1b[0m visible", &["v", "i", "s", "i", "b", "l", "e"], 0),
+            ("underlined", b"\x1b[4mab", &["a", "b"], 2),
+            ("double underline", b"\x1b[4:2mab", &["a", "b"], 2),
+            ("curly underline", b"\x1b[4:3mab", &["a", "b"], 2),
+            ("struck", b"\x1b[9mab", &["a", "b"], 2),
+            ("underlined and struck", b"\x1b[4;9mab", &["a", "b"], 4),
+            ("underlined space", b"\x1b[4m a", &["a"], 2),
+            ("hidden and underlined", b"\x1b[8;4mab", &[], 0),
+        ];
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let metrics = grid_metrics(20, 2, 8.0, 16.0);
+        for (case, bytes, texts, rects) in cases {
+            let grid = GridSize {
+                columns: 20,
+                screen_lines: 2,
+            };
+            let listener = alacritty_terminal::event::VoidListener;
+            let mut term = Term::new(term_config(), &grid, listener);
+            <Processor>::new().advance(&mut term, &[b"\x1b[?25l", bytes].concat());
+            let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                paint(ui.painter(), &term, Pos2::ZERO, &metrics, &palette);
+            });
+            output.textures_delta.clear();
+            let mut painted = Vec::new();
+            let mut lines = 0_usize;
+            for clipped in &output.shapes {
+                match &clipped.shape {
+                    egui::Shape::Text(text) => painted.push(text.galley.text()),
+                    egui::Shape::Rect(_) => lines += 1,
+                    _ => {}
+                }
+            }
+            assert_eq!((painted.as_slice(), lines), (texts, rects), "{case}");
         }
     }
 

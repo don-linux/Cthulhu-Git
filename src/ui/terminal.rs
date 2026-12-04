@@ -652,7 +652,13 @@ pub fn show(
                 ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, shell_keys));
                 handle_keys(ui, session);
             }
-            paint(&painter, session, visible.min, &metrics, palette);
+            paint(
+                &painter,
+                &session.term.lock(),
+                visible.min,
+                &metrics,
+                palette,
+            );
         }
         Some(Terminal::Starting(_)) | None => {}
     }
@@ -690,7 +696,7 @@ pub fn show_preview(ui: &mut Ui, terminal: &mut Option<Terminal>, cwd: &Path, pa
             if resized {
                 ui.ctx().request_repaint();
             }
-            paint(&painter, session, origin, &metrics, palette);
+            paint(&painter, &session.term.lock(), origin, &metrics, palette);
         }
         Some(Terminal::Starting(_)) | None => {}
     }
