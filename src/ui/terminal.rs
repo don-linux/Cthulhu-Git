@@ -38,7 +38,7 @@ use eframe::egui::{
 };
 
 use super::theme::Palette;
-use input::{handle_keys, handle_pointer};
+use input::{handle_keys, handle_pointer, report_focus};
 #[cfg(any(windows, test))]
 use launch::windows_file;
 use launch::{ensure_cwd, shell, shell_env};
@@ -627,6 +627,7 @@ pub fn show(
             }
             session.resize(&metrics, ui.pixels_per_point());
             let focused = response.has_focus();
+            report_focus(session, focused);
             handle_pointer(ui, session, &response, visible, &metrics);
             if focused {
                 // egui moves focus on Tab and the arrows and drops it on

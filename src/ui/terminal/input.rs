@@ -20,6 +20,25 @@ pub(super) struct InputState {
     paste_asked: Option<u64>,
     /// Wheel points not yet turned into lines.
     wheel: f32,
+    /// Whether the terminal had the keyboard last frame.
+    focused: bool,
+}
+
+/// Tells a program that asked (`?1004h`, as tmux and vim do) when the
+/// terminal gains or loses the keyboard. egui's `has_focus` already counts the
+/// window's focus.
+pub(super) fn report_focus(session: &mut ShellSession, focused: bool) {
+    if session.input.focused == focused {
+        return;
+    }
+    session.input.focused = focused;
+    if session.term.lock().mode().contains(TermMode::FOCUS_IN_OUT) {
+        session.write(if focused {
+            b"\x1b[I".as_slice()
+        } else {
+            b"\x1b[O"
+        });
+    }
 }
 
 pub(super) fn handle_pointer(
@@ -558,6 +577,7 @@ mod tests {
     use egui::PointerButton::{Middle, Primary, Secondary};
     #[cfg(unix)]
     use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
 
     use super::*;
     #[cfg(unix)]
@@ -618,10 +638,11 @@ mod tests {
                 panic!("the shell is not live");
             };
             session.input = InputState::default();
-            let mut term = session.term.lock();
-            <Processor>::new().advance(&mut *term, b"\x1bc");
-            <Processor>::new().advance(&mut *term, modes);
+            <Processor>::new().advance(&mut *session.term.lock(), b"\x1bc");
         }
+        // One frame takes in the strip's focus before a program asks for it.
+        harness.step();
+        <Processor>::new().advance(&mut *harness.state().session().term.lock(), modes);
         act(harness);
         harness.state().session().write(SENT_END.as_bytes());
         sent_until(harness, SENT_END)
@@ -714,7 +735,7 @@ mod tests {
             frame(harness, &[held(NONE)]);
         };
         #[rustfmt::skip]
-        let rows: [Row; 13] = [
+        let rows: [Row; 15] = [
             ("paste", b"", &|h| frame(h, &[paste()]), "x"),
             ("bracketed paste", b"\x1b[?2004h", &|h| frame(h, &[paste()]), "^[[200~x^[[201~"),
             ("copy, nothing selected", b"", &|h| frame(h, &[Event::Copy]), if mac { "" } else { "^C" }),
@@ -756,6 +777,19 @@ mod tests {
                 let offset = h.state().session().term.lock().grid().display_offset();
                 assert_eq!(offset, 0, "typing in the history");
             }, "a"),
+            // tmux and vim ask for focus reports.
+            ("focus out and in", b"\x1b[?1004h", &|h| {
+                h.get_by_label("Above").click();
+                h.step();
+                let inside = h.state().at(1.5, 1.5);
+                click(h, inside, Primary);
+            }, "^[[O^[[I"),
+            ("window focus", b"\x1b[?1004h", &|h| {
+                h.input_mut().focused = false;
+                h.step();
+                h.input_mut().focused = true;
+                h.step();
+            }, "^[[O^[[I"),
             // The modifiers come from the event stream, not the frame's end.
             ("Alt+b, released in its frame", b"", &|h| {
                 frame(h, &[held(ALT)]);
