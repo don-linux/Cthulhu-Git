@@ -16,6 +16,11 @@ use super::token::Token;
 
 /// Minimum wait after a rate-limit answer without a reset time.
 const DEFAULT_PAUSE_SECS: u64 = 600;
+/// The longest pause a rate-limit answer can set. The reset comes from a
+/// header: a date far ahead would stop the API for the whole session, and
+/// the avatar workers add the wait to `Instant::now()`, which panics past
+/// what an `Instant` can hold.
+const MAX_PAUSE_SECS: u64 = 24 * 60 * 60;
 /// A listing that failed for a passing reason (a timeout, a 500) is tried
 /// again for the next person, this many times in all.
 const WARM_ATTEMPTS: u8 = 3;
@@ -282,19 +287,19 @@ impl AvatarResolver {
             self.status.token_rejected = true;
             result = commit_accounts(self.transport.as_ref(), None, repo, sha, per_page, now);
         }
+        let pause = |until: Option<u64>| {
+            let until = until.unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS));
+            Some(until.min(now.saturating_add(MAX_PAUSE_SECS)))
+        };
         match &result {
             Ok((_, rate)) => {
                 self.status.rate = Some(*rate);
                 if rate.remaining == Some(0) {
-                    self.status.paused_until = Some(
-                        rate.reset_at
-                            .unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS)),
-                    );
+                    self.status.paused_until = pause(rate.reset_at);
                 }
             }
             Err(ApiError::RateLimited { until }) => {
-                self.status.paused_until =
-                    Some(until.unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS)));
+                self.status.paused_until = pause(*until);
             }
             Err(ApiError::NotFound | ApiError::Forbidden | ApiError::Unauthorized) => {
                 self.state(repo).unavailable = true;
@@ -475,7 +480,34 @@ mod tests {
             urls[0],
             "https://avatars.githubusercontent.com/u/8?v=4&s=96"
         );
-        assert_eq!(fake.urls(), [warm.clone(), warm, one]);
+        assert_eq!(fake.urls(), [warm.clone(), warm.clone(), one]);
+
+        // A reset far ahead, from either header, pauses for a day at most.
+        let never = u64::MAX.to_string();
+        for (status, headers) in [
+            (
+                403,
+                [
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", &never),
+                ],
+            ),
+            (429, [("retry-after", &never), ("x-other", "")]),
+            (
+                200,
+                [
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", "4000000000000"),
+                ],
+            ),
+        ] {
+            let fake = Arc::new(FakeTransport::default());
+            fake.reply(&warm, status, &headers, b"[]");
+            let mut paused = crate::test_support::resolver(&fake);
+            ask(&mut paused, EMAIL, Some("bbb222"), NOW);
+            let until = paused.status().paused_until;
+            assert_eq!(until, Some(NOW + MAX_PAUSE_SECS), "{headers:?}");
+        }
     }
 
     /// A new token, or none, forgets the learned accounts, the status and
