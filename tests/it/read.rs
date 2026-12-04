@@ -216,15 +216,17 @@ fn branches_report_commit_counts_and_ahead_behind() {
     }
 }
 
+/// The three reads come back in UTF-8 even when the config asks for Latin-1.
 #[test]
 fn graph_and_latest_commit_read_co_author_trailers() {
     let repo = awaken();
     repo.commit(
         "Seal the vault\n\nThe body mentions Co-authored-by: inline, which is not a trailer.\n\n\
-         Co-authored-by: Ada Voss <ada@miskatonic.test>\n\
+         Co-authored-by: Ada Voß <ada@miskatonic.test>\n\
          Co-authored-by: cthulhu <old-address@example.invalid>\n\
-         Co-authored-by: Ada Voss <ADA@miskatonic.test>",
+         Co-authored-by: Ada Voß <ADA@miskatonic.test>",
     );
+    repo.git(&["config", "i18n.logOutputEncoding", "ISO-8859-1"]);
 
     let graph = repo.graph(10).expect("graph");
     let sealed = graph
@@ -237,7 +239,7 @@ fn graph_and_latest_commit_read_co_author_trailers() {
     assert_eq!(sealed.author.aliases, ["old-address@example.invalid"]);
     assert_eq!(
         sealed.co_authors,
-        [Person::new("Ada Voss", "ada@miskatonic.test")]
+        [Person::new("Ada Voß", "ada@miskatonic.test")]
     );
     let awakened = graph
         .rows
@@ -253,6 +255,8 @@ fn graph_and_latest_commit_read_co_author_trailers() {
         .expect("commit");
     assert_eq!(detail.co_authors, sealed.co_authors);
     assert_eq!(detail.author, sealed.author);
+    let hover = commit_hover(&repo.git, &info.root, &detail.oid).expect("hover");
+    assert_eq!(hover.co_authors, sealed.co_authors);
 
     // `.mailmap` renames the author in both reads, and the recorded address
     // stays an alias, for avatars and for folding.

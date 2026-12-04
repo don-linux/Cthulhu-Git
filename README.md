@@ -250,7 +250,7 @@ status refreshes the index and would run clean and process filters planted in
 the repository.
 
 **Reading the history** (`graph.rs`, `log.rs`). One
-`git log --date-order -z --format=%H%x1f%P%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%s%x1e%(trailers:only,unfold) --no-color --max-count=1001 <tips> --`
+`git log --date-order -z --encoding=UTF-8 --format=%H%x1f%P%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%s%x1e%(trailers:only,unfold) --no-color --max-count=1001 <tips> --`
 call gives the hash, parents, author after `.mailmap` (`%aN`, `%aE`) and as
 recorded (`%an`, `%ae`), summary and trailer block of the latest commits of
 the checked branches; asking for one more than the limit tells whether there
@@ -258,7 +258,7 @@ are more. Co-authors are the `Co-authored-by:` lines of the trailer block,
 matched like VS Code does; one that names the author again (under either
 identity) only adds an address to the author. The hover card and the right
 sidebar ask
-`git show --no-color --no-textconv --no-ext-diff -m --first-parent -M --numstat -z --date=format-local:%Y-%m-%d %H:%M --format=%H%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B%x1d <oid> --`
+`git show --no-color --no-textconv --no-ext-diff -m --first-parent -M --numstat -z --date=format-local:%Y-%m-%d %H:%M --encoding=UTF-8 --format=%H%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B%x1d <oid> --`
 the first time they show a commit, plus one `git for-each-ref --points-at`
 for its tags. `-M` pairs renames whatever `diff.renames` says, so a copy is a
 new file. **View changes** runs `git show -p` for the one file chosen (both

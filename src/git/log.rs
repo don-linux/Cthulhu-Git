@@ -250,6 +250,11 @@ fn parse_commit(record: &[u8]) -> Option<CommitRecord<'_>> {
 /// Author time in the local zone as `YYYY-MM-DD HH:MM`, the stamp every view shows.
 pub(crate) const LOCAL_DATE: &str = "--date=format-local:%Y-%m-%d %H:%M";
 
+/// Messages and names in UTF-8, whatever `i18n.logOutputEncoding` or
+/// `i18n.commitEncoding` ask for: the parsers read UTF-8, and any other
+/// encoding would come back as U+FFFD.
+pub(crate) const UTF8_OUTPUT: &str = "--encoding=UTF-8";
+
 /// Reads `HEAD`'s newest commit. An unborn branch has none, so git is not asked.
 ///
 /// The record is not NUL-terminated. A NUL inside the message stays in
@@ -279,6 +284,7 @@ pub(crate) fn head_commit<T>(
         "log",
         "-1",
         LOCAL_DATE,
+        UTF8_OUTPUT,
         format,
         "--no-textconv",
         "--no-ext-diff",
@@ -389,6 +395,7 @@ pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, Gi
         "--numstat",
         "-z",
         LOCAL_DATE,
+        UTF8_OUTPUT,
         format.as_str(),
         oid,
         "--",

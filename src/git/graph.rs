@@ -11,7 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::exec::{Git, GitError};
-use super::log::{Person, TRAILER_SEPARATOR, author_and_co_authors, is_oid, split_fields};
+use super::log::{
+    Person, TRAILER_SEPARATOR, UTF8_OUTPUT, author_and_co_authors, is_oid, split_fields,
+};
 
 /// Oid, parents, author after and before `.mailmap`, subject, then the
 /// trailer block. `%(trailers)` with `only` and `unfold` exists since Git
@@ -260,6 +262,7 @@ pub fn branch_graph(
         "log",
         "--date-order",
         "-z",
+        UTF8_OUTPUT,
         GRAPH_FORMAT,
         "--no-color",
         max_count.as_str(),
