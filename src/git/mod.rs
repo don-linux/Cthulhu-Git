@@ -29,6 +29,7 @@ pub use graph::{
     GraphBranch, GraphCandidate, GraphCommit, GraphRow, GraphTip, GraphTrace, HistoryGraph,
     LANE_COLORS, branch_graph, graph_tips, layout_graph,
 };
+pub(crate) use log::is_oid;
 pub use log::{
     CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, Person,
     SHORT_OID_LEN, commit_hover, email_key, file_diff, latest_commit, short_oid,

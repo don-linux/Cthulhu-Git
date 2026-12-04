@@ -171,7 +171,7 @@ pub(crate) fn commit_accounts(
     let page = per_page.clamp(1, MAX_PAGE);
     let mut url = format!("{}?per_page={page}", repo.commits_api());
     if let Some(sha) = sha {
-        if sha.is_empty() || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !crate::git::is_oid(sha) {
             return Err(ApiError::UnknownCommit);
         }
         url.push_str("&sha=");
