@@ -466,7 +466,13 @@ fn pull_ff_only_never_rebases() {
         let argv = received(origin.tmp.path(), Duration::ZERO, |git| {
             pull_ff_only(git, &clone)
         });
-        let pull = ["pull", "--ff-only", "--no-rebase"];
+        let pull = [
+            "-c",
+            "safe.bareRepository=explicit",
+            "pull",
+            "--ff-only",
+            "--no-rebase",
+        ];
         assert_eq!(argv, [&HARDENING[..], &pull].concat());
     }
 }
@@ -495,4 +501,38 @@ fn fetch_updates_the_tracking_ref_git_names_as_upstream() {
         origin.git_in(&clone, &["rev-parse", "refs/remotes/team/origin/main"]),
         origin.git(&["rev-parse", "main"])
     );
+
+    // A clone can track a bare repository with its own hooks. Opened as a
+    // repository, it offers Fetch, which refuses it instead of running them.
+    let bare = clone.join("vendored.git");
+    origin.git(&[
+        "clone",
+        "--bare",
+        "--",
+        source,
+        bare.to_str().expect("utf-8"),
+    ]);
+    for (key, value) in [
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/main"),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+    ] {
+        origin.git_in(&bare, &["config", key, value]);
+    }
+    let marker = origin.tmp.path().join("hook-ran");
+    write_executable(
+        &bare.join("hooks/reference-transaction"),
+        &format!("#!/bin/sh\ntouch {}\n", sh_quote(&marker)),
+    );
+    let refused = fetch(&origin.git, &bare, "main");
+    assert!(
+        matches!(&refused, Err(GitError::Command { stderr, .. }) if stderr.contains("safe.bareRepository")),
+        "{refused:?}"
+    );
+    assert!(!marker.exists(), "the tracked bare repository's hook ran");
+    // Armed: plain git in the same folder runs the hook, once the helper's
+    // empty `core.hooksPath` points back at the repository's own.
+    let hooks = format!("core.hooksPath={}", bare.join("hooks").display());
+    origin.git_in(&bare, &["-c", &hooks, "fetch", "origin"]);
+    assert!(marker.exists(), "the hook is armed");
 }
