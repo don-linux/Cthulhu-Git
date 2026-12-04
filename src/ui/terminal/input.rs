@@ -10,6 +10,14 @@ use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, Ui, V
 
 use super::{Metrics, ShellSession};
 
+/// What the keyboard and the pointer leave for later frames.
+#[derive(Default)]
+pub(super) struct InputState {
+    /// The frame that sent `RequestPaste`. eframe answers it with an
+    /// `Event::Paste` in the next frame.
+    paste_asked: Option<u64>,
+}
+
 pub(super) fn handle_pointer(
     ui: &mut Ui,
     session: &mut ShellSession,
@@ -183,7 +191,11 @@ fn sgr(button: u8, col: usize, row: usize, release: bool) -> Vec<u8> {
 }
 
 pub(super) fn handle_keys(ui: &mut Ui, session: &mut ShellSession) {
+    let ctx = ui.ctx().clone();
     let modifiers = ui.input(|input| input.modifiers);
+    let frame = ctx.cumulative_frame_nr();
+    let asked = session.input.paste_asked.take_if(|asked| *asked < frame);
+    let pasting = asked.is_some_and(|asked| asked + 1 == frame);
     let mut events = ui.input_mut(|input| std::mem::take(&mut input.events));
     // egui emits `Key` before `Text`. Option+key produces a composed
     // character; writing ESC+letter as well would discard it.
@@ -196,7 +208,7 @@ pub(super) fn handle_keys(ui: &mut Ui, session: &mut ShellSession) {
             continue;
         }
         if consumes(&event) {
-            apply_key(ui.ctx(), session, event, modifiers);
+            apply_key(&ctx, session, event, modifiers, pasting);
         } else {
             kept.push(event);
         }
@@ -206,21 +218,36 @@ pub(super) fn handle_keys(ui: &mut Ui, session: &mut ShellSession) {
 
 fn consumes(event: &Event) -> bool {
     match event {
-        Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut => true,
+        Event::Text(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut => true,
         Event::Key { modifiers, .. } => !(cfg!(target_os = "macos") && modifiers.command),
         _ => false,
     }
 }
 
-fn apply_key(ctx: &egui::Context, session: &mut ShellSession, event: Event, modifiers: Modifiers) {
+/// `modifiers` are the ones held at the end of the frame. `pasting` says the
+/// frame brings the clipboard the terminal asked for.
+fn apply_key(
+    ctx: &egui::Context,
+    session: &mut ShellSession,
+    event: Event,
+    modifiers: Modifiers,
+    pasting: bool,
+) {
     match event {
         Event::Text(text) => {
             if let Some(bytes) = text_input_bytes(&text, modifiers) {
                 session.write(bytes);
             }
         }
+        Event::Paste(_) | Event::PasteImage(_) if !pasting && is_ctrl_v(modifiers) => {
+            session.write(b"\x16");
+        }
         Event::Paste(text) => session.write(paste_bytes(&text, bracketed(session))),
-        Event::Copy => copy_or_interrupt(ctx, session),
+        Event::Copy => {
+            if !copy_selection(ctx, session) && !cfg!(target_os = "macos") {
+                session.write(b"\x03");
+            }
+        }
         Event::Cut => {
             if !cfg!(target_os = "macos") {
                 session.write(b"\x18");
@@ -231,12 +258,21 @@ fn apply_key(ctx: &egui::Context, session: &mut ShellSession, event: Event, modi
             pressed: true,
             modifiers,
             ..
-        } => {
-            let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
-            if let Some(bytes) = encode_key(key, modifiers, app_cursor) {
-                session.write(bytes);
+        } => match clipboard_key(key, modifiers) {
+            Some(Clipboard::Copy) => {
+                copy_selection(ctx, session);
             }
-        }
+            Some(Clipboard::Paste) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                session.input.paste_asked = Some(ctx.cumulative_frame_nr());
+            }
+            None => {
+                let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
+                if let Some(bytes) = encode_key(key, modifiers, app_cursor) {
+                    session.write(bytes);
+                }
+            }
+        },
         _ => {}
     }
 }
@@ -249,15 +285,43 @@ fn bracketed(session: &ShellSession) -> bool {
         .contains(TermMode::BRACKETED_PASTE)
 }
 
-fn copy_or_interrupt(ctx: &egui::Context, session: &mut ShellSession) {
+/// Copies the selection, which stays, as in gnome-terminal. `false` when
+/// nothing is selected.
+fn copy_selection(ctx: &egui::Context, session: &ShellSession) -> bool {
     let text = session.term.lock().selection_to_string();
-    if let Some(text) = text.filter(|text| !text.is_empty()) {
-        ctx.copy_text(text);
-        return;
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return false;
+    };
+    ctx.copy_text(text);
+    true
+}
+
+enum Clipboard {
+    Copy,
+    Paste,
+}
+
+/// The keys Linux and Windows terminals copy and paste with, so that Ctrl+C
+/// and Ctrl+V stay with the shell: Ctrl+Shift+C or Ctrl+Insert copies,
+/// Ctrl+Shift+V or Shift+Insert pastes. macOS copies and pastes with Cmd,
+/// which egui sends as `Event::Copy` and `Event::Paste`.
+fn clipboard_key(key: Key, modifiers: Modifiers) -> Option<Clipboard> {
+    if cfg!(target_os = "macos") || modifiers.alt {
+        return None;
     }
-    if !cfg!(target_os = "macos") {
-        session.write(b"\x03");
+    match (key, modifiers.ctrl, modifiers.shift) {
+        (Key::C, true, true) | (Key::Insert, true, false) => Some(Clipboard::Copy),
+        (Key::V, true, true) | (Key::Insert, false, true) => Some(Clipboard::Paste),
+        _ => None,
     }
+}
+
+/// Whether a paste the terminal did not ask for is Ctrl+V, which egui turns
+/// into a paste on Linux and Windows. The shell gets ^V for it, which vim's
+/// block selection and readline's quoted-insert need. With nothing on the
+/// clipboard egui sends no event for Ctrl+V at all.
+fn is_ctrl_v(modifiers: Modifiers) -> bool {
+    !cfg!(target_os = "macos") && modifiers.ctrl && !modifiers.shift && !modifiers.alt
 }
 
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
@@ -447,6 +511,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[cfg(unix)]
+    use alacritty_terminal::index::Line;
+    #[cfg(unix)]
     use alacritty_terminal::vte::ansi::Processor;
     #[cfg(unix)]
     use egui::PointerButton::{Middle, Primary, Secondary};
@@ -525,30 +591,96 @@ mod tests {
             &'a dyn Fn(&mut Harness<'_, Strip>),
             &'a str,
         );
+        const NONE: Modifiers = Modifiers::NONE;
+        const SHIFT: Modifiers = Modifiers::SHIFT;
+        const CTRL: Modifiers = Modifiers::CTRL;
         let mac = cfg!(target_os = "macos");
         let cell = |harness: &Harness<'_, Strip>| harness.state().at(3.5, 2.5);
-        let event = |harness: &mut Harness<'_, Strip>, event: Event| {
-            harness.event(event);
+        // Events in one frame, which ends with the last modifiers they set.
+        let frame = |harness: &mut Harness<'_, Strip>, events: &[Event]| {
+            harness.input_mut().events.extend_from_slice(events);
             harness.step();
         };
-        let with =
-            |harness: &mut Harness<'_, Strip>, modifiers, act: &dyn Fn(&mut Harness<'_, Strip>)| {
-                harness.event(Event::ModifiersChanged(modifiers));
-                act(harness);
-                harness.event(Event::ModifiersChanged(Modifiers::NONE));
-                harness.step();
-            };
+        let held = Event::ModifiersChanged;
+        let key = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let paste = || Event::Paste("x".to_owned());
+        let asked = |harness: &Harness<'_, Strip>| {
+            let commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
+            commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::RequestPaste))
+        };
+        let copied = |harness: &Harness<'_, Strip>| {
+            let commands = &harness.output().platform_output.commands;
+            commands.iter().find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+        };
+        // "hello" selected where the echo starts, which then overwrites it.
+        let hello = |harness: &mut Harness<'_, Strip>| {
+            let mut term = harness.state().session().term.lock();
+            <Processor>::new().advance(&mut *term, b"hello\x1b[H");
+            let start = Point::new(Line(0), Column(0));
+            let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+            selection.update(Point::new(Line(0), Column(4)), Side::Right);
+            term.selection = Some(selection);
+        };
+        let copy_with = |harness: &mut Harness<'_, Strip>, events: &[Event]| {
+            hello(harness);
+            frame(harness, events);
+            let expected = (!mac).then(|| "hello".to_owned());
+            assert_eq!(copied(harness), expected, "{events:?}");
+            frame(harness, &[held(NONE)]);
+        };
         let sgr = b"\x1b[?1000h\x1b[?1006h".as_slice();
         #[rustfmt::skip]
-        let rows: [Row; 8] = [
+        let rows: [Row; 14] = [
             ("click", sgr, &|h| click(h, cell(h), Primary), "^[[<0;4;3M^[[<0;4;3m"),
             ("middle click", sgr, &|h| click(h, cell(h), Middle), "^[[<1;4;3M^[[<1;4;3m"),
             ("right click", sgr, &|h| click(h, cell(h), Secondary), "^[[<2;4;3M^[[<2;4;3m"),
-            ("Ctrl+Alt click", sgr, &|h| with(h, Modifiers::CTRL | Modifiers::ALT, &|h| click(h, cell(h), Primary)), "^[[<24;4;3M^[[<24;4;3m"),
-            ("paste", b"", &|h| event(h, Event::Paste("x".to_owned())), "x"),
-            ("bracketed paste", b"\x1b[?2004h", &|h| event(h, Event::Paste("x".to_owned())), "^[[200~x^[[201~"),
-            ("copy, nothing selected", b"", &|h| event(h, Event::Copy), if mac { "" } else { "^C" }),
-            ("cut", b"", &|h| event(h, Event::Cut), if mac { "" } else { "^X" }),
+            ("Ctrl+Alt click", sgr, &|h| {
+                frame(h, &[held(CTRL | Modifiers::ALT)]);
+                click(h, cell(h), Primary);
+                frame(h, &[held(NONE)]);
+            }, "^[[<24;4;3M^[[<24;4;3m"),
+            ("paste", b"", &|h| frame(h, &[paste()]), "x"),
+            ("bracketed paste", b"\x1b[?2004h", &|h| frame(h, &[paste()]), "^[[200~x^[[201~"),
+            ("copy, nothing selected", b"", &|h| frame(h, &[Event::Copy]), if mac { "" } else { "^C" }),
+            ("cut", b"", &|h| frame(h, &[Event::Cut]), if mac { "" } else { "^X" }),
+            // egui turns Ctrl+V into a paste on Linux and Windows.
+            ("Ctrl+V", b"", &|h| {
+                frame(h, &[held(CTRL), paste()]);
+                frame(h, &[held(NONE)]);
+            }, if mac { "x" } else { "^V" }),
+            ("Ctrl+Shift+V", b"", &|h| {
+                frame(h, &[held(CTRL | SHIFT), key(Key::V, CTRL | SHIFT)]);
+                assert_eq!(asked(h), !mac, "Ctrl+Shift+V asks for the clipboard");
+                // Shift is up before the clipboard's answer comes in.
+                frame(h, &[held(CTRL), paste()]);
+                frame(h, &[held(NONE)]);
+            }, if mac { "^Vx" } else { "x" }),
+            ("Shift+Insert", b"", &|h| {
+                frame(h, &[held(SHIFT), key(Key::Insert, SHIFT)]);
+                assert_eq!(asked(h), !mac, "Shift+Insert asks for the clipboard");
+                frame(h, &[held(NONE), paste()]);
+            }, if mac { "^[[2;2~x" } else { "x" }),
+            ("Ctrl+Shift+C", b"", &|h| copy_with(h, &[held(CTRL | SHIFT), key(Key::C, CTRL | SHIFT)]), if mac { "^C" } else { "" }),
+            ("Ctrl+Insert", b"", &|h| copy_with(h, &[held(CTRL), key(Key::Insert, CTRL)]), if mac { "^[[2;5~" } else { "" }),
+            // As in gnome-terminal, the selection stays after a copy.
+            ("copy", b"", &|h| {
+                hello(h);
+                frame(h, &[Event::Copy]);
+                assert_eq!(copied(h).as_deref(), Some("hello"), "copy");
+                let kept = h.state().session().term.lock().selection_to_string();
+                assert_eq!(kept.as_deref(), Some("hello"), "copy");
+            }, ""),
         ];
         let dir = tempfile::TempDir::new().expect("temp dir");
         let mut harness = echo_strip(dir.path());

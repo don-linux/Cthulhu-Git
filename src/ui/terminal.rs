@@ -88,6 +88,7 @@ pub struct ShellSession {
     size: WindowSize,
     notices: Receiver<Notice>,
     anchor: Option<Point>,
+    input: input::InputState,
     /// Set once alacritty reported the exit.
     child_exited: bool,
     /// Disconnects once the [`Closer`] has stopped the shell.
@@ -254,6 +255,7 @@ impl ShellSession {
             size,
             notices,
             anchor: None,
+            input: input::InputState::default(),
             child_exited: false,
             stopped,
         };
