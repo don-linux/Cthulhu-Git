@@ -13,6 +13,9 @@ use zeroize::Zeroizing;
 const KEYRING_SERVICE: &str = "io.github.don-linux.cthulhu-git";
 const KEYRING_USER: &str = "github.com";
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// A read may wait while someone answers the keychain's unlock prompt. It runs
+/// off the UI thread and changes nothing when it gives up, unlike a save.
+const KEYCHAIN_LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Fine-grained token form with Contents and Metadata read-only already
 /// chosen (GitHub's documented template parameters).
@@ -83,14 +86,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The token's entry in a credential store, reached through one worker thread.
 ///
 /// Every call runs on that thread in the order it was made, so a save that
-/// wakes up late cannot land after a newer delete. A caller waits at most
-/// `timeout`. A save past it is cancelled: one not written yet is skipped,
+/// wakes up late cannot land after a newer delete. A load waits at most
+/// `load_timeout`, a save or a delete `timeout`. A save past it is cancelled: one not written yet is skipped,
 /// and one written late puts back the value it replaced, because its caller
 /// was told the token is not saved. A delete or a load past it still runs
 /// when its turn comes.
 pub struct Keychain {
     jobs: Result<Sender<Job>, TokenStoreError>,
     timeout: Duration,
+    load_timeout: Duration,
 }
 
 impl Keychain {
@@ -99,6 +103,7 @@ impl Keychain {
     pub fn new(
         open: impl FnOnce() -> Result<keyring::Entry, TokenStoreError> + Send + 'static,
         timeout: Duration,
+        load_timeout: Duration,
     ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let jobs = thread::Builder::new()
@@ -110,27 +115,36 @@ impl Keychain {
                     "could not start the keychain worker: {error}"
                 ))
             });
-        Self { jobs, timeout }
+        Self {
+            jobs,
+            timeout,
+            load_timeout,
+        }
     }
 
     /// Blocks; call it off the UI thread. `None` when nothing is stored. A
     /// stored value that is not a token is an error, not "nothing stored", so
     /// the settings keep pointing at the keychain.
     pub fn load(&self) -> Result<Option<Token>, TokenStoreError> {
-        self.call(Job::Load)
+        self.call(Job::Load, self.load_timeout)
     }
 
     pub fn save(&self, token: &Token) -> Result<(), TokenStoreError> {
         let token = token.clone();
-        self.call(|ticket| Job::Save(token, ticket)).map(|_| ())
+        self.call(|ticket| Job::Save(token, ticket), self.timeout)
+            .map(|_| ())
     }
 
     /// Removing a token that is not there succeeds.
     pub fn delete(&self) -> Result<(), TokenStoreError> {
-        self.call(Job::Delete).map(|_| ())
+        self.call(Job::Delete, self.timeout).map(|_| ())
     }
 
-    fn call(&self, job: impl FnOnce(Ticket) -> Job) -> Result<Option<Token>, TokenStoreError> {
+    fn call(
+        &self,
+        job: impl FnOnce(Ticket) -> Job,
+        timeout: Duration,
+    ) -> Result<Option<Token>, TokenStoreError> {
         let jobs = self.jobs.as_ref().map_err(Clone::clone)?;
         let state = Arc::new(Mutex::new(State::Waiting));
         let (reply, answer) = mpsc::channel();
@@ -139,7 +153,7 @@ impl Keychain {
             reply,
         }))
         .map_err(|_| worker_stopped())?;
-        match answer.recv_timeout(self.timeout) {
+        match answer.recv_timeout(timeout) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => {
                 let mut state = lock(&state);
@@ -285,7 +299,7 @@ pub fn system_keychain() -> &'static Keychain {
         let open = || {
             keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|error| store_error(&error))
         };
-        Keychain::new(open, KEYCHAIN_TIMEOUT)
+        Keychain::new(open, KEYCHAIN_TIMEOUT, KEYCHAIN_LOAD_TIMEOUT)
     })
 }
 
@@ -414,7 +428,7 @@ mod tests {
     fn mock_keychain() -> (Keychain, keyring_core::Entry) {
         let (worker, test) = mock_entry();
         (
-            Keychain::new(move || Ok(worker), Duration::from_secs(5)),
+            Keychain::new(move || Ok(worker), KEYCHAIN_TIMEOUT, KEYCHAIN_TIMEOUT),
             test,
         )
     }
@@ -538,6 +552,8 @@ mod tests {
         }
     }
 
+    const SAVE_LIMIT: Duration = Duration::from_millis(500);
+
     /// A keychain whose saves block while the gate is closed, holding `old`.
     fn gated_keychain(
         old: &Token,
@@ -558,7 +574,7 @@ mod tests {
         let worker = keyring::Entry {
             inner: keyring_core::Entry::new_with_credential(Arc::new(cred)),
         };
-        let keychain = Keychain::new(move || Ok(worker), Duration::from_millis(500));
+        let keychain = Keychain::new(move || Ok(worker), SAVE_LIMIT, KEYCHAIN_LOAD_TIMEOUT);
         (keychain, gate)
     }
 
@@ -601,5 +617,22 @@ mod tests {
             assert_eq!(stored.as_ref().map(Token::expose), kept, "{case:?}");
             assert_eq!(*lock(&gate.writes), writes, "{case:?}");
         }
+    }
+
+    /// A load held past a save's deadline still answers, as one waiting on
+    /// an unlock prompt does.
+    #[test]
+    fn a_load_outlasts_the_save_deadline() {
+        let old = parsed_token("ghp_oldtokenvalue_abcdefghij");
+        let (keychain, gate) = gated_keychain(&old, true, false);
+        gate.set_closed(true);
+        let opener = Arc::clone(&gate);
+        let opener = thread::spawn(move || {
+            thread::sleep(SAVE_LIMIT * 2);
+            opener.set_closed(false);
+        });
+        let stored = keychain.load().expect("load");
+        assert_eq!(stored.as_ref().map(Token::expose), Some(old.expose()));
+        opener.join().expect("opener");
     }
 }

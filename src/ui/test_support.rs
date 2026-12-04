@@ -186,7 +186,7 @@ pub fn no_keychain() -> &'static Keychain {
     static KEYCHAIN: OnceLock<Keychain> = OnceLock::new();
     KEYCHAIN.get_or_init(|| {
         let missing = || Err(TokenStoreError::Unavailable("no keychain".to_owned()));
-        Keychain::new(missing, Duration::from_secs(5))
+        Keychain::new(missing, Duration::from_secs(5), Duration::from_secs(5))
     })
 }
 
