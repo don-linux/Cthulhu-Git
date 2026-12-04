@@ -1001,9 +1001,13 @@ mod tests {
             "stale",
             "asked again too early"
         );
-        // The API's 404 frees the resolver; Ada's Gravatar request then waits
-        // until the newest token is in and the old misses are gone.
-        release.send(()).expect("release the API request");
+        // The API's two 404s free the resolver: the head's listing, then the
+        // default branch's, which tells a missing repository from an unpushed
+        // head. Ada's Gravatar request then waits until the newest token is in
+        // and the old misses are gone.
+        release.send(()).expect("release the head's listing");
+        requests.recv().expect("the default branch's listing");
+        release.send(()).expect("release it");
         requests.recv().expect("the Gravatar request");
         let deadline = Instant::now() + Duration::from_secs(5);
         while service.shared.applied.load(Ordering::Acquire) != service.generation

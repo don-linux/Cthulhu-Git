@@ -211,7 +211,7 @@ impl AvatarResolver {
             }
             match self.ask(repo, Some(authored), 1, now) {
                 Ok(accounts) => self.learn(repo, &accounts),
-                Err(ApiError::UnknownCommit | ApiError::NotFound | ApiError::Forbidden) => {}
+                Err(ApiError::UnknownCommit | ApiError::Forbidden) => {}
                 Err(_) => return Answer::Later,
             }
             self.state(repo).asked.insert(primary.clone());
@@ -400,12 +400,21 @@ mod tests {
             one.as_str(),
             ccc333.as_slice(),
         );
-        let cases: [Mailmap<'_>; 2] = [
+        let cases: [Mailmap<'_>; 3] = [
             ("listed", &[(warm, 200, ccc333)], &[warm]),
             (
                 "unpushed",
                 &[
                     (warm, 422, b"{}"),
+                    (default, 200, b"[]"),
+                    (one, 200, ccc333),
+                ],
+                &[warm, default, one],
+            ),
+            (
+                "unpushed, answered 404 as GitHub does",
+                &[
+                    (warm, 404, b"{}"),
                     (default, 200, b"[]"),
                     (one, 200, ccc333),
                 ],
@@ -577,7 +586,9 @@ mod tests {
 
     /// A listing that answered without the person (no commit of their own,
     /// an empty commit id) or for a private repository without a token is
-    /// asked once for everyone. One that failed for now (a 500) is asked
+    /// asked once for everyone; the private one twice, because GitHub answers
+    /// a commit it lacks with the same 404 and only the default branch's
+    /// listing tells them apart. One that failed for now (a 500) is asked
     /// again for the next person, and the answer is provisional. Neither
     /// leads to a per-commit call.
     #[test]
@@ -587,12 +598,14 @@ mod tests {
         for (status, authored, provisional, requests) in [
             (200, None, false, 1),
             (200, Some(""), false, 1),
-            (404, Some("eee555"), false, 1),
+            (404, Some("eee555"), false, 2),
             (500, Some("fff666"), true, 2),
         ] {
             let case = (status, authored);
             let fake = Arc::new(FakeTransport::default());
-            fake.reply(&list_url(100, Some("aaa111")), status, &[], b"[]");
+            for sha in [Some("aaa111"), None] {
+                fake.reply(&list_url(100, sha), status, &[], b"[]");
+            }
             let mut resolver = resolver(&fake);
             for email in ["a@example.com", "b@example.com"] {
                 let answer = ask(&mut resolver, email, authored, NOW);

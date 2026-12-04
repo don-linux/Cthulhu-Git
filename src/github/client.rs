@@ -38,7 +38,9 @@ pub enum ApiError {
     /// 404 or 409: private without a token, gone, or empty.
     #[error("GitHub did not find the repository")]
     NotFound,
-    /// 422: GitHub does not have this commit, for example one never pushed.
+    /// 422, or a 404 for a listing that names a commit: GitHub does not have
+    /// it, for example one never pushed. A missing repository answers that
+    /// 404 too; only the listing without a commit tells them apart.
     #[error("GitHub does not have that commit")]
     UnknownCommit,
     /// The primary or secondary rate limit. `until` is Unix seconds.
@@ -179,7 +181,10 @@ pub(crate) fn commit_accounts(
         url.push_str(sha);
     }
     let response = http::get(transport, &url, token)?;
-    let limit = check(&response, now)?;
+    let limit = check(&response, now).map_err(|error| match error {
+        ApiError::NotFound if sha.is_some() => ApiError::UnknownCommit,
+        other => other,
+    })?;
     let accounts = parse_commit_accounts(&response.body).ok_or(ApiError::Malformed)?;
     Ok((accounts, limit))
 }
