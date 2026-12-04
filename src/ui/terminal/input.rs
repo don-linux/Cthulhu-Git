@@ -2,6 +2,8 @@
 //! reports, wheel scrolling, selection, copy and paste, and the key
 //! encodings xterm programs expect.
 
+use std::borrow::Cow;
+
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -238,21 +240,21 @@ fn apply_key(
     match event {
         Event::Text(text) => {
             if let Some(bytes) = text_input_bytes(&text, modifiers) {
-                session.write(bytes);
+                type_bytes(session, bytes);
             }
         }
         Event::Paste(_) | Event::PasteImage(_) if !pasting && is_ctrl_v(modifiers) => {
-            session.write(b"\x16");
+            type_bytes(session, b"\x16");
         }
-        Event::Paste(text) => session.write(paste_bytes(&text, bracketed(session))),
+        Event::Paste(text) => type_bytes(session, paste_bytes(&text, bracketed(session))),
         Event::Copy => {
             if !copy_selection(ctx, session) && !cfg!(target_os = "macos") {
-                session.write(b"\x03");
+                type_bytes(session, b"\x03");
             }
         }
         Event::Cut => {
             if !cfg!(target_os = "macos") {
-                session.write(b"\x18");
+                type_bytes(session, b"\x18");
             }
         }
         Event::Key {
@@ -271,12 +273,24 @@ fn apply_key(
             None => {
                 let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
                 if let Some(bytes) = encode_key(key, modifiers, app_cursor) {
-                    session.write(bytes);
+                    type_bytes(session, bytes);
                 }
             }
         },
         _ => {}
     }
+}
+
+/// Writes what the user typed or pasted. As in alacritty, the view goes back
+/// to the bottom, where the shell answers.
+fn type_bytes(session: &ShellSession, bytes: impl Into<Cow<'static, [u8]>>) {
+    {
+        let mut term = session.term.lock();
+        if term.grid().display_offset() != 0 {
+            term.scroll_display(Scroll::Bottom);
+        }
+    }
+    session.write(bytes);
 }
 
 fn bracketed(session: &ShellSession) -> bool {
@@ -549,7 +563,8 @@ mod tests {
         harness
     }
 
-    /// The screen up to `end`, once it is there.
+    /// The screen up to `end`, once it is there, from its first character
+    /// that is not blank.
     #[cfg(unix)]
     fn sent_until(harness: &Harness<'_, Strip>, end: &str) -> String {
         let started = Instant::now();
@@ -559,7 +574,7 @@ mod tests {
                 term.grid().display_iter().map(|cell| cell.c).collect()
             };
             if let Some(at) = text.find(end) {
-                return text[..at].to_owned();
+                return text[..at].trim_start().to_owned();
             }
             assert!(started.elapsed() < Duration::from_secs(5), "{text}");
             std::thread::sleep(Duration::from_millis(10));
@@ -671,7 +686,7 @@ mod tests {
             frame(harness, &[held(NONE)]);
         };
         #[rustfmt::skip]
-        let rows: [Row; 12] = [
+        let rows: [Row; 13] = [
             ("paste", b"", &|h| frame(h, &[paste()]), "x"),
             ("bracketed paste", b"\x1b[?2004h", &|h| frame(h, &[paste()]), "^[[200~x^[[201~"),
             ("copy, nothing selected", b"", &|h| frame(h, &[Event::Copy]), if mac { "" } else { "^C" }),
@@ -703,6 +718,16 @@ mod tests {
                 let kept = h.state().session().term.lock().selection_to_string();
                 assert_eq!(kept.as_deref(), Some("hello"), "copy");
             }, ""),
+            ("typing in the history", b"", &|h| {
+                {
+                    let mut term = h.state().session().term.lock();
+                    <Processor>::new().advance(&mut *term, &[b'\n'; 60]);
+                    term.scroll_display(Scroll::Delta(5));
+                }
+                frame(h, &[Event::Text("a".to_owned())]);
+                let offset = h.state().session().term.lock().grid().display_offset();
+                assert_eq!(offset, 0, "typing in the history");
+            }, "a"),
             // The modifiers come from the event stream, not the frame's end.
             ("Alt+b, released in its frame", b"", &|h| {
                 frame(h, &[held(ALT)]);
