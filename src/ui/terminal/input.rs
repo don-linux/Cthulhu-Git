@@ -134,10 +134,20 @@ fn scroll_or_report(
         return;
     }
     let mut term = session.term.lock();
-    if term.mode().contains(TermMode::ALT_SCREEN) {
+    let mode = *term.mode();
+    if !mode.contains(TermMode::ALT_SCREEN) {
+        term.scroll_display(Scroll::Delta(lines));
         return;
     }
-    term.scroll_display(Scroll::Delta(lines));
+    drop(term);
+    // The alternate screen has no history. As in alacritty, with
+    // ALTERNATE_SCROLL (on unless a program turns it off) the wheel sends
+    // arrows, which less, man and git's pager scroll with.
+    if mode.contains(TermMode::ALTERNATE_SCROLL) {
+        let letter = if lines > 0 { b'A' } else { b'B' };
+        let arrow = cursor_key(letter, 1, mode.contains(TermMode::APP_CURSOR));
+        session.write(arrow.repeat(lines.unsigned_abs() as usize));
+    }
 }
 
 /// Whole lines, up positive, in the wheel points `pending` from earlier
@@ -786,6 +796,7 @@ mod tests {
     fn the_mouse_reports_what_programs_ask_for() {
         let cell = |harness: &Harness<'_, Strip>| harness.state().at(3.5, 2.5);
         let sgr = b"\x1b[?1000h\x1b[?1006h".as_slice();
+        let alternate = b"\x1b[?1049h".as_slice();
         let (up, down) = ("^[[<64;4;3M".repeat(3), "^[[<65;4;3M".repeat(2));
         // Lines back in the history, after a notch up inside the strip and
         // one above it.
@@ -799,10 +810,14 @@ mod tests {
             term.scroll_display(Scroll::Bottom);
         };
         #[rustfmt::skip]
-        let rows: [Row; 7] = [
+        let rows: [Row; 10] = [
             ("a notch up", sgr, &|h| wheel(h, cell(h), 3.5), &up),
             ("a notch down", sgr, &|h| wheel(h, cell(h), -2.5), &down),
             ("a notch in the history", b"", &history, ""),
+            // less, man and git's pager read the wheel as arrows.
+            ("a notch on the alternate screen", alternate, &|h| wheel(h, cell(h), 3.5), "^[[A^[[A^[[A"),
+            ("in application cursor mode", b"\x1b[?1049h\x1b[?1h", &|h| wheel(h, cell(h), -2.5), "^[OB^[OB"),
+            ("without alternate scroll", b"\x1b[?1049h\x1b[?1007l", &|h| wheel(h, cell(h), 3.5), ""),
             ("click", sgr, &|h| click(h, cell(h), Primary), "^[[<0;4;3M^[[<0;4;3m"),
             ("middle click", sgr, &|h| click(h, cell(h), Middle), "^[[<1;4;3M^[[<1;4;3m"),
             ("right click", sgr, &|h| click(h, cell(h), Secondary), "^[[<2;4;3M^[[<2;4;3m"),
