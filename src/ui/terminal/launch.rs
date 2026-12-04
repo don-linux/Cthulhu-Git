@@ -171,9 +171,17 @@ fn windows_path_is_absolute(path: &str) -> bool {
     bytes.len() >= 3 && bytes[0] == b'\\' && bytes[1] == b'\\'
 }
 
-/// Inherited names the shell must not see: what git commands scrub, plus the
-/// GitHub token variables. A name that is not Unicode is skipped, as the git
-/// scrub does; a value that is not Unicode does not matter.
+/// What alacritty sets for the child from the window id `tty::new` is given.
+/// The strip has no window of its own, so both would be `0`: a tool that
+/// reads `WINDOWID` would act on no window, and one that reads the other
+/// would take the shell for Alacritty's.
+#[cfg(unix)]
+const ALACRITTY_VARS: [&str; 2] = ["ALACRITTY_WINDOW_ID", "WINDOWID"];
+
+/// Names the shell must not see: the inherited ones git commands scrub, plus
+/// the GitHub token variables, and [`ALACRITTY_VARS`]. A name that is not
+/// Unicode is skipped, as the git scrub does; a value that is not Unicode does
+/// not matter.
 #[cfg(unix)]
 fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<String> {
     let mut names: Vec<String> = vars
@@ -185,6 +193,7 @@ fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<St
                     .iter()
                     .any(|token| cthulhu_git::git::env_names_match(token, name))
         })
+        .chain(ALACRITTY_VARS.map(str::to_owned))
         .collect();
     names.sort();
     names
@@ -524,6 +533,10 @@ mod tests {
             (raw(b"github_token"), raw(b"mine")),
             (raw(b"git_prompt_style"), raw(b"short")),
         ];
-        assert_eq!(vars_to_unset(vars), ["GITHUB_TOKEN", "GIT_DIR"]);
+        // alacritty sets its window ids whatever this process inherited.
+        assert_eq!(
+            vars_to_unset(vars),
+            ["ALACRITTY_WINDOW_ID", "GITHUB_TOKEN", "GIT_DIR", "WINDOWID"]
+        );
     }
 }

@@ -869,14 +869,18 @@ mod tests {
         assert_eq!(std::env::var_os("SHELL"), shell_before);
 
         wait_for_shell_output(&session);
-        // The shell runs in the repository, with the terminal's TERM, and
-        // follows the strip's size.
+        // The shell runs in the repository, with the terminal's TERM and
+        // without alacritty's window ids, and follows the strip's size.
         let cwd = std::fs::read_link(format!("/proc/{}/cwd", session.pid));
         assert_eq!(cwd.ok(), dir.path().canonicalize().ok(), "shell directory");
-        let environ = std::fs::read(format!("/proc/{}/environ", session.pid));
+        let environ = std::fs::read(format!("/proc/{}/environ", session.pid)).unwrap_or_default();
+        let vars: Vec<&[u8]> = environ.split(|byte| *byte == 0).collect();
         let term = b"TERM=xterm-256color".as_slice();
-        let named = environ.is_ok_and(|vars| vars.split(|byte| *byte == 0).any(|var| var == term));
-        assert!(named, "the shell has no TERM=xterm-256color");
+        assert!(vars.contains(&term), "the shell has no TERM=xterm-256color");
+        for name in ["WINDOWID=", "ALACRITTY_WINDOW_ID="] {
+            let set = vars.iter().any(|var| var.starts_with(name.as_bytes()));
+            assert!(!set, "the shell has {name}");
+        }
         let taller = Metrics {
             rows: 40,
             ..metrics
