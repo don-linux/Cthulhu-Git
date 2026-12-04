@@ -105,7 +105,7 @@ pub enum GitError {
     #[error(
         "Git refuses to open {0} because it is owned by another user. \
          If you trust it, run: git config --global --add safe.directory {quoted}",
-        quoted = shell_single_quote(&.0.to_string_lossy())
+        quoted = shell_quote(&.0.to_string_lossy())
     )]
     UnsafeRepository(PathBuf),
     #[error("Could not run git: {0}")]
@@ -792,7 +792,17 @@ fn unquote_shell_single(token: &str) -> Option<String> {
     None
 }
 
-fn shell_single_quote(text: &str) -> String {
+/// One shell word, quoted as git quotes its own hint (`sq_quote_buf_pretty`):
+/// bare when every character is an ASCII letter, a digit or one of
+/// `+,-./:=@_^`. `cmd.exe` keeps single quotes as part of the word, so a
+/// quoted `C:/x/repo` would add an entry that never matches.
+fn shell_quote(text: &str) -> String {
+    if text
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || "+,-./:=@_^".contains(ch))
+    {
+        return text.to_owned();
+    }
     let mut quoted = String::from("'");
     for ch in text.chars() {
         if ch == '\'' {
@@ -980,7 +990,7 @@ mod tests {
              To add an exception for this directory, call:\n\n\
              \tgit config --global --add safe.directory /srv/shared/repo",
             "Git refuses to open /srv/shared/repo because it is owned by another user. \
-             If you trust it, run: git config --global --add safe.directory '/srv/shared/repo'",
+             If you trust it, run: git config --global --add safe.directory /srv/shared/repo",
         ),
         (
             "/home/not a git repository",
@@ -1031,7 +1041,7 @@ mod tests {
             "remote: fatal: detected dubious ownership in repository at '/'\n\
              remote: \tgit config --global --add safe.directory '*'",
             "Git refuses to open /home/u/repo because it is owned by another user. \
-             If you trust it, run: git config --global --add safe.directory '/home/u/repo'",
+             If you trust it, run: git config --global --add safe.directory /home/u/repo",
         ),
         (
             "/home/u/repo",
@@ -1040,7 +1050,25 @@ mod tests {
             "fatal: detected dubious ownership in repository at '/etc'\n\
              \tgit config --global --add safe.directory /etc",
             "Git refuses to open /home/u/repo because it is owned by another user. \
-             If you trust it, run: git config --global --add safe.directory '/home/u/repo'",
+             If you trust it, run: git config --global --add safe.directory /home/u/repo",
+        ),
+        // Quoted only when git would quote it: `cmd.exe` keeps the quotes.
+        (
+            "C:/x/repo",
+            &["status"],
+            128,
+            "fatal: detected dubious ownership in repository at 'C:/x/repo'\n\
+             \tgit config --global --add safe.directory C:/x/repo",
+            "Git refuses to open C:/x/repo because it is owned by another user. \
+             If you trust it, run: git config --global --add safe.directory C:/x/repo",
+        ),
+        (
+            "/srv/café",
+            &["status"],
+            128,
+            "fatal: detected dubious ownership in repository at '/srv/café'",
+            "Git refuses to open /srv/café because it is owned by another user. \
+             If you trust it, run: git config --global --add safe.directory '/srv/café'",
         ),
         // Empty quotes are not a path: the directory git ran in is.
         (
@@ -1049,7 +1077,7 @@ mod tests {
             128,
             "fatal: detected dubious ownership in repository at ''",
             "Git refuses to open /actual/cwd because it is owned by another user. \
-             If you trust it, run: git config --global --add safe.directory '/actual/cwd'",
+             If you trust it, run: git config --global --add safe.directory /actual/cwd",
         ),
         (
             "/repo",

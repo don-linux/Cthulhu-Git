@@ -239,8 +239,10 @@ after it was moved or uninstalled.
   flashes.
 
 Git's `safe.directory` protection is respected: a repository owned by another
-user produces an error that includes a shell-quoted
-`git config --global --add safe.directory <root>` command to trust it.
+user produces an error that includes the
+`git config --global --add safe.directory <root>` command to trust it. The
+path is quoted only when Git would quote it, so a plain `C:/x/repo` stays
+bare for `cmd.exe`, which keeps single quotes as part of the path.
 "not a git repository" is matched only when it is the primary fatal, so a
 path that merely contains those words is not mistyped. Git 2.15's capital
 "Not a git repository" counts too.
