@@ -604,6 +604,7 @@ mod tests {
     use egui::PointerButton::{Middle, Primary, Secondary};
     #[cfg(unix)]
     use egui_kittest::Harness;
+    #[cfg(unix)]
     use egui_kittest::kittest::Queryable;
 
     use super::*;
