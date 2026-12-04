@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use super::token::Token;
-use crate::git::{is_executable, path_candidates};
+use crate::git::{HOMEBREW_DIRS, is_executable, path_candidates};
 
 const GH_NAME: &str = if cfg!(windows) { "gh.exe" } else { "gh" };
 const GH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -63,9 +63,10 @@ fn gh_fallbacks(home: Option<&Path>, program_files: Option<OsString>) -> Vec<Pat
         program_files
             .map_or_default(|dir| vec![PathBuf::from(dir).join("GitHub CLI").join(GH_NAME)])
     } else {
-        ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
-            .into_iter()
-            .map(PathBuf::from)
+        HOMEBREW_DIRS
+            .iter()
+            .chain(&["/usr/bin"])
+            .map(|dir| Path::new(dir).join(GH_NAME))
             .collect()
     };
     if let Some(home) = home {

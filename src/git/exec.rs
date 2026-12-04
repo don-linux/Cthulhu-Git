@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::discover::OVERRIDE_VAR;
+use super::discover::{HOMEBREW_DIRS, OVERRIDE_VAR};
 
 /// `--no-optional-locks` needs Git 2.15.
 const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
@@ -323,15 +323,12 @@ impl fmt::Display for GitVersion {
     }
 }
 
-const MACOS_HOMEBREW_BIN: &str = "/opt/homebrew/bin";
-const MACOS_USR_LOCAL_BIN: &str = "/usr/local/bin";
-
 /// Homebrew then `/usr/local`, limited to directories `exists` accepts.
 ///
 /// The closure is injected so a test can pretend the directories are there
 /// without creating `/opt/homebrew` on the host.
 fn macos_gui_path_dirs(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    [MACOS_HOMEBREW_BIN, MACOS_USR_LOCAL_BIN]
+    HOMEBREW_DIRS
         .into_iter()
         .map(PathBuf::from)
         .filter(|dir| exists(dir))
@@ -1284,7 +1281,7 @@ mod tests {
             (
                 vec![("PATH", joined(&[usr, bin]))],
                 homebrew,
-                set(joined(&[usr, bin, MACOS_HOMEBREW_BIN, MACOS_USR_LOCAL_BIN])),
+                set(joined(&[usr, bin, "/opt/homebrew/bin", "/usr/local/bin"])),
                 set("1"),
             ),
             // An entry already on PATH keeps its place.

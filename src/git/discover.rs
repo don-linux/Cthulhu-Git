@@ -166,8 +166,10 @@ pub(crate) fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-const MACOS_HOMEBREW_GIT: &str = "/opt/homebrew/bin/git";
-const MACOS_USR_LOCAL_GIT: &str = "/usr/local/bin/git";
+/// Homebrew's `bin` on Apple silicon, then `/usr/local/bin` (Homebrew on
+/// Intel, and hand installs). Finder starts the app with a `PATH` that has
+/// neither. The git search, the child's `PATH` and the gh search use them.
+pub(crate) const HOMEBREW_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 const MACOS_MACPORTS_GIT: &str = "/opt/local/bin/git";
 const MACOS_CLT_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 const MACOS_XCODE_GIT: &str = "/Applications/Xcode.app/Contents/Developer/usr/bin/git";
@@ -181,11 +183,11 @@ const MACOS_SHIM_GIT: &str = "/usr/bin/git";
 fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let clt = Path::new(MACOS_CLT_GIT);
     let xcode = Path::new(MACOS_XCODE_GIT);
-    let mut paths = vec![
-        PathBuf::from(MACOS_HOMEBREW_GIT),
-        PathBuf::from(MACOS_USR_LOCAL_GIT),
-        PathBuf::from(MACOS_MACPORTS_GIT),
-    ];
+    let mut paths: Vec<PathBuf> = HOMEBREW_DIRS
+        .iter()
+        .map(|dir| Path::new(dir).join("git"))
+        .collect();
+    paths.push(PathBuf::from(MACOS_MACPORTS_GIT));
     if exists(clt) {
         paths.push(clt.to_path_buf());
     }
@@ -382,6 +384,8 @@ mod tests {
 
     #[test]
     fn fallback_order_per_platform() {
+        const HOMEBREW_GIT: &str = "/opt/homebrew/bin/git";
+        const USR_LOCAL_GIT: &str = "/usr/local/bin/git";
         let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
         let only = |wanted: &'static str| move |path: &Path| path == Path::new(wanted);
         let base = |name: &str| {
@@ -403,14 +407,14 @@ mod tests {
             (
                 "macos: no xcode stub without a developer git",
                 macos_fallback_paths(|_| false),
-                paths(&[MACOS_HOMEBREW_GIT, MACOS_USR_LOCAL_GIT, MACOS_MACPORTS_GIT]),
+                paths(&[HOMEBREW_GIT, USR_LOCAL_GIT, MACOS_MACPORTS_GIT]),
             ),
             (
                 "macos: homebrew ahead of the command line tools and the stub",
                 macos_fallback_paths(only(MACOS_CLT_GIT)),
                 paths(&[
-                    MACOS_HOMEBREW_GIT,
-                    MACOS_USR_LOCAL_GIT,
+                    HOMEBREW_GIT,
+                    USR_LOCAL_GIT,
                     MACOS_MACPORTS_GIT,
                     MACOS_CLT_GIT,
                     MACOS_SHIM_GIT,
@@ -420,8 +424,8 @@ mod tests {
                 "macos: xcode's git only when that file exists",
                 macos_fallback_paths(only(MACOS_XCODE_GIT)),
                 paths(&[
-                    MACOS_HOMEBREW_GIT,
-                    MACOS_USR_LOCAL_GIT,
+                    HOMEBREW_GIT,
+                    USR_LOCAL_GIT,
                     MACOS_MACPORTS_GIT,
                     MACOS_XCODE_GIT,
                     MACOS_SHIM_GIT,
