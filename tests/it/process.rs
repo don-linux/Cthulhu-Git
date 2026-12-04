@@ -49,11 +49,21 @@ fn read_graph(git: &Git, root: &Path) -> Result<(), GitError> {
 #[cfg(unix)]
 #[test]
 fn a_hung_version_probe_is_killed_and_skipped() {
-    for (case, pinned) in [("sleeping override", true), ("sleeping PATH entry", false)] {
+    // (case, pinned, a working git after it)
+    for (case, pinned, fast_too) in [
+        ("sleeping override", true, true),
+        ("sleeping PATH entry", false, true),
+        ("sleeping PATH entry alone", false, false),
+    ] {
         let tmp = temp();
         let hung = fake_git(&tmp.path().join("hung/git"), "sleep", "");
         let fast = fake_git(&tmp.path().join("fast/git"), "2.43.0", "");
-        let dirs = [&hung, &fast].map(|git| git.parent().expect("dir").to_path_buf());
+        let gits = if fast_too {
+            vec![&hung, &fast]
+        } else {
+            vec![&hung]
+        };
+        let dirs = gits.iter().map(|git| git.parent().expect("dir"));
         let inputs = DiscoverInputs {
             override_path: pinned.then(|| hung.clone().into()),
             path_var: Some(std::env::join_paths(dirs).expect("PATH")),
@@ -66,8 +76,14 @@ fn a_hung_version_probe_is_killed_and_skipped() {
         });
         if pinned {
             assert!(found.is_err(), "{case:?}: {found:?}");
-        } else {
+        } else if fast_too {
             assert_eq!(found.ok(), Some(fast), "{case:?}");
+        } else {
+            // Not "not found": the Git that is there may only be slow to start.
+            assert!(
+                matches!(&found, Err(GitError::NoAnswer(paths)) if *paths == [hung.clone()]),
+                "{case:?}: {found:?}"
+            );
         }
         assert_pid_dead(case, &sidecar(&hung, ".pid"));
     }

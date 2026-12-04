@@ -101,8 +101,9 @@ commits and says so when there are more.
 3. Otherwise (first launch, or the last repository was moved or deleted),
    the home screen. A failed reopen is shown as an error and forgotten.
 
-Errors (Git not found, too old, not a folder, not a repository, repository
-owned by another user, unreadable settings) appear in a red panel.
+Errors (Git not found or too slow to answer, too old, not a folder, not a
+repository, repository owned by another user, unreadable settings) appear in a
+red panel.
 
 ## Settings
 
@@ -413,7 +414,8 @@ to write those notes and cut a release is in
   22.04 and 24.04 and Debian 12 ship an older Git.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
-  after 250 ms). Fetch, pull and a switch are killed after 3 minutes, which
+  after 250 ms, which a first launch under a virus scan can miss: the error
+  then says Git did not answer, and opening again searches again). Fetch, pull and a switch are killed after 3 minutes, which
   can leave an `index.lock` for git to report next time. The window stays
   responsive, but that command still fails.
 - A deleted repository stays in the recent list. Its card says "Can't read

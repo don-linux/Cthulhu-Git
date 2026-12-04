@@ -89,6 +89,10 @@ pub struct GitOutput {
 pub enum GitError {
     #[error("{}", format_not_found(tried))]
     NotFound { tried: Vec<PathBuf> },
+    /// Every candidate that might have worked let `--version` pass its limit,
+    /// as a first launch can while a virus scanner or Gatekeeper checks it.
+    #[error("Git did not answer in time ({}). It may still be starting: try again.", path_list(.0))]
+    NoAnswer(Vec<PathBuf>),
     #[error("{var} is set to {0}, which is not an executable file.", var = OVERRIDE_VAR)]
     BadOverride(PathBuf),
     #[error(
@@ -130,14 +134,18 @@ fn format_not_found(tried: &[PathBuf]) -> String {
         "Git was not found. Install Git or set {OVERRIDE_VAR} to the full path of the git executable."
     );
     if !tried.is_empty() {
-        let tried: Vec<_> = tried
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect();
         message.push_str(" Searched: ");
-        message.push_str(&tried.join(", "));
+        message.push_str(&path_list(tried));
     }
     message
+}
+
+fn path_list(paths: &[PathBuf]) -> String {
+    let paths: Vec<_> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    paths.join(", ")
 }
 
 fn stderr_suffix(stderr: &str) -> String {
@@ -1184,9 +1192,16 @@ mod tests {
                 "CTHULHU_GIT is set to /nope, which is not an executable file.",
             ),
             (
-                GitError::NotFound { tried },
+                GitError::NotFound {
+                    tried: tried.clone(),
+                },
                 "Git was not found. Install Git or set CTHULHU_GIT to the full path of the \
                  git executable. Searched: /a/git, /b c/git",
+            ),
+            (
+                GitError::NoAnswer(tried),
+                "Git did not answer in time (/a/git, /b c/git). It may still be starting: \
+                 try again.",
             ),
         ] {
             assert_eq!(error.to_string(), message, "{error:?}");

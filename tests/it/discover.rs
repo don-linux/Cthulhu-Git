@@ -86,6 +86,13 @@ const CASES: &[Case] = &[
         ..NONE
     },
     Case {
+        name: "a candidate whose --version fails is skipped",
+        fakes: &[("broken/git", "broken"), ("path/git", "2.43.0")],
+        path: &["broken", "path"],
+        expected: Expected::Found("path/git", "2.43.0"),
+        ..NONE
+    },
+    Case {
         name: "an old candidate loses to a newer one",
         fakes: &[("old/git", "2.9.5"), ("new/git", "2.43.0")],
         path: &["old", "new"],

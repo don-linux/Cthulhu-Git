@@ -62,7 +62,8 @@ impl Git {
 }
 
 /// The first candidate that runs and reports a supported version wins; a
-/// candidate that fails `--version` does not stop the search.
+/// candidate that fails `--version` does not stop the search. When none
+/// works, one that timed out is named first: it may be the Git that works.
 pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
     if let Some(raw) = &inputs.override_path {
         let requested = PathBuf::from(raw);
@@ -78,6 +79,7 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
 
     let candidates = find_git_in(inputs);
     let mut too_old = None;
+    let mut silent = Vec::new();
 
     for candidate in &candidates.existing {
         match Git::probe(candidate).and_then(supported) {
@@ -85,11 +87,13 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
             Err(GitError::TooOld(version)) => {
                 too_old.get_or_insert(version);
             }
+            Err(GitError::TimedOut { .. }) => silent.push(candidate.clone()),
             Err(_) => {}
         }
     }
 
     Err(match too_old {
+        _ if !silent.is_empty() => GitError::NoAnswer(silent),
         Some(version) => GitError::TooOld(version),
         None => GitError::NotFound {
             tried: candidates.searched,
