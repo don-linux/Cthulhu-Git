@@ -201,17 +201,17 @@ pub fn authenticated_user(
     Ok((user, limit))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Why a picture did not come. It is never shown, only read to decide
+/// whether a miss is remembered, so it has no message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchError {
     /// 404, 410, an empty 200, a refused URL, a body over the cap, a
     /// redirect that fails, or another answer that will not change on its
     /// own. Try the next URL.
-    #[error("no picture at that URL")]
     Missing,
     /// Timeout, connect, TLS, a connection cut mid-answer, 408, 425, 429 or a
     /// 5xx: the host may answer later. Try the next URL, and do not remember a
     /// miss when every URL failed this way.
-    #[error("could not reach the picture's host")]
     Unavailable,
 }
 
