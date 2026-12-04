@@ -18,6 +18,8 @@ pub(super) struct InputState {
     /// The frame that sent `RequestPaste`. eframe answers it with an
     /// `Event::Paste` in the next frame.
     paste_asked: Option<u64>,
+    /// Wheel points not yet turned into lines.
+    wheel: f32,
 }
 
 pub(super) fn handle_pointer(
@@ -122,11 +124,11 @@ fn scroll_or_report(
     modifiers: Modifiers,
     mouse_mode: bool,
 ) {
-    let steps = ((scroll_y.abs() / cell_h).round() as i32).clamp(1, 8);
+    let lines = scroll_steps(&mut session.input.wheel, scroll_y, cell_h);
     if mouse_mode {
-        let button = if scroll_y > 0.0 { 64 } else { 65 };
+        let button = if lines > 0 { 64 } else { 65 };
         let code = button_code(button, modifiers);
-        for _ in 0..steps {
+        for _ in 0..lines.unsigned_abs() {
             session.write(sgr(code, col, row, false));
         }
         return;
@@ -135,8 +137,18 @@ fn scroll_or_report(
     if term.mode().contains(TermMode::ALT_SCREEN) {
         return;
     }
-    let delta = if scroll_y > 0.0 { steps } else { -steps };
-    term.scroll_display(Scroll::Delta(delta));
+    term.scroll_display(Scroll::Delta(lines));
+}
+
+/// Whole lines, up positive, in the wheel points `pending` from earlier
+/// frames plus this frame's `delta`, at most 8 a frame; the fraction left
+/// stays pending. egui spreads one notch of a wheel over about ten frames,
+/// and a trackpad sends a few points a frame.
+fn scroll_steps(pending: &mut f32, delta: f32, cell_h: f32) -> i32 {
+    *pending += delta;
+    let lines = (*pending / cell_h).trunc();
+    *pending -= lines * cell_h;
+    lines.clamp(-8.0, 8.0) as i32
 }
 
 struct CellHit {
@@ -538,6 +550,8 @@ mod tests {
     use egui_kittest::Harness;
 
     use super::*;
+    #[cfg(unix)]
+    use crate::ui::terminal::Terminal;
     use crate::ui::terminal::tests::grid_metrics;
     #[cfg(unix)]
     use crate::ui::terminal::tests::{Strip, click, live_strip, press};
@@ -581,8 +595,8 @@ mod tests {
         }
     }
 
-    /// The bytes `act` sends, as `cat -v` shows them, after the screen is
-    /// reset and a program set `modes`.
+    /// The bytes `act` sends, as `cat -v` shows them, after the screen and
+    /// the input state are reset and a program set `modes`.
     #[cfg(unix)]
     fn sent(
         harness: &mut Harness<'_, Strip>,
@@ -590,7 +604,11 @@ mod tests {
         act: &dyn Fn(&mut Harness<'_, Strip>),
     ) -> String {
         {
-            let mut term = harness.state().session().term.lock();
+            let Some(Terminal::Live(session)) = &mut harness.state_mut().terminal else {
+                panic!("the shell is not live");
+            };
+            session.input = InputState::default();
+            let mut term = session.term.lock();
             <Processor>::new().advance(&mut *term, b"\x1bc");
             <Processor>::new().advance(&mut *term, modes);
         }
@@ -738,6 +756,29 @@ mod tests {
         check_sent(&rows);
     }
 
+    /// One wheel notch of `lines` rows at `pos`, and the frames egui spreads
+    /// it over. egui's smoothing sums a notch back only to within `f32`
+    /// error, so a notch of whole lines could fall either side of the last.
+    #[cfg(unix)]
+    fn wheel(harness: &mut Harness<'_, Strip>, pos: Pos2, lines: f32) {
+        harness.hover_at(pos);
+        harness.step();
+        let delta = Vec2::new(0.0, lines * harness.state().cell.y);
+        frame(
+            harness,
+            &[Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        for _ in 0..30 {
+            harness.step();
+        }
+    }
+
     /// What a program reads from the mouse, as the modes it set ask, on a
     /// real shell. The pointer is on the cell in column 4, row 3.
     #[cfg(unix)]
@@ -745,8 +786,23 @@ mod tests {
     fn the_mouse_reports_what_programs_ask_for() {
         let cell = |harness: &Harness<'_, Strip>| harness.state().at(3.5, 2.5);
         let sgr = b"\x1b[?1000h\x1b[?1006h".as_slice();
+        let (up, down) = ("^[[<64;4;3M".repeat(3), "^[[<65;4;3M".repeat(2));
+        // Lines back in the history, after a notch up inside the strip and
+        // one above it.
+        let history = |h: &mut Harness<'_, Strip>| {
+            <Processor>::new().advance(&mut *h.state().session().term.lock(), &[b'\n'; 60]);
+            wheel(h, cell(h), 3.5);
+            let above = h.state().at(3.5, -1.0);
+            wheel(h, above, 3.5);
+            let mut term = h.state().session().term.lock();
+            assert_eq!(term.grid().display_offset(), 3, "the wheel in the history");
+            term.scroll_display(Scroll::Bottom);
+        };
         #[rustfmt::skip]
-        let rows: [Row; 4] = [
+        let rows: [Row; 7] = [
+            ("a notch up", sgr, &|h| wheel(h, cell(h), 3.5), &up),
+            ("a notch down", sgr, &|h| wheel(h, cell(h), -2.5), &down),
+            ("a notch in the history", b"", &history, ""),
             ("click", sgr, &|h| click(h, cell(h), Primary), "^[[<0;4;3M^[[<0;4;3m"),
             ("middle click", sgr, &|h| click(h, cell(h), Middle), "^[[<1;4;3M^[[<1;4;3m"),
             ("right click", sgr, &|h| click(h, cell(h), Secondary), "^[[<2;4;3M^[[<2;4;3m"),
@@ -969,6 +1025,29 @@ mod tests {
         assert!(kept.contains(&b'\r'));
         assert!(!kept.contains(&b'\n'));
         assert!(!kept.contains(&0x1b));
+    }
+
+    /// (wheel points each frame, lines each frame) with 16-point rows. The
+    /// fraction of a line waits for the next frame; a frame moves 8 lines at
+    /// most and drops the rest.
+    #[test]
+    fn the_wheel_moves_whole_lines() {
+        for (deltas, expected) in [
+            (&[48.0][..], &[3][..]),
+            (&[16.0], &[1]),
+            (&[-48.0], &[-3]),
+            (&[400.0, 16.0], &[8, 1]),
+            (&[10.0, 10.0, 10.0, 10.0], &[0, 1, 0, 1]),
+            (&[-10.0, -10.0], &[0, -1]),
+            (&[10.0, -20.0, -6.0], &[0, 0, -1]),
+        ] {
+            let mut pending = 0.0;
+            let lines: Vec<i32> = deltas
+                .iter()
+                .map(|delta| scroll_steps(&mut pending, *delta, 16.0))
+                .collect();
+            assert_eq!(lines, expected, "{deltas:?}");
+        }
     }
 
     /// (pointer, row, column, grid line, side) on an 80x24 screen of 8x16

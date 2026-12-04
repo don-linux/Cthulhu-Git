@@ -1214,7 +1214,7 @@ END
         pub(super) terminal: Option<Terminal>,
         pub(super) view_id: Id,
         rect: Rect,
-        cell: Vec2,
+        pub(super) cell: Vec2,
     }
 
     #[cfg(unix)]
