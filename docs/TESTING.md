@@ -82,6 +82,10 @@ impls, and the constant-color mutants of the four `Palette` graph and tag
 color getters in `src/ui/theme/mod.rs`. Put any new kill path in
 `reap.rs` or keep it out of mutation the same way, and run mutants under the
 PID-namespace runner above.
+A Linux run also lists the mutants of `#[cfg(windows)]` code as missed,
+such as `shell` in `src/ui/terminal/launch.rs`, because that code is not
+compiled there. Its logic lives in the `cfg(any(windows, test))` helpers,
+which the Linux tests run; what is left reads the environment.
 cargo-mutants copies the tree to `$TMPDIR`; keep that outside any Git
 repository, or the fixtures find this one. The `/slim-tests` skill holds the
 coverage and mutation workflow.
