@@ -284,6 +284,12 @@ case $mode in
   setsid) CTHULHU_HARNESS_SETSID_PIDFILE="$0.pid" @TEST_EXE@ --exact process::harness_setsid_sleeper --include-ignored --test-threads=1 ;;
   # Exits while a grandchild keeps stdout open.
   writer) sleep 30 & echo $! > "$0.pid" ;;
+  # Exits while a grandchild in its group waits on a FIFO that only git holds.
+  # Once git is gone, the grandchild writes past the cap and sleeps.
+  late-bomb)
+    mkfifo "$0.fifo"
+    { cat "$0.fifo" > /dev/null; head -c 9437184 /dev/zero; exec sleep 30; } 2>/dev/null &
+    echo $! > "$0.pid"; exec 3> "$0.fifo" ;;
   # Exits once a grandchild that left the process group holds stdout.
   setsid-writer)
     CTHULHU_HARNESS_SETSID_PIDFILE="$0.pid" @TEST_EXE@ --exact process::harness_setsid_sleeper --include-ignored --test-threads=1 &

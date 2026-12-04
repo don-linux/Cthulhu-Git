@@ -179,15 +179,26 @@ fn a_gh_grandchild_holding_stdout_does_not_pin_the_token_import() {
 
 /// Git exits while a grandchild still holds its stdout. The call does not
 /// wait for the grandchild. Stopping git's group ends a writer in it, and the
-/// call returns git's result. A writer that left the group with `setsid` is
-/// out of reach, and the call fails instead of returning a partial output.
+/// call returns git's result. A writer in the group that goes past the cap
+/// once git is gone is stopped too: the call is refused, or returns what was
+/// read if the readers' budget ran out first. A writer that left the group
+/// with `setsid` is out of reach, and the call fails instead of returning a
+/// partial output.
 #[cfg(unix)]
 #[test]
 fn background_writer_does_not_pin_a_finished_git() {
-    for (case, mode, in_group) in [
-        ("detached writer", "writer", true),
-        ("setsid writer", "setsid-writer", false),
-    ] {
+    type Accepts = fn(&Result<(), GitError>) -> bool;
+    // (case, fake mode, whether the writer stays in git's group, the results accepted)
+    let cases: [(&str, &str, bool, Accepts); 3] = [
+        ("detached writer", "writer", true, Result::is_ok),
+        ("writer past the cap", "late-bomb", true, |result| {
+            matches!(result, Ok(()) | Err(GitError::OutputLimit { .. }))
+        }),
+        ("setsid writer", "setsid-writer", false, |result| {
+            matches!(result, Err(GitError::Spawn(_)))
+        }),
+    ];
+    for (case, mode, in_group, accepts) in cases {
         let tmp = temp();
         let fake = fake_git(&tmp.path().join("git"), "2.43.0", mode);
         let git = git_at(fake.clone());
@@ -195,15 +206,11 @@ fn background_writer_does_not_pin_a_finished_git() {
         let result = within(case, Duration::from_secs(8), move || {
             git.run(&cwd, &["status"]).map(drop)
         });
+        assert!(accepts(&result), "{case:?}: {result:?}");
         let pid_file = sidecar(&fake, ".pid");
         if in_group {
-            assert!(result.is_ok(), "{case:?}: {result:?}");
             assert_pid_dead(case, &pid_file);
         } else {
-            assert!(
-                matches!(&result, Err(GitError::Spawn(_))),
-                "{case:?}: {result:?}"
-            );
             kill_sleeper(&pid_file);
         }
     }

@@ -26,6 +26,8 @@ exclude_re = [
     # The terminal's shell pid and its Windows kill, for the same reason as
     # reap.rs above.
     "\\b(pty_pid|kill_process_tree)\\b",
+    # The `waitid` flags share no bit, so `^` builds the same value as `|`.
+    "^src/git/exec\\.rs:.* replace \\| with \\^ in has_exited$",
     # A lane, chip or tag color is only seen on screen: a test that checks a
     # painted color reads it from these same functions, so a constant passes.
     "^src/ui/theme/mod\\.rs:.* replace Palette::(graph_color|graph_chip|graph_connector|tag_chip) -> Color32 with Default::default\\(\\)$",
