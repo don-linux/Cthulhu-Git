@@ -218,7 +218,9 @@ after it was moved or uninstalled.
   `core.fsmonitor=` (empty, off), and `GIT_TERMINAL_PROMPT=0` so Git does not wait
   for input or follow replace refs. Optional locks are skipped; a fast-forward
   pull still updates the index and working tree;
-- `LC_ALL=C` so the messages the app matches on stay in English;
+- `LC_ALL=C` so the messages the app matches on stay in English, and
+  `GIT_NO_LAZY_FETCH=1`, unless you set it, so a read does not download a
+  missing object of a partial clone;
 - every inherited `GIT_*` variable is removed, except `GIT_SSH`,
   `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, and `GIT_ASKPASS`. A fixed list cannot
   cover `GIT_EXEC_PATH` or `GIT_CONFIG_KEY_<n>`. On Windows the names match
@@ -399,6 +401,12 @@ to write those notes and cut a release is in
   that is remembered for a day.
 - A merge commit's files, stats and diffs are its changes against its first
   parent, not a combined diff.
+- Partial clones are not fully covered. With Git 2.45 or newer, the hover
+  card and **View changes** of a blobless clone fail with "could not fetch
+  … from promisor remote" for a file that was never downloaded. Older Git
+  ignores `GIT_NO_LAZY_FETCH`, so opening a partial clone can download
+  objects and run the repository's `core.sshCommand` during a read. Ubuntu
+  22.04 and 24.04 and Debian 12 ship an older Git.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 250 ms). Fetch, pull and a switch are killed after 3 minutes, which

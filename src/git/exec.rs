@@ -424,7 +424,8 @@ fn command_with_env(
         .env("LC_ALL", "C")
         .env("LANGUAGE", "C")
         // No lazy fetch of promisor objects, unless the user's own value
-        // (removed by the sweep) says otherwise. Git 2.15 ignores the name.
+        // (removed by the sweep) says otherwise. Git reads the name from
+        // 2.45 on; an older one still fetches.
         .env(
             "GIT_NO_LAZY_FETCH",
             inherited("GIT_NO_LAZY_FETCH").unwrap_or(OsStr::new("1")),
