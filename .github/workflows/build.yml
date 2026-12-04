@@ -426,7 +426,7 @@ jobs:
           mount="$RUNNER_TEMP/dmg-mount"
           rm -rf "$mount"
           mkdir -p "$mount"
-          trap 'hdiutil detach "$mount" || true' EXIT
+          trap 'hdiutil detach -force "$mount" || echo "::warning::could not detach $mount"' EXIT
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
           codesign --verify --deep --strict --verbose=4 "$mount/Cthulhu Git.app"
           hdiutil detach "$mount"

@@ -24,6 +24,9 @@ jobs:
   test:
     name: cargo test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A hung test here waits for this limit: nextest's per-test timeout
+    # (.config/nextest.toml) runs on Linux only. nextest is not used here
+    # because the Apple git step keeps ~/.cargo/bin off PATH.
     timeout-minutes: 30
     strategy:
       fail-fast: false

@@ -170,13 +170,20 @@ fn source_revision() -> Option<(String, String)> {
     let output = Command::new("git")
         .args(["log", "-1", "--no-show-signature", "--format=%H %cs"])
         .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+        .ok()
+        .filter(|output| output.status.success());
+    let revision = output
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|text| {
+            let (commit, date) = text.trim().split_once(' ')?;
+            Some((sanitize_commit(commit), sanitize_date(date)))
+        });
+    // A checkout always has a commit, so a release built from one must not
+    // say "unknown" in About without anyone noticing.
+    if revision.is_none() {
+        println!("cargo::warning=git log failed in this checkout; About shows an unknown commit");
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let (commit, date) = text.trim().split_once(' ')?;
-    Some((sanitize_commit(commit), sanitize_date(date)))
+    revision
 }
 
 fn sanitize_commit(raw: &str) -> String {
