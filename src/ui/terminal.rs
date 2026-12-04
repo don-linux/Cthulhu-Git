@@ -598,11 +598,8 @@ fn prompt_rows(filled: &[bool], cursor_row: usize, max_lines: usize) -> Range<us
     while start > 0 && filled[start - 1] {
         start -= 1;
     }
-    let shown = cursor + 1 - start;
-    if shown > max_lines {
-        start = cursor + 1 - max_lines;
-    }
-    start..cursor + 1
+    let nearest = (cursor + 1).saturating_sub(max_lines);
+    start.max(nearest)..cursor + 1
 }
 
 /// Paints the strip and, the first time, starts the shell. The strip takes
@@ -1237,6 +1234,7 @@ END
         let one = window_size(&metrics, 1.0);
         let two = window_size(&metrics, 2.0);
         assert_eq!((two.num_cols, two.cell_width), (one.num_cols, 17));
+        assert_eq!((one.cell_height, two.cell_height), (16, 32));
         let wider = WindowSize {
             cell_width: 9,
             ..one
@@ -1450,6 +1448,80 @@ END
         }
     }
 
+    /// (case, what the worker sent, the strip after `service`). A worker that
+    /// failed, or ended without an answer, leaves its message; one still
+    /// starting keeps the strip starting.
+    #[test]
+    fn service_takes_what_the_shell_worker_sent() {
+        let ctx = egui::Context::default();
+        for (case, expected) in [
+            ("failed", "Could not find an absolute PowerShell."),
+            ("lost", "Could not start the shell."),
+            ("starting", "starting"),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let mut terminal = Some(Terminal::Starting(StartingShell { rx }));
+            match case {
+                "failed" => tx.send(Err(TerminalError::NoPowerShell)).expect("send"),
+                "lost" => drop(tx),
+                _ => {}
+            }
+            service(&ctx, &mut terminal);
+            let shown = match &terminal {
+                Some(Terminal::Exited(error)) => error.to_string(),
+                Some(Terminal::Starting(_)) => "starting".to_owned(),
+                Some(Terminal::Live(_)) | None => "neither".to_owned(),
+            };
+            assert_eq!(shown, expected, "{case}");
+        }
+    }
+
+    /// An exited strip keeps its message until "Start shell again" is
+    /// clicked. Here the new start fails at once: the folder does not exist.
+    #[test]
+    fn an_exited_strip_starts_again_only_when_asked() {
+        use egui_kittest::kittest::Queryable;
+
+        let missing = std::env::temp_dir().join("cthulhu-missing-cwd-does-not-exist");
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(640.0, 200.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                move |ui, terminal: &mut Option<Terminal>| {
+                    let palette = super::super::theme::DEFAULT_THEME.palette;
+                    show(ui, terminal, &missing, Id::unique("exited strip"), &palette);
+                },
+                Some(Terminal::Exited(TerminalError::ShellExited)),
+            );
+        let message = |harness: &egui_kittest::Harness<'_, Option<Terminal>>| match harness.state()
+        {
+            Some(Terminal::Exited(error)) => error.to_string(),
+            _ => String::new(),
+        };
+        harness.run();
+        assert_eq!(message(&harness), "The shell exited.");
+        harness.get_by_label("Start shell again").click_accesskit();
+        harness.run();
+        let restarted = message(&harness);
+        assert!(restarted.starts_with("Cannot enter "), "{restarted}");
+    }
+
+    /// The grid is the whole cells that fit the strip.
+    #[test]
+    fn the_grid_is_the_whole_cells_that_fit_the_strip() {
+        let mut harness = egui_kittest::Harness::builder().build_ui_state(
+            |ui, grid: &mut (usize, usize)| {
+                let (_, cell_w, cell_h) = cell_size(ui);
+                let size = Vec2::new(3.5 * cell_w, 3.5 * cell_h);
+                let fitted = metrics(ui, Rect::from_min_size(Pos2::ZERO, size));
+                *grid = (fitted.cols, fitted.rows);
+            },
+            (0, 0),
+        );
+        harness.step();
+        assert_eq!(*harness.state(), (3, 3));
+    }
+
     /// The Settings preview runs a real shell, on a screen as wide as its box
     /// and taller, so a long prompt is not scrolled away, and draws its prompt.
     #[cfg(unix)]
@@ -1490,13 +1562,15 @@ END
     }
 
     /// (case, screen columns, bytes, prompt rows). A blank row ends the
-    /// prompt above the cursor; a colored or inverse space does not, but the
-    /// spacer a wrapped wide character leaves is blank. A block taller than
-    /// the preview keeps the rows nearest the cursor.
+    /// prompt above the cursor; a colored or inverse space does not, nor does
+    /// a space with a combining mark, but the spacer a wrapped wide character
+    /// leaves is blank. A block taller than the preview keeps the rows
+    /// nearest the cursor. A cursor below the screen counts as on its last
+    /// row.
     #[test]
     fn prompt_span_is_the_block_that_ends_at_the_cursor() {
         #[rustfmt::skip]
-        let cases: [(&str, usize, &[u8], Range<usize>); 7] = [
+        let cases: [(&str, usize, &[u8], Range<usize>); 9] = [
             ("one-line prompt", 40, b"$ ", 0..1),
             ("blank line above", 40, b"\r\n~/repo on main\r\n> ", 1..3),
             ("colored space", 40, b"\x1b[41m \x1b[0m\r\n>", 0..2),
@@ -1504,6 +1578,8 @@ END
             ("ten rows", 8, b"x\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx", 2..10),
             ("output, blank, prompt", 40, b"hello\r\n\r\n$ ", 2..3),
             ("wrapped wide char", 8, b"\x1b[41m\x1b[8G\xe4\xb8\xad", 1..2),
+            ("combining mark on a space", 40, b" \xcc\x81\r\n$ ", 0..2),
+            ("nine rows", 8, b"x\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx\r\nx", 1..9),
         ];
         for (case, columns, bytes, expected) in cases {
             let grid = GridSize {
@@ -1518,5 +1594,6 @@ END
             <Processor>::new().advance(&mut term, bytes);
             assert_eq!(prompt_span(&term), expected, "{case}");
         }
+        assert_eq!(prompt_rows(&[true, true], 5, 8), 0..2, "cursor below");
     }
 }

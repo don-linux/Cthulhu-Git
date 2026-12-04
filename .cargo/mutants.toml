@@ -28,8 +28,13 @@ exclude_re = [
     "\\b(pty_pid|kill_process_tree)\\b",
     # The `waitid` flags share no bit, so `^` builds the same value as `|`.
     "^src/git/exec\\.rs:.* replace \\| with \\^ in has_exited$",
-    # The terminal's mouse modes are distinct bits too.
+    # The terminal's mouse modes are distinct bits too, and so are the two
+    # wide-character spacer flags.
     "^src/ui/terminal/input\\.rs:.* replace \\| with \\^ in motion_code$",
+    "^src/ui/terminal\\.rs:.* replace \\| with \\^ in screen_cells$",
+    # alacritty 0.26 reads only `columns` and `screen_lines` of the size it is
+    # given (`Term::new`, `Term::resize`).
+    "^src/ui/terminal\\.rs:.* replace <impl Dimensions for GridSize>::total_lines -> usize with [01]$",
     # Zero lines repeat a report or an arrow zero times, whichever it is.
     "^src/ui/terminal/input\\.rs:.* replace > with >= in scroll_or_report$",
     # `cfg!(target_os = "macos")` folds to false on Linux, where mutation runs.
