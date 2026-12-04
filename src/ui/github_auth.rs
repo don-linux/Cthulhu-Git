@@ -440,4 +440,35 @@ mod tests {
             "only the saved token was checked, once"
         );
     }
+
+    /// Settings offers the `GH_TOKEN` button only when the environment holds
+    /// a token, and the button only fills the field: saving stays the user's
+    /// choice.
+    #[test]
+    fn a_token_in_the_environment_only_fills_the_field() {
+        const FROM_ENV: &str = "ghp_fromtheenvironment0123456789";
+        let nothing = Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+        });
+        for holds in [false, true] {
+            let env: fn(&str) -> Option<OsString> = if holds {
+                |name| (name == "GITHUB_TOKEN").then(|| FROM_ENV.into())
+            } else {
+                |_| None
+            };
+            let transport = Arc::new(FakeTransport::new(nothing.clone()));
+            let mut auth = GitHubAuth::new(transport, no_keychain, env, true);
+            assert_eq!(auth.env_has_token(), holds);
+            auth.use_env();
+            assert_eq!(auth.draft, if holds { FROM_ENV } else { "" });
+            assert!(
+                !auth.busy() && !auth.has_token(),
+                "{holds}: saved or checked"
+            );
+            let filled = Notice::Info("Filled from GITHUB_TOKEN. Press Save to keep it.".into());
+            assert_eq!(auth.notice(), holds.then_some(&filled));
+        }
+    }
 }

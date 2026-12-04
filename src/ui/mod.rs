@@ -1030,7 +1030,7 @@ mod tests {
     use std::time::Duration;
 
     use cthulhu_git::git::{Git, GitError, Head, HistoryGraph, RepoInfo};
-    use cthulhu_git::settings::HistoryColumns;
+    use cthulhu_git::settings::{HistoryColumns, Settings};
     use eframe::egui;
     use serde_json::json;
     use tempfile::TempDir;
@@ -1119,6 +1119,8 @@ mod tests {
         Bytes(&'static [u8]),
         Directory,
         NoHomeFolder,
+        /// Read fine, then another window leaves it unreadable.
+        BrokenLater,
     }
 
     /// Each action that changes a saved setting, in order, and fields the
@@ -1167,15 +1169,18 @@ mod tests {
     /// it with defaults. A missing file counts as read. After a good load,
     /// another window saves its recents, avatars off and a keychain token;
     /// every action here keeps them, and this window turns its avatars off.
+    /// A file that turns unreadable is not written either: each change stays
+    /// in this window, and each failed read is shown.
     #[test]
     fn settings_are_written_only_after_a_good_load() {
         // (start, loaded)
-        const STARTS: [(Start, bool); 5] = [
+        const STARTS: [(Start, bool); 6] = [
             (Start::Missing, true),
             (Start::Bytes(b"{}"), true),
             (Start::Bytes(b"{"), false),
             (Start::Directory, false),
             (Start::NoHomeFolder, false),
+            (Start::BrokenLater, true),
         ];
         let ctx = egui::Context::default();
         for (start, loaded) in STARTS {
@@ -1183,6 +1188,7 @@ mod tests {
             let path = dir.path().join("settings.json");
             match start {
                 Start::Bytes(bytes) => fs::write(&path, bytes).expect("seed settings"),
+                Start::BrokenLater => fs::write(&path, b"{}").expect("seed settings"),
                 Start::Directory => fs::create_dir(&path).expect("directory"),
                 Start::Missing | Start::NoHomeFolder => {}
             }
@@ -1197,7 +1203,10 @@ mod tests {
                 "recent_repositories": ["/other"], "last_repository": "/other",
                 "author_avatars": false, "github_token_in_keyring": true
             });
-            if loaded {
+            let broken = matches!(start, Start::BrokenLater);
+            if broken {
+                fs::write(&path, b"{").expect("the other window breaks the file");
+            } else if loaded {
                 fs::write(&path, other.to_string()).expect("the other window saves");
             }
             for (action, fields) in persisting_actions() {
@@ -1207,8 +1216,14 @@ mod tests {
                 let avatars = app.avatars.enabled();
                 assert_eq!(avatars, app.settings.author_avatars, "{start:?}: {name}");
                 let after = fs::read(&path).ok();
-                if !loaded {
+                if !loaded || broken {
                     assert_eq!(after, before, "{start:?}: {name} wrote the file");
+                    if broken {
+                        let kept = serde_json::to_value(&app.settings).expect("settings as JSON");
+                        for (field, value) in fields.as_object().expect("fields") {
+                            assert_eq!(&kept[field], value, "{start:?}: {name} kept {field}");
+                        }
+                    }
                     continue;
                 }
                 let saved: serde_json::Value = serde_json::from_slice(&after.unwrap_or_default())
@@ -1218,6 +1233,12 @@ mod tests {
                     assert_eq!(&saved[field], value, "{start:?}: {name} saved {field}");
                 }
             }
+            let error = if broken {
+                let read = Settings::load_from(&path).expect_err("still unreadable");
+                Some(vec![read.to_string(); persisting_actions().len()].join("\n"))
+            } else {
+                error
+            };
             assert_eq!(app.error, error, "{start:?}");
         }
     }

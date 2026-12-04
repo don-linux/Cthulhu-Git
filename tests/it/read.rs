@@ -118,27 +118,32 @@ fn graph_lists_newest_first_and_stops_at_the_limit() {
 fn graph_follows_at_most_max_tips_branches() {
     let repo = awaken();
     let base = repo.git(&["rev-parse", "HEAD"]);
-    repo.git(&["switch", "-q", "-c", "zzz"]);
-    repo.commit("lost");
-    let lost = repo.git(&["rev-parse", "HEAD"]);
-    repo.git(&["switch", "-q", "main"]);
-    repo.commit("main tip");
-    let main = repo.git(&["rev-parse", "HEAD"]);
-    let tip = |name: String, oid: &str, principal: bool| GraphTip {
-        name,
+    let tip_of = |branch: &str, summary: &str, unix: i64| {
+        repo.git(&["switch", "-q", "-C", branch, &base]);
+        repo.commit_at(summary, unix);
+        repo.git(&["rev-parse", "HEAD"])
+    };
+    let lost = tip_of("zzz", "lost", 1_000_000_000);
+    let feature = tip_of("feature", "feature tip", 1_000_000_100);
+    let main = tip_of("main", "main tip", 1_000_000_200);
+    let tip = |name: &str, oid: &str, principal: bool, current: bool| GraphTip {
+        name: name.to_owned(),
         oid: oid.to_owned(),
         color: 0,
         principal,
-        current: principal,
+        current,
     };
+    // The principal and the current branch come after the fan, so only
+    // their flags keep them in; zzz, on a commit of its own, falls out.
     let mut tips: Vec<GraphTip> = (0..MAX_TIPS)
-        .map(|index| tip(format!("fan/{index:03}"), &base, false))
+        .map(|index| tip(&format!("fan/{index:03}"), &base, false, false))
         .collect();
-    tips.push(tip("main".to_owned(), &main, true));
-    tips.push(tip("zzz".to_owned(), &lost, false));
+    tips.push(tip("main", &main, true, false));
+    tips.push(tip("zzz", &lost, false, false));
+    tips.push(tip("feature", &feature, false, true));
     let graph = branch_graph(&repo.git, &repo.info().root, &tips, 10).expect("graph");
-    assert_eq!(summaries(&graph), ["main tip", "Awaken"]);
-    assert_eq!(graph.tips_left_out, 2);
+    assert_eq!(summaries(&graph), ["main tip", "feature tip", "Awaken"]);
+    assert_eq!(graph.tips_left_out, 3);
 }
 
 /// SHA-256 object names are 64 hex digits in the branches, the graph and the

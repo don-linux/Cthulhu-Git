@@ -515,7 +515,7 @@ mod tests {
             let mut paused = crate::test_support::resolver(&fake);
             ask(&mut paused, EMAIL, Some("bbb222"), NOW);
             let until = paused.status().paused_until;
-            assert_eq!(until, Some(NOW + MAX_PAUSE_SECS), "{headers:?}");
+            assert_eq!(until, Some(NOW + 86_400), "{headers:?}");
         }
     }
 
