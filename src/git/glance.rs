@@ -97,8 +97,8 @@ fn parse_divergence(stdout: &[u8]) -> Option<Divergence> {
     let text = std::str::from_utf8(trim_eol(stdout, Cr::AfterLf)).ok()?;
     let (ahead, behind) = text.split_once('\t')?;
     Some(Divergence {
-        ahead: ahead.parse().ok()?,
-        behind: behind.parse().ok()?,
+        ahead: log::parse_digits(ahead.as_bytes())?,
+        behind: log::parse_digits(behind.as_bytes())?,
     })
 }
 
@@ -146,6 +146,8 @@ mod tests {
             (b"2\n", None),
             (b"2\t1\t0\n", None),
             (b"2\t-1\n", None),
+            (b"+2\t1\n", None),
+            (b"2\t+1\n", None),
             (b"ahead\t1\n", None),
             (b"1\t2\nextra\n", None),
         ] {

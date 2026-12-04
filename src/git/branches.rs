@@ -161,18 +161,19 @@ fn classify_upstream(name: &str, remote: bool, track: &str) -> Option<Upstream> 
 
 /// Git prints `[ahead N]`, `[behind M]`, or `[ahead N, behind M]`.
 fn parse_ahead_behind(track: &str) -> Option<(u64, u64)> {
+    let count = |text: &str| parse_digits(text.as_bytes());
     let inner = track.strip_prefix('[')?.strip_suffix(']')?;
     if let Some(rest) = inner.strip_prefix("ahead ") {
         if let Some((ahead, behind)) = rest.split_once(", behind ") {
-            return Some((ahead.parse().ok()?, behind.parse().ok()?));
+            return Some((count(ahead)?, count(behind)?));
         }
-        return Some((rest.parse().ok()?, 0));
+        return Some((count(rest)?, 0));
     }
     let behind = inner.strip_prefix("behind ")?;
     if behind.contains("ahead ") {
         return None;
     }
-    Some((0, behind.parse().ok()?))
+    Some((0, count(behind)?))
 }
 
 /// Marks the current branch, adding it when it is unborn, and moves it first.
@@ -310,8 +311,10 @@ mod tests {
             (tracked("feature", "main", "[ahead]"), None),
             (tracked("feature", "main", "ahead 1"), None),
             (tracked("feature", "main", "[behind 1, ahead 2]"), None),
+            (tracked("feature", "main", "[ahead +1]"), None),
             (line("feature", "not-hex", "main", "", "1"), None),
-            (line("feature", OID_A, "", "", "yesterday"), None),
+            // `str::parse` alone would read `+5` as a time.
+            (line("feature", OID_A, "", "", "+5"), None),
             // A record without the committer-time field is incomplete.
             (format!("feature\x1f{OID_A}\x1f\x1f\n").into_bytes(), None),
             (b"feature\x1fmain\x1f\n".to_vec(), None),
