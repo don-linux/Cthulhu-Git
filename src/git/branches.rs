@@ -61,22 +61,18 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
     ];
     let mut rows = git.read(root, &args, "for-each-ref", parse_refs)?;
     for branch in &mut rows {
-        branch.commit_count = commit_count(git, root, &branch.name)?;
+        if let Some(oid) = &branch.oid {
+            branch.commit_count = commit_count(git, root, oid)?;
+        }
     }
     Ok(finish(rows, head))
 }
 
-fn commit_count(git: &Git, root: &Path, name: &str) -> Result<u64, GitError> {
-    let spec = format!("refs/heads/{name}");
-    // The revision is a full ref, so it cannot be read as an option. `--`
-    // belongs after the revision; putting it first makes git treat the ref as
-    // a path and reject the command.
-    git.read(
-        root,
-        &["rev-list", "--count", spec.as_str()],
-        "rev-list",
-        parse_count,
-    )
+/// Counted by the oid, not the name: a name that is not UTF-8 reads back
+/// lossy and names no ref. A full hex oid is never read as an option, and
+/// git takes it over a ref of the same name.
+fn commit_count(git: &Git, root: &Path, oid: &str) -> Result<u64, GitError> {
+    git.read(root, &["rev-list", "--count", oid], "rev-list", parse_count)
 }
 
 fn parse_count(stdout: &[u8]) -> Option<u64> {

@@ -200,6 +200,20 @@ fn branches_report_commit_counts_and_ahead_behind() {
         "--format=%ad",
     ]);
     assert_eq!(detail.authored_at, expected_date);
+
+    // A branch named in Latin-1 reads back lossy, and is counted by its oid.
+    // macOS and Windows refuse such names.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"refs/heads/caf\xe9");
+        let mut update = repo.command(&repo.root);
+        let made = update.arg("update-ref").arg(name).arg(&detail.oid).status();
+        assert!(made.expect("update-ref").success());
+        let listed = branches(&repo.git, &info.root, &info.head).expect("a Latin-1 branch");
+        let latin = listed.iter().find(|branch| branch.name == "caf\u{fffd}");
+        assert_eq!(latin.map(|branch| branch.commit_count), Some(2));
+    }
 }
 
 #[test]
