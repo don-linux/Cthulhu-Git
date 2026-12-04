@@ -1216,6 +1216,9 @@ END
         pub(super) view_id: Id,
         rect: Rect,
         pub(super) cell: Vec2,
+        /// Each frame asks egui for a second pass, which brings no events, as
+        /// a widget that changes size does.
+        pub(super) twice: bool,
     }
 
     #[cfg(unix)]
@@ -1247,6 +1250,7 @@ END
             view_id: Id::unique("strip test"),
             rect: Rect::NOTHING,
             cell: Vec2::ZERO,
+            twice: false,
         };
         // The user's prompt may use glyphs the test fonts lack.
         let mut harness = egui_kittest::Harness::builder()
@@ -1255,6 +1259,9 @@ END
             .allow_missing_glyphs()
             .build_ui_state(
                 move |ui, strip: &mut Strip| {
+                    if strip.twice {
+                        ui.ctx().request_discard("the test runs this frame twice");
+                    }
                     let _ = ui.button("Above");
                     strip.rect = ui.available_rect_before_wrap();
                     let (_, cell_w, cell_h) = cell_size(ui);

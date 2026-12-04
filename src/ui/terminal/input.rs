@@ -763,7 +763,7 @@ mod tests {
             frame(harness, &[held(NONE)]);
         };
         #[rustfmt::skip]
-        let rows: [Row; 15] = [
+        let rows: [Row; 16] = [
             ("paste", b"", &|h| frame(h, &[paste()]), "x"),
             ("bracketed paste", b"\x1b[?2004h", &|h| frame(h, &[paste()]), "^[[200~x^[[201~"),
             ("copy, nothing selected", b"", &|h| frame(h, &[Event::Copy]), if mac { "" } else { "^C" }),
@@ -773,8 +773,11 @@ mod tests {
                 frame(h, &[held(CTRL), paste()]);
                 frame(h, &[held(NONE)]);
             }, if mac { "x" } else { "^V" }),
+            // egui runs that frame twice; the ask must outlive the second pass.
             ("Ctrl+Shift+V", b"", &|h| {
+                h.state_mut().twice = true;
                 frame(h, &[held(CTRL | SHIFT), down(Key::V, CTRL | SHIFT)]);
+                h.state_mut().twice = false;
                 assert_eq!(asked(h), !mac, "Ctrl+Shift+V asks for the clipboard");
                 // Shift is up before the clipboard's answer comes in.
                 frame(h, &[held(CTRL), paste()]);
@@ -787,6 +790,13 @@ mod tests {
             }, if mac { "^[[2;2~x" } else { "x" }),
             ("Ctrl+Shift+C", b"", &|h| copy_with(h, &[held(CTRL | SHIFT), down(Key::C, CTRL | SHIFT)]), if mac { "^C" } else { "" }),
             ("Ctrl+Insert", b"", &|h| copy_with(h, &[held(CTRL), down(Key::Insert, CTRL)]), if mac { "^[[2;5~" } else { "" }),
+            // With Alt the key is the shell's, selection or not.
+            ("Ctrl+Alt+Shift+C", b"", &|h| {
+                select_hello(h);
+                frame(h, &[held(CTRL | ALT | SHIFT), down(Key::C, CTRL | ALT | SHIFT)]);
+                assert_eq!(copied(h), None, "Ctrl+Alt+Shift+C copies nothing");
+                frame(h, &[held(NONE)]);
+            }, "^[^C"),
             // As in gnome-terminal, the selection stays after a copy.
             ("copy", b"", &|h| {
                 select_hello(h);
@@ -1173,6 +1183,19 @@ mod tests {
                 .map(|delta| scroll_steps(&mut pending, *delta, 16.0))
                 .collect();
             assert_eq!(lines, expected, "{deltas:?}");
+        }
+    }
+
+    /// The terminal takes the keyboard's events from egui and leaves it the
+    /// rest. On macOS it leaves Cmd's shortcuts too, which the app handles.
+    #[test]
+    fn the_terminal_takes_the_keyboard_and_leaves_the_rest() {
+        let command = key_event(Key::Q, Modifiers::COMMAND, true);
+        for (event, taken) in [
+            (command, !cfg!(target_os = "macos")),
+            (Event::PointerGone, false),
+        ] {
+            assert_eq!(consumes(&event), taken, "{event:?}");
         }
     }
 

@@ -28,6 +28,14 @@ exclude_re = [
     "\\b(pty_pid|kill_process_tree)\\b",
     # The `waitid` flags share no bit, so `^` builds the same value as `|`.
     "^src/git/exec\\.rs:.* replace \\| with \\^ in has_exited$",
+    # The terminal's mouse modes are distinct bits too.
+    "^src/ui/terminal/input\\.rs:.* replace \\| with \\^ in motion_code$",
+    # Zero lines repeat a report or an arrow zero times, whichever it is.
+    "^src/ui/terminal/input\\.rs:.* replace > with >= in scroll_or_report$",
+    # `cfg!(target_os = "macos")` folds to false on Linux, where mutation runs.
+    # The macOS job runs text_with_alt_is_composed_only_on_macos, whose rows
+    # catch these there.
+    "^src/ui/terminal/input\\.rs:.* (replace option_text_is_composed -> bool with false|delete ! in option_text_is_composed)$",
     # A lane, chip or tag color is only seen on screen: a test that checks a
     # painted color reads it from these same functions, so a constant passes.
     "^src/ui/theme/mod\\.rs:.* replace Palette::(graph_color|graph_chip|graph_connector|tag_chip) -> Color32 with Default::default\\(\\)$",
