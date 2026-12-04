@@ -681,7 +681,12 @@ pub(crate) fn classify_failure(
     }
 
     if stderr.contains("detected dubious ownership") {
-        let path = dubious_ownership_path(stderr).unwrap_or_else(|| cwd.to_path_buf());
+        // A server's stderr reaches here too: ssh forwards it without the
+        // `remote:` prefix. Git names the folder it found walking up from
+        // `cwd`, so any other path, such as `*`, did not come from git.
+        let path = dubious_ownership_path(stderr)
+            .filter(|path| encloses(path, cwd))
+            .unwrap_or_else(|| cwd.to_path_buf());
         return GitError::UnsafeRepository(path);
     }
 
@@ -720,6 +725,18 @@ fn dubious_ownership_path(stderr: &str) -> Option<PathBuf> {
     let rest = rest.trim_end_matches(['\n', '\r']);
     let end = rest.rfind('\'')?;
     Some(PathBuf::from(&rest[..end]))
+}
+
+/// Whether `dir` is absolute and is `cwd` or one of its ancestors, as
+/// written or once both resolve: git reports the real path, which differs
+/// from `cwd` under a symlink such as macOS `/tmp`.
+fn encloses(dir: &Path, cwd: &Path) -> bool {
+    dir.is_absolute()
+        && (cwd.starts_with(dir)
+            || matches!(
+                (dunce::canonicalize(dir), dunce::canonicalize(cwd)),
+                (Ok(dir), Ok(cwd)) if cwd.starts_with(&dir)
+            ))
 }
 
 fn safe_directory_suggestion(stderr: &str) -> Option<PathBuf> {
@@ -951,7 +968,7 @@ mod tests {
              If you trust it, run: git config --global --add safe.directory '/srv/shared/repo'",
         ),
         (
-            "/cwd",
+            "/home/not a git repository",
             &["status", "--porcelain=v2"],
             128,
             "fatal: detected dubious ownership in repository at '/home/not a git repository'\n\
@@ -962,7 +979,7 @@ mod tests {
              '/home/not a git repository'",
         ),
         (
-            "/cwd",
+            "/srv/o'brien/repo/src",
             &["rev-parse", "--show-toplevel"],
             128,
             "fatal: detected dubious ownership in repository at '/srv/o'brien/repo'\n\
@@ -972,7 +989,7 @@ mod tests {
              If you trust it, run: git config --global --add safe.directory '/srv/o'\\''brien/repo'",
         ),
         (
-            "/cwd",
+            "/tmp/a\0b",
             &["status"],
             128,
             "fatal: detected dubious ownership in repository at '/tmp/a\0b'",
@@ -982,13 +999,33 @@ mod tests {
         // A newline stays inside the quotes: pasted into a shell, the
         // command runs git once with the whole path, and nothing else.
         (
-            "/cwd",
+            "/srv/owned\n/usr/bin/touch /tmp/x",
             &["status"],
             128,
             "fatal: detected dubious ownership in repository at '/srv/owned\n/usr/bin/touch /tmp/x'\n",
             "Git refuses to open /srv/owned\n/usr/bin/touch /tmp/x because it is owned by another \
              user. If you trust it, run: git config --global --add safe.directory \
              '/srv/owned\n/usr/bin/touch /tmp/x'",
+        ),
+        // A server's text names a path git did not find from `cwd`, with or
+        // without the `remote:` prefix: the directory git ran in is offered.
+        (
+            "/home/u/repo",
+            &["fetch"],
+            128,
+            "remote: fatal: detected dubious ownership in repository at '/'\n\
+             remote: \tgit config --global --add safe.directory '*'",
+            "Git refuses to open /home/u/repo because it is owned by another user. \
+             If you trust it, run: git config --global --add safe.directory '/home/u/repo'",
+        ),
+        (
+            "/home/u/repo",
+            &["pull"],
+            128,
+            "fatal: detected dubious ownership in repository at '/etc'\n\
+             \tgit config --global --add safe.directory /etc",
+            "Git refuses to open /home/u/repo because it is owned by another user. \
+             If you trust it, run: git config --global --add safe.directory '/home/u/repo'",
         ),
         // Empty quotes are not a path: the directory git ran in is.
         (
@@ -1018,6 +1055,33 @@ mod tests {
             let expected = message.replace("{status}", &status.to_string());
             assert_eq!(error.to_string(), expected, "{case:?}");
         }
+
+        // Git names the real path; `cwd` can reach it through a symlink.
+        #[cfg(unix)]
+        {
+            let tmp = tempfile::tempdir().expect("temp dir");
+            let real = tmp.path().join("real");
+            std::fs::create_dir_all(real.join("sub")).expect("real dir");
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).expect("symlink");
+            let stderr = format!(
+                "fatal: detected dubious ownership in repository at '{}'",
+                real.display()
+            );
+            let error = classify_failure(&link.join("sub"), &[], status_raw(128), &stderr);
+            assert!(
+                matches!(&error, GitError::UnsafeRepository(path) if *path == real),
+                "{error:?}"
+            );
+        }
+        // `.` would resolve against this process's directory, not git's.
+        let cwd = std::env::current_dir().expect("current dir").join("src");
+        let stderr = "fatal: detected dubious ownership in repository at '.'";
+        let error = classify_failure(&cwd, &[], status_raw(128), stderr);
+        assert!(
+            matches!(&error, GitError::UnsafeRepository(path) if *path == cwd),
+            "{error:?}"
+        );
     }
 
     /// A pipe that answers each `read` with the next step, then EOF.
