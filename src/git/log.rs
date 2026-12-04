@@ -68,14 +68,14 @@ impl Person {
 
     /// `email` first, then the aliases, without duplicates.
     pub fn emails(&self) -> Vec<String> {
-        let mut keys: Vec<String> = Vec::new();
-        for email in std::iter::once(&self.email).chain(&self.aliases) {
-            let key = email_key(email);
-            if !key.is_empty() && !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-        keys
+        // A commit's trailers can give the author hundreds of thousands of
+        // aliases, so duplicates are found by hash, not by search.
+        let mut seen = HashSet::new();
+        std::iter::once(&self.email)
+            .chain(&self.aliases)
+            .map(|email| email_key(email))
+            .filter(|key| !key.is_empty() && seen.insert(key.clone()))
+            .collect()
     }
 }
 
@@ -139,8 +139,9 @@ fn fold_with_recorded(
     recorded: &Person,
     co_authors: Vec<Person>,
 ) -> Vec<Person> {
+    let mut author_keys: HashSet<String> = author.emails().into_iter().collect();
     let recorded_key = recorded.email_key();
-    if !recorded_key.is_empty() && !author.emails().contains(&recorded_key) {
+    if !recorded_key.is_empty() && author_keys.insert(recorded_key) {
         author.aliases.push(recorded.email.clone());
     }
     let names: Vec<String> = [&author.name, &recorded.name]
@@ -152,10 +153,11 @@ fn fold_with_recorded(
     let author_key = author.email_key();
     for person in co_authors {
         let key = person.email_key();
-        if key == author_key || author.emails().contains(&key) {
+        if key == author_key || author_keys.contains(&key) {
             continue;
         }
         if names.contains(&person.name.trim().to_lowercase()) {
+            author_keys.insert(key);
             author.aliases.push(person.email);
             continue;
         }
@@ -830,6 +832,15 @@ mod tests {
             many
         });
         assert_eq!(parse_co_authors(&many).len(), 20_000);
+
+        // Each trailer naming the author with another address adds an alias.
+        let aliases = (0..20_000).fold(String::new(), |mut many, n| {
+            let _ = writeln!(many, "Co-authored-by: A <a{n}@x.test>");
+            many
+        });
+        let fields = [b"A".as_slice(), b"a@x.test", b"A", b"a@x.test"];
+        let (author, co_authors) = author_and_co_authors(fields, &aliases);
+        assert_eq!((author.emails().len(), co_authors), (20_001, Vec::new()));
     }
 
     proptest! {
