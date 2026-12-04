@@ -9,6 +9,10 @@ use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, Stroke, Vec2};
 use super::{Metrics, ShellSession, screen_cells};
 use crate::ui::theme::Palette;
 
+/// The strength alacritty gives a dim color it derives from a normal one
+/// (`DIM_FACTOR` in its `display/color.rs`).
+const DIM_FACTOR: f32 = 0.66;
+
 /// The screen, its top-left cell at `origin`.
 pub(super) fn paint(
     painter: &Painter,
@@ -29,6 +33,9 @@ pub(super) fn paint(
             .is_some_and(|range| range.contains_cell(&indexed, cursor.point, cursor.shape));
         let mut fg = resolve_color(indexed.fg, colors, palette);
         let mut bg = resolve_color(indexed.bg, colors, palette);
+        if indexed.flags.contains(Flags::DIM) {
+            fg = dim(fg);
+        }
         if indexed.flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
@@ -74,6 +81,12 @@ fn paint_cursor(painter: &Painter, cell: Rect, cursor: RenderableCursor, color: 
         CursorShape::Block | CursorShape::Hidden => return,
     };
     painter.rect_filled(rect, 0.0, color);
+}
+
+/// SGR 2: the color at alacritty's [`DIM_FACTOR`] of its strength.
+fn dim(color: Color32) -> Color32 {
+    let scale = |channel: u8| (f32::from(channel) * DIM_FACTOR) as u8;
+    Color32::from_rgb(scale(color.r()), scale(color.g()), scale(color.b()))
 }
 
 fn cell_rect(origin: Pos2, metrics: &Metrics, col: usize, row: usize, wide: bool) -> Rect {
@@ -175,7 +188,8 @@ mod tests {
     /// Colors the program did not set are this widget's. Programs such as vim
     /// ask for the background (OSC 11) to pick light or dark colors, so an
     /// unset color is answered with what is painted. Each of the sixteen ANSI
-    /// colors is its own, so bright text stands out from normal text.
+    /// colors is its own, so bright text stands out from normal text, and dim
+    /// text (SGR 2) keeps two thirds of each channel, as in alacritty.
     #[test]
     fn unset_colors_paint_and_report_the_widgets_own() {
         let palette = crate::ui::theme::DEFAULT_THEME.palette;
@@ -211,6 +225,8 @@ mod tests {
         for (index, color) in ansi.iter().enumerate() {
             assert!(!ansi[..index].contains(color), "ANSI {index} repeats");
         }
+        let dimmed = dim(Color32::from_rgb(200, 100, 3));
+        assert_eq!(dimmed, Color32::from_rgb(132, 66, 1));
 
         let rgb = |color: Color32| Rgb {
             r: color.r(),
