@@ -280,7 +280,9 @@ fn terminal_page(ui: &mut Ui, saved: Option<&str>, actions: &mut Vec<Action>) {
 /// The saved string when it names nothing in `faces`.
 ///
 /// The label is the sanitized id. A newline or a name that sanitizes to
-/// nothing is not shown.
+/// nothing is not shown. The loader and the setters sanitize already; this
+/// does it again because `Settings` has public fields, and the label must
+/// not depend on every writer having gone through them.
 fn stale_font(saved: Option<&str>, faces: &[Face]) -> Option<String> {
     let name = sanitize_font_name(saved?)?;
     if fonts::face_by_id(faces, &name).is_some() {

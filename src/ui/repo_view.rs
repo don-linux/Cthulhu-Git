@@ -147,6 +147,9 @@ pub fn show(
         }
     }
 
+    // The strip sits under the detail sidebar, so hiding either one hides
+    // the shell, and a hidden shell must not keep the keyboard. The settings
+    // screen, which skips this function, does the same in `CthulhuApp::ui`.
     if !panels.terminal || !panels.detail {
         terminal::surrender_focus(ui.ctx(), repo.view_id);
     }

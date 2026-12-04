@@ -481,7 +481,9 @@ fn fresh_file(path: &Path, ttl: Duration) -> Option<fs::Metadata> {
     (meta.file_type().is_file() && age < ttl).then_some(meta)
 }
 
-/// An avatar service for tests anywhere in the app.
+/// An avatar service for tests anywhere in the app. It lives here because
+/// `with_transport` is private, and its transport refuses every request, so
+/// no test that draws a commit reaches the network.
 #[cfg(test)]
 mod offline {
     use std::sync::Arc;
