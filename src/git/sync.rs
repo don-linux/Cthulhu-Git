@@ -2,7 +2,7 @@
 //!
 //! Fetch names one remote-tracking ref. It does not pass `--all` or `--prune`.
 //! Pull is `git pull --ff-only --no-rebase`. A non-fast-forward leaves the
-//! work tree untouched.
+//! work tree and the branch untouched.
 
 use std::path::Path;
 use std::time::Duration;
@@ -115,7 +115,8 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
 }
 
 /// Fast-forwards the current branch to its upstream. Anything else is an error
-/// and git leaves the repository as it was.
+/// and git leaves the work tree and the branch as they were; the fetch before
+/// it may already have moved remote-tracking refs and `FETCH_HEAD`.
 ///
 /// `git pull --ff-only --no-rebase`, with no remote and no branch: git uses
 /// the upstream. `--no-rebase` is required: Git 2.15 through 2.33 rebase

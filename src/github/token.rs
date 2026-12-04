@@ -53,7 +53,8 @@ pub enum TokenStoreError {
     #[error("No system keychain is available ({0}).")]
     Unavailable(String),
     /// The keychain exists but did not answer: it is locked, or the call
-    /// passed the deadline. A token already stored is left in place.
+    /// passed the deadline. A late save leaves the stored token in place; a
+    /// late delete still lands.
     #[error("The system keychain did not answer ({0}).")]
     Locked(String),
     #[error("The system keychain refused the request ({0}).")]
@@ -83,9 +84,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// Every call runs on that thread in the order it was made, so a save that
 /// wakes up late cannot land after a newer delete. A caller waits at most
-/// `timeout`, then the call is cancelled: a save not written yet is skipped,
+/// `timeout`. A save past it is cancelled: one not written yet is skipped,
 /// and one written late puts back the value it replaced, because its caller
-/// was told the token is not saved.
+/// was told the token is not saved. A delete or a load past it still runs
+/// when its turn comes.
 pub struct Keychain {
     jobs: Result<Sender<Job>, TokenStoreError>,
     timeout: Duration,

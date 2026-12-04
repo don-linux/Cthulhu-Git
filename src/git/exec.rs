@@ -24,8 +24,9 @@ const KEPT_GIT_VARS: &[&str] = &[
     "GIT_ASKPASS",
 ];
 
-/// `true` when `name` is an inherited `GIT_*` variable that redirects git,
-/// rewrites history, or points at another exec path.
+/// `true` for every inherited `GIT_*` name except `KEPT_GIT_VARS`. A list of
+/// the harmful ones could not cover `GIT_CONFIG_KEY_<n>`, or the next one git
+/// adds.
 pub fn inherited_git_var_is_cleared(name: &str) -> bool {
     name.get(..4)
         .is_some_and(|prefix| env_names_match(prefix, "GIT_"))

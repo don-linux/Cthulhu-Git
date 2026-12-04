@@ -63,7 +63,8 @@ pub fn glance(git: &Git, path: &Path) -> Result<RepoGlance, GitError> {
 fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, GitError> {
     let args = ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"];
     let output = git.run(root, &args)?;
-    // No upstream, or the upstream ref is gone. The branch and commit still stand.
+    // No upstream, or the upstream ref is gone, or any other failure of this
+    // read: it counts as no divergence. The branch and commit still stand.
     if !output.status.success() {
         return Ok(None);
     }

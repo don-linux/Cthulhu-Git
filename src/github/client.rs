@@ -100,7 +100,8 @@ pub(crate) struct CommitAccount {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CommitAccounts {
-    /// Oid of each listed commit, newest first, with its author's account.
+    /// Oid of each listed commit whose author has an address, newest first,
+    /// with that author's account.
     pub authors: Vec<(String, CommitAccount)>,
     /// Committers too, so a maintainer who only merges is known.
     pub committers: Vec<CommitAccount>,

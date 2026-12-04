@@ -220,7 +220,7 @@ fn newest_principal(branches: &[GraphCandidate<'_>]) -> Option<usize> {
 }
 
 /// Painted slot for a sidebar row. Principal is always 0. Other rows use
-/// slots 1 through 7, and the eighth non-principal row repeats slot 1.
+/// slot `1 + sidebar_index % 7`, so the row at sidebar index 7 repeats slot 1.
 fn lane_color(sidebar_index: usize, principal: bool) -> usize {
     if principal {
         0
