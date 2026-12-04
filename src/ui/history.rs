@@ -161,7 +161,7 @@ fn layout_columns(
     let mut x = 0.0;
     for column in Column::ALL {
         let index = column.index();
-        let share = panel * f32::from(column.per_mille(columns)) / 1000.0;
+        let share = panel * f32::from(column.per_mille(columns)) / f32::from(HistoryColumns::FULL);
         left[index] = x;
         width[index] = share.max(mins[index]);
         x += width[index];
@@ -182,7 +182,7 @@ pub(super) fn per_mille_for(width: f32, panel: f32) -> u16 {
         return *HistoryColumns::RANGE.start();
     }
     let range = HistoryColumns::RANGE;
-    (width / panel * 1000.0)
+    (width / panel * f32::from(HistoryColumns::FULL))
         .round()
         .clamp(f32::from(*range.start()), f32::from(*range.end())) as u16
 }
@@ -1064,7 +1064,8 @@ mod tests {
             let mut x = 0.0;
             for column in Column::ALL {
                 let index = column.index();
-                let share = panel.max(0.0) * f32::from(shares[index]) / 1000.0;
+                let full = f32::from(HistoryColumns::FULL);
+                let share = panel.max(0.0) * f32::from(shares[index]) / full;
                 let (width, min) = (layout.width[index], mins[index]);
                 let case = format!("{column:?} is {width}, share {share}, minimum {min}");
                 prop_assert_eq!(layout.left[index], x, "{} starts off its neighbor", case);

@@ -84,8 +84,11 @@ pub struct HistoryColumns {
 }
 
 impl HistoryColumns {
-    /// Smallest and largest stored width. A full panel is 1000.
-    pub const RANGE: std::ops::RangeInclusive<u16> = 20..=1000;
+    /// The width of the whole panel.
+    pub const FULL: u16 = 1000;
+
+    /// Smallest and largest stored width.
+    pub const RANGE: std::ops::RangeInclusive<u16> = 20..=Self::FULL;
 
     /// Puts each field outside [`Self::RANGE`] back to its own default.
     #[must_use]
