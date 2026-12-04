@@ -103,36 +103,25 @@ pub(super) fn handle_pointer(
         if moved && let Some(code) = motion_code(mode, session.input.buttons) {
             report(session, mode, button_code(code, modifiers), &hit, false);
         }
-        report_buttons(session, mode, &hit, pressed, released, modifiers);
+        for (index, code) in [0_u8, 1, 2].into_iter().enumerate() {
+            if pressed[index] {
+                session.input.buttons[index] = true;
+                report(session, mode, button_code(code, modifiers), &hit, false);
+            }
+        }
+    }
+    // A program hears the release of a press it heard wherever the pointer
+    // is, as after a drag past the strip, but not under Shift.
+    for (index, code) in [0_u8, 1, 2].into_iter().enumerate() {
+        if released[index] && std::mem::take(&mut session.input.buttons[index]) && !selecting {
+            report(session, mode, button_code(code, modifiers), &hit, true);
+        }
     }
 
     if over && scroll_y != 0.0 {
         ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
         scroll_or_report(session, scroll_y, metrics.cell_h, &hit, modifiers, mode);
     }
-}
-
-fn report_buttons(
-    session: &mut ShellSession,
-    mode: TermMode,
-    hit: &CellHit,
-    pressed: [bool; 3],
-    released: [bool; 3],
-    modifiers: Modifiers,
-) {
-    let mut buttons = session.input.buttons;
-    for (index, code) in [0_u8, 1, 2].into_iter().enumerate() {
-        let code = button_code(code, modifiers);
-        if pressed[index] {
-            buttons[index] = true;
-            report(session, mode, code, hit, false);
-        }
-        if released[index] {
-            buttons[index] = false;
-            report(session, mode, code, hit, true);
-        }
-    }
-    session.input.buttons = buttons;
 }
 
 /// The code of a move, as xterm has it: 32 plus the first button held under
@@ -915,7 +904,7 @@ mod tests {
             term.scroll_display(Scroll::Bottom);
         };
         #[rustfmt::skip]
-        let rows: [Row; 15] = [
+        let rows: [Row; 16] = [
             ("a notch up", sgr, &|h| wheel(h, cell(h), 3.5), &up),
             ("a notch down", sgr, &|h| wheel(h, cell(h), -2.5), &down),
             ("a notch in the history", b"", &history, ""),
@@ -934,14 +923,16 @@ mod tests {
             // Motion goes out once per cell, and only if the program asked.
             ("a drag", drags, &across, "^[[<0;2;2M^[[<32;5;2M^[[<32;7;2M^[[<0;7;2m"),
             ("a drag without ?1002", sgr, &across, "^[[<0;2;2M^[[<0;7;2m"),
+            ("a release above the strip", drags, &|h| drag(h, &[(1.5, 1.5), (1.5, -1.0), (1.5, -1.0)]),
+                "^[[<0;2;2M^[[<32;2;1M^[[<0;2;1m"),
+            // After a click, the button is no longer held.
             ("motion under ?1003", moves, &|h| {
-                for col in [1.5, 4.5] {
-                    let pos = h.state().at(col, 1.5);
-                    h.hover_at(pos);
-                    h.step();
-                    h.step();
-                }
-            }, "^[[<35;2;2M^[[<35;5;2M"),
+                let (on, off) = (h.state().at(1.5, 1.5), h.state().at(4.5, 1.5));
+                click(h, on, Primary);
+                h.hover_at(off);
+                h.step();
+                h.step();
+            }, "^[[<35;2;2M^[[<0;2;2M^[[<0;2;2m^[[<35;5;2M"),
             // Without ?1006: one byte per field from 32, one release for all.
             ("xterm's encoding", xterm, &|h| click(h, cell(h), Primary), "^[[M $#^[[M#$#"),
             ("the wheel in xterm's encoding", xterm, &|h| wheel(h, cell(h), 1.5), "^[[M`$#"),
