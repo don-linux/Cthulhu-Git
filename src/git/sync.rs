@@ -9,10 +9,21 @@ use std::time::Duration;
 
 use super::exec::{Git, GitError, rejected};
 
-/// Fetch and pull talk to a network. A local read stays on the shorter limit.
-const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
+/// Fetch, pull and switch write the repository, and a kill in the middle
+/// can leave `index.lock` behind. They may also wait on a network: fetch and
+/// pull always, a switch through a smudge filter such as Git LFS. A local
+/// read stays on the shorter limit.
+const WRITE_TIMEOUT: Duration = Duration::from_mins(3);
 
-/// Runs fetch or pull (`args`, after `git`) on [`NETWORK_TIMEOUT`].
+/// `git` with [`WRITE_TIMEOUT`] in place of its local command limit.
+fn writing(git: &Git) -> Git {
+    Git {
+        command_timeout: WRITE_TIMEOUT,
+        ..git.clone()
+    }
+}
+
+/// Runs fetch or pull (`args`, after `git`) on [`WRITE_TIMEOUT`].
 ///
 /// `safe.bareRepository=explicit` refuses a bare repository git finds on its
 /// own: a clone can track one, with its own hooks and `core.sshCommand`,
@@ -20,11 +31,7 @@ const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
 /// this attack). Only the writes carry it, so opening a bare repository and
 /// reading it still work. Git older than 2.38 ignores the key.
 fn network_write(git: &Git, root: &Path, args: &[&str]) -> Result<(), GitError> {
-    let git = Git {
-        command_timeout: NETWORK_TIMEOUT,
-        ..git.clone()
-    };
-    git.require_ok(
+    writing(git).require_ok(
         root,
         &[&["-c", "safe.bareRepository=explicit"], args].concat(),
     )?;
@@ -177,7 +184,7 @@ fn switch_request(version: (u32, u32, u32), name: &str) -> Option<SwitchRequest>
 ///
 /// No `--force`. A dirty file that would be overwritten, or a branch checked
 /// out in another worktree, is an error and the repository stays as it was.
-/// This uses the local command limit, not the fetch/pull network limit.
+/// It runs on [`WRITE_TIMEOUT`], as fetch and pull do.
 pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError> {
     let Some(request) = switch_request(git.version.numbers(), name) else {
         return Err(rejected(
@@ -195,7 +202,7 @@ pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError>
         }
     }
     let args = request.args();
-    git.require_ok(root, &args)?;
+    writing(git).require_ok(root, &args)?;
     Ok(())
 }
 

@@ -227,9 +227,9 @@ after it was moved or uninstalled.
   helper or `gpg` is never looked up in the repository. On macOS, Homebrew's
   `/opt/homebrew/bin` and `/usr/local/bin` are appended when they exist;
 - stdout and stderr are capped at 8 MiB. `git --version` is killed after
-  250 ms, reads after 60 s, and fetch or pull after 3 minutes. On Linux and
-  macOS the limit signals the whole process group, so a helper git spawned
-  does not keep the pipe open;
+  250 ms, reads after 60 s, and fetch, pull or a switch after 3 minutes. On
+  Linux and macOS the limit signals the whole process group, so a helper git
+  spawned does not keep the pipe open;
 - on Windows the process is created with `CREATE_NO_WINDOW` so no console
   flashes.
 
@@ -399,7 +399,8 @@ to write those notes and cut a release is in
   parent, not a combined diff.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
-  after 250 ms). Fetch and pull are killed after 3 minutes. The window stays
+  after 250 ms). Fetch, pull and a switch are killed after 3 minutes, which
+  can leave an `index.lock` for git to report next time. The window stays
   responsive, but that command still fails.
 - A deleted repository stays in the recent list. Its card says "Can't read
   this repository", and opening it fails without removing the entry.

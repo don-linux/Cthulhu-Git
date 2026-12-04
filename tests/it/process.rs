@@ -17,9 +17,7 @@ use {
     crate::support::{
         SETSID_PIDFILE_VAR, assert_pid_dead, become_setsid_sleeper, fake_git, sidecar, within,
     },
-    cthulhu_git::git::{
-        DiscoverInputs, Git, GraphTip, branch_graph, discover_with, inspect, switch_branch,
-    },
+    cthulhu_git::git::{DiscoverInputs, Git, GraphTip, branch_graph, discover_with, inspect},
     std::path::Path,
     std::time::Duration,
 };
@@ -81,20 +79,15 @@ fn a_hung_version_probe_is_killed_and_skipped() {
 #[test]
 fn timeout_kills_the_process_group() {
     // (case, fake mode, limit in ms, call, start of the timed-out command)
-    let cases: [(&str, &str, u64, Call, &str); 3] = [
+    // A switch runs on the longer write limit, whatever `command_timeout`
+    // says; `switch_attaches_head_to_the_named_branch` checks that limit.
+    let cases: [(&str, &str, u64, Call, &str); 2] = [
         (
             "history log",
             "slow",
             500,
             read_graph,
             "git log --date-order",
-        ),
-        (
-            "switch",
-            "slow",
-            500,
-            |git, root| switch_branch(git, root, "main"),
-            "git switch --no-guess -- main",
         ),
         // Long enough for the re-exec'd sleeper to call setsid first.
         (

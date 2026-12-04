@@ -209,7 +209,8 @@ fn switch_attaches_head_to_the_named_branch() {
     #[cfg(unix)]
     {
         let tmp = tempfile::TempDir::with_prefix("cthulhu-switch-").expect("temp dir");
-        let argv = received(tmp.path(), Duration::from_secs(60), |git| {
+        // A local limit of zero: the switch runs on the longer write limit.
+        let argv = received(tmp.path(), Duration::ZERO, |git| {
             switch_branch(git, tmp.path(), "other")
         });
         let switch = ["switch", "--no-guess", "--", "other"];
