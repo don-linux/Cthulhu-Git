@@ -488,20 +488,34 @@ fn xterm_mod(modifiers: Modifiers) -> u8 {
     value
 }
 
-/// Ctrl and a letter is that letter's control code, A as 1 through Z as 26;
-/// Alt puts ESC before it, or before the letter itself.
+/// Ctrl and a letter, or one of the keys of [`control_code`], is its control
+/// code; Alt puts ESC before it, or before the letter itself.
 fn letter_key(key: Key, modifiers: Modifiers) -> Option<Vec<u8>> {
-    let letter = letter(key)?;
     let escape = modifiers.alt.then_some(0x1b);
     if modifiers.ctrl {
-        return Some(escape.into_iter().chain([letter - b'a' + 1]).collect());
+        let code = control_code(key)?;
+        return Some(escape.into_iter().chain([code]).collect());
     }
+    let letter = letter(key)?;
     let letter = if modifiers.shift {
         letter.to_ascii_uppercase()
     } else {
         letter
     };
     escape.map(|escape| vec![escape, letter])
+}
+
+/// The C0 code xterm sends for Ctrl and `key`: A as 1 through Z as 26, and
+/// the codes vim and emacs read for Ctrl and Space, `[`, `\`, `]` or `/`.
+fn control_code(key: Key) -> Option<u8> {
+    match key {
+        Key::Space => Some(0x00),
+        Key::OpenBracket => Some(0x1b),
+        Key::Backslash => Some(0x1c),
+        Key::CloseBracket => Some(0x1d),
+        Key::Slash => Some(0x1f),
+        _ => letter(key).map(|letter| letter - b'a' + 1),
+    }
 }
 
 /// The lowercase letter of `A` to `Z`, which egui declares in order.
@@ -842,6 +856,12 @@ mod tests {
             (Key::B, ALT.plus(SHIFT), false, b"\x1bB"),
             (Key::C, NONE, false, b""),
             (Key::Space, NONE, false, b""),
+            (Key::Space, CTRL, false, b"\x00"),
+            (Key::OpenBracket, CTRL, false, b"\x1b"),
+            (Key::Backslash, CTRL, false, b"\x1c"),
+            (Key::CloseBracket, CTRL.plus(ALT), false, b"\x1b\x1d"),
+            (Key::Slash, CTRL, false, b"\x1f"),
+            (Key::Slash, NONE, false, b""),
         ];
         for &(key, modifiers, app_cursor, expected) in KEYS {
             let bytes = encode_key(key, modifiers, app_cursor);
