@@ -447,14 +447,15 @@ fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// A [`COMMIT_FORMAT`] record up to the last group separator, and the
-/// numstat after it. The Unix time must parse, and the message loses every
-/// trailing line ending.
+/// A [`COMMIT_FORMAT`] record up to its group separator, and the numstat
+/// after it. The Unix time must parse, and the message loses every trailing
+/// line ending.
 ///
-/// The group separator ends the message. Numstat paths are not expected to
-/// contain that byte; one that does is rejected with the rest of the record.
+/// `-z` puts a NUL right after the format's group separator, and a message
+/// cannot hold a NUL, so the first `0x1d 0x00` ends the record even when the
+/// message, or a numstat path, holds `0x1d`.
 fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
-    let end = stdout.iter().rposition(|byte| *byte == RECORD_END)?;
+    let end = stdout.windows(2).position(|pair| pair == [RECORD_END, 0])?;
     let commit = parse_commit(&stdout[..end])?;
     let authored_unix = std::str::from_utf8(commit.unix).ok()?.trim().parse().ok()?;
     let files = parse_numstat(&stdout[end + 1..])?;
@@ -1027,7 +1028,7 @@ mod tests {
     fn hover_record(message: &[u8], numstat: &[u8]) -> Vec<u8> {
         let mut out = detail_record(OID_A, "2026-10-21 11:10", message);
         out.pop();
-        out.push(RECORD_END);
+        out.extend_from_slice(&[RECORD_END, 0]);
         out.extend_from_slice(numstat);
         out
     }
@@ -1048,7 +1049,7 @@ mod tests {
                        Co-authored-by: Cursor Agent <cursoragent@cursor.com>";
         let stdout = hover_record(
             format!("{message}\n").as_bytes(),
-            b"\x00\n10\t2\ta.rs\x0032\t5\tb.rs\x000\t0\tc.rs\x00",
+            b"\n10\t2\ta.rs\x0032\t5\tb.rs\x000\t0\tc\x1d1\t1\tz\x1d\x00",
         );
         let stats = CommitStats {
             files: 3,
@@ -1067,7 +1068,9 @@ mod tests {
                 files: vec![
                     file("a.rs", None, Some((10, 2))),
                     file("b.rs", None, Some((32, 5))),
-                    file("c.rs", None, Some((0, 0))),
+                    // A path that holds the group separator, also at its
+                    // end, stays one path.
+                    file("c\u{1d}1\t1\tz\u{1d}", None, Some((0, 0))),
                 ],
                 stats: Some(stats),
                 tags: Vec::new(),
