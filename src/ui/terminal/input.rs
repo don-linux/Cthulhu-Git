@@ -22,7 +22,19 @@ pub(super) struct InputState {
     wheel: f32,
     /// Whether the terminal had the keyboard last frame.
     focused: bool,
+    /// The cell under the pointer last frame. Motion is news only when the
+    /// pointer leaves it.
+    cell: Option<(usize, usize)>,
+    /// The buttons whose press the program heard and whose release it has not.
+    buttons: [bool; 3],
 }
+
+/// The buttons a program hears of, in the order of their codes.
+const BUTTONS: [PointerButton; 3] = [
+    PointerButton::Primary,
+    PointerButton::Middle,
+    PointerButton::Secondary,
+];
 
 /// Tells a program that asked (`?1004h`, as tmux and vim do) when the
 /// terminal gains or loses the keyboard. egui's `has_focus` already counts the
@@ -48,30 +60,20 @@ pub(super) fn handle_pointer(
     rect: Rect,
     metrics: &Metrics,
 ) {
-    let (pressed, released, down, scroll_y, modifiers) = ui.input(|input| {
+    let (pressed, released, scroll_y, modifiers) = ui.input(|input| {
         let pointer = &input.pointer;
         (
-            [
-                pointer.button_pressed(PointerButton::Primary),
-                pointer.button_pressed(PointerButton::Middle),
-                pointer.button_pressed(PointerButton::Secondary),
-            ],
-            [
-                pointer.button_released(PointerButton::Primary),
-                pointer.button_released(PointerButton::Middle),
-                pointer.button_released(PointerButton::Secondary),
-            ],
-            pointer.button_down(PointerButton::Primary),
+            BUTTONS.map(|button| pointer.button_pressed(button)),
+            BUTTONS.map(|button| pointer.button_released(button)),
             input.smooth_scroll_delta.y,
             input.modifiers,
         )
     });
-    let (mouse_mode, offset) = {
+    let (mode, offset) = {
         let term = session.term.lock();
-        let mouse_mode = term.mode().intersects(TermMode::MOUSE_MODE);
-        (mouse_mode, term.grid().display_offset())
+        (*term.mode(), term.grid().display_offset())
     };
-    let selecting = !mouse_mode || modifiers.shift;
+    let selecting = !mode.intersects(TermMode::MOUSE_MODE) || modifiers.shift;
     let over = response.hovered() || response.dragged();
     let Some(pos) = response
         .interact_pointer_pos()
@@ -80,6 +82,8 @@ pub(super) fn handle_pointer(
         return;
     };
     let hit = hit_at(rect, pos, metrics, offset);
+    let cell = (hit.col, hit.row);
+    let moved = session.input.cell.replace(cell) != Some(cell);
 
     if selecting {
         // A press anywhere in the window lands here and starts an empty
@@ -89,48 +93,62 @@ pub(super) fn handle_pointer(
         if pressed[0] {
             let selection = Selection::new(SelectionType::Simple, hit.point, hit.side);
             session.term.lock().selection = Some(selection);
-        } else if down
-            && response.dragged()
+        } else if response.dragged_by(PointerButton::Primary)
             && let Some(selection) = session.term.lock().selection.as_mut()
         {
             selection.update(hit.point, hit.side);
         }
     } else if over {
-        report_buttons(session, hit.col, hit.row, pressed, released, modifiers);
-        if response.dragged() && down {
-            session.write(sgr(button_code(0, modifiers) + 32, hit.col, hit.row, false));
+        // As in alacritty: the move first, with the buttons held before it.
+        if moved && let Some(code) = motion_code(mode, session.input.buttons) {
+            report(session, mode, button_code(code, modifiers), &hit, false);
         }
+        report_buttons(session, mode, &hit, pressed, released, modifiers);
     }
 
     if over && scroll_y != 0.0 {
         ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
-        scroll_or_report(
-            session,
-            scroll_y,
-            metrics.cell_h,
-            hit.col,
-            hit.row,
-            modifiers,
-            mouse_mode,
-        );
+        scroll_or_report(session, scroll_y, metrics.cell_h, &hit, modifiers, mode);
     }
 }
 
 fn report_buttons(
-    session: &ShellSession,
-    col: usize,
-    row: usize,
+    session: &mut ShellSession,
+    mode: TermMode,
+    hit: &CellHit,
     pressed: [bool; 3],
     released: [bool; 3],
     modifiers: Modifiers,
 ) {
+    let mut buttons = session.input.buttons;
     for (index, code) in [0_u8, 1, 2].into_iter().enumerate() {
+        let code = button_code(code, modifiers);
         if pressed[index] {
-            session.write(sgr(button_code(code, modifiers), col, row, false));
+            buttons[index] = true;
+            report(session, mode, code, hit, false);
         }
         if released[index] {
-            session.write(sgr(button_code(code, modifiers), col, row, true));
+            buttons[index] = false;
+            report(session, mode, code, hit, true);
         }
+    }
+    session.input.buttons = buttons;
+}
+
+/// The code of a move, as xterm has it: 32 plus the first button held under
+/// `?1002` or `?1003`, or 35 with none held under `?1003`.
+fn motion_code(mode: TermMode, buttons: [bool; 3]) -> Option<u8> {
+    match (32..).zip(buttons).find(|&(_, held)| held) {
+        Some((code, _)) => mode
+            .intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+            .then_some(code),
+        None => mode.contains(TermMode::MOUSE_MOTION).then_some(35),
+    }
+}
+
+fn report(session: &ShellSession, mode: TermMode, code: u8, hit: &CellHit, release: bool) {
+    if let Some(bytes) = mouse_report(mode, code, hit.col, hit.row, release) {
+        session.write(bytes);
     }
 }
 
@@ -138,27 +156,23 @@ fn scroll_or_report(
     session: &mut ShellSession,
     scroll_y: f32,
     cell_h: f32,
-    col: usize,
-    row: usize,
+    hit: &CellHit,
     modifiers: Modifiers,
-    mouse_mode: bool,
+    mode: TermMode,
 ) {
     let lines = scroll_steps(&mut session.input.wheel, scroll_y, cell_h);
-    if mouse_mode {
+    if mode.intersects(TermMode::MOUSE_MODE) {
         let button = if lines > 0 { 64 } else { 65 };
         let code = button_code(button, modifiers);
         for _ in 0..lines.unsigned_abs() {
-            session.write(sgr(code, col, row, false));
+            report(session, mode, code, hit, false);
         }
         return;
     }
-    let mut term = session.term.lock();
-    let mode = *term.mode();
     if !mode.contains(TermMode::ALT_SCREEN) {
-        term.scroll_display(Scroll::Delta(lines));
+        session.term.lock().scroll_display(Scroll::Delta(lines));
         return;
     }
-    drop(term);
     // The alternate screen has no history. As in alacritty, with
     // ALTERNATE_SCROLL (on unless a program turns it off) the wheel sends
     // arrows, which less, man and git's pager scroll with.
@@ -223,9 +237,33 @@ fn button_code(button: u8, modifiers: Modifiers) -> u8 {
     code
 }
 
-fn sgr(button: u8, col: usize, row: usize, release: bool) -> Vec<u8> {
-    let action = if release { 'm' } else { 'M' };
-    format!("\x1b[<{button};{};{}{action}", col + 1, row + 1).into_bytes()
+/// A mouse report as the program asked for it: SGR under `?1006`, or else
+/// xterm's bytes, which have one release code for all buttons and one byte
+/// per coordinate from 33. Those cannot reach past 222, or 2014 in UTF-8
+/// under `?1005`, so a report there is dropped, as in alacritty.
+fn mouse_report(
+    mode: TermMode,
+    code: u8,
+    col: usize,
+    row: usize,
+    release: bool,
+) -> Option<Vec<u8>> {
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let action = if release { 'm' } else { 'M' };
+        return Some(format!("\x1b[<{code};{};{}{action}", col + 1, row + 1).into_bytes());
+    }
+    let code = if release { code | 3 } else { code };
+    let mut report = vec![0x1b, b'[', b'M', 32 + code];
+    for coordinate in [col, row] {
+        let value = coordinate + 33;
+        if mode.contains(TermMode::UTF8_MOUSE) {
+            let value = char::from_u32(u32::try_from(value).ok()?).filter(|c| c.len_utf8() <= 2)?;
+            report.extend_from_slice(value.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            report.push(u8::try_from(value).ok()?);
+        }
+    }
+    Some(report)
 }
 
 pub(super) fn handle_keys(ui: &mut Ui, session: &mut ShellSession) {
@@ -823,6 +861,33 @@ mod tests {
         }
     }
 
+    /// Presses the primary button on the first cell, moves through the middle
+    /// ones for two frames each, and reaches the last and releases there in
+    /// one frame, as egui-winit often brings them.
+    #[cfg(unix)]
+    fn drag(harness: &mut Harness<'_, Strip>, cells: &[(f32, f32)]) {
+        let path: Vec<Pos2> = cells
+            .iter()
+            .map(|&(col, row)| harness.state().at(col, row))
+            .collect();
+        harness.hover_at(path[0]);
+        press(harness, path[0], Primary, true);
+        let (&last, middle) = path[1..].split_last().expect("a drag ends somewhere");
+        for &pos in middle {
+            harness.hover_at(pos);
+            harness.step();
+            harness.step();
+        }
+        let modifiers = Modifiers::NONE;
+        let release = Event::PointerButton {
+            pos: last,
+            button: Primary,
+            pressed: false,
+            modifiers,
+        };
+        frame(harness, &[Event::PointerMoved(last), release]);
+    }
+
     /// What a program reads from the mouse, as the modes it set ask, on a
     /// real shell. The pointer is on the cell in column 4, row 3.
     #[cfg(unix)]
@@ -831,6 +896,12 @@ mod tests {
         let cell = |harness: &Harness<'_, Strip>| harness.state().at(3.5, 2.5);
         let sgr = b"\x1b[?1000h\x1b[?1006h".as_slice();
         let alternate = b"\x1b[?1049h".as_slice();
+        let (drags, moves, xterm) = (
+            b"\x1b[?1002h\x1b[?1006h".as_slice(),
+            b"\x1b[?1003h\x1b[?1006h".as_slice(),
+            b"\x1b[?1000h".as_slice(),
+        );
+        let across = |h: &mut Harness<'_, Strip>| drag(h, &[(1.5, 1.5), (4.5, 1.5), (6.5, 1.5)]);
         let (up, down) = ("^[[<64;4;3M".repeat(3), "^[[<65;4;3M".repeat(2));
         // Lines back in the history, after a notch up inside the strip and
         // one above it.
@@ -844,7 +915,7 @@ mod tests {
             term.scroll_display(Scroll::Bottom);
         };
         #[rustfmt::skip]
-        let rows: [Row; 10] = [
+        let rows: [Row; 15] = [
             ("a notch up", sgr, &|h| wheel(h, cell(h), 3.5), &up),
             ("a notch down", sgr, &|h| wheel(h, cell(h), -2.5), &down),
             ("a notch in the history", b"", &history, ""),
@@ -860,6 +931,20 @@ mod tests {
                 click(h, cell(h), Primary);
                 frame(h, &[Event::ModifiersChanged(Modifiers::NONE)]);
             }, "^[[<24;4;3M^[[<24;4;3m"),
+            // Motion goes out once per cell, and only if the program asked.
+            ("a drag", drags, &across, "^[[<0;2;2M^[[<32;5;2M^[[<32;7;2M^[[<0;7;2m"),
+            ("a drag without ?1002", sgr, &across, "^[[<0;2;2M^[[<0;7;2m"),
+            ("motion under ?1003", moves, &|h| {
+                for col in [1.5, 4.5] {
+                    let pos = h.state().at(col, 1.5);
+                    h.hover_at(pos);
+                    h.step();
+                    h.step();
+                }
+            }, "^[[<35;2;2M^[[<35;5;2M"),
+            // Without ?1006: one byte per field from 32, one release for all.
+            ("xterm's encoding", xterm, &|h| click(h, cell(h), Primary), "^[[M $#^[[M#$#"),
+            ("the wheel in xterm's encoding", xterm, &|h| wheel(h, cell(h), 1.5), "^[[M`$#"),
         ];
         check_sent(&rows);
     }
@@ -1097,6 +1182,38 @@ mod tests {
                 .collect();
             assert_eq!(lines, expected, "{deltas:?}");
         }
+    }
+
+    /// (modes, code, column, row, release, report). Without `?1006` each
+    /// coordinate is a byte from 33, or UTF-8 under `?1005`; past its reach
+    /// there is no report. A release there keeps the modifiers, not the
+    /// button. Shift, Alt and Ctrl add 4, 8 and 16 to a button's code.
+    #[test]
+    fn mouse_reports_take_the_encoding_the_program_asked_for() {
+        type Row<'a> = (TermMode, u8, usize, usize, bool, &'a [u8]);
+        let (sgr, xterm, utf8) = (TermMode::SGR_MOUSE, TermMode::empty(), TermMode::UTF8_MOUSE);
+        #[rustfmt::skip]
+        let rows: [Row; 9] = [
+            (sgr, 0, 0, 0, false, b"\x1b[<0;1;1M"),
+            (sgr, 2, 4, 9, true, b"\x1b[<2;5;10m"),
+            (xterm, 0, 0, 0, false, b"\x1b[M !!"),
+            (xterm, 17, 1, 2, true, b"\x1b[M3\"#"),
+            (xterm, 0, 222, 0, false, b"\x1b[M \xff!"),
+            (xterm, 0, 0, 223, false, b""),
+            (utf8, 0, 94, 0, false, b"\x1b[M \x7f!"),
+            (utf8, 0, 95, 2014, false, b"\x1b[M \xc2\x80\xdf\xbf"),
+            (utf8, 0, 2015, 0, false, b""),
+        ];
+        for (mode, code, col, row, release, expected) in rows {
+            let report = mouse_report(mode, code, col, row, release).unwrap_or_default();
+            assert_eq!(report, expected, "{mode:?} {code} {col} {row} {release}");
+        }
+        let all = Modifiers::SHIFT | Modifiers::ALT | Modifiers::CTRL;
+        let modifiers = [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL, all];
+        assert_eq!(
+            modifiers.map(|modifiers| button_code(0, modifiers)),
+            [4, 8, 16, 28]
+        );
     }
 
     /// (pointer, row, column, grid line, side) on an 80x24 screen of 8x16
