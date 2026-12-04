@@ -32,8 +32,11 @@ pub(super) fn paint(
         if indexed.flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
+        // Selected text takes the theme's text color: black and bright
+        // black would vanish on the selection.
         if selected {
             bg = palette.selection;
+            fg = palette.text;
         }
         let on_cursor = cursor.point == indexed.point && cursor.shape != CursorShape::Hidden;
         if on_cursor && cursor.shape == CursorShape::Block {
@@ -138,7 +141,9 @@ fn ansi_color(index: u8) -> Color32 {
         [0xbb, 0x9a, 0xf7],
         [0x7d, 0xcf, 0xff],
         [0xc0, 0xca, 0xf5],
-        [0x41, 0x48, 0x68],
+        // Light enough for 4.5:1 on the background: zsh-autosuggestions
+        // draws its suggestions in bright black.
+        [0x73, 0x7c, 0xa8],
         [0xff, 0x9e, 0x64],
         [0x73, 0xda, 0xca],
         [0xe0, 0xaf, 0x68],
