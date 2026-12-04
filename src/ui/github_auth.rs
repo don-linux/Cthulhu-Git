@@ -3,6 +3,7 @@
 //! Keychain reads and writes, `gh auth token` and the `GET /user` check all
 //! run on a worker thread: each can block, and a keychain may show a prompt.
 
+use std::ffi::OsString;
 use std::sync::Arc;
 
 use cthulhu_git::github::{
@@ -37,6 +38,9 @@ pub enum Notice {
 enum Outcome {
     Loaded(Result<Option<Token>, TokenStoreError>),
     Saved(Token, Result<(), TokenStoreError>),
+    /// Saved for this session only: the settings cannot be written, so the
+    /// next launch would never look in the keychain.
+    Kept(Token),
     Removed(Result<(), TokenStoreError>),
     Verified(Result<(GitHubUser, RateLimit), ApiError>),
     Imported(Result<Token, GhError>),
@@ -57,27 +61,38 @@ pub struct GitHubAuth {
     /// Called on the worker, so the system keychain is opened only when a
     /// token is loaded, saved or removed.
     keychain: fn() -> &'static Keychain,
+    /// Reads the environment: `GH_TOKEN`, `GITHUB_TOKEN`, and where `gh` is.
+    env: fn(&str) -> Option<OsString>,
+    /// The settings can be written. When they cannot, the flag that sends the
+    /// next launch to the keychain is lost, so a token is not put there.
+    persist: bool,
     token: Option<Token>,
     stored: Stored,
     /// The text field. Never logged, and masked in the accessibility tree.
     pub draft: String,
     notice: Option<Notice>,
-    user: Option<String>,
-    rate: Option<RateLimit>,
+    /// Who GitHub says the token belongs to, and its limits then.
+    account: Option<(String, RateLimit)>,
     task: Option<Task<Outcome>>,
 }
 
 impl GitHubAuth {
-    pub fn new(transport: Arc<dyn Transport>, keychain: fn() -> &'static Keychain) -> Self {
+    pub fn new(
+        transport: Arc<dyn Transport>,
+        keychain: fn() -> &'static Keychain,
+        env: fn(&str) -> Option<OsString>,
+        persist: bool,
+    ) -> Self {
         Self {
             transport,
             keychain,
+            env,
+            persist,
             token: None,
             stored: Stored::None,
             draft: String::new(),
             notice: None,
-            user: None,
-            rate: None,
+            account: None,
             task: None,
         }
     }
@@ -98,12 +113,15 @@ impl GitHubAuth {
         self.notice.as_ref()
     }
 
-    pub fn user(&self) -> Option<&str> {
-        self.user.as_deref()
+    pub fn account(&self) -> Option<(&str, RateLimit)> {
+        self.account
+            .as_ref()
+            .map(|(login, rate)| (login.as_str(), *rate))
     }
 
-    pub fn rate(&self) -> Option<RateLimit> {
-        self.rate
+    /// `GH_TOKEN` or `GITHUB_TOKEN` holds a token.
+    pub fn env_has_token(&self) -> bool {
+        github::token_from_env(self.env).is_some()
     }
 
     fn run(&mut self, ctx: &Context, work: impl FnOnce() -> Outcome + Send + 'static) {
@@ -127,6 +145,10 @@ impl GitHubAuth {
             return;
         };
         self.forget_draft(ctx);
+        if !self.persist {
+            self.run(ctx, move || Outcome::Kept(token));
+            return;
+        }
         let keychain = self.keychain;
         self.run(ctx, move || {
             let result = keychain().save(&token);
@@ -171,15 +193,14 @@ impl GitHubAuth {
 
     pub fn import_gh(&mut self, ctx: &Context) {
         self.notice = Some(Notice::Info("Asking GitHub CLI…".to_owned()));
-        self.run(ctx, || {
-            Outcome::Imported(github::gh_cli_token(|name| std::env::var_os(name)))
-        });
+        let env = self.env;
+        self.run(ctx, move || Outcome::Imported(github::gh_cli_token(env)));
     }
 
     /// Fills the field from `GH_TOKEN` or `GITHUB_TOKEN`. Saving stays the
     /// user's choice.
     pub fn use_env(&mut self) {
-        if let Some((name, token)) = github::token_from_env(|name| std::env::var_os(name)) {
+        if let Some((name, token)) = github::token_from_env(self.env) {
             token.expose().clone_into(&mut self.draft);
             self.notice = Some(Notice::Info(format!(
                 "Filled from {name}. Press Save to keep it."
@@ -217,8 +238,7 @@ impl GitHubAuth {
             }
             Outcome::Saved(token, result) => {
                 self.token = Some(token.clone());
-                self.user = None;
-                self.rate = None;
+                self.account = None;
                 changes.push(Change::Token(Some(token)));
                 match result {
                     Ok(()) => {
@@ -238,10 +258,20 @@ impl GitHubAuth {
                     }
                 }
             }
+            Outcome::Kept(token) => {
+                self.token = Some(token.clone());
+                self.account = None;
+                self.stored = Stored::Session;
+                changes.push(Change::Token(Some(token)));
+                self.notice = Some(Notice::Error(
+                    "The settings could not be read at startup, so the token is used until \
+                     Cthulhu Git closes, and is not saved."
+                        .to_owned(),
+                ));
+            }
             Outcome::Removed(result) => {
                 self.token = None;
-                self.user = None;
-                self.rate = None;
+                self.account = None;
                 changes.push(Change::Token(None));
                 match result {
                     Ok(()) => {
@@ -261,11 +291,10 @@ impl GitHubAuth {
             }
             Outcome::Verified(Ok((user, rate))) => {
                 self.notice = None;
-                self.user = Some(user.login);
-                self.rate = Some(rate);
+                self.account = Some((user.login, rate));
             }
             Outcome::Verified(Err(error)) => {
-                self.user = None;
+                self.account = None;
                 self.notice = Some(Notice::Error(match error {
                     ApiError::Unauthorized => {
                         "GitHub rejected this token. It may be expired or revoked.".to_owned()
@@ -287,6 +316,21 @@ impl GitHubAuth {
     }
 }
 
+/// Test constructors of the private state, compiled out of the app.
+#[cfg(test)]
+impl GitHubAuth {
+    /// Offline, with a token GitHub confirmed for `login`.
+    pub fn verified(login: &str) -> Self {
+        let token = Token::parse("ghp_abcdefghijklmnopqrstuvwxyz").expect("token");
+        Self {
+            token: Some(token),
+            stored: Stored::Keychain,
+            account: Some((login.to_owned(), RateLimit::default())),
+            ..Self::default()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +344,8 @@ mod tests {
         Answer(Outcome),
         Load,
         Save,
+        /// A save while the settings cannot be written.
+        Keep,
         Remove,
     }
 
@@ -333,6 +379,9 @@ mod tests {
                 vec![Change::Token(None)], None, Some("could not delete")),
             ("save", Start::Save, Stored::Session,
                 vec![handed()], None, Some("not saved")),
+            // The keychain is not asked: the flag that finds it next launch is lost.
+            ("save without settings", Start::Keep, Stored::Session,
+                vec![handed()], None, Some("could not be read at startup")),
             ("save timed out", locked("the keychain did not answer in time"), Stored::Session,
                 vec![handed()], None, Some("not saved")),
             ("save locked", locked("the collection is locked"), Stored::Session,
@@ -346,13 +395,19 @@ mod tests {
                 token: Some(token()),
                 stored: Stored::Keychain,
                 draft: token().expose().to_owned(),
-                ..GitHubAuth::new(Arc::clone(&github) as Arc<dyn Transport>, no_keychain)
+                persist: !matches!(start, Start::Keep),
+                ..GitHubAuth::new(
+                    Arc::clone(&github) as Arc<dyn Transport>,
+                    no_keychain,
+                    |_| None,
+                    true,
+                )
             };
-            let wipes = matches!(start, Start::Save | Start::Remove);
+            let wipes = matches!(start, Start::Save | Start::Keep | Start::Remove);
             match start {
                 Start::Answer(outcome) => auth.run(&ctx, move || outcome),
                 Start::Load => auth.load(&ctx),
-                Start::Save => auth.save_draft(&ctx),
+                Start::Save | Start::Keep => auth.save_draft(&ctx),
                 Start::Remove => auth.remove(&ctx),
             }
             let mut changes = Vec::new();
@@ -370,7 +425,7 @@ mod tests {
             }
             assert_eq!(auth.draft.is_empty(), wipes, "{case}: the typed token");
             assert_eq!(auth.stored(), stored, "{case}");
-            assert_eq!(auth.user().zip(auth.rate()), account, "{case}");
+            assert_eq!(auth.account(), account, "{case}");
             match (auth.notice(), notice) {
                 (None, None) => {}
                 (Some(Notice::Error(text)), Some(part)) => {

@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use cthulhu_git::github::{ApiStatus, TOKEN_TEMPLATE_URL};
+use cthulhu_git::github::{ApiStatus, RateLimit, TOKEN_TEMPLATE_URL};
 use cthulhu_git::settings::{HistoryColumns, sanitize_font_name};
 use eframe::egui::{
     self, Align, Button, CursorIcon, FontId, Frame, Id, Key, Label, Layout, Margin, RichText,
@@ -528,7 +528,7 @@ fn github_page(ui: &mut Ui, palette: &Palette, github: &mut GitHubAuth, api: &Ap
             {
                 github.import_gh(ui.ctx());
             }
-            if cthulhu_git::github::token_from_env(|name| std::env::var_os(name)).is_some()
+            if github.env_has_token()
                 && text_button(ui, "Use GH_TOKEN", !busy)
                     .on_hover_text("Fills the field from GH_TOKEN or GITHUB_TOKEN.")
                     .clicked()
@@ -556,6 +556,12 @@ fn github_page(ui: &mut Ui, palette: &Palette, github: &mut GitHubAuth, api: &Ap
     });
 }
 
+/// Whom GitHub said the token belongs to, unless GitHub has rejected that
+/// token since, on an avatar lookup.
+fn connected<'a>(github: &'a GitHubAuth, api: &ApiStatus) -> Option<(&'a str, RateLimit)> {
+    github.account().filter(|_| !api.token_rejected)
+}
+
 /// What is stored, whose token it is, GitHub's limits, and the token actions.
 fn token_status(
     ui: &mut Ui,
@@ -570,10 +576,10 @@ fn token_status(
         Stored::Keychain => "Token saved in the system keychain.",
         Stored::Session => "Token used for this session only; it is not saved.",
     });
-    if let Some(login) = github.user() {
-        let limit = github
-            .rate()
-            .and_then(|rate| Some((rate.remaining?, rate.limit?)))
+    if let Some((login, rate)) = connected(github, api) {
+        let limit = rate
+            .remaining
+            .zip(rate.limit)
             .map_or_default(|(remaining, limit)| {
                 format!(" · {remaining}/{limit} requests left this hour")
             });
@@ -1015,6 +1021,21 @@ mod tests {
             assert!(copied.contains(part), "{copied:?} lacks {part}");
         }
         assert_no_token_material(&copied);
+    }
+
+    /// After GitHub rejects the token on an avatar lookup, the page no longer
+    /// says whom it belongs to.
+    #[test]
+    fn a_rejected_token_is_no_longer_connected() {
+        let github = GitHubAuth::verified("cthulhu");
+        for (token_rejected, shown) in [(false, Some("cthulhu")), (true, None)] {
+            let api = ApiStatus {
+                token_rejected,
+                ..ApiStatus::default()
+            };
+            let login = connected(&github, &api).map(|(login, _)| login);
+            assert_eq!(login, shown, "rejected: {token_rejected}");
+        }
     }
 
     #[test]

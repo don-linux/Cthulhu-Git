@@ -217,6 +217,9 @@ pub struct Startup {
     /// Finds git for opens, the recent list and the About page.
     /// [`Git::discover`] reads `CTHULHU_GIT` and `PATH`.
     pub find_git: fn() -> Result<Git, GitError>,
+    /// Builds the GitHub Auth state once the settings say whether they can be
+    /// written.
+    pub github: fn(persist: bool) -> GitHubAuth,
 }
 
 /// Why a git job left the screen nothing to show. Its text is the error
@@ -297,6 +300,15 @@ impl Startup {
                 AvatarService::new(cache, enabled)
             },
             find_git: Git::discover,
+            github: |persist| {
+                let transport = Arc::new(gh::UreqTransport::default());
+                GitHubAuth::new(
+                    transport,
+                    gh::system_keychain,
+                    |name| std::env::var_os(name),
+                    persist,
+                )
+            },
         }
     }
 }
@@ -308,6 +320,7 @@ impl CthulhuApp {
             settings_path,
             avatars,
             find_git,
+            github,
         } = startup;
         let (settings, save_path, error) = load_settings(settings_path);
         theme::apply(ctx, theme::resolve(settings.theme.as_deref()));
@@ -320,8 +333,7 @@ impl CthulhuApp {
 
         let first_open = command_line.or_else(|| settings.last_repository.clone());
         let avatars = avatars(settings.author_avatars);
-        let mut github =
-            GitHubAuth::new(Arc::new(gh::UreqTransport::default()), gh::system_keychain);
+        let mut github = github(save_path.is_some());
         // Only a user who saved a token ever reaches the keychain.
         if settings.github_token_in_keyring {
             github.load(ctx);
@@ -1029,8 +1041,8 @@ mod tests {
     use super::terminal::{Terminal, TerminalError};
     use super::test_support::{absent_git, commit, listed, opened};
     use super::{
-        Action, CthulhuApp, GitFinder, GraphLoad, Opening, Refreshed, Screen, SettingsScreen,
-        Startup, SyncJob, SyncKind,
+        Action, CthulhuApp, GitFinder, GitHubAuth, GraphLoad, Opening, Refreshed, Screen,
+        SettingsScreen, Startup, SyncJob, SyncKind,
     };
 
     /// The app as it starts on `settings_path`, with a git that is installed nowhere.
@@ -1042,6 +1054,7 @@ mod tests {
                 settings_path,
                 avatars: |_| AvatarService::disabled(),
                 find_git: || Ok(absent_git()),
+                github: GitHubAuth::offline,
             },
         )
     }

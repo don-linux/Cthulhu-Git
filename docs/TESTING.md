@@ -3,7 +3,8 @@
 Unit tests live next to the code (`#[cfg(test)]`). Their shared fixtures are
 `src/test_support.rs` for the library (`FakeTransport`, the proptest config)
 and `src/ui/test_support.rs` for the window (its own `FakeTransport`,
-`no_keychain`, and an offline `GitHubAuth::default()`). The integration tests
+`no_keychain`, and `GitHubAuth::offline`: no network, no keychain, an empty
+environment). The integration tests
 are one crate, `tests/it/main.rs`, with a module per feature and the shared
 fixtures in `tests/it/support.rs`. `discover` and `hardening` are Unix only.
 The window tests in `src/ui/adversarial_tests.rs` include the same
@@ -96,9 +97,10 @@ coverage and mutation workflow.
   under `tempfile`; the window gets its own through a `Sandbox` and
   `Startup`.
 - Never touch the network or the real keychain. Requests go through a
-  `FakeTransport` (one in each `test_support.rs`), the window gets
-  `AvatarService::disabled()` and `GitHubAuth::default()` (offline, with
-  `no_keychain`), and the keychain tests hand `Keychain` an entry from
+  `FakeTransport` (one in each `test_support.rs`), the window's `Startup`
+  gets `AvatarService::disabled()` and `GitHubAuth::offline` (with
+  `no_keychain` and an environment that holds no token), and the keychain
+  tests hand `Keychain` an entry from
   keyring-core's mock store.
 - `cargo fmt` and `cargo clippy --all-targets -- -D warnings` stay clean.
 - One area owns its files. Two passes must not edit the same file. The

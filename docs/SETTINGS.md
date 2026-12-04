@@ -64,7 +64,7 @@ them.
 | `src/ui/history.rs` | `show`, `resize_columns`, `header`, `drag_column`, `reset_column` | `header` draws the column dividers; `resize_columns` reads them: a drag goes through `drag_column`, a double click through `reset_column`, and a release or double click returns the new widths, which `show` hands back |
 | `src/ui/mod.rs` | `Action::SetHistoryColumns` | Stores `history_columns` (normalized) and saves, only when it changed |
 | `src/ui/mod.rs` | `Action::SetAuthorAvatars` | Stores `author_avatars`, switches the avatar service, saves |
-| `src/ui/github_auth.rs` | `GitHubAuth`, `Change::InKeychain` | Reads, saves and removes the GitHub token in the system keychain on a worker thread; reports `InKeychain` so the app stores `github_token_in_keyring`. A failed save leaves the flag alone, so a token saved earlier is still read next launch. The transport and keychain come from `GitHubAuth::new`; the app passes `UreqTransport` and `system_keychain` |
+| `src/ui/github_auth.rs` | `GitHubAuth`, `Change::InKeychain` | Reads, saves and removes the GitHub token in the system keychain on a worker thread; reports `InKeychain` so the app stores `github_token_in_keyring`. A failed save leaves the flag alone, so a token saved earlier is still read next launch. The transport, keychain, environment reader and whether the settings can be written come from `GitHubAuth::new`; `Startup::system` passes `UreqTransport`, `system_keychain`, `std::env::var_os` and whether the file was read. With settings that cannot be written a save keeps the token for the session and never touches the keychain |
 | `src/ui/mod.rs` | `CthulhuApp::poll_github` | Applies `InKeychain` (saves only when the flag changes) and hands the token to the avatar service |
 | `src/github/token.rs` | `Keychain`, `system_keychain` | The keychain entry, reached through one worker thread so calls run in order. A stored value that is not a token is an error, not "nothing stored". A save that misses its 5 s deadline is never kept: it is skipped, or undone if it lands late, and the entry is deleted when the undo fails. Tests hand `Keychain` an entry from keyring-core's mock store |
 | `src/settings.rs` | `lenient_columns`, `lenient_per_mille` | Per-field validation of `history_columns`; `180.0` reads as 180 |
@@ -128,7 +128,10 @@ Optional and read-only. It is stored with the `keyring` crate under the
 service `io.github.don-linux.cthulhu-git` and the user `github.com`: Keychain
 on macOS, Credential Manager on Windows, the Secret Service (GNOME Keyring,
 KWallet) on Linux. When no keychain answers, the token is used for that
-session only and the page says so. It is sent only to `api.github.com`.
+session only and the page says so. So it is when the settings file could not
+be read at startup: the flag that sends the next launch to the keychain
+could not be saved, so the keychain is not asked. It is sent only to
+`api.github.com`.
 
 ## Avatar cache
 

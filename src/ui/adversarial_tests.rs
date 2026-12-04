@@ -72,6 +72,7 @@ impl Sandbox {
             settings_path: Some(self.settings.clone()),
             avatars: |_| AvatarService::disabled(),
             find_git: Git::discover,
+            github: GitHubAuth::offline,
         };
         builder(MIN_WINDOW).build_eframe(|cc| CthulhuApp::new(&cc.egui_ctx, startup))
     }

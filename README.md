@@ -151,8 +151,8 @@ private repositories and a limit of 5,000 requests an hour. The page links to
 GitHub's fine-grained token form with `contents=read`, which GitHub fills in
 as *Contents: read-only* plus *Metadata: read-only*. The token is stored in
 Keychain (macOS), Credential Manager (Windows) or the Secret Service (Linux),
-never in `settings.json`; when no keychain answers it is used for that
-session only. It can be imported from GitHub CLI (`gh auth token`) or from
+never in `settings.json`; when no keychain answers, or the settings file
+could not be read at startup, it is used for that session only. It can be imported from GitHub CLI (`gh auth token`) or from
 `GH_TOKEN` or `GITHUB_TOKEN`. The page also lists read-only features the same
 token could enable later.
 

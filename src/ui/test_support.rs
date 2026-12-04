@@ -190,11 +190,17 @@ pub fn no_keychain() -> &'static Keychain {
     })
 }
 
-/// In tests, nothing the GitHub Auth page starts leaves the process: GitHub
-/// cannot be reached and there is no keychain.
+impl GitHubAuth {
+    /// Nothing the GitHub Auth page starts leaves the process: GitHub cannot
+    /// be reached, there is no keychain, and the environment is empty.
+    pub fn offline(persist: bool) -> Self {
+        let offline = FakeTransport::new(Err(HttpError::Connect));
+        Self::new(Arc::new(offline), no_keychain, |_| None, persist)
+    }
+}
+
 impl Default for GitHubAuth {
     fn default() -> Self {
-        let offline = FakeTransport::new(Err(HttpError::Connect));
-        Self::new(Arc::new(offline), no_keychain)
+        Self::offline(true)
     }
 }
