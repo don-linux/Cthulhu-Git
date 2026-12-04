@@ -177,6 +177,13 @@ jobs:
             grep -qxF "/$path" <<< "$rpm_files" || missing rpm "$path"
             test -f "squashfs-root/$path" || missing AppImage "$path"
           done
+          # The app's own license: with the docs in the .deb and the AppImage,
+          # where rpm keeps licenses in the rpm.
+          doc_license=usr/share/doc/cthulhu-git/LICENSE
+          rpm_license=usr/share/licenses/cthulhu-git/LICENSE
+          test -f "/$doc_license" || missing deb "$doc_license"
+          test -f "squashfs-root/$doc_license" || missing AppImage "$doc_license"
+          grep -qxF "/$rpm_license" <<< "$rpm_files" || missing rpm "$rpm_license"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -273,7 +280,7 @@ jobs:
           set -Eeuo pipefail
           name="cthulhu-git-${LABEL}-$TARGET"
           mkdir -p "dist/$name"
-          cp "target/$TARGET/release/cthulhu-git.exe" README.md LICENSE "dist/$name/"
+          cp "target/$TARGET/release/cthulhu-git.exe" README.md "dist/$name/"
           bash packaging/stage-notices.sh "dist/$name"
           cd dist
           7z a "$name.zip" "$name"
@@ -402,7 +409,7 @@ jobs:
           mkdir -p "$staging"
           cp -R "dist/Cthulhu Git.app" "$staging/"
           ln -sfn /Applications "$staging/Applications"
-          cp README.md LICENSE "$staging/"
+          cp README.md "$staging/"
           bash packaging/stage-notices.sh "$staging"
           dmg="dist/cthulhu-git-${LABEL}-macos-universal.dmg"
           # With -srcfolder, hdiutil(1) sizes the volume as the source data

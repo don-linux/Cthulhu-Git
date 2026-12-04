@@ -77,6 +77,8 @@ assets = [
     ["target/release/cthulhu-git", "usr/bin/", "755"],
     ["packaging/linux/cthulhu-git.desktop", "usr/share/applications/", "644"],
     ["README.md", "usr/share/doc/cthulhu-git/", "644"],
+    # The generated copyright file names MIT without its text.
+    ["LICENSE", "usr/share/doc/cthulhu-git/", "644"],
     # A glob keeps the path below its first wildcard. cargo-deb needs a glob
     # file name for that; a literal one is installed under its bare name.
     ["target/icons/hicolor/*/apps/*.png", "usr/share/icons/hicolor/", "644"],
