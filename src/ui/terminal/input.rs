@@ -187,7 +187,6 @@ fn sgr(button: u8, col: usize, row: usize, release: bool) -> Vec<u8> {
 
 pub(super) fn handle_keys(ui: &mut Ui, session: &mut ShellSession) {
     let ctx = ui.ctx().clone();
-    let modifiers = ui.input(|input| input.modifiers);
     let frame = ctx.cumulative_frame_nr();
     let asked = session.input.paste_asked.take_if(|asked| *asked < frame);
     let pasting = asked.is_some_and(|asked| asked + 1 == frame);
@@ -197,13 +196,21 @@ pub(super) fn handle_keys(ui: &mut Ui, session: &mut ShellSession) {
     let composed = events
         .iter()
         .any(|event| matches!(event, Event::Text(text) if option_text_is_composed(text)));
+    // egui stamps each key with the modifiers held when it went down, and
+    // puts every change of them in the stream. Text and pastes, which carry
+    // none, take them from there: Alt can be up again by the frame's end.
+    // Before the first of either, the frame's last state stands in.
+    let mut held = ui.input(|input| input.modifiers);
     let mut kept = Vec::new();
     for event in events.drain(..) {
+        if let Event::Key { modifiers, .. } | Event::ModifiersChanged(modifiers) = &event {
+            held = *modifiers;
+        }
         if composed && alt_letter_key_is_redundant(&event) {
             continue;
         }
         if consumes(&event) {
-            apply_key(&ctx, session, event, modifiers, pasting);
+            apply_key(&ctx, session, event, held, pasting);
         } else {
             kept.push(event);
         }
@@ -219,8 +226,8 @@ fn consumes(event: &Event) -> bool {
     }
 }
 
-/// `modifiers` are the ones held at the end of the frame. `pasting` says the
-/// frame brings the clipboard the terminal asked for.
+/// `modifiers` are the ones held when `event` came. `pasting` says the frame
+/// brings the clipboard the terminal asked for.
 fn apply_key(
     ctx: &egui::Context,
     session: &mut ShellSession,
@@ -579,76 +586,94 @@ mod tests {
         sent_until(harness, SENT_END)
     }
 
-    /// (case, modes a program set, input, what the program reads) on a
-    /// real shell.
+    /// (case, modes a program set, input, what the program reads).
     #[cfg(unix)]
-    #[test]
-    fn programs_read_the_bytes_xterm_sends() {
-        type Row<'a> = (
-            &'a str,
-            &'a [u8],
-            &'a dyn Fn(&mut Harness<'_, Strip>),
-            &'a str,
-        );
-        const NONE: Modifiers = Modifiers::NONE;
-        const SHIFT: Modifiers = Modifiers::SHIFT;
-        const CTRL: Modifiers = Modifiers::CTRL;
-        let mac = cfg!(target_os = "macos");
-        let cell = |harness: &Harness<'_, Strip>| harness.state().at(3.5, 2.5);
-        // Events in one frame, which ends with the last modifiers they set.
-        let frame = |harness: &mut Harness<'_, Strip>, events: &[Event]| {
-            harness.input_mut().events.extend_from_slice(events);
-            harness.step();
-        };
-        let held = Event::ModifiersChanged;
-        let key = |key, modifiers| Event::Key {
+    type Row<'a> = (
+        &'a str,
+        &'a [u8],
+        &'a dyn Fn(&mut Harness<'_, Strip>),
+        &'a str,
+    );
+
+    /// Runs `rows` on one shell.
+    #[cfg(unix)]
+    fn check_sent(rows: &[Row<'_>]) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let mut harness = echo_strip(dir.path());
+        for (case, modes, act, expected) in rows {
+            assert_eq!(sent(&mut harness, modes, act), *expected, "{case}");
+        }
+    }
+
+    /// Events in one frame, which ends with the last modifiers they set.
+    #[cfg(unix)]
+    fn frame(harness: &mut Harness<'_, Strip>, events: &[Event]) {
+        harness.input_mut().events.extend_from_slice(events);
+        harness.step();
+    }
+
+    fn key_event(key: Key, modifiers: Modifiers, pressed: bool) -> Event {
+        Event::Key {
             key,
             physical_key: None,
-            pressed: true,
+            pressed,
             repeat: false,
             modifiers,
-        };
+        }
+    }
+
+    /// Whether the last frame asked eframe for the clipboard.
+    #[cfg(unix)]
+    fn asked(harness: &Harness<'_, Strip>) -> bool {
+        let commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
+        commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::RequestPaste))
+    }
+
+    /// What the last frame put on the clipboard.
+    #[cfg(unix)]
+    fn copied(harness: &Harness<'_, Strip>) -> Option<String> {
+        let commands = &harness.output().platform_output.commands;
+        commands.iter().find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    /// "hello", selected where the echo starts, which then overwrites it.
+    #[cfg(unix)]
+    fn select_hello(harness: &Harness<'_, Strip>) {
+        let mut term = harness.state().session().term.lock();
+        <Processor>::new().advance(&mut *term, b"hello\x1b[H");
+        let start = Point::new(Line(0), Column(0));
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(Point::new(Line(0), Column(4)), Side::Right);
+        term.selection = Some(selection);
+    }
+
+    /// What a program reads for the keyboard and the clipboard, on a real
+    /// shell.
+    #[cfg(unix)]
+    #[test]
+    fn keys_and_the_clipboard_send_what_xterm_sends() {
+        const NONE: Modifiers = Modifiers::NONE;
+        const SHIFT: Modifiers = Modifiers::SHIFT;
+        const ALT: Modifiers = Modifiers::ALT;
+        const CTRL: Modifiers = Modifiers::CTRL;
+        let mac = cfg!(target_os = "macos");
+        let held = Event::ModifiersChanged;
+        let down = |key, modifiers| key_event(key, modifiers, true);
         let paste = || Event::Paste("x".to_owned());
-        let asked = |harness: &Harness<'_, Strip>| {
-            let commands = &harness.output().viewport_output[&egui::ViewportId::ROOT].commands;
-            commands
-                .iter()
-                .any(|command| matches!(command, egui::ViewportCommand::RequestPaste))
-        };
-        let copied = |harness: &Harness<'_, Strip>| {
-            let commands = &harness.output().platform_output.commands;
-            commands.iter().find_map(|command| match command {
-                egui::OutputCommand::CopyText(text) => Some(text.clone()),
-                _ => None,
-            })
-        };
-        // "hello" selected where the echo starts, which then overwrites it.
-        let hello = |harness: &mut Harness<'_, Strip>| {
-            let mut term = harness.state().session().term.lock();
-            <Processor>::new().advance(&mut *term, b"hello\x1b[H");
-            let start = Point::new(Line(0), Column(0));
-            let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
-            selection.update(Point::new(Line(0), Column(4)), Side::Right);
-            term.selection = Some(selection);
-        };
         let copy_with = |harness: &mut Harness<'_, Strip>, events: &[Event]| {
-            hello(harness);
+            select_hello(harness);
             frame(harness, events);
             let expected = (!mac).then(|| "hello".to_owned());
             assert_eq!(copied(harness), expected, "{events:?}");
             frame(harness, &[held(NONE)]);
         };
-        let sgr = b"\x1b[?1000h\x1b[?1006h".as_slice();
         #[rustfmt::skip]
-        let rows: [Row; 14] = [
-            ("click", sgr, &|h| click(h, cell(h), Primary), "^[[<0;4;3M^[[<0;4;3m"),
-            ("middle click", sgr, &|h| click(h, cell(h), Middle), "^[[<1;4;3M^[[<1;4;3m"),
-            ("right click", sgr, &|h| click(h, cell(h), Secondary), "^[[<2;4;3M^[[<2;4;3m"),
-            ("Ctrl+Alt click", sgr, &|h| {
-                frame(h, &[held(CTRL | Modifiers::ALT)]);
-                click(h, cell(h), Primary);
-                frame(h, &[held(NONE)]);
-            }, "^[[<24;4;3M^[[<24;4;3m"),
+        let rows: [Row; 12] = [
             ("paste", b"", &|h| frame(h, &[paste()]), "x"),
             ("bracketed paste", b"\x1b[?2004h", &|h| frame(h, &[paste()]), "^[[200~x^[[201~"),
             ("copy, nothing selected", b"", &|h| frame(h, &[Event::Copy]), if mac { "" } else { "^C" }),
@@ -659,33 +684,56 @@ mod tests {
                 frame(h, &[held(NONE)]);
             }, if mac { "x" } else { "^V" }),
             ("Ctrl+Shift+V", b"", &|h| {
-                frame(h, &[held(CTRL | SHIFT), key(Key::V, CTRL | SHIFT)]);
+                frame(h, &[held(CTRL | SHIFT), down(Key::V, CTRL | SHIFT)]);
                 assert_eq!(asked(h), !mac, "Ctrl+Shift+V asks for the clipboard");
                 // Shift is up before the clipboard's answer comes in.
                 frame(h, &[held(CTRL), paste()]);
                 frame(h, &[held(NONE)]);
             }, if mac { "^Vx" } else { "x" }),
             ("Shift+Insert", b"", &|h| {
-                frame(h, &[held(SHIFT), key(Key::Insert, SHIFT)]);
+                frame(h, &[held(SHIFT), down(Key::Insert, SHIFT)]);
                 assert_eq!(asked(h), !mac, "Shift+Insert asks for the clipboard");
                 frame(h, &[held(NONE), paste()]);
             }, if mac { "^[[2;2~x" } else { "x" }),
-            ("Ctrl+Shift+C", b"", &|h| copy_with(h, &[held(CTRL | SHIFT), key(Key::C, CTRL | SHIFT)]), if mac { "^C" } else { "" }),
-            ("Ctrl+Insert", b"", &|h| copy_with(h, &[held(CTRL), key(Key::Insert, CTRL)]), if mac { "^[[2;5~" } else { "" }),
+            ("Ctrl+Shift+C", b"", &|h| copy_with(h, &[held(CTRL | SHIFT), down(Key::C, CTRL | SHIFT)]), if mac { "^C" } else { "" }),
+            ("Ctrl+Insert", b"", &|h| copy_with(h, &[held(CTRL), down(Key::Insert, CTRL)]), if mac { "^[[2;5~" } else { "" }),
             // As in gnome-terminal, the selection stays after a copy.
             ("copy", b"", &|h| {
-                hello(h);
+                select_hello(h);
                 frame(h, &[Event::Copy]);
                 assert_eq!(copied(h).as_deref(), Some("hello"), "copy");
                 let kept = h.state().session().term.lock().selection_to_string();
                 assert_eq!(kept.as_deref(), Some("hello"), "copy");
             }, ""),
+            // The modifiers come from the event stream, not the frame's end.
+            ("Alt+b, released in its frame", b"", &|h| {
+                frame(h, &[held(ALT)]);
+                frame(h, &[down(Key::B, ALT), Event::Text("b".to_owned()), held(NONE)]);
+            }, "^[b"),
+            ("Ctrl+V, released in its frame", b"", &|h| frame(h, &[held(CTRL), paste(), held(NONE)]), if mac { "x" } else { "^V" }),
         ];
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let mut harness = echo_strip(dir.path());
-        for (case, modes, act, expected) in rows {
-            assert_eq!(sent(&mut harness, modes, act), expected, "{case}");
-        }
+        check_sent(&rows);
+    }
+
+    /// What a program reads from the mouse, as the modes it set ask, on a
+    /// real shell. The pointer is on the cell in column 4, row 3.
+    #[cfg(unix)]
+    #[test]
+    fn the_mouse_reports_what_programs_ask_for() {
+        let cell = |harness: &Harness<'_, Strip>| harness.state().at(3.5, 2.5);
+        let sgr = b"\x1b[?1000h\x1b[?1006h".as_slice();
+        #[rustfmt::skip]
+        let rows: [Row; 4] = [
+            ("click", sgr, &|h| click(h, cell(h), Primary), "^[[<0;4;3M^[[<0;4;3m"),
+            ("middle click", sgr, &|h| click(h, cell(h), Middle), "^[[<1;4;3M^[[<1;4;3m"),
+            ("right click", sgr, &|h| click(h, cell(h), Secondary), "^[[<2;4;3M^[[<2;4;3m"),
+            ("Ctrl+Alt click", sgr, &|h| {
+                frame(h, &[Event::ModifiersChanged(Modifiers::CTRL | Modifiers::ALT)]);
+                click(h, cell(h), Primary);
+                frame(h, &[Event::ModifiersChanged(Modifiers::NONE)]);
+            }, "^[[<24;4;3M^[[<24;4;3m"),
+        ];
+        check_sent(&rows);
     }
 
     /// (case, screen, pointer at the press, output before the drag, pointer
@@ -844,13 +892,7 @@ mod tests {
             let composed = mac && modifiers.alt && on_mac.is_some();
             assert_eq!(option_text_is_composed(text), composed, "{text:?}");
         }
-        let key = |key, modifiers, pressed| Event::Key {
-            key,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers,
-        };
+        let key = key_event;
         for (event, redundant) in [
             (key(Key::A, ALT, true), true),
             (key(Key::A, ALT.plus(Modifiers::CTRL), true), false),
