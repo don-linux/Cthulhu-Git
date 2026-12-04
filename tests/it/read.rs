@@ -72,7 +72,8 @@ fn odd_subjects_come_back_whole() {
     assert_eq!(rows.last(), Some(&"normal parent"));
 }
 
-/// Newest first with the merge listed once, and `limit` rows at most:
+/// Newest first with the merge listed once, also with a second branch on it,
+/// and `limit` rows at most:
 /// truncated only when more commits exist, `usize::MAX` without wrapping.
 #[test]
 fn graph_lists_newest_first_and_stops_at_the_limit() {
@@ -86,6 +87,7 @@ fn graph_lists_newest_first_and_stops_at_the_limit() {
         1_000_000_300,
         &["merge", "--no-ff", "side", "-m", "Merge branch side"],
     );
+    repo.git(&["branch", "twin"]);
     let head = repo.git(&["rev-parse", "HEAD"]);
     let all = ["Merge branch side", "mainline", "side", "base"];
 

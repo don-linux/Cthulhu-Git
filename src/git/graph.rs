@@ -267,12 +267,8 @@ pub fn branch_graph(
         "--no-color",
         max_count.as_str(),
     ];
-    let mut seen = HashSet::new();
-    args.extend(
-        tips.iter()
-            .map(|tip| tip.oid.as_str())
-            .filter(|oid| seen.insert(*oid)),
-    );
+    // Two tips on one commit name it twice; git lists it once.
+    args.extend(tips.iter().map(|tip| tip.oid.as_str()));
     args.push("--");
 
     let mut commits = git.read(root, &args, "log", parse_graph_log)?;
