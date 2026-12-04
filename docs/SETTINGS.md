@@ -46,8 +46,8 @@ them.
 | `src/settings.rs` | `Settings::to_json` | The saved bytes: font ids and column widths stored as `from_json` reads them |
 | `src/settings.rs` | `write_atomic` | Temp file + sync + rename; the avatar cache uses it too |
 | `src/settings.rs` | `remember_repository`, `forget_last_repository` | Last and recent repositories |
-| `src/settings.rs` | `set_ui_font` | Trims the interface face id; a blank name clears it |
-| `src/settings.rs` | `set_terminal_font` | Trims the terminal face id; a blank name clears it |
+| `src/settings.rs` | `set_ui_font`, `sanitize_font_name` | Trims the interface face id and strips controls, bidi marks and line separators; a blank name, or one with an interior newline, clears it. Loading a file does the same |
+| `src/settings.rs` | `set_terminal_font` | The same for the terminal face id |
 | `src/ui/settings.rs` | `show`, `PAGES` | Settings sidebar and the Appearance, Terminal, History, GitHub Auth and About pages |
 | `src/ui/mod.rs` | `SettingsScreen::preview` | The preview shell on the Terminal page (`terminal::show_preview`): a 32-row PTY drawn as the prompt block that ends at the cursor, at most 8 lines. Ignores pointer and keyboard. Dropped when settings closes. Not saved |
 | `src/ui/fonts.rs` | `FontService` | Registers the bundled interface and terminal faces |

@@ -300,15 +300,17 @@ impl Settings {
 
 /// Font id safe to store and to show in a warning.
 ///
-/// Trims, strips bidi controls (U+202A–U+202E and U+2066–U+2069), and keeps
-/// at most 128 bytes. An interior newline is rejected, and so is a name that
-/// is empty afterwards. The stored value is this sanitized token, or `None`.
+/// Trims, strips control characters (C0, DEL and C1), the bidi marks and
+/// controls (U+061C, U+200E, U+200F, U+202A–U+202E and U+2066–U+2069) and the
+/// line and paragraph separators (U+2028, U+2029), and keeps at most 128
+/// bytes. An interior LF or CR is rejected, and so is a name that is empty
+/// afterwards. The stored value is this sanitized token, or `None`.
 pub fn sanitize_font_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.contains(['\n', '\r']) {
         return None;
     }
-    let stripped: String = trimmed.chars().filter(|ch| !is_bidi_control(*ch)).collect();
+    let stripped: String = trimmed.chars().filter(|ch| !is_hidden(*ch)).collect();
     let stripped = stripped.trim();
     if stripped.is_empty() {
         None
@@ -317,8 +319,20 @@ pub fn sanitize_font_name(name: &str) -> Option<String> {
     }
 }
 
-fn is_bidi_control(ch: char) -> bool {
-    matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+/// A character that draws nothing of its own, or moves or breaks the text
+/// around it.
+fn is_hidden(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// The per-user folders the OS assigns to the app: the config folder holds
@@ -676,6 +690,13 @@ mod tests {
             (
                 fonts(Some("  obel-mono \n"), Some("  Fira Code \n")),
                 Some(fonts(Some("obel-mono"), Some("Fira Code"))),
+            ),
+            (
+                fonts(
+                    Some("ob\0el\u{1b}-\u{200F}mo\u{85}no"),
+                    Some("\u{061C}Fira\tCode\u{2028}"),
+                ),
+                Some(fonts(Some("obel-mono"), Some("FiraCode"))),
             ),
             (
                 fonts(Some(huge.as_str()), Some("meslo\u{202E}")),
