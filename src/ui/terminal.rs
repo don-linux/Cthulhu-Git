@@ -94,12 +94,12 @@ pub struct ShellSession {
     stopped: Receiver<()>,
 }
 
-/// Closes the PTY once its event loop has stopped: after the shell exited, or
-/// on `Msg::Shutdown` when the session is dropped.
+/// Closes the PTY once its event loop has stopped: after the shell exited, on
+/// a PTY error, or on `Msg::Shutdown` when the session is dropped.
 struct Closer {
     join: JoinHandle<(EventLoop<Pty, Bridge>, State)>,
     pid: u32,
-    reaped: Arc<AtomicBool>,
+    bridge: Bridge,
     /// Dropped when [`Closer::run`] returns.
     _stopped: mpsc::Sender<()>,
 }
@@ -188,21 +188,28 @@ impl Closer {
     /// may name another process, even a child of this app; std's
     /// `Child::kill` refuses to signal one for the same reason. Windows keeps
     /// the pid while the PTY holds the child's handle.
+    ///
+    /// Then tell the strip. alacritty reports only an exit it reaped: a loop
+    /// that ended on a PTY error, or whose thread panicked, would leave the
+    /// strip live, frozen and without "Start shell again".
     fn run(self) {
-        let Ok((event_loop, _)) = self.join.join() else {
-            return;
-        };
-        // `join` orders the loop's last store before this load.
-        if cfg!(windows) || !self.reaped.load(Ordering::Relaxed) {
-            #[cfg(unix)]
-            cthulhu_git::git::stop_session(self.pid);
-            #[cfg(windows)]
-            kill_process_tree(self.pid);
+        if let Ok((event_loop, _)) = self.join.join() {
+            // `join` orders the loop's last store before this load.
+            if cfg!(windows) || !self.bridge.reaped.load(Ordering::Relaxed) {
+                #[cfg(unix)]
+                cthulhu_git::git::stop_session(self.pid);
+                #[cfg(windows)]
+                kill_process_tree(self.pid);
+            }
+            // Stop the session before the PTY is closed. Dropping the PTY
+            // SIGHUPs the leader and waits for it, which reparents a `setsid`
+            // child before that child can be reaped.
+            drop(event_loop);
         }
-        // Stop the session before the PTY is closed. Dropping the PTY
-        // SIGHUPs the leader and waits for it, which reparents a `setsid`
-        // child before that child can be reaped.
-        drop(event_loop);
+        // A dropped session has no receiver, and a second notice after
+        // alacritty's own changes nothing.
+        let _ = self.bridge.tx.send(Notice::Exited);
+        self.bridge.ctx.request_repaint();
     }
 }
 
@@ -213,11 +220,10 @@ impl ShellSession {
         metrics: &Metrics,
     ) -> Result<(Self, Closer), TerminalError> {
         let (tx, notices) = mpsc::channel();
-        let reaped = Arc::new(AtomicBool::new(false));
         let bridge = Bridge {
             ctx: ctx.clone(),
             tx,
-            reaped: Arc::clone(&reaped),
+            reaped: Arc::new(AtomicBool::new(false)),
         };
         let grid = GridSize {
             columns: metrics.cols,
@@ -242,7 +248,7 @@ impl ShellSession {
         let size = window_size(metrics, ctx.pixels_per_point());
         let pty = tty::new(&options, size, 0).map_err(TerminalError::Spawn)?;
         let pid = pty_pid(&pty);
-        let event_loop = EventLoop::new(Arc::clone(&term), bridge, pty, false, false)
+        let event_loop = EventLoop::new(Arc::clone(&term), bridge.clone(), pty, false, false)
             .map_err(TerminalError::Spawn)?;
         let io = event_loop.channel();
         let join = event_loop.spawn();
@@ -260,7 +266,7 @@ impl ShellSession {
         let closer = Closer {
             join,
             pid,
-            reaped,
+            bridge,
             _stopped: stopped_tx,
         };
         Ok((session, closer))
@@ -982,6 +988,37 @@ mod tests {
             Some(term.as_raw()),
             "the pid was signaled after the shell exited"
         );
+    }
+
+    /// The strip learns that the shell is gone. alacritty reports an exit it
+    /// reaped; a loop that ended otherwise (here on `Shutdown`, in the app on
+    /// a PTY error) is reported once the `Closer` is done.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_strip_learns_when_the_shell_is_gone() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let ctx = egui::Context::default();
+        for case in ["exit", "loop ended"] {
+            let (mut session, closer) = match ShellSession::spawn(dir.path(), &ctx, &test_metrics())
+            {
+                Ok(started) => started,
+                Err(error) => panic!("{error}"),
+            };
+            wait_for_shell_output(&session);
+            assert!(!session.poll(&ctx), "{case}: the shell is live");
+            if case == "exit" {
+                session.write(b"exit\r");
+                let started = std::time::Instant::now();
+                while !session.poll(&ctx) {
+                    assert!(started.elapsed() < Duration::from_secs(10), "{case}");
+                    thread::sleep(Duration::from_millis(20));
+                }
+            } else {
+                let _ = session.io.send(Msg::Shutdown);
+            }
+            closer.run();
+            assert!(session.poll(&ctx), "{case}");
+        }
     }
 
     #[cfg(unix)]
