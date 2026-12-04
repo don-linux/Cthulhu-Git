@@ -26,13 +26,15 @@ pub struct DiffKey {
     pub oid: String,
     /// [`CommitFile::path`].
     pub path: String,
+    /// [`CommitFile::previous`], so a rename reads as one.
+    pub previous: Option<String>,
 }
 
 impl GitRead<FileDiff> for DiffKey {
     const LOST: &'static str = "The diff stopped unexpectedly.";
 
     fn read(&self, git: &Git, root: &Path) -> Result<FileDiff, GitError> {
-        git::file_diff(git, root, &self.oid, &self.path)
+        git::file_diff(git, root, &self.oid, &self.path, self.previous.as_deref())
     }
 }
 
@@ -53,9 +55,11 @@ pub struct Changes {
 impl Changes {
     /// `None` for a commit without files: there is nothing to show.
     pub fn new(oid: String, files: Vec<CommitFile>) -> Option<Self> {
+        let first = files.first()?;
         let key = DiffKey {
             oid: oid.clone(),
-            path: files.first()?.path.clone(),
+            path: first.path.clone(),
+            previous: first.previous.clone(),
         };
         Some(Self {
             oid,
@@ -69,6 +73,7 @@ impl Changes {
         if let Some(file) = self.files.get(index) {
             self.selected = index;
             self.key.path.clone_from(&file.path);
+            self.key.previous.clone_from(&file.previous);
         }
     }
 }

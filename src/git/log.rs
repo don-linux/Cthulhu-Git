@@ -367,7 +367,9 @@ const RECORD_END: u8 = 0x1d;
 /// second local command; if it fails the commit is still returned.
 ///
 /// `--no-textconv` and `--no-ext-diff` keep a repo-local `diff.<driver>`
-/// from executing when the hover opens.
+/// from executing when the hover opens. `-M` pairs renames only, whatever
+/// `diff.renames` says: a copy listed as `base -> clone` would hide that
+/// `base` is still there.
 pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, GitError> {
     if !is_oid(oid) {
         return Err(super::exec::rejected(
@@ -383,6 +385,7 @@ pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, Gi
         "--no-ext-diff",
         "-m",
         "--first-parent",
+        "-M",
         "--numstat",
         "-z",
         LOCAL_DATE,
@@ -557,24 +560,45 @@ const NOTICE_SUBMODULE: &str = "Submodule update.";
 const NOTICE_MODE: &str = "File mode changed.";
 const NOTICE_EMPTY: &str = "No line changes.";
 
-/// The patch of one path. `path` is the post-image path, or the removed path
-/// for a deletion. `:(literal)` keeps a path that starts with `:` from being
-/// read as pathspec magic.
+/// The patch of one file of [`commit_hover`]: its `path` and, for a rename,
+/// its `previous` path, so git pairs the two instead of showing an added
+/// file. `:(literal)` keeps a path that starts with `:` from being read as
+/// pathspec magic, and the `exclude` of `<path>/` keeps out a directory that
+/// replaced the file in the same commit, which `:(literal)fx` also matches.
 ///
 /// `--no-textconv` and `--no-ext-diff` are required here: `git show -p`
 /// otherwise runs the repository's textconv and external diff commands.
-pub fn file_diff(git: &Git, root: &Path, oid: &str, path: &str) -> Result<FileDiff, GitError> {
+/// `-M` matches the numstat of [`commit_hover`].
+pub fn file_diff(
+    git: &Git,
+    root: &Path,
+    oid: &str,
+    path: &str,
+    previous: Option<&str>,
+) -> Result<FileDiff, GitError> {
     if !is_oid(oid) {
         return Err(super::exec::rejected(
             "git show",
             format!("{oid} is not a commit hash"),
         ));
     }
-    if path.is_empty() || path.as_bytes().contains(&0) {
+    let paths: Vec<&str> = std::iter::once(path).chain(previous).collect();
+    if paths
+        .iter()
+        .any(|path| path.is_empty() || path.as_bytes().contains(&0))
+    {
         return Err(super::exec::rejected("git show", "the path is empty"));
     }
-    let spec = format!(":(literal){path}");
-    let args = [
+    let specs: Vec<String> = paths
+        .iter()
+        .flat_map(|path| {
+            [
+                format!(":(literal){path}"),
+                format!(":(exclude,literal){path}/"),
+            ]
+        })
+        .collect();
+    let mut args = vec![
         "show",
         "--no-color",
         "--no-textconv",
@@ -582,30 +606,36 @@ pub fn file_diff(git: &Git, root: &Path, oid: &str, path: &str) -> Result<FileDi
         "--format=",
         "-m",
         "--first-parent",
+        "-M",
         "-p",
         oid,
         "--",
-        spec.as_str(),
     ];
+    args.extend(specs.iter().map(String::as_str));
     let output = git.require_ok(root, &args)?;
     Ok(parse_file_diff(&String::from_utf8_lossy(&output.stdout)))
 }
 
 /// Turns one `git show -p` into lines. The `diff --git` preamble is dropped.
-/// A binary file, a submodule, or a mode-only change becomes `notice` and no lines.
+/// A binary file, a submodule, or a mode-only change becomes `notice` and no
+/// lines, when no section of the diff has lines to show.
 ///
 /// Only the header of each `diff --git` section, its lines before the first
 /// hunk, can say so: hunk lines are file content and can contain anything.
-/// `git show` prints a type change as two sections.
+/// `git show` prints a type change as two sections, so a file that became a
+/// symlink or a submodule still shows its removed lines. A submodule's own
+/// section is dropped: its hunk is a `Subproject commit` line.
 fn parse_file_diff(text: &str) -> FileDiff {
     let mut lines = Vec::new();
     let mut old_no = 0u32;
     let mut new_no = 0u32;
     let mut in_hunk = false;
     let (mut binary, mut gitlink, mut saw_mode) = (false, false, false);
+    let mut section_gitlink = false;
     for line in text.lines() {
         if line.starts_with("diff --git ") {
             in_hunk = false;
+            section_gitlink = false;
             continue;
         }
         let (kind, text) = if let Some(starts) = hunk_starts(line) {
@@ -614,7 +644,8 @@ fn parse_file_diff(text: &str) -> FileDiff {
             (DiffKind::Hunk, line)
         } else if !in_hunk {
             binary |= line.starts_with("Binary files ") || line.starts_with("GIT binary patch");
-            gitlink |= is_gitlink_header(line);
+            section_gitlink |= is_gitlink_header(line);
+            gitlink |= section_gitlink;
             saw_mode |= line.starts_with("old mode ") || line.starts_with("new mode ");
             continue;
         } else {
@@ -629,6 +660,9 @@ fn parse_file_diff(text: &str) -> FileDiff {
                 _ => continue,
             }
         };
+        if section_gitlink {
+            continue;
+        }
         let on_old = matches!(kind, DiffKind::Removed | DiffKind::Context);
         let on_new = matches!(kind, DiffKind::Added | DiffKind::Context);
         lines.push(DiffLine {
@@ -641,14 +675,16 @@ fn parse_file_diff(text: &str) -> FileDiff {
         new_no = new_no.saturating_add(u32::from(on_new));
     }
 
-    if binary {
-        return noticed(NOTICE_BINARY);
-    }
-    if gitlink {
-        return noticed(NOTICE_SUBMODULE);
-    }
     if lines.is_empty() {
-        return noticed(if saw_mode { NOTICE_MODE } else { NOTICE_EMPTY });
+        return noticed(if binary {
+            NOTICE_BINARY
+        } else if gitlink {
+            NOTICE_SUBMODULE
+        } else if saw_mode {
+            NOTICE_MODE
+        } else {
+            NOTICE_EMPTY
+        });
     }
     let columns = lines
         .iter()
@@ -1088,20 +1124,11 @@ mod tests {
             (
                 concat!(
                     "diff --git a/x b/x\ndeleted file mode 120000\nindex 1de5659..0000000\n",
-                    "--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-target\n\\ No newline at end of file\n",
-                    "diff --git a/x b/x\nnew file mode 100644\nindex 0000000..8352675\n",
-                    "Binary files /dev/null and b/x differ\n",
-                ),
-                "Binary file.",
-            ),
-            (
-                concat!(
-                    "diff --git a/x b/x\ndeleted file mode 100644\nindex 1de5659..0000000\n",
-                    "--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\n",
+                    "Binary files a/x and /dev/null differ\n",
                     "diff --git a/x b/x\nnew file mode 160000\nindex 0000000..abc\n",
                     "--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+Subproject commit abc\n",
                 ),
-                "Submodule update.",
+                "Binary file.",
             ),
         ] {
             assert_eq!(
@@ -1116,23 +1143,55 @@ mod tests {
         );
         assert_eq!(text.notice, None);
         assert_eq!(text.lines.len(), 4, "hunk header and three lines: {text:?}");
-        // The second section's `---`/`+++` header is not a hunk line.
-        let type_change = parse_file_diff(concat!(
-            "diff --git a/x b/x\ndeleted file mode 120000\n--- a/x\n+++ /dev/null\n",
-            "@@ -1 +0,0 @@\n-target\n",
-            "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n",
-            "@@ -0,0 +1 @@\n+hello\n",
-        ));
-        let texts: Vec<&str> = type_change
-            .lines
-            .iter()
-            .map(|line| line.text.as_str())
-            .collect();
-        assert_eq!(
-            texts,
-            ["@@ -1 +0,0 @@", "target", "@@ -0,0 +1 @@", "hello"],
-            "{type_change:?}"
-        );
+        // A notice stands only for a diff where no section has lines: the
+        // removed lines of a file that became a binary or a submodule show,
+        // and the second section's `---`/`+++` header is not a hunk line.
+        for (diff, texts) in [
+            (
+                concat!(
+                    "diff --git a/x b/x\ndeleted file mode 120000\n--- a/x\n+++ /dev/null\n",
+                    "@@ -1 +0,0 @@\n-target\n",
+                    "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n",
+                    "@@ -0,0 +1 @@\n+hello\n",
+                ),
+                &["@@ -1 +0,0 @@", "target", "@@ -0,0 +1 @@", "hello"][..],
+            ),
+            (
+                concat!(
+                    "diff --git a/x b/x\ndeleted file mode 120000\nindex 1de5659..0000000\n",
+                    "--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-target\n\\ No newline at end of file\n",
+                    "diff --git a/x b/x\nnew file mode 100644\nindex 0000000..8352675\n",
+                    "Binary files /dev/null and b/x differ\n",
+                ),
+                &["@@ -1 +0,0 @@", "target", "No newline at end of file"],
+            ),
+            (
+                concat!(
+                    "diff --git a/x b/x\ndeleted file mode 100644\nindex 1de5659..0000000\n",
+                    "--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\n",
+                    "diff --git a/x b/x\nnew file mode 160000\nindex 0000000..abc\n",
+                    "--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+Subproject commit abc\n",
+                ),
+                &["@@ -1 +0,0 @@", "text"],
+            ),
+            (
+                concat!(
+                    "diff --git a/x b/x\ndeleted file mode 160000\nindex abc..0000000\n",
+                    "--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-Subproject commit abc\n",
+                    "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n",
+                    "@@ -0,0 +1 @@\n+text\n",
+                ),
+                &["@@ -0,0 +1 @@", "text"],
+            ),
+        ] {
+            let parsed = parse_file_diff(diff);
+            let got: Vec<&str> = parsed.lines.iter().map(|line| line.text.as_str()).collect();
+            assert_eq!(
+                (parsed.notice.as_deref(), &got[..]),
+                (None, texts),
+                "{diff:?}"
+            );
+        }
     }
 
     #[test]

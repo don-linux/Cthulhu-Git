@@ -258,11 +258,12 @@ are more. Co-authors are the `Co-authored-by:` lines of the trailer block,
 matched like VS Code does; one that names the author again (under either
 identity) only adds an address to the author. The hover card and the right
 sidebar ask
-`git show --no-color --no-textconv --no-ext-diff -m --first-parent --numstat -z --date=format-local:%Y-%m-%d %H:%M --format=%H%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B%x1d <oid> --`
+`git show --no-color --no-textconv --no-ext-diff -m --first-parent -M --numstat -z --date=format-local:%Y-%m-%d %H:%M --format=%H%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B%x1d <oid> --`
 the first time they show a commit, plus one `git for-each-ref --points-at`
-for its tags. **View changes** runs `git show -p` for the one file chosen,
-also with `--no-textconv` and `--no-ext-diff`, so a repository's diff
-drivers never run. The window keeps at most 256 commits and 256 diffs it
+for its tags. `-M` pairs renames whatever `diff.renames` says, so a copy is a
+new file. **View changes** runs `git show -p` for the one file chosen (both
+paths of a rename, and never a folder that replaced it), also with
+`--no-textconv` and `--no-ext-diff`, so a repository's diff drivers never run. The window keeps at most 256 commits and 256 diffs it
 read, and drops the one asked for longest ago. An unborn branch skips the
 calls.
 

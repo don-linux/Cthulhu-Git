@@ -130,7 +130,7 @@ fn hostile_repository_config_never_runs_on_reads() {
     quiet("commit_hover");
     assert_eq!(hover.files.len(), 4, "{:?}", hover.files);
     for name in ["a.txt", "b.txt", "c.txt"] {
-        let diff = file_diff(git, root, &first, name).expect(name);
+        let diff = file_diff(git, root, &first, name, None).expect(name);
         quiet(name);
         assert!(
             diff.lines.iter().any(|line| line.text == "fhtagn"),

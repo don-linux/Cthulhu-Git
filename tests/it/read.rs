@@ -288,7 +288,7 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
             deletions: Some(0),
         }]
     );
-    let diff = file_diff(&repo.git, &info.root, &root, "README.md").expect("patch");
+    let diff = file_diff(&repo.git, &info.root, &root, "README.md", None).expect("patch");
     assert!(
         diff.lines
             .iter()
@@ -317,7 +317,7 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
     );
     assert!(merged.stats.is_some_and(|stats| stats.files >= 1));
     assert_eq!(merged.tags, [] as [String; 0]);
-    let diff = file_diff(&repo.git, &info.root, &merge, listed).expect("NFD patch");
+    let diff = file_diff(&repo.git, &info.root, &merge, listed, None).expect("NFD patch");
     assert!(
         diff.lines
             .iter()
@@ -334,8 +334,74 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
     let injected = repo.tmp.path().join("injected");
     let option = format!("--output={}", injected.display());
     assert!(commit_hover(&repo.git, &info.root, &option).is_err());
-    assert!(file_diff(&repo.git, &info.root, &option, "README.md").is_err());
+    assert!(file_diff(&repo.git, &info.root, &option, "README.md", None).is_err());
     assert!(!injected.exists(), "git ran {option}");
+}
+
+/// A rename reads as one file from both paths, a copy as a new file whatever
+/// `diff.renames` says, and a folder that replaced a file is not its patch.
+#[test]
+fn renames_copies_and_type_swaps_have_their_own_patch() {
+    let repo = awaken();
+    let info = repo.info();
+    repo.git(&["config", "diff.renames", "copies"]);
+    let lines = |word: &str| {
+        (0..40)
+            .map(|n| format!("{word} {n}\n"))
+            .collect::<Vec<_>>()
+            .concat()
+    };
+    let body = lines("base");
+    repo.write("old.txt", &lines("moved"));
+    repo.write("base.txt", &body);
+    repo.git(&["add", "old.txt", "base.txt"]);
+    repo.commit("Two files");
+    repo.git(&["mv", "old.txt", "new.txt"]);
+    repo.write("clone.txt", &body);
+    repo.write("base.txt", &format!("{body}edited\n"));
+    repo.git(&["add", "clone.txt", "base.txt"]);
+    repo.commit("Rename and copy");
+    let moved = repo.git(&["rev-parse", "HEAD"]);
+    let files = commit_hover(&repo.git, &info.root, &moved)
+        .expect("rename")
+        .files;
+    let file = |path: &str, previous: Option<&str>, lines: u64| CommitFile {
+        path: path.to_owned(),
+        previous: previous.map(str::to_owned),
+        insertions: Some(lines),
+        deletions: Some(0),
+    };
+    for expected in [
+        file("new.txt", Some("old.txt"), 0),
+        file("clone.txt", None, 40),
+        file("base.txt", None, 1),
+    ] {
+        assert!(files.contains(&expected), "{expected:?} in {files:?}");
+    }
+    let renamed = file_diff(&repo.git, &info.root, &moved, "new.txt", Some("old.txt"));
+    assert_eq!(
+        renamed.expect("rename").notice.as_deref(),
+        Some("No line changes.")
+    );
+    let copied = file_diff(&repo.git, &info.root, &moved, "clone.txt", None).expect("copy");
+    assert_eq!(
+        copied.lines.len(),
+        41,
+        "a hunk and 40 added lines: {copied:?}"
+    );
+
+    // A directory that replaces a file of the same name is not its patch.
+    repo.write("fx", "file\n");
+    repo.git(&["add", "fx"]);
+    repo.commit("A file");
+    repo.git(&["rm", "-q", "fx"]);
+    repo.write("fx/y", "in the folder\n");
+    repo.git(&["add", "fx/y"]);
+    repo.commit("A folder");
+    let swapped = repo.git(&["rev-parse", "HEAD"]);
+    let diff = file_diff(&repo.git, &info.root, &swapped, "fx", None).expect("file to folder");
+    let texts: Vec<&str> = diff.lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(texts, ["@@ -1 +0,0 @@", "file"]);
 }
 
 #[test]

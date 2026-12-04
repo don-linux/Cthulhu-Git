@@ -1802,6 +1802,7 @@ fn view_changes_shows_tags_and_a_colored_diff() {
         super::changes::DiffKey {
             oid: oid.clone(),
             path: path.clone(),
+            previous: None,
         },
         FileDiff {
             notice: None,
