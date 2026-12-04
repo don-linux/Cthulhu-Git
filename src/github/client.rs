@@ -202,12 +202,14 @@ pub fn authenticated_user(
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FetchError {
-    /// 404, 410, a refused URL, a body over the cap, or any other failed
-    /// answer. Try the next URL.
+    /// 404, 410, an empty 200, a refused URL, a body over the cap, a
+    /// redirect that fails, or another answer that will not change on its
+    /// own. Try the next URL.
     #[error("no picture at that URL")]
     Missing,
-    /// Timeout, connect, or TLS. Try the next URL, and do not remember a miss
-    /// when every URL failed this way.
+    /// Timeout, connect, TLS, a connection cut mid-answer, 408, 425, 429 or a
+    /// 5xx: the host may answer later. Try the next URL, and do not remember a
+    /// miss when every URL failed this way.
     #[error("could not reach the picture's host")]
     Unavailable,
 }
@@ -215,11 +217,17 @@ pub enum FetchError {
 /// Downloads an image. Never sends the token.
 pub fn fetch_image(transport: &dyn Transport, url: &str) -> Result<Vec<u8>, FetchError> {
     let response = http::get(transport, url, None).map_err(|error| match error {
-        HttpError::TimedOut | HttpError::Connect | HttpError::Tls(_) => FetchError::Unavailable,
-        _ => FetchError::Missing,
+        HttpError::TimedOut | HttpError::Connect | HttpError::Tls(_) | HttpError::Transport(_) => {
+            FetchError::Unavailable
+        }
+        HttpError::NotAllowed
+        | HttpError::TooManyRedirects
+        | HttpError::NoLocation
+        | HttpError::TooLarge => FetchError::Missing,
     })?;
     match response.status {
         200 if !response.body.is_empty() => Ok(response.body),
+        408 | 425 | 429 | 500..=599 => Err(FetchError::Unavailable),
         _ => Err(FetchError::Missing),
     }
 }
@@ -467,11 +475,20 @@ mod tests {
     #[test]
     fn images_are_missing_on_404_and_never_carry_the_token() {
         const URL: &str = "https://gravatar.com/avatar/abc?s=96&d=404";
-        // (status, body, result). Only a 200 with bytes is a picture.
+        // (status, body, result). Only a 200 with bytes is a picture; an
+        // answer that may change soon is not a miss to remember.
         for (status, body, expected) in [
             (404, &b""[..], Err(FetchError::Missing)),
+            (410, b"", Err(FetchError::Missing)),
             (200, b"", Err(FetchError::Missing)),
-            (500, b"png", Err(FetchError::Missing)),
+            (403, b"no", Err(FetchError::Missing)),
+            (407, b"", Err(FetchError::Missing)),
+            (408, b"", Err(FetchError::Unavailable)),
+            (425, b"", Err(FetchError::Unavailable)),
+            (429, b"", Err(FetchError::Unavailable)),
+            (500, b"png", Err(FetchError::Unavailable)),
+            (599, b"", Err(FetchError::Unavailable)),
+            (600, b"", Err(FetchError::Missing)),
             (200, b"png", Ok(b"png".to_vec())),
         ] {
             let fake = FakeTransport::default();
@@ -479,6 +496,8 @@ mod tests {
             assert_eq!(fetch_image(&fake, URL), expected, "{status} {body:?}");
         }
         let fake = FakeTransport::default();
+        // The fake reports a transport error, such as a body cut short.
+        assert_eq!(fetch_image(&fake, URL), Err(FetchError::Unavailable));
         assert_eq!(
             fetch_image(&fake, "https://evil.example/a.png"),
             Err(FetchError::Missing)
