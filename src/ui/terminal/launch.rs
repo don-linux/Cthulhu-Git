@@ -1,7 +1,7 @@
 //! Which shell the terminal starts, and the environment and working folder
 //! it starts in. Only an absolute shell runs, so a repository cannot plant
 //! one. On Unix the names the git commands scrub are unset for the shell
-//! too.
+//! too; on Windows the GitHub token names are blanked.
 
 use std::collections::HashMap;
 #[cfg(unix)]
@@ -33,7 +33,8 @@ pub(super) fn shell() -> Result<ShellArgv, TerminalError> {
 }
 
 /// PowerShell, quoted for ConPTY. ConPTY merges `Options.env` into the
-/// parent environment, so no inherited name can be removed here.
+/// parent environment, so no inherited name can be removed here:
+/// [`shell_env`] blanks the token ones.
 #[cfg(windows)]
 pub(super) fn shell() -> Result<ShellArgv, TerminalError> {
     let argv = windows_shell_argv(
@@ -243,6 +244,11 @@ pub(super) fn ensure_cwd(path: &Path) -> Result<(), TerminalError> {
 /// A Dock launch leaves `LANG`, `LC_ALL`, and `LC_CTYPE` unset, and the shell
 /// then treats the stream as ASCII: it gets [`FALLBACK_LOCALE`]. An existing
 /// locale is left alone so the child inherits it.
+///
+/// ConPTY cannot remove an inherited name, but it writes these first and
+/// skips the inherited ones of the same name. So on Windows the GitHub token
+/// variables are given empty, which gh reads as no token. `GIT_*` names are
+/// not: an empty `GIT_DIR` is not an unset one.
 pub(super) fn shell_env(
     lang: Option<&str>,
     lc_all: Option<&str>,
@@ -255,6 +261,11 @@ pub(super) fn shell_env(
     let blank = |value: Option<&str>| value.is_none_or(str::is_empty);
     if blank(lang) && blank(lc_all) && blank(lc_ctype) {
         env.insert("LANG".to_owned(), FALLBACK_LOCALE.to_owned());
+    }
+    if cfg!(windows) {
+        for name in cthulhu_git::github::TOKEN_VARS {
+            env.insert(name.to_owned(), String::new());
+        }
     }
     env
 }
@@ -458,7 +469,8 @@ mod tests {
 
     /// (`LANG`, `LC_ALL`, `LC_CTYPE`, `LANG` for the shell). A Dock launch has no
     /// locale, so the shell gets UTF-8, the one every Linux system ships there;
-    /// a locale that is set is inherited.
+    /// a locale that is set is inherited. Windows, where ConPTY cannot remove a
+    /// name, blanks the token ones.
     #[test]
     fn shell_env_names_the_terminal_and_fills_a_missing_locale() {
         let utf8 = Some(if cfg!(target_os = "linux") {
@@ -474,12 +486,17 @@ mod tests {
             (None, Some("C"), None, None),
             (None, None, Some("en_US.UTF-8"), None),
         ];
+        let token = cfg!(windows).then_some("");
         for (lang, lc_all, lc_ctype, given) in cases {
             let env = shell_env(lang, lc_all, lc_ctype);
             let case = format!("{lang:?} {lc_all:?} {lc_ctype:?}");
             assert_eq!(env["TERM"], "xterm-256color", "{case}");
             assert_eq!(env["COLORTERM"], "truecolor", "{case}");
             assert_eq!(env.get("LANG").map(String::as_str), given, "{case}");
+            for name in cthulhu_git::github::TOKEN_VARS {
+                let value = env.get(name).map(String::as_str);
+                assert_eq!(value, token, "{case} {name}");
+            }
         }
     }
 

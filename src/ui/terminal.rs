@@ -3,11 +3,11 @@
 //! The PTY is `alacritty_terminal`, not `Git::run`. The child is not killed
 //! after 60 seconds. On Unix it does not inherit `GIT_*` (except ssh and
 //! askpass) or `GH_TOKEN` / `GITHUB_TOKEN`. Windows ConPTY merges
-//! `Options.env` with the parent environment, so those names cannot be
-//! removed there. It is given `TERM` and `COLORTERM` so `clear`
-//! and Ctrl+L erase the screen. It starts the first time the strip is shown
-//! and dies with the [`OpenedRepo`](super::OpenedRepo), or with the app
-//! ([`close_all`]).
+//! `Options.env` with the parent environment, so no name can be removed
+//! there: the two token names are given empty, and `GIT_*` are inherited.
+//! It is given `TERM` and `COLORTERM` so `clear` and Ctrl+L erase the
+//! screen. It starts the first time the strip is shown and dies with the
+//! [`OpenedRepo`](super::OpenedRepo), or with the app ([`close_all`]).
 
 mod input;
 mod launch;
