@@ -360,12 +360,13 @@ fn apply_child_path(command: &mut Command, parent_path: Option<&OsStr>, extras: 
     // Only an extra that holds the separator can fail to join. Then PATH is
     // removed, never left as the raw parent value with its relative entries.
     let path = std::env::join_paths(dirs).unwrap_or_default();
-    if parent_path == Some(path.as_os_str()) || (parent_path.is_none() && path.is_empty()) {
-        return;
-    }
+    // An inherited empty PATH equals the empty result, and is the one value
+    // that must still be removed.
     if path.is_empty() {
-        command.env_remove("PATH");
-    } else {
+        if parent_path.is_some() {
+            command.env_remove("PATH");
+        }
+    } else if parent_path != Some(path.as_os_str()) {
         command.env("PATH", path);
     }
 }
@@ -1240,6 +1241,7 @@ mod tests {
                 REMOVED,
                 set("1"),
             ),
+            (vec![("PATH", "".into())], vec![], REMOVED, set("1")),
             // A PATH that cannot be joined is removed, never kept unfiltered.
             (
                 vec![("PATH", joined(&[".", usr]))],
