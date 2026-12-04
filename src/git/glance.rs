@@ -82,11 +82,17 @@ fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
 }
 
 /// The shape [`log::LOCAL_DATE`] prints, `YYYY-MM-DD HH:MM`: a digit for
-/// every `0` of the template, the template's byte elsewhere.
+/// every `0` of the template, the template's byte elsewhere. The year has four
+/// digits or more, because a commit may carry a date past 9999.
 fn is_local_stamp(stamp: &[u8]) -> bool {
-    const TEMPLATE: &[u8] = b"0000-00-00 00:00";
-    stamp.len() == TEMPLATE.len()
-        && stamp.iter().zip(TEMPLATE).all(|(byte, shape)| match shape {
+    const TAIL: &[u8] = b"-00-00 00:00";
+    let Some(year) = stamp.len().checked_sub(TAIL.len()) else {
+        return false;
+    };
+    let (year, tail) = stamp.split_at(year);
+    year.len() >= 4
+        && year.iter().all(u8::is_ascii_digit)
+        && tail.iter().zip(TAIL).all(|(byte, shape)| match shape {
             b'0' => byte.is_ascii_digit(),
             _ => byte == shape,
         })
@@ -125,6 +131,13 @@ mod tests {
                 b"2026-11-10 01:23\x1fA\r",
                 Some(("2026-11-10 01:23", "A\r")),
             ),
+            // git prints a date past 9999 with a longer year.
+            (
+                b"3170843-11-07 03:46\x1fFar\n",
+                Some(("3170843-11-07 03:46", "Far")),
+            ),
+            (b"999-12-31 18:00\x1fA\n", None),
+            (b"yr2026-11-10 01:23\x1fA\n", None),
             (b"2026-11-10 01:23\n", None),
             (b"\x1fAwaken\n", None),
             (b"yesterday\x1fAwaken\n", None),
