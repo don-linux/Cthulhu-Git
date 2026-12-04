@@ -146,9 +146,9 @@ fn ansi_color(index: u8) -> Color32 {
         [0x73, 0x7c, 0xa8],
         [0xff, 0x9e, 0x64],
         [0x73, 0xda, 0xca],
-        [0xe0, 0xaf, 0x68],
+        [0xfa, 0xba, 0x4a],
         [0x2a, 0xc3, 0xde],
-        [0xf7, 0x76, 0x8e],
+        [0xc7, 0xa9, 0xff],
         [0xb4, 0xf9, 0xf8],
         [0xd5, 0xdb, 0xe6],
     ];
@@ -174,7 +174,8 @@ mod tests {
 
     /// Colors the program did not set are this widget's. Programs such as vim
     /// ask for the background (OSC 11) to pick light or dark colors, so an
-    /// unset color is answered with what is painted.
+    /// unset color is answered with what is painted. Each of the sixteen ANSI
+    /// colors is its own, so bright text stands out from normal text.
     #[test]
     fn unset_colors_paint_and_report_the_widgets_own() {
         let palette = crate::ui::theme::DEFAULT_THEME.palette;
@@ -205,6 +206,10 @@ mod tests {
                 expected,
                 "{color:?}"
             );
+        }
+        let ansi: Vec<Color32> = (0..16).map(ansi_color).collect();
+        for (index, color) in ansi.iter().enumerate() {
+            assert!(!ansi[..index].contains(color), "ANSI {index} repeats");
         }
 
         let rgb = |color: Color32| Rgb {
