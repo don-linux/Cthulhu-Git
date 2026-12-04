@@ -67,7 +67,9 @@ works; its root is what gets remembered.
 **The terminal.** Clicking it gives it the keyboard. Tab, the arrows and
 Escape then go to the shell, so completion, history and vim work; Ctrl+Tab
 and Ctrl+Shift+Tab move focus back to the rest of the window. The shell gets
-`TERM=xterm-256color` and `COLORTERM=truecolor`.
+`TERM=xterm-256color` and `COLORTERM=truecolor`. Closing the repository or
+the app stops the shell and the jobs it started, also those run with `nohup`
+or `setsid`; the app waits up to two seconds for that before it exits.
 
 **The history table.** Every column title starts exactly where that column's
 content starts. Each column has its own width, saved as a share of the

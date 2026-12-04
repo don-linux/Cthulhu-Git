@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use cthulhu_git::git::{
     self, Branch, CommitDetail, Git, GitError, GraphCandidate, GraphTip, HistoryGraph, RepoInfo,
@@ -671,6 +672,20 @@ impl eframe::App for CthulhuApp {
         }
         self.sync_graph(ui.ctx());
     }
+
+    /// The shells stop as closing their panel stops them. A stop takes about
+    /// a tenth of a second; the limit keeps a stuck one from holding the exit.
+    fn on_exit(&mut self) {
+        let repo = match &mut self.screen {
+            Screen::Repo { repo, .. } => repo.terminal.take(),
+            Screen::Home(_) => None,
+        };
+        let preview = self
+            .settings_screen
+            .as_mut()
+            .and_then(|screen| screen.preview.take());
+        terminal::close_all(repo.into_iter().chain(preview), Duration::from_secs(2));
+    }
 }
 
 impl CthulhuApp {
@@ -1009,10 +1024,11 @@ mod tests {
     use super::home::Glance;
     use super::repo_view::Panels;
     use super::task::Task;
+    use super::terminal::{Terminal, TerminalError};
     use super::test_support::{absent_git, commit, listed, opened};
     use super::{
-        Action, CthulhuApp, GitFinder, GraphLoad, Opening, Refreshed, Screen, Startup, SyncJob,
-        SyncKind,
+        Action, CthulhuApp, GitFinder, GraphLoad, Opening, Refreshed, Screen, SettingsScreen,
+        Startup, SyncJob, SyncKind,
     };
 
     /// The app as it starts on `settings_path`, with a git that is installed nowhere.
@@ -1188,6 +1204,30 @@ mod tests {
             }
             assert_eq!(app.error, error, "{start:?}");
         }
+    }
+
+    /// The app's exit takes the repository's shell and the settings
+    /// preview's to `close_all`.
+    #[test]
+    fn exit_closes_the_repository_and_preview_shells() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, None);
+        let exited = || Some(Terminal::Exited(TerminalError::ShellExited));
+        let mut repo = opened("exit", commit("one"));
+        repo.terminal = exited();
+        app.screen = Screen::Repo {
+            repo: Box::new(repo),
+            graph_load: None,
+            sync: None,
+        };
+        app.settings_screen = Some(SettingsScreen { preview: exited() });
+        eframe::App::on_exit(&mut app);
+        let Screen::Repo { repo, .. } = &app.screen else {
+            panic!("the exit left the repository");
+        };
+        assert!(repo.terminal.is_none(), "the repository's shell");
+        let preview = app.settings_screen.and_then(|screen| screen.preview);
+        assert!(preview.is_none(), "the preview's shell");
     }
 
     /// The folder chosen in the dialog opens, and an open waits for its

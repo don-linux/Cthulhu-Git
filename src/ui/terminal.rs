@@ -6,7 +6,8 @@
 //! `Options.env` with the parent environment, so those names cannot be
 //! removed there. It is given `TERM` and `COLORTERM` so `clear`
 //! and Ctrl+L erase the screen. It starts the first time the strip is shown
-//! and dies with the [`OpenedRepo`](super::OpenedRepo).
+//! and dies with the [`OpenedRepo`](super::OpenedRepo), or with the app
+//! ([`close_all`]).
 
 mod input;
 mod launch;
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State};
@@ -88,6 +90,8 @@ pub struct ShellSession {
     anchor: Option<Point>,
     /// Set once alacritty reported the exit.
     child_exited: bool,
+    /// Disconnects once the [`Closer`] has stopped the shell.
+    stopped: Receiver<()>,
 }
 
 /// Closes the PTY once its event loop has stopped: after the shell exited, or
@@ -96,6 +100,8 @@ struct Closer {
     join: JoinHandle<(EventLoop<Pty, Bridge>, State)>,
     pid: u32,
     reaped: Arc<AtomicBool>,
+    /// Dropped when [`Closer::run`] returns.
+    _stopped: mpsc::Sender<()>,
 }
 
 struct GridSize {
@@ -240,6 +246,7 @@ impl ShellSession {
             .map_err(TerminalError::Spawn)?;
         let io = event_loop.channel();
         let join = event_loop.spawn();
+        let (stopped_tx, stopped) = mpsc::channel();
         let session = Self {
             term,
             io,
@@ -248,8 +255,15 @@ impl ShellSession {
             notices,
             anchor: None,
             child_exited: false,
+            stopped,
         };
-        Ok((session, Closer { join, pid, reaped }))
+        let closer = Closer {
+            join,
+            pid,
+            reaped,
+            _stopped: stopped_tx,
+        };
+        Ok((session, closer))
     }
 
     fn poll(&mut self, ctx: &egui::Context) -> bool {
@@ -438,6 +452,31 @@ pub fn service(ctx: &egui::Context, terminal: &mut Option<Terminal>) {
     };
     if session.poll(ctx) {
         *terminal = Some(Terminal::Exited(TerminalError::ShellExited));
+    }
+}
+
+/// Stops every shell the way closing its panel does, and waits up to `limit`
+/// in all for them to be stopped. For the app's exit: once `main` returns,
+/// the threads that run the [`Closer`]s die with the process, and a job that
+/// ignores SIGHUP (`nohup`) or left the session (`setsid`) outlives the app.
+pub fn close_all(terminals: impl IntoIterator<Item = Terminal>, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let sessions: Vec<ShellSession> = terminals
+        .into_iter()
+        .filter_map(|terminal| match terminal {
+            Terminal::Starting(starting) => starting.rx.recv_timeout(left()).ok()?.ok(),
+            Terminal::Live(session) => Some(session),
+            Terminal::Exited(_) => None,
+        })
+        .collect();
+    // All at once, so the shells stop side by side. Dropping the sessions
+    // afterwards sends a second `Shutdown`, which an ended loop ignores.
+    for session in &sessions {
+        let _ = session.io.send(Msg::Shutdown);
+    }
+    for session in &sessions {
+        let _ = session.stopped.recv_timeout(left());
     }
 }
 
@@ -1185,7 +1224,8 @@ END
 
     /// Typing reaches the shell. Escape, Tab and the arrows belong to it too
     /// (vim, completion, history), so they must not move focus out of the
-    /// terminal. Ctrl+Tab does, so the keyboard is never trapped.
+    /// terminal. Ctrl+Tab does, so the keyboard is never trapped. The app's
+    /// exit waits for the shell.
     #[cfg(unix)]
     #[test]
     fn focused_terminal_keeps_escape_tab_and_arrows_until_ctrl_tab() {
@@ -1285,6 +1325,14 @@ END
             );
             click(&mut harness);
         }
+        // The app's exit returns once the shell is stopped and reaped.
+        let Some(Terminal::Live(session)) = harness.state() else {
+            panic!("the shell is gone before the exit");
+        };
+        let pid = session.pid;
+        close_all(harness.state_mut().take(), Duration::from_secs(10));
+        let gone = cthulhu_git::git::should_signal(pid).is_none();
+        assert!(gone, "the shell outlived the app's exit");
     }
 
     /// (box height, prompt rows, top of the screen, repaint), with 16-point
