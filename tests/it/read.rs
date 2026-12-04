@@ -339,10 +339,32 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
         "{diff:?}"
     );
 
+    // A file named in Latin-1 is listed lossy. That name matches no file, so
+    // the patch says why it is missing. macOS refuses such names.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+        std::fs::write(info.root.join(name), "latin\n").expect("Latin-1 file");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-m", "Latin-1 name"]);
+        let latin = repo.git(&["rev-parse", "HEAD"]);
+        let hover = commit_hover(&repo.git, &info.root, &latin).expect("Latin-1 commit");
+        let lossy = "caf\u{fffd}.txt";
+        let paths: Vec<&str> = hover.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, [lossy]);
+        let diff = file_diff(&repo.git, &info.root, &latin, lossy, None).expect("lossy patch");
+        let notice =
+            "File name is not valid UTF-8. Open the repository in a terminal to see its changes.";
+        assert_eq!(diff.notice.as_deref(), Some(notice));
+    }
+
     repo.commit("Nothing changes");
     let empty = repo.git(&["rev-parse", "HEAD"]);
     let hover = commit_hover(&repo.git, &info.root, &empty).expect("empty commit");
     assert_eq!(hover.stats, None);
+    let diff = file_diff(&repo.git, &info.root, &empty, "README.md", None).expect("no patch");
+    assert_eq!(diff.notice.as_deref(), Some("No line changes."));
 
     // An option in place of the hash never reaches git, which would write it.
     let injected = repo.tmp.path().join("injected");

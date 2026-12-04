@@ -559,6 +559,8 @@ const NOTICE_BINARY: &str = "Binary file.";
 const NOTICE_SUBMODULE: &str = "Submodule update.";
 const NOTICE_MODE: &str = "File mode changed.";
 const NOTICE_EMPTY: &str = "No line changes.";
+const NOTICE_NOT_UTF8: &str =
+    "File name is not valid UTF-8. Open the repository in a terminal to see its changes.";
 
 /// The patch of one file of [`commit_hover`]: its `path` and, for a rename,
 /// its `previous` path, so git pairs the two instead of showing an added
@@ -613,6 +615,15 @@ pub fn file_diff(
     ];
     args.extend(specs.iter().map(String::as_str));
     let output = git.require_ok(root, &args)?;
+    // Git printed a name that is not UTF-8 lossy, and that name matches no
+    // file, so git prints nothing for it.
+    if output.stdout.is_empty() && path.contains(char::REPLACEMENT_CHARACTER) {
+        return Ok(FileDiff {
+            notice: Some(NOTICE_NOT_UTF8.to_owned()),
+            lines: Vec::new(),
+            columns: 0,
+        });
+    }
     Ok(parse_file_diff(&String::from_utf8_lossy(&output.stdout)))
 }
 
