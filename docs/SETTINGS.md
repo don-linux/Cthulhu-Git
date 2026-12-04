@@ -81,6 +81,13 @@ them.
 
 For manual tests on Linux, point `XDG_CONFIG_HOME` at a temp folder.
 
+eframe keeps a second file, `app.ron`, with the window's position, size and
+zoom, the sidebar widths and the rest of egui's memory. It is in
+`$XDG_DATA_HOME/cthulhu-git/` (default `~/.local/share/cthulhu-git/`) on
+Linux, `~/Library/Application Support/cthulhu-git/` on macOS and
+`%APPDATA%\cthulhu-git\data\` on Windows. Deleting it while the app is
+closed resets the zoom and the layout, and leaves `settings.json` alone.
+
 ```json
 {
   "theme": null,
