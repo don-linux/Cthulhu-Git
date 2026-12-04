@@ -51,6 +51,9 @@ pub(super) fn handle_pointer(
         }
         return;
     };
+    // A press anywhere in the window still lands here: one elsewhere clears
+    // the selection, as egui's labels do, and a drag that ends outside
+    // drops its anchor.
     if !over && scroll_y == 0.0 && !pressed.iter().any(|pressed| *pressed) && !released[0] {
         return;
     }
