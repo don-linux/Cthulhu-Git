@@ -9,7 +9,7 @@ use std::path::Path;
 use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git, GitError};
 use eframe::egui::{
     self, Align, Color32, FontId, Frame, Label, Layout, Margin, RichText, Role, ScrollArea, Sense,
-    Stroke, TextStyle, Ui, Vec2, WidgetInfo,
+    TextStyle, Ui, Vec2, WidgetInfo,
     text::{LayoutJob, TextFormat},
 };
 
@@ -97,10 +97,8 @@ pub fn show(
         .frame(Frame::NONE)
         .backdrop_color(Color32::from_black_alpha(MODAL_BACKDROP_ALPHA))
         .show(ctx, |ui| {
-            Frame::popup(ui.style())
-                .fill(palette.surface)
-                .stroke(Stroke::new(1.0, palette.border))
-                .corner_radius(widgets::CORNER_RADIUS)
+            widgets::card_frame(palette)
+                .shadow(ui.visuals().popup_shadow)
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
                     ui.set_min_size(Vec2::new(width, height));

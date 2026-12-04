@@ -732,10 +732,7 @@ fn section(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 fn card(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui)) {
     ui.add_space(BETWEEN_CARDS);
-    Frame::new()
-        .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(widgets::CORNER_RADIUS)
+    widgets::card_frame(palette)
         .inner_margin(Margin::same(20))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

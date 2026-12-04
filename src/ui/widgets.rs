@@ -117,6 +117,15 @@ pub fn upstream_relation(ahead: u64, behind: u64) -> String {
     }
 }
 
+/// The surface, border and corners of a card: a settings section, the
+/// clipboard toast, the changes dialog. Each sets its own margin.
+pub fn card_frame(palette: &theme::Palette) -> Frame {
+    Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.border))
+        .corner_radius(CORNER_RADIUS)
+}
+
 /// The top and bottom bars of the repository and settings screens.
 pub fn bar_frame(palette: &theme::Palette) -> Frame {
     Frame::new()
@@ -132,12 +141,8 @@ pub fn home_and_folder(ui: &mut Ui, busy: bool, actions: &mut Vec<Action>) {
     if icons::icon_button(ui, Icon::House, palette.text, "Open another repository").clicked() {
         actions.push(Action::Home);
     }
-    let folder_tint = if busy {
-        palette.text_muted
-    } else {
-        palette.text
-    };
-    if icons::icon_button_enabled(ui, Icon::Folder, folder_tint, "Open a folder", !busy).clicked() {
+    if icons::icon_button_enabled(ui, Icon::Folder, palette.text, "Open a folder", !busy).clicked()
+    {
         actions.push(Action::Browse);
     }
 }
@@ -223,10 +228,7 @@ pub(super) fn show_clipboard_toast(ctx: &Context) {
         .interactable(false)
         .fade_in(false)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(palette.surface)
-                .stroke(Stroke::new(1.0, palette.border))
-                .corner_radius(CORNER_RADIUS)
+            card_frame(&palette)
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.label(&toast.notice);

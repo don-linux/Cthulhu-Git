@@ -282,25 +282,31 @@ fn bottom_bar(
                         }
                     });
                     let fetch = offer.fetch_branch.is_some();
-                    if sync_labeled(
+                    let tint = palette.text;
+                    let (fetch_hover, pull_hover) = (offer.fetch_hover, offer.pull_hover);
+                    if icons::icon_text_button(
                         ui,
-                        palette,
                         Icon::CloudDownload,
                         "Fetch",
+                        tint,
+                        fetch_hover,
                         fetch,
-                        offer.fetch_hover,
-                    ) && let Some(branch) = offer.fetch_branch
+                    )
+                    .clicked()
+                        && let Some(branch) = offer.fetch_branch
                     {
                         actions.push(Action::Fetch(branch));
                     }
-                    if sync_labeled(
+                    if icons::icon_text_button(
                         ui,
-                        palette,
                         Icon::ArrowDownToLine,
                         "Pull",
+                        tint,
+                        pull_hover,
                         offer.pull,
-                        offer.pull_hover,
-                    ) {
+                    )
+                    .clicked()
+                    {
                         actions.push(Action::Pull);
                     }
                 });
@@ -801,23 +807,6 @@ fn sync_offer(head: &Head, branches: &[ListedBranch]) -> SyncOffer {
         fetch_hover,
         pull_hover,
     }
-}
-
-/// Icon and word, one click. Dimmed, and not clickable, when the action cannot run.
-fn sync_labeled(
-    ui: &mut Ui,
-    palette: &Palette,
-    icon: Icon,
-    word: &str,
-    enabled: bool,
-    hover: &str,
-) -> bool {
-    let color = if enabled {
-        palette.text
-    } else {
-        palette.text_muted
-    };
-    icons::icon_text_button(ui, icon, word, color, hover, enabled).clicked()
 }
 
 /// Icon and branch name. Click opens the local branches; choosing another one

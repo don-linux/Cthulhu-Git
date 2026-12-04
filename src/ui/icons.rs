@@ -86,7 +86,8 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tint: Color32, hover_text: &str) -> 
     icon_button_enabled(ui, icon, tint, hover_text, true)
 }
 
-/// Same as [`icon_button`]. A disabled control keeps the icon and does not take the click.
+/// Same as [`icon_button`]. A disabled control dims, keeps the icon and does
+/// not take the click.
 pub fn icon_button_enabled(
     ui: &mut Ui,
     icon: Icon,
@@ -94,6 +95,7 @@ pub fn icon_button_enabled(
     hover_text: &str,
     enabled: bool,
 ) -> Response {
+    let tint = dimmed_unless(ui, tint, enabled);
     let mut response = ui.add_enabled(
         enabled,
         Button::image(icon.image(ui.ctx(), tint)).frame_when_inactive(false),
@@ -146,8 +148,8 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, tint: Color32) {
 }
 
 /// Icon with a word beside it. The whole control is one click, and the frame
-/// only shows while hovered or pressed. A disabled control keeps the word and
-/// does not take the click.
+/// only shows while hovered or pressed. A disabled control dims, keeps the
+/// word and does not take the click.
 pub fn icon_text_button(
     ui: &mut Ui,
     icon: Icon,
@@ -156,6 +158,7 @@ pub fn icon_text_button(
     hover_text: &str,
     enabled: bool,
 ) -> Response {
+    let tint = dimmed_unless(ui, tint, enabled);
     let mut response = ui.add_enabled(
         enabled,
         Button::image_and_text(icon.image(ui.ctx(), tint), RichText::new(text).color(tint))
@@ -167,6 +170,15 @@ pub fn icon_text_button(
         response = response.on_hover_cursor(CursorIcon::PointingHand);
     }
     response
+}
+
+/// `tint`, or the theme's muted text for a control that is off.
+fn dimmed_unless(ui: &Ui, tint: Color32, enabled: bool) -> Color32 {
+    if enabled {
+        tint
+    } else {
+        super::theme::current(ui.ctx()).palette.text_muted
+    }
 }
 
 /// Width [`icon_text_button`] occupies, so a neighbor can stop before it.
