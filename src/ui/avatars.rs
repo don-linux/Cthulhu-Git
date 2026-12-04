@@ -164,24 +164,27 @@ impl AvatarService {
         let shared = self.shared.clone();
         let latest = Arc::clone(&self.latest);
         let ctx = ctx.clone();
-        thread::spawn(move || {
-            let mut resolver = lock(&shared.resolver);
-            // The newest token, even when an older call's thread gets here last.
-            let (generation, token) = lock(&latest).clone();
-            // Applied already by a later call's thread: setting it again would
-            // drop what the resolver learned since, such as a rate-limit pause.
-            if shared.applied.load(Ordering::Relaxed) == generation {
-                return;
-            }
-            resolver.set_token(token);
-            *lock(&shared.status) = resolver.status().clone();
-            let _marks = lock(&shared.marks);
-            if let Some(cache) = &shared.cache {
-                cache.clear_misses();
-            }
-            shared.applied.store(generation, Ordering::Release);
-            ctx.request_repaint();
-        });
+        // Without a thread the resolver keeps the old token until the next call.
+        let _ = thread::Builder::new()
+            .name("avatar token".to_owned())
+            .spawn(move || {
+                let mut resolver = lock(&shared.resolver);
+                // The newest token, even when an older call's thread gets here last.
+                let (generation, token) = lock(&latest).clone();
+                // Applied already by a later call's thread: setting it again would
+                // drop what the resolver learned since, such as a rate-limit pause.
+                if shared.applied.load(Ordering::Relaxed) == generation {
+                    return;
+                }
+                resolver.set_token(token);
+                *lock(&shared.status) = resolver.status().clone();
+                let _marks = lock(&shared.marks);
+                if let Some(cache) = &shared.cache {
+                    cache.clear_misses();
+                }
+                shared.applied.store(generation, Ordering::Release);
+                ctx.request_repaint();
+            });
     }
 
     /// Never waits on a request in flight.

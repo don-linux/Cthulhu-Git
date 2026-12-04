@@ -155,7 +155,10 @@ impl HomeScan {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         let find_git = Arc::clone(find_git);
-        thread::spawn(move || scan_glances(&find_git, paths, &sender, &ctx));
+        // Without a thread the cards keep their placeholder: nothing to read.
+        let _ = thread::Builder::new()
+            .name("home scan".to_owned())
+            .spawn(move || scan_glances(&find_git, paths, &sender, &ctx));
         Self {
             glances: HashMap::new(),
             receiver: Some(receiver),

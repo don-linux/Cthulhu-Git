@@ -107,11 +107,19 @@ fn run_gh(command: &mut Command, timeout: Duration) -> Result<Token, GhError> {
     // waited for only as long as the budget lasts, never joined. A buffer
     // sent after that is wiped with the channel.
     let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Zeroizing::new(Vec::new());
-        let _ = (&mut stdout).take(64 * 1024).read_to_end(&mut bytes);
-        let _ = sender.send(bytes);
-    });
+    let reader = thread::Builder::new()
+        .name("gh output".to_owned())
+        .spawn(move || {
+            let mut bytes = Zeroizing::new(Vec::new());
+            let _ = (&mut stdout).take(64 * 1024).read_to_end(&mut bytes);
+            let _ = sender.send(bytes);
+        });
+    if let Err(error) = reader {
+        // Not waited on yet, so the pid is still gh's.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(GhError::Start(error));
+    }
     let started = Instant::now();
     let success = loop {
         match crate::git::has_exited(&mut child) {

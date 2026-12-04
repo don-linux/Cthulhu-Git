@@ -706,18 +706,23 @@ fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
     let ctx = ctx.clone();
     let cwd = cwd.to_path_buf();
     let metrics = metrics.clone();
-    thread::spawn(move || match ShellSession::spawn(&cwd, &ctx, &metrics) {
-        Ok((session, closer)) => {
-            // A dropped receiver means the repository closed first. Drop the
-            // session on this worker, not on the egui thread.
-            let _ = tx.send(Ok(session));
-            closer.run();
-        }
-        Err(error) => {
-            let _ = tx.send(Err(error));
-        }
-    });
-    Terminal::Starting(StartingShell { rx })
+    let started = thread::Builder::new()
+        .name("shell".to_owned())
+        .spawn(move || match ShellSession::spawn(&cwd, &ctx, &metrics) {
+            Ok((session, closer)) => {
+                // A dropped receiver means the repository closed first. Drop the
+                // session on this worker, not on the egui thread.
+                let _ = tx.send(Ok(session));
+                closer.run();
+            }
+            Err(error) => {
+                let _ = tx.send(Err(error));
+            }
+        });
+    match started {
+        Ok(_) => Terminal::Starting(StartingShell { rx }),
+        Err(error) => Terminal::Exited(TerminalError::Spawn(error)),
+    }
 }
 
 /// The exit message and a button to start again. `true` on a click.

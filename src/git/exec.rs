@@ -520,12 +520,20 @@ const POLL: Duration = Duration::from_millis(5);
 type Drained = io::Result<Option<Vec<u8>>>;
 
 /// Reads `pipe` on its own thread and sends the result tagged with `slot`.
-fn drain(slot: usize, pipe: impl Read + Send + 'static, tx: &mpsc::Sender<(usize, Drained)>) {
+/// An error when the thread cannot start, as at the process's thread limit.
+fn drain(
+    slot: usize,
+    pipe: impl Read + Send + 'static,
+    tx: &mpsc::Sender<(usize, Drained)>,
+) -> io::Result<()> {
     let tx = tx.clone();
-    thread::spawn(move || {
-        // A send fails only once `capture` has returned without it.
-        let _ = tx.send((slot, read_capped(pipe, MAX_GIT_OUTPUT)));
-    });
+    thread::Builder::new()
+        .name("git output".to_owned())
+        .spawn(move || {
+            // A send fails only once `capture` has returned without it.
+            let _ = tx.send((slot, read_capped(pipe, MAX_GIT_OUTPUT)));
+        })?;
+    Ok(())
 }
 
 fn capture(
@@ -548,8 +556,10 @@ fn capture(
         child.stdout.take().expect("git stdout is piped"),
         child.stderr.take().expect("git stderr is piped"),
     );
-    drain(0, stdout, &tx);
-    drain(1, stderr, &tx);
+    if let Err(error) = drain(0, stdout, &tx).and_then(|()| drain(1, stderr, &tx)) {
+        stop_running(child);
+        return Err(GitError::Spawn(error));
+    }
     let mut slots: [Option<Drained>; 2] = [None, None];
     let past_cap =
         |slots: &[Option<Drained>; 2]| slots.iter().any(|slot| matches!(slot, Some(Ok(None))));
