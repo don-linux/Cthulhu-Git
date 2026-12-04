@@ -205,7 +205,8 @@ fn split_trailers(bytes: &[u8]) -> Option<(String, &[u8])> {
 /// The newest commit, with the fields the detail sidebar shows.
 ///
 /// `message` is the raw commit message (`%B`): subject, a blank line, and the
-/// body. Git's trailing record newline is not part of it.
+/// body, cut past 16 KiB with a closing `…`. Git's trailing record newline is
+/// not part of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitDetail {
     pub oid: String,
@@ -316,8 +317,22 @@ fn parse_commit_detail(stdout: &[u8]) -> Option<CommitDetail> {
         author: commit.author,
         co_authors: commit.co_authors,
         authored_at: String::from_utf8_lossy(commit.authored_at).into_owned(),
-        message: String::from_utf8_lossy(commit.message).into_owned(),
+        message: cut_message(String::from_utf8_lossy(commit.message).into_owned()),
     })
+}
+
+/// The longest message or subject kept. A commit can carry megabytes, `%s`
+/// joins its whole first paragraph, and the hover card and the sidebar lay out
+/// every line of it on each frame.
+pub(crate) const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+
+/// `message` cut at [`MAX_MESSAGE_BYTES`] on a character, with `…` to say so.
+pub(crate) fn cut_message(mut message: String) -> String {
+    if message.len() > MAX_MESSAGE_BYTES {
+        message.truncate(message.floor_char_boundary(MAX_MESSAGE_BYTES));
+        message.push('…');
+    }
+    message
 }
 
 /// `N files changed, N insertions(+), N deletions(-)`.
@@ -359,7 +374,8 @@ pub struct CommitHover {
     pub authored_unix: i64,
     /// Author time in the local zone, `YYYY-MM-DD HH:MM`.
     pub authored_at: String,
-    /// Full message, without git's trailing newline.
+    /// The message without git's trailing newline, cut past 16 KiB with a
+    /// closing `…`.
     pub message: String,
     /// Files the commit changes against its first parent. Empty when nothing
     /// changed. A merge lists what landed, not a combined diff.
@@ -465,9 +481,11 @@ fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
         co_authors: commit.co_authors,
         authored_unix,
         authored_at: String::from_utf8_lossy(commit.authored_at).into_owned(),
-        message: String::from_utf8_lossy(commit.message)
-            .trim_end_matches(['\n', '\r'])
-            .to_owned(),
+        message: cut_message(
+            String::from_utf8_lossy(commit.message)
+                .trim_end_matches(['\n', '\r'])
+                .to_owned(),
+        ),
         stats: stats_from_files(&files),
         files,
         tags: Vec::new(),
@@ -564,7 +582,8 @@ pub struct DiffLine {
     pub text: String,
 }
 
-/// The unified diff of one file, or a sentence when there are no lines to paint.
+/// The unified diff of one file, and a sentence when there are no lines to
+/// paint or not all of them are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiff {
     pub notice: Option<String>,
@@ -577,6 +596,11 @@ const NOTICE_BINARY: &str = "Binary file.";
 const NOTICE_SUBMODULE: &str = "Submodule update.";
 const NOTICE_MODE: &str = "File mode changed.";
 const NOTICE_EMPTY: &str = "No line changes.";
+const NOTICE_CUT: &str =
+    "Showing the first 50,000 lines. Open the repository in a terminal to see the rest.";
+/// The most lines a diff keeps, so a generated file does not hold hundreds of
+/// MiB in the diff cache.
+const MAX_DIFF_LINES: usize = 50_000;
 const NOTICE_NOT_UTF8: &str =
     "File name is not valid UTF-8. Open the repository in a terminal to see its changes.";
 
@@ -661,6 +685,7 @@ fn parse_file_diff(text: &str) -> FileDiff {
     let mut in_hunk = false;
     let (mut binary, mut gitlink, mut saw_mode) = (false, false, false);
     let mut section_gitlink = false;
+    let mut cut = false;
     for line in text.lines() {
         if line.starts_with("diff --git ") {
             in_hunk = false;
@@ -691,6 +716,10 @@ fn parse_file_diff(text: &str) -> FileDiff {
         };
         if section_gitlink {
             continue;
+        }
+        if lines.len() == MAX_DIFF_LINES {
+            cut = true;
+            break;
         }
         let on_old = matches!(kind, DiffKind::Removed | DiffKind::Context);
         let on_new = matches!(kind, DiffKind::Added | DiffKind::Context);
@@ -726,7 +755,7 @@ fn parse_file_diff(text: &str) -> FileDiff {
         .max()
         .unwrap_or(0);
     FileDiff {
-        notice: None,
+        notice: cut.then(|| NOTICE_CUT.to_owned()),
         lines,
         columns,
     }
@@ -1076,6 +1105,24 @@ mod tests {
                 tags: Vec::new(),
             })
         );
+
+        // A message past the limit is cut on a character, in the hover and
+        // the detail alike; one at the limit stays whole.
+        let whole = "a".repeat(MAX_MESSAGE_BYTES);
+        let split = format!("{}é", &whole[1..]);
+        for (message, shown) in [
+            (whole.clone(), whole.clone()),
+            (split, format!("{}…", &whole[1..])),
+        ] {
+            let hover = parse_commit_hover(&hover_record(message.as_bytes(), b"\n"));
+            let record = detail_record(OID_A, "2026-10-21 11:10", message.as_bytes());
+            let detail = parse_commit_detail(&record);
+            let got = (
+                hover.map(|hover| hover.message),
+                detail.map(|detail| detail.message),
+            );
+            assert_eq!(got, (Some(shown.clone()), Some(shown)), "{}", message.len());
+        }
     }
 
     #[test]
@@ -1128,6 +1175,15 @@ mod tests {
         // A side that starts at 0 is empty, so a stray line there has no number.
         let stray = parse_file_diff("@@ -0,0 +0,0 @@\n x\n");
         assert_eq!((stray.lines[1].old, stray.lines[1].new), (None, None));
+        // Past the limit the lines stop, and the notice says so.
+        for (added, notice) in [
+            (MAX_DIFF_LINES - 1, None),
+            (MAX_DIFF_LINES, Some(NOTICE_CUT)),
+        ] {
+            let long = parse_file_diff(&format!("@@ -0,0 +1 @@\n{}", "+x\n".repeat(added)));
+            let got = (long.lines.len(), long.notice.as_deref());
+            assert_eq!(got, (MAX_DIFF_LINES, notice), "{added} added lines");
+        }
     }
 
     #[test]

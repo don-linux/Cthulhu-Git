@@ -81,8 +81,8 @@ column shows the author's avatar, then up to two co-authors from
 Resting the pointer on a commit's Author cell opens a card like VS Code's
 Source Control Graph hover (it stays open while the pointer moves into the
 card): avatar, author with a mail link when the address is a plain
-`local@domain`, relative and exact date, co-authors, the full message
-(`#123`, `GH-123` and `owner/repo#123` linked when the repository is on
+`local@domain`, relative and exact date, co-authors, the message up to
+16 KiB (`#123`, `GH-123` and `owner/repo#123` linked when the repository is on
 GitHub), the branches and tags on that commit, the files changed with
 insertions and deletions, the full hash (a click copies it), and Open on
 GitHub when a GitHub remote was found. Clicking a commit's hash or message
@@ -398,6 +398,8 @@ to write those notes and cut a release is in
 - No commit, push or stage. Fetch, fast-forward pull, and switching the current local branch are the writes. Switching uses `git switch --no-guess` on Git 2.23 and newer, so HEAD stays attached to that branch and a remote of the same name is not turned into a new local branch. Git 2.15 through 2.22 use `git checkout` after the local ref is confirmed, and a branch name that starts with `-` is refused. There is no `--force`: a dirty file that would be overwritten, or a branch checked out in another worktree, leaves the repository unchanged. The switch updates the work tree, so smudge filters and the `post-checkout` hook run. Fetch and pull, like the switch, run what the repository's config names (its ssh command, credential helper, hooks, filters and `gpg.program`), as they do in a terminal: open a folder you did not create only if you would run `git` in it. Fetch and pull refuse a bare repository that Git finds on its own (`safe.bareRepository=explicit`, Git 2.38 and newer), because a clone can carry one with its own hooks.
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card and the right sidebar, not in a column.
+- A commit message or subject is cut at 16 KiB and ends in `…`. **View
+  changes** shows the first 50,000 lines of a file's diff and says so.
 - The history follows at most 300 checked branches: the principal and the
   current branch, then the others in sidebar order. A line above the history
   says how many were left out.

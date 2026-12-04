@@ -18,12 +18,13 @@ fn awaken() -> Repo {
     repo
 }
 
-/// Subjects a parser could trip on come back whole, newest first. `git
-/// commit` refuses a NUL, so each commit is written as a raw object; git's
-/// `%s` ends at the NUL.
+/// Subjects a parser could trip on come back whole, newest first; one past
+/// 16 KiB is cut there like a message. `git commit` refuses a NUL, so each
+/// commit is written as a raw object; git's `%s` ends at the NUL.
 #[test]
 fn odd_subjects_come_back_whole() {
     let mega = "A".repeat(1024 * 1024);
+    let cut = format!("{}…", &mega[..16 * 1024]);
     let cases: [(&str, Vec<u8>, &str); 5] = [
         (
             "CR inside",
@@ -45,7 +46,7 @@ fn odd_subjects_come_back_whole() {
             b"subject with NUL\x00 and more\n".to_vec(),
             "subject with NUL",
         ),
-        ("1 MiB", format!("{mega}\n").into(), &mega),
+        ("1 MiB", format!("{mega}\n").into(), &cut),
     ];
     let repo = Repo::init("subjects");
     repo.commit("normal parent");

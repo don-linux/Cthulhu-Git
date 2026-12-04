@@ -215,12 +215,15 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
 }
 
 fn paint_diff(ui: &mut Ui, diff: &FileDiff, palette: &Palette) {
+    // A notice stands alone, or heads the lines of a diff that was cut.
     if let Some(notice) = &diff.notice {
         ui.label(RichText::new(notice).weak());
-        return;
+        ui.add_space(4.0);
     }
     if diff.lines.is_empty() {
-        ui.label(RichText::new("No line changes.").weak());
+        if diff.notice.is_none() {
+            ui.label(RichText::new("No line changes.").weak());
+        }
         return;
     }
     ui.spacing_mut().item_spacing.y = 0.0;

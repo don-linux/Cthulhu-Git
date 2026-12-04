@@ -1805,31 +1805,30 @@ fn view_changes_shows_tags_and_a_colored_diff() {
         tags: vec!["v1,0".to_owned()],
     };
     repo.hover.store_ready(hover.oid.clone(), hover);
-    repo.diffs.store_ready(
-        super::changes::DiffKey {
-            oid: oid.clone(),
-            path: path.clone(),
-            previous: None,
-        },
-        FileDiff {
-            notice: None,
-            columns: "vault door opens".chars().count(),
-            lines: vec![
-                DiffLine {
-                    kind: DiffKind::Removed,
-                    old: Some(1),
-                    new: None,
-                    text: "vault door shuts".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Added,
-                    old: None,
-                    new: Some(1),
-                    text: "vault door opens".to_owned(),
-                },
-            ],
-        },
-    );
+    let key = super::changes::DiffKey {
+        oid: oid.clone(),
+        path: path.clone(),
+        previous: None,
+    };
+    let diff = FileDiff {
+        notice: None,
+        columns: "vault door opens".chars().count(),
+        lines: vec![
+            DiffLine {
+                kind: DiffKind::Removed,
+                old: Some(1),
+                new: None,
+                text: "vault door shuts".to_owned(),
+            },
+            DiffLine {
+                kind: DiffKind::Added,
+                old: None,
+                new: Some(1),
+                text: "vault door opens".to_owned(),
+            },
+        ],
+    };
+    repo.diffs.store_ready(key.clone(), diff.clone());
     let mut harness = pick_harness(repo, true);
     harness.get_by_label("v1,0");
     harness.get_by_label("1 file changed");
@@ -1885,6 +1884,15 @@ fn view_changes_shows_tags_and_a_colored_diff() {
             .any(|rect| rect.contains(removed.center())),
         "the removed line has no red background"
     );
+    // The notice of a cut diff heads its lines.
+    let cut = FileDiff {
+        notice: Some("Only the first lines.".to_owned()),
+        ..diff
+    };
+    harness.state_mut().repo.diffs.store_ready(key, cut);
+    harness.step();
+    harness.get_by_label("Only the first lines.");
+    harness.get_by_label("vault door opens");
     // A pull that moves the latest commit closes the old one's changes.
     if let Some(latest) = &mut harness.state_mut().repo.latest {
         latest.oid = "b".repeat(40);

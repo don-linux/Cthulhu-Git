@@ -77,7 +77,7 @@ fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
     let [when, subject] = log::split_fields(trim_eol(stdout, Cr::AfterLf))?;
     is_local_stamp(when).then(|| CommitGlance {
         when: String::from_utf8_lossy(when).into_owned(),
-        subject: String::from_utf8_lossy(subject).into_owned(),
+        subject: log::cut_message(String::from_utf8_lossy(subject).into_owned()),
     })
 }
 
@@ -115,6 +115,11 @@ mod tests {
 
     #[test]
     fn commit_glance_table() {
+        let long = format!(
+            "2026-11-10 01:23\x1f{}\n",
+            "s".repeat(log::MAX_MESSAGE_BYTES + 1)
+        );
+        let cut = format!("{}…", "s".repeat(log::MAX_MESSAGE_BYTES));
         for (stdout, expected) in [
             // The subject may hold the separator, or be empty.
             (
@@ -136,6 +141,8 @@ mod tests {
                 b"3170843-11-07 03:46\x1fFar\n",
                 Some(("3170843-11-07 03:46", "Far")),
             ),
+            // `%s` joins the whole first paragraph, so it is cut like a message.
+            (long.as_bytes(), Some(("2026-11-10 01:23", cut.as_str()))),
             (b"999-12-31 18:00\x1fA\n", None),
             (b"yr2026-11-10 01:23\x1fA\n", None),
             (b"2026-11-10 01:23\n", None),

@@ -12,8 +12,8 @@ use std::path::Path;
 
 use super::exec::{Git, GitError};
 use super::log::{
-    Person, TRAILER_SEPARATOR, UTF8_OUTPUT, author_and_co_authors, is_oid, split_fields,
-    split_idents,
+    Person, TRAILER_SEPARATOR, UTF8_OUTPUT, author_and_co_authors, cut_message, is_oid,
+    split_fields, split_idents,
 };
 
 /// Oid, parents, author after and before `.mailmap`, subject, then the
@@ -324,7 +324,7 @@ fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
     );
     Some(GraphCommit {
         oid: String::from_utf8_lossy(oid).into_owned(),
-        summary: String::from_utf8_lossy(summary).into_owned(),
+        summary: cut_message(String::from_utf8_lossy(summary).into_owned()),
         parents: parse_parents(parents)?,
         author,
         co_authors,
@@ -697,6 +697,8 @@ mod tests {
 
     #[test]
     fn parses_graph_records_and_folds_their_authors() {
+        // `%s` joins the whole first paragraph, so it is cut like a message.
+        let long = "r".repeat(crate::git::log::MAX_MESSAGE_BYTES + 1);
         let stdout = [
             // A trailer-shaped subject is not a trailer. A trailer with the
             // author's address is the author; one with the author's name
@@ -734,7 +736,7 @@ mod tests {
                  Co-authored-by: cthulhu <cthulhu@example.invalid>\n\
                  Co-authored-by: cthulhu <second@example.invalid>\n",
             ),
-            record(OID_C, "", CTHULHU, "root", ""),
+            record(OID_C, "", CTHULHU, &long, ""),
         ]
         .concat();
         let commits = parse_graph_log(&stdout).expect("parsable");
@@ -769,7 +771,7 @@ mod tests {
                 },
                 GraphCommit {
                     oid: OID_C.to_owned(),
-                    summary: "root".to_owned(),
+                    summary: format!("{}…", &long[1..]),
                     parents: Vec::new(),
                     author: person("cthulhu", "cthulhu@example.invalid", &[]),
                     co_authors: Vec::new(),
