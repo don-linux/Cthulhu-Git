@@ -50,7 +50,8 @@ pub enum Upstream {
 /// with a count of zero, because that ref does not exist until the first commit.
 ///
 /// Commit counts are one `git rev-list --count` per branch, on the caller's
-/// thread. Opening a repository already runs git off the UI thread.
+/// thread. Opening a repository already runs git off the UI thread. The only
+/// count git batches, `for-each-ref`'s `%(ahead-behind:…)`, needs Git 2.41.
 pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitError> {
     // `lstrip=2`, not `short`: `short` prints `heads/v1` for a branch that
     // shares its name with a tag, which is not a branch name.
