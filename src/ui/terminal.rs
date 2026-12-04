@@ -838,8 +838,8 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("setsid");
-        let leader = wait_for_pid(&leader_file);
-        let sleep_pid = wait_for_pid(&sleeper);
+        let leader = wait_for_pid(&leader_file, None);
+        let sleep_pid = wait_for_pid(&sleeper, None);
         cthulhu_git::git::stop_session(leader);
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(1)
@@ -890,8 +890,8 @@ mod tests {
             .replace("@@ESCAPED@@", &escaped.display().to_string());
         session.write(program.into_bytes());
 
-        let control_pid = wait_for_shell_pid(&control, &session);
-        let escaped_pid = wait_for_shell_pid(&escaped, &session);
+        let control_pid = wait_for_pid(&control, Some(&session));
+        let escaped_pid = wait_for_pid(&escaped, Some(&session));
         assert!(
             linux_pid_is_alive(control_pid),
             "control sleep was not alive"
@@ -1037,7 +1037,9 @@ END
     }
 
     #[cfg(target_os = "linux")]
-    fn wait_for_shell_pid(path: &Path, session: &ShellSession) -> u32 {
+    /// The pid a command wrote to `path`. A failure shows the shell's screen,
+    /// when there is one.
+    fn wait_for_pid(path: &Path, session: Option<&ShellSession>) -> u32 {
         let started = std::time::Instant::now();
         loop {
             if let Ok(text) = std::fs::read_to_string(path)
@@ -1050,7 +1052,7 @@ END
                 started.elapsed() <= Duration::from_secs(2),
                 "pid file {} was not written\n{}",
                 path.display(),
-                screen_text(session)
+                session.map_or_else(String::new, screen_text)
             );
             thread::sleep(Duration::from_millis(10));
         }
@@ -1062,6 +1064,8 @@ END
         rustix::process::getsid(Some(pid)).ok()
     }
 
+    /// `reap.rs` reads the same `/proc` fields, but the lib keeps them
+    /// private: nothing there is opened for a test.
     #[cfg(target_os = "linux")]
     fn parent_pid(pid: u32) -> Option<u32> {
         let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
@@ -1085,25 +1089,6 @@ END
             current = parent;
         }
         false
-    }
-
-    #[cfg(target_os = "linux")]
-    fn wait_for_pid(path: &Path) -> u32 {
-        let started = std::time::Instant::now();
-        loop {
-            if let Ok(text) = std::fs::read_to_string(path)
-                && let Ok(pid) = text.trim().parse::<u32>()
-                && pid > 1
-            {
-                return pid;
-            }
-            assert!(
-                started.elapsed() <= Duration::from_secs(2),
-                "pid file {} was not written",
-                path.display()
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
     }
 
     pub(super) fn grid_metrics(cols: usize, rows: usize, cell_w: f32, cell_h: f32) -> Metrics {
