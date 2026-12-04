@@ -167,9 +167,9 @@ How to add a theme: [docs/THEMES.md](docs/THEMES.md).
 
 The interface and terminal faces are compiled into the app and chosen in
 Settings → Appearance and Settings → Terminal. egui's monochrome emoji fonts
-are bundled too, so emoji look the same on every system. A character no
-bundled face has, such as Chinese, Japanese or Korean text, is drawn with the
-system's fonts. The catalog and the licenses are in
+are bundled too, so most emoji look the same on every system. A character no
+bundled face has, such as Chinese, Japanese or Korean text, or an emoji newer
+than egui's, such as 🧪, is drawn with the system's fonts. The catalog and the licenses are in
 [docs/FONTS.md](docs/FONTS.md).
 
 ## How the Git layer works

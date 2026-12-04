@@ -9,9 +9,11 @@ font.
 
 The operating system's fonts are used only for a character no bundled face
 has, such as Chinese, Japanese or Korean text. eframe looks them up through
-its default `system_fonts` feature. Emoji never get that far: egui's
-monochrome emoji fonts sit at the end of every chain, so they look the same
-on every system.
+its default `system_fonts` feature. egui's monochrome emoji fonts sit at the
+end of every chain, so most emoji look the same on every system. An emoji
+newer than those fonts, such as 🧪, 🩹 or 🏗, comes from the system's emoji
+font instead: in color when that font is, such as Noto Color Emoji on most
+Linux desktops, and as a box on a system with no emoji font.
 
 ## How it works
 

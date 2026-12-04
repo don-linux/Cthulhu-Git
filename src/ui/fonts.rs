@@ -1,9 +1,11 @@
 //! Bundled faces for the interface and the terminal.
 //!
 //! Each face is compiled into the binary. Behind it in every chain come
-//! egui's bundled icon and monochrome emoji fonts, so emoji look the same on
-//! every system. Only a character none of them has, such as CJK, comes from
-//! the system fonts eframe looks up (its `system_fonts` feature).
+//! egui's bundled icon and monochrome emoji fonts, so most emoji look the same
+//! on every system. Only a character none of them has comes from the system
+//! fonts eframe looks up (its `system_fonts` feature): CJK, and emoji newer
+//! than egui's Noto Emoji, such as 🧪 or 🩹, drawn in color when the system's
+//! emoji font is.
 //!
 //! egui loads `set_fonts` at once when no text has been laid out yet in the
 //! pass, otherwise on the next pass. A named family egui has not loaded draws
