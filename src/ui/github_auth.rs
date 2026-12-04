@@ -9,6 +9,7 @@ use cthulhu_git::github::{
     self, ApiError, GhError, GitHubUser, Keychain, RateLimit, Token, TokenStoreError, Transport,
 };
 use eframe::egui::{Context, Id, TextEdit};
+use zeroize::Zeroize;
 
 use super::clock;
 use super::task::{Task, take_finished};
@@ -139,9 +140,13 @@ impl GitHubAuth {
         self.run(ctx, move || Outcome::Removed(keychain().delete()));
     }
 
-    /// Drops the typed text, its allocation, and the field's undo history,
-    /// where egui keeps earlier versions of the text.
+    /// Overwrites the typed text before its allocation is freed, and drops the
+    /// field's undo history, where egui keeps earlier versions of the text.
+    ///
+    /// Copies this cannot reach stay in freed memory: the buffers the field
+    /// outgrew while the token was typed or pasted, and egui's text layouts.
     fn forget_draft(&mut self, ctx: &Context) {
+        self.draft.zeroize();
         self.draft = String::new();
         if let Some(mut state) = TextEdit::load_state(ctx, token_field_id()) {
             state.clear_undoer();

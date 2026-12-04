@@ -15,6 +15,8 @@ use crate::git::{is_executable, path_candidates};
 
 const GH_NAME: &str = if cfg!(windows) { "gh.exe" } else { "gh" };
 const GH_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most of `gh auth token`'s output that is read: a token is far shorter.
+const GH_OUTPUT_CAP: usize = 64 * 1024;
 
 /// Why GitHub CLI gave no token. No variant holds what gh printed, so the
 /// token never reaches a message.
@@ -110,8 +112,12 @@ fn run_gh(command: &mut Command, timeout: Duration) -> Result<Token, GhError> {
     let reader = thread::Builder::new()
         .name("gh output".to_owned())
         .spawn(move || {
-            let mut bytes = Zeroizing::new(Vec::new());
-            let _ = (&mut stdout).take(64 * 1024).read_to_end(&mut bytes);
+            // Allocated once at the cap: growing would free copies of the
+            // token without wiping them.
+            let mut bytes = Zeroizing::new(Vec::with_capacity(GH_OUTPUT_CAP));
+            let _ = (&mut stdout)
+                .take(GH_OUTPUT_CAP as u64)
+                .read_to_end(&mut bytes);
             let _ = sender.send(bytes);
         });
     if let Err(error) = reader {

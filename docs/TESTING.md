@@ -123,6 +123,12 @@ test into a table if you must, never delete it.
 | Settings are never corrupted, overwritten after a failed load, or written through a symlink | `save_never_writes_through_a_planted_entry`, `concurrent_saves_leave_valid_json`, `invalid_files_are_parse_errors_and_stay_untouched`, `unwritable_parent_directory_is_a_write_error` (`tests/it/settings.rs`); `a_directory_at_the_settings_path_is_a_read_and_a_write_error` (`src/settings.rs`); `settings_are_written_only_after_a_good_load` (`src/ui/mod.rs`); `opening_a_folder_ends_in_the_repository_or_a_home_error` (`src/ui/adversarial_tests.rs`); `avatar_cache_does_not_write_through_a_planted_symlink` (`src/ui/avatars.rs`) |
 | The terminal and the GitHub CLI import never run a program planted in the repository | `relative_shell_does_not_execute_a_planted_binary`, `non_executable_absolute_shell_falls_through`, `windows_shell_prefers_pwsh_then_windows_powershell` (the quoted ConPTY path) (`src/ui/terminal/launch.rs`); `gh_is_found_only_on_absolute_path_entries` (`src/github/gh.rs`) |
 
+Wiping the token from memory is not an invariant, because no test can read
+freed memory. `Token` and the output of `gh auth token` are wiped when
+dropped, and so is the typed text when the field is cleared. ureq copies the
+`Authorization` header into buffers of its own, and egui keeps copies of the
+text it laid out; neither is wiped.
+
 ## Areas
 
 | Area | Owns | Attacks |
