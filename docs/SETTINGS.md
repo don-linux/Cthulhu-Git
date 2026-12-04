@@ -10,7 +10,8 @@ startup   Startup::system: Settings::default_path() -> load_settings -> Settings
           and nothing is saved that session, so the file is left as it is
           no home folder -> defaults + error banner, nothing is saved
 decide    command-line folder > settings.last_repository > home screen
-change    mutate CthulhuApp.settings -> CthulhuApp::save_settings() -> Settings::save_to(save_path)
+change    CthulhuApp::update_settings(change): Settings::load_from(save_path) -> change -> Settings::save_to
+          -> the window adopts what it wrote; a file that cannot be read now is not written
 token     github_token_in_keyring -> GitHubAuth::load reads the keychain on a worker thread
 columns   history_columns is read every frame; a divider release saves it
 font      ui_font and terminal_font are ids of faces compiled into the app
@@ -26,6 +27,12 @@ atomic (`write_atomic`): a temp file with a fresh random name is created next
 to `settings.json`, synced to disk, and renamed over it (`std::fs::rename`
 replaces the file on Linux, macOS and Windows, and replaces a symlink instead
 of writing through it). On Unix the file is private to the user (mode 0600).
+
+Several windows may run at once, each with its own copy. A change is made on
+the file as it is at that moment, not on the copy read at startup, so a window
+keeps what another one saved: its recents, avatars it turned off, a token it
+put in the keychain. Two saves in the same instant may still lose one of
+them.
 
 ## Where things are
 
@@ -62,7 +69,7 @@ of writing through it). On Unix the file is private to the user (mode 0600).
 | `src/github/token.rs` | `Keychain`, `system_keychain` | The keychain entry, reached through one worker thread so calls run in order. A stored value that is not a token is an error, not "nothing stored". A save that misses its 5 s deadline is never kept: it is skipped, or undone if it lands late, and the entry is deleted when the undo fails. Tests hand `Keychain` an entry from keyring-core's mock store |
 | `src/settings.rs` | `lenient_columns`, `lenient_per_mille` | Per-field validation of `history_columns`; `180.0` reads as 180 |
 | `src/ui/settings.rs` | `history_page`, `github_page` | The History and GitHub Auth pages |
-| `src/ui/mod.rs` | `CthulhuApp::save_settings` | The only caller of `save_to` |
+| `src/ui/mod.rs` | `CthulhuApp::update_settings` | The only caller of `save_to`: reads the file again, applies the change, writes it and adopts it |
 
 ## File location
 
@@ -140,7 +147,7 @@ Deleting the folder is safe.
 1. Add the field to `Settings` in `src/settings.rs`, with a doc comment. Its
    type needs a `Default` (older files lack the field and must still load).
 2. Read it where needed (usually `CthulhuApp::new` in `src/ui/mod.rs`).
-3. Where it changes: mutate `self.settings`, then call `self.save_settings()`.
+3. Where it changes: `self.update_settings(|settings| settings.field = value)`.
 4. Add rows to the tables in `src/settings.rs`: `from_json_fills_defaults_and_normalizes`
    (a file without the field, and its odd values) and
    `to_json_normalizes_and_round_trips`, whose exact key list must name it.
@@ -148,7 +155,7 @@ Deleting the folder is safe.
 
 ## Rules
 
-- Write only through `CthulhuApp::save_settings` / `Settings::save_to`.
+- Write only through `CthulhuApp::update_settings` / `Settings::save_to`.
 - Never rename or retype a saved key without `#[serde(alias = "old_name")]`
   (or a migration): users would silently lose that value. A Rust field may be
   renamed under `#[serde(rename = "key")]`, as `branches_sidebar_hidden` is.

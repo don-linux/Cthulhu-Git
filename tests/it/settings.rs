@@ -168,8 +168,10 @@ fn unwritable_parent_directory_is_a_write_error() {
     );
 }
 
-/// Two writers and a reader. Lost updates are fine; a reader that ever sees
-/// JSON that does not parse, or more recents than the cap, is not.
+/// Two writers and a reader. Two saves in the same instant may lose one of
+/// them: a window reads, changes and writes the file without a lock. A reader
+/// that ever sees JSON that does not parse, or more recents than the cap,
+/// is a failure.
 #[test]
 fn concurrent_saves_leave_valid_json() {
     // Counts a writer as done even when it panics, so the reader stops and

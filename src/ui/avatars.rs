@@ -509,6 +509,11 @@ mod offline {
         pub fn disabled() -> Self {
             Self::with_transport(Arc::new(Offline), None, false)
         }
+
+        /// Whether lookups run, as the window's settings last said.
+        pub fn enabled(&self) -> bool {
+            self.enabled
+        }
     }
 }
 

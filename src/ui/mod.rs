@@ -174,7 +174,7 @@ impl HomeScan {
 
 pub struct CthulhuApp {
     settings: Settings,
-    /// Where `save_settings` writes. `None` without a home folder, or when the
+    /// Where `update_settings` writes. `None` without a home folder, or when the
     /// file could not be read: writing then would replace the user's file
     /// with defaults.
     save_path: Option<PathBuf>,
@@ -400,8 +400,9 @@ impl CthulhuApp {
                 github_auth::Change::Token(token) => self.avatars.set_token(ctx, token),
                 github_auth::Change::InKeychain(stored) => {
                     if self.settings.github_token_in_keyring != stored {
-                        self.settings.github_token_in_keyring = stored;
-                        self.save_settings();
+                        self.update_settings(|settings| {
+                            settings.github_token_in_keyring = stored;
+                        });
                     }
                 }
             }
@@ -441,8 +442,7 @@ impl CthulhuApp {
         match result {
             Ok(refreshed) => {
                 self.error = None;
-                self.settings.remember_repository(&refreshed.info.root);
-                self.save_settings();
+                self.update_settings(|settings| settings.remember_repository(&refreshed.info.root));
                 self.opened_count += 1;
                 let repo = Box::new(OpenedRepo {
                     git: refreshed.git,
@@ -478,8 +478,11 @@ impl CthulhuApp {
             Err(error) => {
                 self.error = Some(error.to_string());
                 if self.settings.last_repository.as_deref() == Some(path) {
-                    self.settings.forget_last_repository();
-                    self.save_settings();
+                    self.update_settings(|settings| {
+                        if settings.last_repository.as_deref() == Some(path) {
+                            settings.forget_last_repository();
+                        }
+                    });
                 }
                 self.go_home(ctx);
             }
@@ -496,18 +499,42 @@ impl CthulhuApp {
         }
     }
 
-    /// A failed save keeps the app running; the message joins any current error.
-    fn save_settings(&mut self) {
-        let Some(path) = &self.save_path else {
-            return;
-        };
-        if let Err(save_error) = self.settings.save_to(path) {
-            let message = save_error.to_string();
-            self.error = Some(match self.error.take() {
-                Some(previous) => format!("{previous}\n{message}"),
-                None => message,
-            });
+    /// Applies `change` to the settings and saves them.
+    ///
+    /// Another window may have saved since this one read the file, so the
+    /// change goes on the file as it is now, and this window adopts the
+    /// result. Writing this window's own copy would bring back what the other
+    /// one changed: its recents, or avatars it turned off. A file that cannot
+    /// be read now is not written, and the change stays in memory. A failure
+    /// keeps the app running; its message joins any current error.
+    fn update_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        if let Some(path) = self.save_path.clone() {
+            match Settings::load_from(&path) {
+                Ok(mut current) => {
+                    change(&mut current);
+                    let written = current.save_to(&path);
+                    self.settings = current;
+                    if let Err(error) = written {
+                        self.report_error(&error.to_string());
+                    }
+                }
+                Err(error) => {
+                    change(&mut self.settings);
+                    self.report_error(&error.to_string());
+                }
+            }
+        } else {
+            change(&mut self.settings);
         }
+        // The adopted file may say otherwise than this window did.
+        self.avatars.set_enabled(self.settings.author_avatars);
+    }
+
+    fn report_error(&mut self, message: &str) {
+        self.error = Some(match self.error.take() {
+            Some(previous) => format!("{previous}\n{message}"),
+            None => message.to_owned(),
+        });
     }
 
     /// The folder dialog starts next to the most recent repository.
@@ -668,18 +695,17 @@ impl CthulhuApp {
                 self.settings_screen = None;
             }
             Action::SetPanels(panels) => {
-                self.settings.branches_sidebar_hidden = !panels.branches;
-                self.settings.detail_sidebar_hidden = !panels.detail;
-                self.settings.terminal_hidden = !panels.terminal;
-                self.save_settings();
+                self.update_settings(|settings| {
+                    settings.branches_sidebar_hidden = !panels.branches;
+                    settings.detail_sidebar_hidden = !panels.detail;
+                    settings.terminal_hidden = !panels.terminal;
+                });
             }
             Action::SetUiFont(name) => {
-                self.settings.set_ui_font(name);
-                self.save_settings();
+                self.update_settings(|settings| settings.set_ui_font(name));
             }
             Action::SetTerminalFont(name) => {
-                self.settings.set_terminal_font(name);
-                self.save_settings();
+                self.update_settings(|settings| settings.set_terminal_font(name));
             }
             Action::Fetch(branch) => {
                 self.start_sync(ctx, SyncCommand::Fetch(branch));
@@ -693,14 +719,11 @@ impl CthulhuApp {
             Action::SetHistoryColumns(columns) => {
                 let columns = columns.normalized();
                 if self.settings.history_columns != columns {
-                    self.settings.history_columns = columns;
-                    self.save_settings();
+                    self.update_settings(|settings| settings.history_columns = columns);
                 }
             }
             Action::SetAuthorAvatars(on) => {
-                self.settings.author_avatars = on;
-                self.avatars.set_enabled(on);
-                self.save_settings();
+                self.update_settings(|settings| settings.author_avatars = on);
             }
         }
     }
@@ -1109,7 +1132,9 @@ mod tests {
     }
 
     /// A file that could not be read is the user's: no later action replaces
-    /// it with defaults. A missing file counts as read.
+    /// it with defaults. A missing file counts as read. After a good load,
+    /// another window saves its recents, avatars off and a keychain token;
+    /// every action here keeps them, and this window turns its avatars off.
     #[test]
     fn settings_are_written_only_after_a_good_load() {
         // (start, loaded)
@@ -1131,13 +1156,24 @@ mod tests {
             }
             let home = !matches!(start, Start::NoHomeFolder);
             let mut app = app(&ctx, home.then(|| path.clone()));
+            // Started the way the window starts it: on, as the defaults say.
+            app.avatars.set_enabled(app.settings.author_avatars);
             assert_eq!(app.save_path.is_some(), loaded, "{start:?}");
             assert_eq!(app.error.is_none(), loaded, "{start:?}: {:?}", app.error);
             let error = app.error.clone();
+            let other = json!({
+                "recent_repositories": ["/other"], "last_repository": "/other",
+                "author_avatars": false, "github_token_in_keyring": true
+            });
+            if loaded {
+                fs::write(&path, other.to_string()).expect("the other window saves");
+            }
             for (action, fields) in persisting_actions() {
                 let name = format!("{action:?}");
                 let before = fs::read(&path).ok();
                 app.apply_action(&ctx, action);
+                let avatars = app.avatars.enabled();
+                assert_eq!(avatars, app.settings.author_avatars, "{start:?}: {name}");
                 let after = fs::read(&path).ok();
                 if !loaded {
                     assert_eq!(after, before, "{start:?}: {name} wrote the file");
@@ -1145,7 +1181,8 @@ mod tests {
                 }
                 let saved: serde_json::Value = serde_json::from_slice(&after.unwrap_or_default())
                     .unwrap_or_else(|error| panic!("{start:?}: {name}: {error}"));
-                for (field, value) in fields.as_object().expect("fields") {
+                let other = other.as_object().expect("other");
+                for (field, value) in fields.as_object().expect("fields").iter().chain(other) {
                     assert_eq!(&saved[field], value, "{start:?}: {name} saved {field}");
                 }
             }
