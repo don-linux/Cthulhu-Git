@@ -52,11 +52,17 @@ impl<T: Send + 'static> Task<T> {
         let _ = thread::Builder::new()
             .name("task".to_owned())
             .spawn(move || wake.send(work()));
-        Self { receiver }
+        Self::from_receiver(receiver)
     }
 }
 
 impl<T> Task<T> {
+    /// Finishes with the value sent on `receiver`, and stops when every sender
+    /// is dropped without sending one.
+    pub fn from_receiver(receiver: Receiver<T>) -> Self {
+        Self { receiver }
+    }
+
     /// `None` while the work runs. Drop the task once this returns `Some`.
     pub fn poll(&self) -> Option<Result<T, Stopped>> {
         match self.receiver.try_recv() {
@@ -75,23 +81,6 @@ pub fn take_finished<J, T>(
 ) -> Option<(J, Result<T, Stopped>)> {
     let done = task(slot.as_ref()?).poll()?;
     slot.take().map(|job| (job, done))
-}
-
-/// Test constructors of the private receiver, compiled out of the app.
-#[cfg(test)]
-impl<T> Task<T> {
-    /// A task whose worker answers through the sender: sending finishes it,
-    /// dropping the sender stops it.
-    pub fn pending() -> (Self, mpsc::Sender<T>) {
-        let (sender, receiver) = mpsc::channel();
-        (Self { receiver }, sender)
-    }
-
-    pub fn ready(value: T) -> Self {
-        let (task, sender) = Self::pending();
-        let _ = sender.send(value);
-        task
-    }
 }
 
 #[cfg(test)]

@@ -10,6 +10,16 @@ fixtures in `tests/it/support.rs`. `discover` and `hardening` are Unix only.
 The window tests in `src/ui/adversarial_tests.rs` include the same
 `support.rs` as `fixtures`.
 
+Besides the test modules, three `#[cfg(test)]` items sit beside production
+code, because a test cannot reach that state without git, the network or
+the keychain: `AsyncCache::store_ready` (a finished read),
+`GitHubAuth::verified` (a confirmed token), and `mod offline` in
+`avatars.rs` (`AvatarService::disabled` and `enabled`). They compile out of
+the app. A worker's answer is faked through `Task::from_receiver`, which
+`Task::spawn` uses too.
+The Windows path code is `cfg(any(windows, test))`, so the Linux tests run
+the PowerShell and `taskkill` lookups that only Windows calls.
+
 Run an adversarial pass before a release that changes the Git layer
 (`src/git/`), the network layer (`src/github/`, `src/ui/avatars.rs`),
 settings, startup, the window state machine, or the GitHub Actions

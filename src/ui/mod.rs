@@ -1025,6 +1025,7 @@ mod tests {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
 
@@ -1253,14 +1254,19 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, None);
         let path = PathBuf::from("/repos/slow");
-        app.picker = Some(Task::ready(Some(path.clone())));
+        let (chosen, picked) = mpsc::channel();
+        let _ = chosen.send(Some(path.clone()));
+        app.picker = Some(Task::from_receiver(picked));
         assert!(app.busy(), "the dialog is open");
         app.poll_picker(&ctx);
         let opened = app.opening.as_ref().map(|opening| &opening.path);
         assert_eq!(opened, Some(&path), "the chosen folder");
         assert!(app.picker.is_none(), "the dialog is still open");
-        let (task, sender) = Task::pending();
-        app.opening = Some(Opening { path, task });
+        let (sender, receiver) = mpsc::channel();
+        app.opening = Some(Opening {
+            path,
+            task: Task::from_receiver(receiver),
+        });
         app.poll_opening(&ctx);
         assert!(app.opening.is_some(), "the open ended before its worker");
         assert!(app.busy(), "opening");
@@ -1351,7 +1357,8 @@ mod tests {
             app.apply_action(&ctx, Action::Checkout("feature".to_owned()));
             app.apply_action(&ctx, Action::Pull);
             assert_eq!(app.sync_for_open_repo(), Some(SyncKind::Checkout), "{case}");
-            let (task, sender) = Task::pending();
+            let (sender, receiver) = mpsc::channel();
+            let task = Task::from_receiver(receiver);
             let _ = match answer {
                 Answer::Current(name) => sender.send(Ok(refreshed(name))),
                 Answer::Fails => sender.send(Err(GitError::Rejected {
@@ -1483,7 +1490,8 @@ mod tests {
                 }
                 _ => {}
             }
-            let (task, sender) = Task::pending();
+            let (sender, receiver) = mpsc::channel();
+            let task = Task::from_receiver(receiver);
             let selection_load = GraphLoad {
                 selection: selection.clone(),
                 task,

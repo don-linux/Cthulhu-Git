@@ -163,7 +163,8 @@ mod tests {
     #[test]
     fn only_the_newest_request_waits_while_one_is_running() {
         let mut cache = AsyncCache::<String, CommitHover>::default();
-        let (task, _sender) = Task::pending();
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        let task = Task::from_receiver(receiver);
         cache.insert("a".to_owned(), State::Loading);
         cache.inflight = Some(("a".to_owned(), task));
         cache.request("a");
