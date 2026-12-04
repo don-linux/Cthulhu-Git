@@ -30,9 +30,10 @@ pub struct DiscoverInputs {
     pub skip_paths: Vec<PathBuf>,
 }
 
-/// Executables found on disk, in priority order, plus every location looked at.
+/// Executables found on disk, in priority order, plus every location looked
+/// at. Not `Candidates`: that name is the avatar URLs of `github::resolver`.
 #[derive(Debug, Default)]
-struct Candidates {
+struct GitSearch {
     existing: Vec<PathBuf>,
     searched: Vec<PathBuf>,
 }
@@ -105,7 +106,7 @@ fn supported(git: Git) -> Result<Git, GitError> {
 }
 
 /// Lists executable candidates from `PATH` and the fallbacks, without spawning anything.
-fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
+fn find_git_in(inputs: &DiscoverInputs) -> GitSearch {
     let from_path = path_candidates(inputs.path_var.as_deref(), inputs.exe_name).filter(|path| {
         !inputs
             .skip_paths
@@ -113,7 +114,7 @@ fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
             .any(|skipped| same_absolute_path(path, skipped))
     });
 
-    let mut candidates = Candidates::default();
+    let mut candidates = GitSearch::default();
     for path in from_path.chain(inputs.fallbacks.iter().cloned()) {
         if candidates.searched.contains(&path) {
             continue;
