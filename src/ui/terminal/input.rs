@@ -54,37 +54,23 @@ pub(super) fn handle_pointer(
         .interact_pointer_pos()
         .or_else(|| ui.input(|input| input.pointer.hover_pos()))
     else {
-        if released[0] {
-            session.anchor = None;
-        }
         return;
     };
-    // A press anywhere in the window still lands here: one elsewhere clears
-    // the selection, as egui's labels do, and a drag that ends outside
-    // drops its anchor.
-    if !over && scroll_y == 0.0 && !pressed.iter().any(|pressed| *pressed) && !released[0] {
-        return;
-    }
     let hit = hit_at(rect, pos, metrics, offset);
 
     if selecting {
+        // A press anywhere in the window lands here and starts an empty
+        // selection, which clears the old one as egui's labels do. Only a
+        // drag of the strip extends it. Output that scrolls the screen before
+        // the drag begins moves its start along with the text.
         if pressed[0] {
-            session.anchor = Some(hit.point);
-            session.term.lock().selection = None;
+            let selection = Selection::new(SelectionType::Simple, hit.point, hit.side);
+            session.term.lock().selection = Some(selection);
         } else if down
             && response.dragged()
-            && let Some(anchor) = session.anchor
+            && let Some(selection) = session.term.lock().selection.as_mut()
         {
-            let mut term = session.term.lock();
-            if term.selection.is_none() {
-                term.selection = Some(Selection::new(SelectionType::Simple, anchor, Side::Left));
-            }
-            if let Some(selection) = term.selection.as_mut() {
-                selection.update(hit.point, Side::Right);
-            }
-        }
-        if released[0] {
-            session.anchor = None;
+            selection.update(hit.point, hit.side);
         }
     } else if over {
         report_buttons(session, hit.col, hit.row, pressed, released, modifiers);
@@ -153,19 +139,28 @@ fn scroll_or_report(
 
 struct CellHit {
     point: Point,
+    side: Side,
     col: usize,
     row: usize,
 }
 
-/// The cell under `pos`, clamped to the screen, and its grid point while the
-/// view is scrolled `offset` lines back.
+/// The cell under `pos`, clamped to the screen, its grid point while the view
+/// is scrolled `offset` lines back, and the half of it `pos` is on. As in
+/// alacritty, past the last column is the right half of that column.
 fn hit_at(rect: Rect, pos: Pos2, metrics: &Metrics, offset: usize) -> CellHit {
-    let col = ((pos.x - rect.min.x) / metrics.cell_w).floor();
+    let x = (pos.x - rect.min.x) / metrics.cell_w;
+    let col = x.floor().clamp(0.0, (metrics.cols - 1) as f32);
     let row = ((pos.y - rect.min.y) / metrics.cell_h).floor();
-    let col = col.clamp(0.0, (metrics.cols - 1) as f32) as usize;
     let row = row.clamp(0.0, (metrics.rows - 1) as f32) as usize;
+    let side = if x - col > 0.5 {
+        Side::Right
+    } else {
+        Side::Left
+    };
+    let col = col as usize;
     CellHit {
         point: viewport_to_point(offset, Point::new(row, Column(col))),
+        side,
         col,
         row,
     }
@@ -522,7 +517,7 @@ mod tests {
     use super::*;
     use crate::ui::terminal::tests::grid_metrics;
     #[cfg(unix)]
-    use crate::ui::terminal::tests::{Strip, click, live_strip};
+    use crate::ui::terminal::tests::{Strip, click, live_strip, press};
 
     /// Ends what one row sent. No report or key sequence contains it.
     #[cfg(unix)]
@@ -689,6 +684,58 @@ mod tests {
         }
     }
 
+    /// (case, screen, pointer at the press, output before the drag, pointer
+    /// at the release, selected text), in cells from the strip's corner. As
+    /// in alacritty, the selection starts at the side of the cell where the
+    /// press was, and follows output that scrolls the screen meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn a_drag_selects_from_the_side_it_starts_on() {
+        type Row<'a> = (
+            &'a str,
+            &'a [u8],
+            (f32, f32),
+            &'a [u8],
+            (f32, f32),
+            Option<&'a str>,
+        );
+        const LINE: &[u8] = b"0123456789abcdef";
+        // B and C on rows 4 and 5, and the cursor on the last row.
+        const B_OVER_C: &[u8] = b"\x1b[5;1HB\r\nC\x1b[99;1H";
+        #[rustfmt::skip]
+        let rows: [Row; 7] = [
+            ("rightward", LINE, (2.25, 0.5), b"", (5.75, 0.5), Some("2345")),
+            ("leftward", LINE, (10.25, 0.5), b"", (5.25, 0.5), Some("56789")),
+            ("leftward from a right half", LINE, (10.75, 0.5), b"", (5.25, 0.5), Some("56789a")),
+            ("upward", b"0123456789\r\nabcdefghij", (3.75, 1.5), b"", (6.25, 0.5), Some("6789\nabcd")),
+            ("out of the strip", LINE, (5.75, 0.5), b"", (-0.5, 0.5), Some("012345")),
+            ("output between press and drag", B_OVER_C, (0.25, 4.5), b"\n\n", (0.75, 3.5), Some("B\nC")),
+            ("a click", LINE, (2.25, 0.5), b"", (2.25, 0.5), None),
+        ];
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let mut harness = echo_strip(dir.path());
+        let advance = |harness: &Harness<'_, Strip>, bytes: &[u8]| {
+            let mut term = harness.state().session().term.lock();
+            <Processor>::new().advance(&mut *term, bytes);
+        };
+        for (case, screen, from, between, to, expected) in rows {
+            advance(&harness, b"\x1bc");
+            advance(&harness, screen);
+            let (from, to) = (
+                harness.state().at(from.0, from.1),
+                harness.state().at(to.0, to.1),
+            );
+            harness.hover_at(from);
+            press(&mut harness, from, Primary, true);
+            advance(&harness, between);
+            harness.hover_at(to);
+            harness.step();
+            press(&mut harness, to, Primary, false);
+            let selected = harness.state().session().term.lock().selection_to_string();
+            assert_eq!(selected.as_deref(), expected, "{case}");
+        }
+    }
+
     /// (key, modifiers, application cursor mode, bytes), as xterm sends them.
     /// A plain letter is text, not a key, so it sends nothing here.
     #[test]
@@ -814,22 +861,25 @@ mod tests {
         assert!(!kept.contains(&0x1b));
     }
 
-    /// (pointer, row, column, grid line) on an 80x24 screen of 8x16 cells
-    /// at (100, 50), scrolled 2 lines back. Outside the screen the hit
-    /// clamps to the nearest cell.
+    /// (pointer, row, column, grid line, side) on an 80x24 screen of 8x16
+    /// cells at (100, 50), scrolled 2 lines back. Outside the screen the hit
+    /// clamps to the nearest cell; past the last column is its right half.
     #[test]
     fn a_pointer_hits_the_cell_under_it() {
         let metrics = grid_metrics(80, 24, 8.0, 16.0);
         let rect = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(640.0, 390.0));
-        for (x, y, row, col, line) in [
-            (100.0, 50.0, 0, 0, -2),
-            (125.0, 90.0, 2, 3, 0),
-            (0.0, 0.0, 0, 0, -2),
-            (900.0, 437.0, 23, 79, 21),
+        for (x, y, row, col, line, side) in [
+            (100.0, 50.0, 0, 0, -2, Side::Left),
+            (104.0, 50.0, 0, 0, -2, Side::Left),
+            (105.0, 50.0, 0, 0, -2, Side::Right),
+            (125.0, 90.0, 2, 3, 0, Side::Left),
+            (0.0, 0.0, 0, 0, -2, Side::Left),
+            (900.0, 437.0, 23, 79, 21, Side::Right),
         ] {
             let hit = hit_at(rect, Pos2::new(x, y), &metrics, 2);
             let point = Point::new(alacritty_terminal::index::Line(line), Column(col));
-            assert_eq!((hit.row, hit.col, hit.point), (row, col, point), "{x},{y}");
+            let found = (hit.row, hit.col, hit.point, hit.side);
+            assert_eq!(found, (row, col, point, side), "{x},{y}");
         }
     }
 }

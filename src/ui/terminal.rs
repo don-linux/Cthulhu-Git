@@ -87,7 +87,6 @@ pub struct ShellSession {
     pid: u32,
     size: WindowSize,
     notices: Receiver<Notice>,
-    anchor: Option<Point>,
     input: input::InputState,
     /// Set once alacritty reported the exit.
     child_exited: bool,
@@ -254,7 +253,6 @@ impl ShellSession {
             pid,
             size,
             notices,
-            anchor: None,
             input: input::InputState::default(),
             child_exited: false,
             stopped,
