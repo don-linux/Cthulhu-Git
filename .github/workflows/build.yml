@@ -464,7 +464,9 @@ jobs:
           rm -rf target \
             "$HOME/.cargo/registry" \
             "$HOME/.cargo/git"
-          tmutil listlocalsnapshots / >/dev/null 2>&1 && tmutil thinlocalsnapshots / 10000000000 4 || true
+          if tmutil listlocalsnapshots / >/dev/null 2>&1; then
+            tmutil thinlocalsnapshots / 10000000000 4 || true
+          fi
           df -h /
           stage_font_licenses() {
             local dest="$1"
