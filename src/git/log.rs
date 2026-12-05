@@ -66,14 +66,14 @@ impl Person {
 
     /// `email` first, then the aliases, without duplicates.
     pub fn emails(&self) -> Vec<String> {
-        let mut keys: Vec<String> = Vec::new();
-        for email in std::iter::once(&self.email).chain(&self.aliases) {
-            let key = email_key(email);
-            if !key.is_empty() && !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-        keys
+        // A commit's trailers can name the author with hundreds of thousands
+        // of addresses. Duplicates are found by hash, not by scanning the list.
+        let mut seen = HashSet::new();
+        std::iter::once(&self.email)
+            .chain(&self.aliases)
+            .map(|email| email_key(email))
+            .filter(|key| !key.is_empty() && seen.insert(key.clone()))
+            .collect()
     }
 }
 
@@ -141,8 +141,9 @@ pub(crate) fn fold_with_recorded(
     recorded: &Person,
     co_authors: Vec<Person>,
 ) -> Vec<Person> {
+    let mut author_keys: HashSet<String> = author.emails().into_iter().collect();
     let recorded_key = recorded.email_key();
-    if !recorded_key.is_empty() && !author.emails().contains(&recorded_key) {
+    if !recorded_key.is_empty() && author_keys.insert(recorded_key) {
         author.aliases.push(recorded.email.clone());
     }
     let names: Vec<String> = [&author.name, &recorded.name]
@@ -154,10 +155,11 @@ pub(crate) fn fold_with_recorded(
     let author_key = author.email_key();
     for person in co_authors {
         let key = person.email_key();
-        if key == author_key || author.emails().contains(&key) {
+        if key == author_key || author_keys.contains(&key) {
             continue;
         }
         if names.contains(&person.name.trim().to_lowercase()) {
+            author_keys.insert(key);
             author.aliases.push(person.email);
             continue;
         }
@@ -991,6 +993,25 @@ mod tests {
             )),
             None
         );
+    }
+
+    #[test]
+    fn folding_thousands_of_author_aliases_stays_fast() {
+        let mut author = Person::new("A", "a@x.test");
+        let recorded = author.clone();
+        let co_authors: Vec<_> = (0..8_000)
+            .map(|n| Person::new("A", format!("a{n}@x.test")))
+            .collect();
+        let started = std::time::Instant::now();
+        let kept = fold_with_recorded(&mut author, &recorded, co_authors);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "folding 8000 aliases took {elapsed:?}"
+        );
+        assert!(kept.is_empty());
+        assert_eq!(author.aliases.len(), 8_000);
+        assert_eq!(author.emails().len(), 8_001);
     }
 
     fn hover_record(message: &[u8], numstat: &[u8]) -> Vec<u8> {
