@@ -84,6 +84,7 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
 
     let candidates = find_git_in(inputs);
     let mut too_old = None;
+    let mut silent = Vec::new();
 
     for candidate in &candidates.existing {
         match Git::probe(candidate) {
@@ -91,11 +92,13 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
             Ok(git) => {
                 too_old.get_or_insert(git.version);
             }
+            Err(GitError::TimedOut { .. }) => silent.push(candidate.clone()),
             Err(_) => {}
         }
     }
 
     Err(match too_old {
+        _ if !silent.is_empty() => GitError::NoAnswer(silent),
         Some(version) => GitError::TooOld(version),
         None => GitError::NotFound {
             tried: candidates.searched,
@@ -429,6 +432,22 @@ mod tests {
             panic!("expected NotFound, got {error:?}");
         };
         assert_eq!(tried, vec![empty.path().join("git"), fallback]);
+    }
+
+    /// A candidate that never answers `--version` is not "Git was not found".
+    #[cfg(unix)]
+    #[test]
+    fn a_version_probe_that_times_out_is_not_a_missing_git() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::with_prefix("cthulhu-slow-git-").expect("temp dir");
+        let program = dir.path().join("git");
+        std::fs::write(&program, b"#!/bin/sh\nsleep 30\n").expect("write");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let error = discover_with(&inputs(&[dir.path()], Vec::new())).expect_err("slow git");
+        match error {
+            GitError::NoAnswer(paths) => assert_eq!(paths, vec![program]),
+            other => panic!("expected NoAnswer, got {other:?}"),
+        }
     }
 
     #[cfg(unix)]

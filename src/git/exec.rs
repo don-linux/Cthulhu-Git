@@ -83,6 +83,13 @@ pub struct GitOutput {
 pub enum GitError {
     #[error("{}", format_not_found(tried))]
     NotFound { tried: Vec<PathBuf> },
+    /// Every candidate that might have worked let `--version` pass its limit.
+    /// A first launch can do that while a scanner checks the binary.
+    #[error(
+        "Git did not answer in time ({}). It may still be starting: try again.",
+        path_list(.0)
+    )]
+    NoAnswer(Vec<PathBuf>),
     #[error("CTHULHU_GIT is set to {path}, which is not an executable file.", path = display_path(.0))]
     BadOverride(PathBuf),
     #[error(
@@ -118,16 +125,21 @@ fn display_path(path: &Path) -> String {
     path.display().to_string()
 }
 
+fn path_list(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn format_not_found(tried: &[PathBuf]) -> String {
     let mut message = String::from(
         "Git was not found. Install Git or set CTHULHU_GIT to the full path of the git executable.",
     );
     if !tried.is_empty() {
-        let tried: Vec<_> = tried
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect();
-        message.push_str(&format!(" Searched: {}", tried.join(", ")));
+        message.push_str(" Searched: ");
+        message.push_str(&path_list(tried));
     }
     message
 }
