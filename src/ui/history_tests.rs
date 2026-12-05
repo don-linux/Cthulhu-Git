@@ -3,7 +3,7 @@
 //! cells that must stay inside their columns, and the opening line while
 //! history is still loading.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
     Branch, Commit, CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine,
@@ -1696,6 +1696,121 @@ fn clicking_a_branch_tag_lights_only_that_lanes_halo() {
 
     click_branch(&mut harness, "main");
     assert_glow_is(&harness, main);
+}
+
+fn repaint_delay(harness: &Harness<'_, Screen>) -> Duration {
+    harness
+        .output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|viewport| viewport.repaint_delay)
+        .unwrap_or(Duration::MAX)
+}
+
+fn wheel_y(harness: &mut Harness<'_, Screen>, at: Pos2, delta_y: f32) {
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(at));
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: egui::Vec2::ZERO,
+        phase: TouchPhase::Start,
+        modifiers: Modifiers::default(),
+    });
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, delta_y),
+        phase: TouchPhase::Move,
+        modifiers: Modifiers::default(),
+    });
+    harness.step();
+}
+
+/// `feature` is one commit on top of a long `main`, so scrolling the table
+/// can move that lane off the window.
+fn feature_above_a_long_main() -> HistoryGraph {
+    let author = person("Ada Lovelace", "ada@example.invalid");
+    let commit = |oid: u32, summary: &str, parent: Option<u32>| GraphCommit {
+        oid: format!("{oid:040x}"),
+        summary: summary.to_owned(),
+        parents: parent.into_iter().map(|id| format!("{id:040x}")).collect(),
+        author: author.clone(),
+        co_authors: Vec::new(),
+    };
+    // Newest first: the feature tip, then main's first-parent chain.
+    let mut commits = vec![commit(100, "on feature", Some(1))];
+    for id in 1..30 {
+        commits.push(commit(id, "on main", Some(id + 1)));
+    }
+    commits.push(commit(30, "root", None));
+    layout_graph(
+        &commits,
+        &[
+            GraphTip {
+                name: "main".to_owned(),
+                oid: format!("{:040x}", 1),
+                color: 0,
+                principal: true,
+                current: true,
+            },
+            GraphTip {
+                name: "feature".to_owned(),
+                oid: format!("{:040x}", 100),
+                color: 3,
+                principal: false,
+                current: false,
+            },
+        ],
+    )
+}
+
+#[test]
+fn a_lit_lane_asks_for_frames_only_while_it_is_visible_and_focused() {
+    let repo = opened_graph("glow-frames", feature_above_a_long_main());
+    let mut harness = harness(
+        egui::vec2(1100.0, 220.0),
+        screen(repo, HistoryColumns::default(), false, false),
+    );
+    harness.run_steps(2);
+    assert!(
+        repaint_delay(&harness) > Duration::from_millis(16),
+        "nothing is lit"
+    );
+
+    click_branch(&mut harness, "feature");
+    // A hover read finishing in the same frame asks for a frame immediately,
+    // which is sooner than the crest's 16 ms.
+    assert!(
+        repaint_delay(&harness) <= Duration::from_millis(16),
+        "the crest should keep moving, delay {:?}",
+        repaint_delay(&harness)
+    );
+
+    harness.input_mut().focused = false;
+    harness.step();
+    assert!(
+        repaint_delay(&harness) > Duration::from_millis(16),
+        "the window is in the background"
+    );
+
+    harness.input_mut().focused = true;
+    let at = Pos2::new(505.0, 150.0);
+    move_pointer(&mut harness, at);
+    harness.step();
+    for _ in 0..40 {
+        wheel_y(&mut harness, at, -200.0);
+    }
+    // The scrollbar's fade asks for frames on its own. Let that finish.
+    for _ in 0..40 {
+        harness.step();
+    }
+    assert!(
+        repaint_delay(&harness) > Duration::from_millis(16),
+        "the lit lane is scrolled out of the window\n{}\ndelay {:?}",
+        labels(&harness),
+        repaint_delay(&harness)
+    );
 }
 
 fn two_commits() -> (OpenedRepo, String, String) {
