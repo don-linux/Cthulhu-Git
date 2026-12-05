@@ -519,9 +519,13 @@ fn classify_spawn_error(command: &Command, error: io::Error, workdir: Option<&Pa
 }
 
 /// How long to let a reader finish after the child has exited or been killed.
-/// Long enough for a pipe to close, short enough that a grandchild holding
-/// stdout cannot pin the caller.
-const READER_BUDGET: Duration = Duration::from_millis(200);
+/// A ceiling, not a delay: a reader that already has EOF returns at once.
+/// 200ms was shorter than the time a loaded CI runner can take to schedule
+/// that thread, so a finished `git log` was reported as abandoned. A
+/// grandchild that keeps the pipe open is still dropped inside this budget.
+/// It is spent twice, and that total stays under the 8s the security test
+/// allows for that case.
+const READER_BUDGET: Duration = Duration::from_secs(2);
 
 fn capture(
     command: &mut Command,
@@ -844,6 +848,19 @@ fn shell_single_quote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_git_reader_can_be_scheduled_before_it_is_abandoned() {
+        assert!(
+            super::READER_BUDGET >= std::time::Duration::from_secs(2),
+            "a loaded runner drops a finished git log inside {:?}",
+            super::READER_BUDGET
+        );
+        assert!(
+            super::READER_BUDGET * 2 < std::time::Duration::from_secs(8),
+            "a grandchild holding stdout must still return inside 8s"
+        );
+    }
 
     fn status_raw(raw: i32) -> ExitStatus {
         #[cfg(unix)]
