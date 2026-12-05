@@ -331,6 +331,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Free disk space
+        run: |
+          set -Eeuo pipefail
+          df -h /
+          rm -rf "$HOME/Library/Developer/CoreSimulator" \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/watchOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/tvOS DeviceSupport" \
+            "$HOME/Library/Caches/com.apple.dt.Xcode"
+          df -h /
       - name: Rust toolchain
         run: |
           set -Eeuo pipefail
@@ -443,8 +454,16 @@ jobs:
           set -Eeuo pipefail
           # Two release trees are still on disk. hdiutil needs a free volume
           # to copy the app into, and macos-26 fills up before that copy ends.
-          # The universal binary is already in dist/.
-          rm -rf target
+          # The universal binary is already in dist/. Deleting target is not
+          # enough on a macos-26 image that is already full of simulators,
+          # Xcode caches and APFS snapshots.
+          rm -rf target \
+            "$HOME/.cargo/registry" \
+            "$HOME/.cargo/git"
+          if tmutil listlocalsnapshots / >/dev/null 2>&1; then
+            tmutil thinlocalsnapshots / 10000000000 4 || true
+          fi
+          df -h /
           stage_font_licenses() {
             local dest="$1"
             local licence rel family
