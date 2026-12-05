@@ -68,6 +68,9 @@ pub struct SettingsView {
     pub api_status: ApiStatus,
     /// A folder dialog or a repository open is already in progress.
     pub busy: bool,
+    /// The settings file was read. When it was not, a token cannot be flagged
+    /// for the next launch.
+    pub settings_writable: bool,
     pub about: AboutInfo,
 }
 
@@ -231,7 +234,13 @@ pub fn show(
                         history_page(ui, &palette, view_state.author_avatars, &mut actions);
                     }
                     Page::GitHubAuth => {
-                        github_page(ui, &palette, github, &view_state.api_status);
+                        github_page(
+                            ui,
+                            &palette,
+                            github,
+                            &view_state.api_status,
+                            view_state.settings_writable,
+                        );
                     }
                     Page::About => about_page(ui, &palette, &view_state.about),
                 });
@@ -605,7 +614,19 @@ const POSSIBLE_LATER: [(&str, &str); 5] = [
     ),
 ];
 
-fn github_page(ui: &mut Ui, palette: &Palette, github: &mut GitHubAuth, api: &ApiStatus) {
+/// The green account line. Hidden once GitHub has rejected the token, so
+/// "Connected as" does not stay above the rejection.
+fn connected_login(login: Option<&str>, token_rejected: bool) -> Option<&str> {
+    login.filter(|_| !token_rejected)
+}
+
+fn github_page(
+    ui: &mut Ui,
+    palette: &Palette,
+    github: &mut GitHubAuth,
+    api: &ApiStatus,
+    settings_writable: bool,
+) {
     page_header(
         ui,
         palette,
@@ -655,7 +676,7 @@ fn github_page(ui: &mut Ui, palette: &Palette, github: &mut GitHubAuth, api: &Ap
                 );
                 let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                 if (save.clicked() || enter) && !github.draft.trim().is_empty() {
-                    github.save_draft(ui.ctx());
+                    github.save_draft(ui.ctx(), settings_writable);
                 }
             });
         });
@@ -684,7 +705,7 @@ fn github_page(ui: &mut Ui, palette: &Palette, github: &mut GitHubAuth, api: &Ap
             Stored::Session => "Token used for this session only; it is not saved.",
         };
         body(ui, palette, stored);
-        if let Some(login) = github.user() {
+        if let Some(login) = connected_login(github.user(), api.token_rejected) {
             let limit = github
                 .rate()
                 .and_then(|rate| Some((rate.remaining?, rate.limit?)))
@@ -978,7 +999,14 @@ fn card(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui)) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fonts, stale_font, stale_terminal};
+    use super::{connected_login, fonts, stale_font, stale_terminal};
+
+    #[test]
+    fn a_rejected_token_is_no_longer_connected() {
+        assert_eq!(connected_login(Some("cthulhu"), false), Some("cthulhu"));
+        assert_eq!(connected_login(Some("cthulhu"), true), None);
+        assert_eq!(connected_login(None, false), None);
+    }
 
     #[test]
     fn font_warning_does_not_interpolate_unsanitized_text() {

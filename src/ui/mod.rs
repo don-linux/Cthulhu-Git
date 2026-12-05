@@ -554,6 +554,7 @@ impl eframe::App for CthulhuApp {
                 author_avatars: self.settings.author_avatars,
                 api_status: self.avatars.api_status(),
                 busy: self.opening.is_some() || self.picker.is_some(),
+                settings_writable: self.loaded_ok,
                 about: settings::AboutInfo::current(git_label),
             };
             settings::show(
