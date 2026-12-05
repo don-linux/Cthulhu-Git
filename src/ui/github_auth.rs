@@ -313,45 +313,6 @@ mod tests {
     use eframe::egui::Context;
 
     #[test]
-    fn an_unreadable_settings_file_does_not_claim_the_keychain() {
-        let ctx = Context::default();
-        let mut auth = GitHubAuth {
-            draft: "ghp_abcdefghijklmnopqrstuvwxyz".to_owned(),
-            ..GitHubAuth::default()
-        };
-        auth.save_draft(&ctx, false);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut changes = Vec::new();
-        while changes.is_empty() && std::time::Instant::now() < deadline {
-            changes = auth.poll(&ctx);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(
-            matches!(auth.stored(), Stored::Session),
-            "stored {:?}",
-            auth.stored()
-        );
-        let Some(Notice::Error(text)) = auth.notice() else {
-            panic!("expected an error notice, got {:?}", auth.notice());
-        };
-        assert!(
-            text.contains("not saved"),
-            "the page would say the token is in the system keychain: {text}"
-        );
-        assert!(
-            changes
-                .iter()
-                .any(|change| matches!(change, Change::Token(Some(_))))
-        );
-        assert!(
-            !changes
-                .iter()
-                .any(|change| matches!(change, Change::InKeychain(_))),
-            "the keychain flag cannot be written, got {changes:?}"
-        );
-    }
-
-    #[test]
     fn a_failed_delete_does_not_clear_the_keychain_flag() {
         let ctx = Context::default();
         let (sender, receiver) = mpsc::channel();
@@ -426,5 +387,44 @@ mod tests {
                 "{error:?}: a failed save must not clear github_token_in_keyring, got {changes:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_does_not_claim_the_keychain() {
+        let ctx = Context::default();
+        let mut auth = GitHubAuth {
+            draft: "ghp_abcdefghijklmnopqrstuvwxyz".to_owned(),
+            ..GitHubAuth::default()
+        };
+        auth.save_draft(&ctx, false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut changes = Vec::new();
+        while changes.is_empty() && std::time::Instant::now() < deadline {
+            changes = auth.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            matches!(auth.stored(), Stored::Session),
+            "stored {:?}",
+            auth.stored()
+        );
+        let Some(Notice::Error(text)) = auth.notice() else {
+            panic!("expected an error notice, got {:?}", auth.notice());
+        };
+        assert!(
+            text.contains("not saved"),
+            "the page would say the token is in the system keychain: {text}"
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|change| matches!(change, Change::Token(Some(_))))
+        );
+        assert!(
+            !changes
+                .iter()
+                .any(|change| matches!(change, Change::InKeychain(_))),
+            "the keychain flag cannot be written, got {changes:?}"
+        );
     }
 }
