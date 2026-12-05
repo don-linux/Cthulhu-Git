@@ -239,7 +239,7 @@ fn child_hover_and_file_diff_do_not_run_textconv() {
     assert!(!marker.exists(), "marker must start absent");
 
     let hover = commit_hover(&git, &root, &oid).expect("commit hover parses");
-    let diff = file_diff(&git, &root, &oid, "note.txt").expect("file diff parses");
+    let diff = file_diff(&git, &root, &oid, "note.txt", None).expect("file diff parses");
 
     assert!(!marker.exists(), "textconv ran while reading the commit");
     assert_eq!(hover.oid, oid);

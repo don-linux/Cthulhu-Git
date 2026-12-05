@@ -513,7 +513,7 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
             deletions: Some(0),
         }]
     );
-    let diff = file_diff(&fixture.git, &info.root, &root, "README.md").expect("patch");
+    let diff = file_diff(&fixture.git, &info.root, &root, "README.md", None).expect("patch");
     assert!(
         diff.lines
             .iter()
@@ -901,6 +901,36 @@ fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
         hover.tags.iter().all(|tag| !tag.starts_with("tags/")),
         "{:?}",
         hover.tags
+    );
+}
+
+#[test]
+fn a_renamed_file_patch_includes_the_old_path() {
+    let repo = Fixture::init();
+    repo.write("old.txt", "one\ntwo\n");
+    repo.git(&["add", "old.txt"]);
+    repo.git(&["commit", "-m", "add"]);
+    repo.git(&["mv", "old.txt", "new.txt"]);
+    fs::write(repo.root.join("new.txt"), "one\nthree\n").expect("edit");
+    repo.git(&["add", "new.txt"]);
+    repo.git(&["commit", "-m", "rename"]);
+    let oid = repo.git(&["rev-parse", "HEAD"]);
+    let info = repo.inspect();
+    let only_new = file_diff(&repo.git, &info.root, &oid, "new.txt", None).expect("new path");
+    let both =
+        file_diff(&repo.git, &info.root, &oid, "new.txt", Some("old.txt")).expect("both paths");
+    let removed = |diff: &cthulhu_git::git::FileDiff| {
+        diff.lines
+            .iter()
+            .any(|line| line.kind == DiffKind::Removed && line.text == "two")
+    };
+    assert!(
+        !removed(&only_new),
+        "the new path alone is a brand new file: {only_new:?}"
+    );
+    assert!(
+        removed(&both),
+        "the old path must be in the patch: {both:?}"
     );
 }
 
