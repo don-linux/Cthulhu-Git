@@ -74,15 +74,12 @@ impl Git {
 pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
     if let Some(raw) = &inputs.override_path {
         let requested = PathBuf::from(raw);
-        if !is_executable(&requested) {
-            return Err(GitError::BadOverride(requested));
-        }
-        // A bare name such as `git` passes the cwd metadata check, but
-        // `Command` would search PATH and might run a different executable.
-        // Spawn `./git` and still report the path the user set.
-        let mut git = Git::probe(&override_spawn_path(&requested))?;
-        git.path = requested;
-        return supported(git);
+        // Anchored once, here. Every later command runs in its repository,
+        // where `Command` would look a bare `git` up on PATH and a relative
+        // `bin/git` up inside the repository. std asks for an absolute program
+        // when `current_dir` is set.
+        let path = anchored_override(&requested)?;
+        return Git::probe(&path).and_then(supported);
     }
 
     let candidates = find_git_in(inputs);
@@ -106,13 +103,13 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
     })
 }
 
-/// `git` with no slash is one relative component. `./git` already has a slash.
-fn override_spawn_path(path: &Path) -> PathBuf {
-    let bare = path.is_relative() && path.components().count() == 1;
-    if bare {
-        Path::new(".").join(path)
-    } else {
-        path.to_path_buf()
+/// The override as an absolute path, or [`GitError::BadOverride`] with the
+/// path the user set. A relative override is resolved against the directory
+/// the process was started in, not against a repository opened later.
+fn anchored_override(requested: &Path) -> Result<PathBuf, GitError> {
+    match std::path::absolute(requested) {
+        Ok(path) if is_executable(&path) => Ok(path),
+        _ => Err(GitError::BadOverride(requested.to_path_buf())),
     }
 }
 
@@ -317,6 +314,69 @@ mod tests {
         inputs.override_path = Some(dir.path().into());
         let error = discover_with(&inputs).expect_err("directory is not git");
         assert!(matches!(error, GitError::BadOverride(path) if path == dir.path()));
+    }
+
+    /// A relative override is resolved against the process directory. Commands
+    /// later run inside the repository, so the stored program has to be absolute.
+    #[test]
+    fn a_relative_override_is_anchored_to_the_process_directory() {
+        // Under the process directory, including on Windows, where a temp
+        // folder on another drive cannot be written as a relative path.
+        let dir = env::current_dir()
+            .expect("cwd")
+            .join("target/cthulhu-override-rel");
+        let _cleanup = RemoveDir(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let name = if cfg!(windows) { "git.exe" } else { "git" };
+        let program = dir.join(name);
+        fs_write_executable(&program);
+
+        let relative = PathBuf::from("target/cthulhu-override-rel").join(name);
+        assert!(relative.is_relative(), "{}", relative.display());
+        let anchored = anchored_override(&relative).expect("executable override");
+        assert!(anchored.is_absolute(), "{}", anchored.display());
+        // `absolute` keeps `..`. The kernel resolves those from the root, not
+        // from a repository's working directory.
+        assert!(anchored.is_absolute());
+        assert_eq!(
+            std::fs::canonicalize(&anchored).expect("canon override"),
+            std::fs::canonicalize(&program).expect("canon program")
+        );
+
+        // The program git later runs is that absolute path, not the relative one.
+        #[cfg(unix)]
+        {
+            let mut inputs = inputs(&[], Vec::new());
+            inputs.override_path = Some(relative.clone().into());
+            let git = discover_with(&inputs).expect("relative override runs");
+            assert!(git.path.is_absolute());
+            assert_eq!(
+                std::fs::canonicalize(&git.path).expect("canon stored"),
+                std::fs::canonicalize(&program).expect("canon program")
+            );
+        }
+
+        // The path the error reports is the one the user set, not the anchor.
+        let missing = PathBuf::from("no-such-cthulhu-git");
+        let error = anchored_override(&missing).expect_err("missing relative override");
+        assert!(matches!(error, GitError::BadOverride(path) if path == missing));
+    }
+
+    struct RemoveDir<'a>(&'a Path);
+
+    impl Drop for RemoveDir<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+
+    fn fs_write_executable(path: &Path) {
+        std::fs::write(path, b"#!/bin/sh\nprintf '%s\\n' 'git version 2.43.0'\n").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
     }
 
     #[test]

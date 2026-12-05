@@ -17,7 +17,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 #[cfg(unix)]
-use cthulhu_git::git::{DiscoverInputs, discover_with, extend_path_for_gui};
+use cthulhu_git::git::{DiscoverInputs, discover_with, git_child_path};
 
 #[cfg(unix)]
 const SCRIPT: &str = r#"#!/bin/sh
@@ -138,8 +138,8 @@ fn finder_path_child_sees_homebrew_bin() {
     let finder = "/usr/bin:/bin:/usr/sbin:/sbin";
     // Existence is injected. On Linux `/opt/homebrew/bin` is not on disk, and
     // `Git::command` only appends it on macOS. The child still has to observe
-    // the string `extend_path_for_gui` produces for that Finder PATH.
-    let child_path = extend_path_for_gui(
+    // the string `git_child_path` produces for that Finder PATH.
+    let child_path = git_child_path(
         std::ffi::OsStr::new(finder),
         &[PathBuf::from("/opt/homebrew/bin")],
     );
@@ -174,20 +174,18 @@ fn finder_path_child_sees_homebrew_bin() {
     );
 }
 
-/// `core.fsmonitor=false` is what every `Git::run` passes today.
-///
-/// `core.fsmonitor=` (empty) would keep Git 2.15–2.35 from `execvp("false")`.
-/// `tests/adversarial_git_security.rs` still matches the literal `false`, so
-/// this argv stays until that suite is updated.
+/// fsmonitor is turned off with an empty value. `false` is read as a hook
+/// program by Git 2.16–2.35, which then runs a command named `false` on every
+/// index read; empty means "off" in every version.
 #[cfg(unix)]
 #[test]
-fn fsmonitor_argv_documents_the_false_sentinel() {
+fn fsmonitor_is_turned_off_with_an_empty_value() {
     let recorded = record_git_run(&["status"]);
     assert!(
         recorded
             .argv
             .windows(2)
-            .any(|pair| pair == ["-c", "core.fsmonitor=false"]),
+            .any(|pair| pair == ["-c", "core.fsmonitor="]),
         "argv was {:?}",
         recorded.argv
     );
