@@ -788,15 +788,18 @@ fn dubious_stderr(path: &str) -> String {
     format!("fatal: detected dubious ownership in repository at '{path}'\n")
 }
 
-fn inspect_fake_stderr(dir: &Path, stderr: &str) -> GitError {
+fn inspect_fake_stderr_at(dir: &Path, repo: &Path, stderr: &str) -> GitError {
     let fake = link_fake(dir, "fake-git");
     write_mode(&fake, "fail-stderr");
     fs::write(sidecar(&fake, ".stderr"), stderr).expect("stderr fixture");
     fs::write(sidecar(&fake, ".exit"), "128\n").expect("exit fixture");
     let git = probe_fake(&fake);
-    let repo = dir.join("workdir");
-    fs::create_dir(&repo).expect("workdir");
-    inspect(&git, &repo).expect_err("fake git must fail the open")
+    fs::create_dir_all(repo).expect("workdir");
+    inspect(&git, repo).expect_err("fake git must fail the open")
+}
+
+fn inspect_fake_stderr(dir: &Path, stderr: &str) -> GitError {
+    inspect_fake_stderr_at(dir, &dir.join("workdir"), stderr)
 }
 
 fn assert_suggestion_is_shell_safe(message: &str, expected_path: &str, marker: &Path) {
@@ -1602,7 +1605,11 @@ fn primary_not_a_repository_fatal_is_still_typed() {
 }
 
 fn assert_dubious_path_is_quoted(path: &str, marker: &Path, dir: &Path) {
-    let error = inspect_fake_stderr(dir, &dubious_stderr(path));
+    // The opened folder sits inside the path git named, so that path is the
+    // one the suggestion must quote. A path that does not contain cwd is
+    // refused and the suggestion names cwd instead.
+    let repo = PathBuf::from(path).join("inside");
+    let error = inspect_fake_stderr_at(dir, &repo, &dubious_stderr(path));
     let message = error.to_string();
     assert!(
         matches!(error, GitError::UnsafeRepository(_)),
