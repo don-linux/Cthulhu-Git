@@ -1215,7 +1215,7 @@ fn hover_repo() -> OpenedRepo {
             authored_at: "2026-01-01 00:00".to_owned(),
             message: HOVER_SUMMARY.to_owned(),
         }),
-        view_id: egui::Id::new("agent-network-hover"),
+        view_id: egui::Id::unique("agent-network-hover"),
         terminal: None,
         github: None,
         hover: HoverCache::default(),

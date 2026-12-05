@@ -408,7 +408,7 @@ impl CthulhuApp {
                         })
                         .collect(),
                     latest: refreshed.latest,
-                    view_id: egui::Id::new(("repo-view", self.opened_count)),
+                    view_id: egui::Id::unique(("repo-view", self.opened_count)),
                     terminal: None,
                     github: refreshed.github,
                     hover: hover::HoverCache::default(),

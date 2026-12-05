@@ -441,6 +441,10 @@ jobs:
       - name: Disk image
         run: |
           set -Eeuo pipefail
+          # Two release trees are still on disk. hdiutil needs a free volume
+          # to copy the app into, and macos-26 fills up before that copy ends.
+          # The universal binary is already in dist/.
+          rm -rf target
           stage_font_licenses() {
             local dest="$1"
             local licence rel family

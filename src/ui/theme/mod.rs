@@ -79,7 +79,7 @@ pub fn resolve(id: Option<&str>) -> &'static Theme {
 }
 
 fn storage_id() -> Id {
-    Id::new("cthulhu-git-theme")
+    Id::unique("cthulhu-git-theme")
 }
 
 /// Makes `theme` the active one. The OS light/dark preference is ignored:
@@ -92,6 +92,11 @@ pub fn apply(ctx: &Context, theme: &'static Theme) {
     };
     ctx.set_theme(base);
     ctx.set_visuals_of(base, visuals(theme));
+    // egui 0.37 hides a tooltip until pointer velocity is exactly zero.
+    // A pointer resting on a button should still show the tip, as it did before.
+    ctx.global_style_mut(|style| {
+        style.interaction.show_tooltips_only_when_still = false;
+    });
     ctx.data_mut(|data| data.insert_temp(storage_id(), theme));
 }
 

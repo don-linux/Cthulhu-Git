@@ -468,7 +468,7 @@ fn opened(name: &str, commits: Vec<Commit>, truncated: bool) -> OpenedRepo {
             checked: true,
         }],
         latest,
-        view_id: egui::Id::new(("adversarial-repo", name.len(), truncated)),
+        view_id: egui::Id::unique(("adversarial-repo", name.len(), truncated)),
         terminal: None,
         github: None,
         hover: HoverCache::default(),
@@ -677,11 +677,11 @@ fn label_values<State>(harness: &Harness<'_, State>) -> BTreeSet<String> {
         .collect()
 }
 
-/// How far a tip may sit from the control. The gap is 8px and the popup frame
-/// adds its own margin. A label on the other side of the window is not a tip.
+/// How far a tip may sit from the control. The popup is the gap plus the
+/// frame, not a label on the other side of the window.
 const TOOLTIP_REACH: f32 = 32.0;
 
-/// Hover `rect` and wait out egui's 0.5s tooltip delay. Default `step_dt` is 0.25s.
+/// Hover `rect` and wait out egui's tooltip delay. Default `step_dt` is 0.25s.
 ///
 /// The detail sidebar asks git for the latest commit and may paint that failure
 /// while the pointer is still waiting on the button. Any new label counts only
@@ -694,7 +694,7 @@ fn hover_tooltip<State>(harness: &mut Harness<'_, State>, rect: egui::Rect) -> S
     let before = label_values(harness);
     harness.hover_at(button_rect.center());
     let mut tips = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..12 {
         harness.step();
         tips = tooltip_for_button(harness, button_id, &before, button_rect);
         if !tips.is_empty() {
@@ -712,6 +712,10 @@ fn hover_tooltip<State>(harness: &mut Harness<'_, State>, rect: egui::Rect) -> S
 
 /// The popup label for `button_id`, not a label painted inside that button
 /// and not the first new label anywhere in the window.
+///
+/// egui 0.37 parents the popup under the button in the accesskit tree, so
+/// ancestry alone cannot tell the tip from the button's own name. A label
+/// whose center sits inside the button is the control; one outside is the tip.
 fn tooltip_for_button<State>(
     harness: &Harness<'_, State>,
     button_id: egui::accesskit::NodeId,
@@ -726,7 +730,9 @@ fn tooltip_for_button<State>(
             if before.contains(&text) || !reach.intersects(node.rect()) {
                 return None;
             }
-            if node_is_under(&node, button_id) {
+            if rect.contains(node.rect().center())
+                || node_is_under(&node, button_id) && rect.intersects(node.rect())
+            {
                 return None;
             }
             Some(text)
