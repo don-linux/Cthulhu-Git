@@ -10,7 +10,7 @@ use std::process::Command;
 use cthulhu_git::git::{
     CommitFile, CommitStats, DiffKind, Divergence, Git, GitError, GraphCandidate, GraphTip, Head,
     HistoryGraph, Person, Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches,
-    commit_hover, file_diff, glance, graph_tips, head_commit_oid, inspect, latest_commit,
+    commit_hover, fetch, file_diff, glance, graph_tips, head_commit_oid, inspect, latest_commit,
     pull_ff_only, remotes,
 };
 use tempfile::TempDir;
@@ -902,6 +902,45 @@ fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
         "{:?}",
         hover.tags
     );
+}
+
+/// A clone can track a bare repository that carries its own hook. Fetch must
+/// refuse that folder instead of running the hook.
+#[cfg(unix)]
+#[test]
+fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let origin = Fixture::with_commit();
+    let bare = origin._tmp.path().join("vendored.git");
+    origin.git(&[
+        "clone",
+        "--bare",
+        "--",
+        origin.root.to_str().expect("utf8"),
+        bare.to_str().expect("utf8"),
+    ]);
+    for (key, value) in [
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/main"),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+    ] {
+        let mut command = Command::new(&origin.git.path);
+        command.current_dir(&bare).args(["config", key, value]);
+        let output = command.output().expect("config");
+        assert!(output.status.success(), "{key}");
+    }
+    let marker = origin._tmp.path().join("hook-ran");
+    let hook = bare.join("hooks/reference-transaction");
+    fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).expect("hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let refused = fetch(&origin.git, &bare, "main");
+    assert!(
+        refused.is_err(),
+        "fetch accepted a bare repository: {refused:?}"
+    );
+    assert!(!marker.exists(), "the bare repository's hook ran");
 }
 
 fn is_local_stamp(stamp: &str) -> bool {
