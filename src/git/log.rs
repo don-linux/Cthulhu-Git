@@ -25,6 +25,21 @@ pub(crate) fn split_fields(record: &[u8], count: usize) -> Option<Vec<&[u8]>> {
     Some(fields)
 }
 
+/// The author after and before `.mailmap`, written `%aN<%aE>%an<%ae>` and
+/// followed by a [`FIELD_SEPARATOR`], then the bytes after that separator.
+/// git ends a name at its first `<` and an address at its first `>`, so
+/// neither can hold the byte that ends it, while either may hold `0x1f`.
+pub(crate) fn split_idents(record: &[u8]) -> Option<([&[u8]; 4], &[u8])> {
+    let mut rest = record;
+    let mut idents = [&rest[..0]; 4];
+    for (ident, end) in idents.iter_mut().zip(*b"<><>") {
+        let at = rest.iter().position(|byte| *byte == end)?;
+        *ident = &rest[..at];
+        rest = &rest[at + 1..];
+    }
+    Some((idents, rest.strip_prefix(&[FIELD_SEPARATOR])?))
+}
+
 /// Someone named on a commit: its author, or a `Co-authored-by` trailer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Person {
@@ -190,7 +205,7 @@ pub struct CommitDetail {
 }
 
 const DETAIL_FORMAT: &str =
-    "--format=%H%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%ad%x1f%(trailers:only,unfold)%x1e%B";
+    "--format=%H%x1f%aN<%aE>%an<%ae>%x1f%ad%x1f%(trailers:only,unfold)%x1e%B";
 
 /// Reads `HEAD`'s newest commit. An unborn branch has none, so git is not asked.
 ///
@@ -244,11 +259,12 @@ pub(crate) fn parse_commit_detail(stdout: &[u8]) -> Option<CommitDetail> {
         }
     }
 
-    let parts = split_fields(&record, 7)?;
+    let parts = split_fields(&record, 2)?;
     let oid = parts[0];
-    let identity = [parts[1], parts[2], parts[3], parts[4]];
-    let authored_at = parts[5];
-    let (trailers, message) = split_trailers(parts[6])?;
+    let (identity, rest) = split_idents(parts[1])?;
+    let parts = split_fields(rest, 2)?;
+    let authored_at = parts[0];
+    let (trailers, message) = split_trailers(parts[1])?;
     if oid.is_empty() || !oid.iter().all(u8::is_ascii_hexdigit) || authored_at.is_empty() {
         return None;
     }
@@ -322,7 +338,7 @@ pub struct CommitHover {
 const RECORD_END: u8 = 0x1d;
 
 const HOVER_FORMAT: &str =
-    "--format=%H%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B%x1d";
+    "--format=%H%x1f%aN<%aE>%an<%ae>%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B%x1d";
 
 /// Reads one commit for the hover: author, dates, full message, the files it
 /// changes and the tags that point at it. Asked only when the hover opens,
@@ -412,12 +428,13 @@ pub(crate) fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
 pub(crate) fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
     let end = stdout.iter().rposition(|byte| *byte == RECORD_END)?;
     let (record, stat) = (&stdout[..end], &stdout[end + 1..]);
-    let parts = split_fields(record, 8)?;
+    let parts = split_fields(record, 2)?;
     let oid = parts[0];
-    let identity = [parts[1], parts[2], parts[3], parts[4]];
-    let unix = parts[5];
-    let authored_at = parts[6];
-    let (trailers, message) = split_trailers(parts[7])?;
+    let (identity, rest) = split_idents(parts[1])?;
+    let parts = split_fields(rest, 3)?;
+    let unix = parts[0];
+    let authored_at = parts[1];
+    let (trailers, message) = split_trailers(parts[2])?;
     if oid.is_empty() || !oid.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
@@ -762,23 +779,27 @@ mod tests {
     }
 
     fn detail_record(oid: &str, name: &str, email: &str, date: &str, message: &[u8]) -> Vec<u8> {
-        let mut out = oid.as_bytes().to_vec();
-        for field in [
-            name.as_bytes(),
-            email.as_bytes(),
-            name.as_bytes(),
-            email.as_bytes(),
-            date.as_bytes(),
-        ] {
-            out.push(FIELD_SEPARATOR);
-            out.extend_from_slice(field);
-        }
-        out.push(FIELD_SEPARATOR);
+        let mut out = format!("{oid}\x1f{name}<{email}>{name}<{email}>\x1f{date}\x1f").into_bytes();
         out.extend_from_slice(&trailer_lines(message));
         out.push(TRAILERS_END);
         out.extend_from_slice(message);
         out.push(b'\n');
         out
+    }
+
+    #[test]
+    fn a_unit_separator_inside_the_author_name_stays_in_the_name() {
+        let name = "Ada\u{1f}Voss";
+        let detail = parse_commit_detail(&detail_record(
+            OID_A,
+            name,
+            "ada@miskatonic.test",
+            "2026-10-21 11:10",
+            b"kept\n",
+        ))
+        .expect("a 0x1f in the name must not split the record");
+        assert_eq!(detail.author.name, name);
+        assert_eq!(detail.message, "kept\n");
     }
 
     #[test]
@@ -902,19 +923,10 @@ mod tests {
     }
 
     fn hover_record(message: &[u8], numstat: &[u8]) -> Vec<u8> {
-        let mut out = OID_A.as_bytes().to_vec();
-        for field in [
-            b"Ada Voss".as_slice(),
-            b"ada@miskatonic.test",
-            b"Ada Voss",
-            b"ada@miskatonic.test",
-            b"1792598400",
-            b"2026-10-21 11:10",
-        ] {
-            out.push(FIELD_SEPARATOR);
-            out.extend_from_slice(field);
-        }
-        out.push(FIELD_SEPARATOR);
+        let mut out = format!(
+            "{OID_A}\x1fAda Voss<ada@miskatonic.test>Ada Voss<ada@miskatonic.test>\x1f1792598400\x1f2026-10-21 11:10\x1f"
+        )
+        .into_bytes();
         out.extend_from_slice(&trailer_lines(message));
         out.push(TRAILERS_END);
         out.extend_from_slice(message);
