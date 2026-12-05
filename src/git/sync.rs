@@ -76,6 +76,19 @@ fn refspec_forbidden(ch: char) -> bool {
         || matches!(ch, ':' | '?' | '*' | '[' | '\\' | '^' | '~')
 }
 
+/// `safe.bareRepository=explicit` refuses a bare repository git finds on its
+/// own. A clone can track one, with its own hooks and `core.sshCommand`, and
+/// a write would run them. Reads stay without it, so opening a bare
+/// repository still works. Git older than 2.38 ignores the key.
+const BARE_GUARD: &[&str] = &["-c", "safe.bareRepository=explicit"];
+
+fn network_args<'a>(tail: &[&'a str]) -> Vec<&'a str> {
+    let mut args = Vec::with_capacity(BARE_GUARD.len() + tail.len());
+    args.extend_from_slice(BARE_GUARD);
+    args.extend_from_slice(tail);
+    args
+}
+
 /// Fetches the upstream of local `branch` into its remote-tracking ref.
 pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
     // `%(upstream)` comes from the last `remote` and the first `merge`, the
@@ -102,7 +115,8 @@ pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
                 "the branch has no upstream that can be fetched",
             )
         })?;
-    let args = request.args();
+    let fetch_args = request.args();
+    let args = network_args(&fetch_args);
     git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
     Ok(())
 }
@@ -131,7 +145,8 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
 /// Fast-forwards the current branch to its upstream. Anything else is an error
 /// and git leaves the repository as it was.
 pub fn pull_ff_only(git: &Git, root: &Path) -> Result<(), GitError> {
-    git.require_ok_for(root, PULL_FF_ONLY_ARGS, NETWORK_TIMEOUT)?;
+    let args = network_args(PULL_FF_ONLY_ARGS);
+    git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
     Ok(())
 }
 
