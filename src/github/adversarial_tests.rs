@@ -340,9 +340,13 @@ fn http_downgrade_and_foreign_redirects_are_not_requested() {
     for (start, location) in cases {
         let fake = script(&[(start, 302, &[("Location", location)], b"")]);
         let error = get(&fake, start, Some(&secret)).expect_err(location);
+        let message = error.to_string();
         assert!(
-            matches!(error, HttpError::NotAllowed) && !error.to_string().contains("pass"),
-            "{location} -> {error}"
+            matches!(error, HttpError::NotAllowed)
+                && message == "refused to request a URL that is not plain HTTPS on a GitHub host"
+                && !message.contains("pass")
+                && !message.contains(location),
+            "{location} -> {message}"
         );
         assert_eq!(fake.urls(), vec![(*start).to_owned()], "{location}");
         assert_token_only_on_api(&fake, &secret);
