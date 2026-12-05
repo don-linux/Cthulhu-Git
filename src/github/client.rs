@@ -184,7 +184,14 @@ pub fn commit_accounts(
         url.push_str(sha);
     }
     let response = http::get(transport, &url, token).map_err(ApiError::Http)?;
-    let limit = check(&response, now)?;
+    let limit = match check(&response, now) {
+        // A commit GitHub has never seen is a 404, the same status as a
+        // missing repository. Callers fall back to the default branch only
+        // for UnknownCommit; NotFound makes them stop for the session.
+        Err(ApiError::NotFound) if sha.is_some() => return Err(ApiError::UnknownCommit),
+        Ok(limit) => limit,
+        Err(error) => return Err(error),
+    };
     let accounts = parse_commit_accounts(&response.body).ok_or(ApiError::Malformed)?;
     Ok((accounts, limit))
 }
