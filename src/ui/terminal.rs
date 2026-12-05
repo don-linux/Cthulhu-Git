@@ -853,8 +853,7 @@ fn pty_pid(pty: &Pty) -> u32 {
     {
         pty.child_watcher()
             .pid()
-            .map(std::num::NonZeroU32::get)
-            .unwrap_or(0)
+            .map_or(0, std::num::NonZeroU32::get)
     }
 }
 
@@ -980,6 +979,8 @@ fn processes_in_session(_session: i32) -> Vec<u32> {
 
 #[cfg(windows)]
 fn kill_process_tree(pid: u32) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if pid <= 1 {
         return Ok(());
     }
@@ -987,8 +988,6 @@ fn kill_process_tree(pid: u32) -> Result<(), String> {
     let program = windows_taskkill_path(std::env::var("SystemRoot").ok().as_deref(), |path| {
         Path::new(path).is_file()
     })?;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     #[expect(
         clippy::disallowed_methods,
         reason = "this program is not git; repository commands are built in git::exec"
