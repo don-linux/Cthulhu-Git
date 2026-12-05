@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use cthulhu_git::git::{
-    Branch, Git, GitError, GraphTip, Head, History, HistoryGraph, RepoInfo, SHORT_OID_LEN,
-    branch_graph, branches, history, inspect, latest_commit, switch_branch,
+    Branch, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph, RepoInfo, SHORT_OID_LEN,
+    branch_graph, branches, graph_tips, head_commit_oid, inspect, latest_commit, short_oid,
+    switch_branch,
 };
 use tempfile::TempDir;
 
@@ -164,9 +165,34 @@ impl Repo {
         inspect(&self.git, &self.root).expect("inspect")
     }
 
-    fn open_history(&self, limit: usize) -> Result<History, GitError> {
+    fn open_history(&self, limit: usize) -> Result<HistoryGraph, GitError> {
         let info = inspect(&self.git, &self.root)?;
-        history(&self.git, &info.root, &info.head, limit)
+        self.graph_from(&info, limit)
+    }
+
+    /// The commits the window paints for this open: the checked-out branch,
+    /// or detached `HEAD`. An unborn branch asks git for nothing.
+    fn graph_from(&self, info: &RepoInfo, limit: usize) -> Result<HistoryGraph, GitError> {
+        if matches!(info.head, Head::Unborn(_)) {
+            return branch_graph(&self.git, &info.root, &[], limit);
+        }
+        let listed = branches(&self.git, &info.root, &info.head)?;
+        let candidates: Vec<GraphCandidate<'_>> = listed
+            .iter()
+            .map(|branch| GraphCandidate {
+                name: &branch.name,
+                oid: branch.oid.as_deref(),
+                current: branch.current,
+                committer_time: branch.committer_time,
+                checked: branch.current,
+            })
+            .collect();
+        let detached = match &info.head {
+            Head::Detached { .. } => Some(head_commit_oid(&self.git, &info.root)?),
+            _ => None,
+        };
+        let tips = graph_tips(&candidates, detached.as_deref());
+        branch_graph(&self.git, &info.root, &tips, limit)
     }
 
     /// Drops one loose object so a later history walk cannot read it.
@@ -248,8 +274,8 @@ fn assert_subject_preserved(summary: &str) {
     let hist = repo
         .open_history(5)
         .expect("weird but valid subject must not fail history");
-    assert_eq!(hist.commits.len(), 1);
-    assert_eq!(hist.commits[0].summary, summary);
+    assert_eq!(hist.rows.len(), 1);
+    assert_eq!(hist.rows[0].summary, summary);
     assert!(!hist.truncated);
 }
 
@@ -304,14 +330,14 @@ fn nul_byte_in_commit_subject_stays_in_history() {
     let hist = repo.open_history(10).unwrap_or_else(|error| {
         panic!("history must stay Ok when a commit subject contains NUL, got {error}")
     });
-    assert_eq!(hist.commits.len(), 2, "{hist:?}");
-    assert_eq!(hist.commits[0].oid, oid);
+    assert_eq!(hist.rows.len(), 2, "{hist:?}");
+    assert_eq!(hist.rows[0].oid, oid);
     assert!(
-        hist.commits[0].summary.starts_with("subject with NUL"),
+        hist.rows[0].summary.starts_with("subject with NUL"),
         "summary may truncate at the NUL but must keep the prefix, got {:?}",
-        hist.commits[0].summary
+        hist.rows[0].summary
     );
-    assert_eq!(hist.commits[1].summary, "normal parent");
+    assert_eq!(hist.rows[1].summary, "normal parent");
     assert!(!hist.truncated);
 }
 
@@ -349,12 +375,12 @@ fn sha256_branch_and_history_use_full_oids() {
     assert_eq!(info.head, Head::Branch("main".to_owned()));
 
     let hist = repo.open_history(10).expect("sha256 history");
-    assert_eq!(hist.commits.len(), 1);
-    assert_eq!(hist.commits[0].oid, oid);
-    assert_eq!(hist.commits[0].oid.len(), 64);
-    assert_eq!(hist.commits[0].short_oid(), &oid[..SHORT_OID_LEN]);
+    assert_eq!(hist.rows.len(), 1);
+    assert_eq!(hist.rows[0].oid, oid);
+    assert_eq!(hist.rows[0].oid.len(), 64);
+    assert_eq!(short_oid(&hist.rows[0].oid), &oid[..SHORT_OID_LEN]);
     assert_eq!(SHORT_OID_LEN, 12);
-    assert_eq!(hist.commits[0].summary, "hashed");
+    assert_eq!(hist.rows[0].summary, "hashed");
 }
 
 #[test]
@@ -529,8 +555,8 @@ fn missing_head_target_is_unborn_or_typed_error() {
             );
             if matches!(info.head, Head::Unborn(_)) {
                 assert_eq!(
-                    history(&repo.git, &info.root, &info.head, 5).expect("unborn history"),
-                    History::default()
+                    repo.graph_from(&info, 5).expect("unborn history"),
+                    HistoryGraph::default()
                 );
             }
         }
@@ -561,7 +587,7 @@ fn garbage_head_is_typed_error_or_unborn() {
                 "garbage HEAD must not look like a normal branch, got {:?}",
                 info.head
             );
-            let hist = history(&repo.git, &info.root, &info.head, 5);
+            let hist = repo.graph_from(&info, 5);
             if let Err(error) = hist {
                 let _ = error.to_string();
             }
@@ -593,9 +619,9 @@ fn branch_literally_named_head() {
     let hist = repo
         .open_history(10)
         .expect("history of the branch named HEAD");
-    assert_eq!(hist.commits.len(), 1);
-    assert_eq!(hist.commits[0].summary, "Awaken");
-    assert_eq!(hist.commits[0].short_oid().len(), SHORT_OID_LEN);
+    assert_eq!(hist.rows.len(), 1);
+    assert_eq!(hist.rows[0].summary, "Awaken");
+    assert_eq!(short_oid(&hist.rows[0].oid).len(), SHORT_OID_LEN);
 }
 
 #[test]
@@ -626,9 +652,9 @@ fn shallow_clone_returns_only_the_tip() {
     );
 
     let info = inspect(&repo.git, &shallow).expect("inspect shallow");
-    let hist = history(&repo.git, &info.root, &info.head, 10).expect("shallow history");
-    assert_eq!(hist.commits.len(), 1);
-    assert_eq!(hist.commits[0].summary, "second");
+    let hist = repo.graph_from(&info, 10).expect("shallow history");
+    assert_eq!(hist.rows.len(), 1);
+    assert_eq!(hist.rows[0].summary, "second");
     assert!(!hist.truncated);
 }
 
@@ -648,10 +674,10 @@ fn packed_refs_without_loose_ref_still_opens() {
     let info = repo.info();
     assert_eq!(info.head, Head::Branch("main".to_owned()));
     let hist = repo.open_history(10).expect("packed-refs history");
-    assert_eq!(hist.commits.len(), 1);
-    assert_eq!(hist.commits[0].oid, oid);
-    assert_eq!(hist.commits[0].summary, "Awaken");
-    assert_eq!(hist.commits[0].short_oid(), &oid[..SHORT_OID_LEN]);
+    assert_eq!(hist.rows.len(), 1);
+    assert_eq!(hist.rows[0].oid, oid);
+    assert_eq!(hist.rows[0].summary, "Awaken");
+    assert_eq!(short_oid(&hist.rows[0].oid), &oid[..SHORT_OID_LEN]);
 }
 
 #[cfg(unix)]
@@ -712,8 +738,8 @@ fn non_utf8_directory_name_inspects() {
     assert!(!info.name.is_empty());
     assert_eq!(info.head, Head::Unborn("main".to_owned()));
     assert_eq!(
-        history(&repo.git, &info.root, &info.head, 5).expect("history"),
-        History::default()
+        repo.graph_from(&info, 5).expect("history"),
+        HistoryGraph::default()
     );
 }
 
@@ -797,9 +823,9 @@ fn history_limit_one_on_two_commits_is_truncated() {
     repo.commit("second");
 
     let hist = repo.open_history(1).expect("history");
-    assert_eq!(hist.commits.len(), 1);
+    assert_eq!(hist.rows.len(), 1);
     assert!(hist.truncated);
-    assert_eq!(hist.commits[0].summary, "second");
+    assert_eq!(hist.rows[0].summary, "second");
 }
 
 #[test]
@@ -814,13 +840,13 @@ fn history_limit_usize_max_returns_every_commit() {
         panic!("usize::MAX must not wrap to --max-count=0 or fail git, got {error}")
     });
     assert_eq!(
-        hist.commits.len(),
+        hist.rows.len(),
         2,
         "usize::MAX must not be passed to git as 0"
     );
     assert!(!hist.truncated);
-    assert_eq!(hist.commits[0].summary, "second");
-    assert_eq!(hist.commits[1].summary, "first");
+    assert_eq!(hist.rows[0].summary, "second");
+    assert_eq!(hist.rows[1].summary, "first");
 }
 
 #[test]
@@ -855,7 +881,7 @@ fn merge_commit_is_listed_once_newest_first() {
 
     let hist = repo.open_history(10).expect("merge history");
     let summaries: Vec<&str> = hist
-        .commits
+        .rows
         .iter()
         .map(|commit| commit.summary.as_str())
         .collect();
@@ -1334,8 +1360,8 @@ fn unborn_repository_opens_without_a_history_graph() {
     assert_eq!(info.head, Head::Unborn("main".to_owned()));
 
     assert_eq!(
-        history(&repo.git, &info.root, &info.head, 10).expect("unborn history is empty"),
-        History::default()
+        repo.graph_from(&info, 10).expect("unborn history is empty"),
+        HistoryGraph::default()
     );
     assert_eq!(
         branch_graph(&repo.git, &info.root, &[], 10).expect("no tip does not run git log"),
@@ -1371,10 +1397,6 @@ fn detached_head_opens_when_the_history_walk_fails() {
             short_oid: tip[..SHORT_OID_LEN].to_owned(),
         }
     );
-
-    let logged = history(&repo.git, &info.root, &info.head, 10)
-        .expect_err("history walk fails on its own call");
-    assert_history_failure_stays_off_the_open(logged);
 
     let tips = [GraphTip {
         name: "HEAD".to_owned(),

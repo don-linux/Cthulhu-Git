@@ -6,8 +6,8 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
-    Branch, Commit, CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine,
-    FileDiff, GraphBranch, GraphCommit, GraphRow, GraphTip, Head, HistoryGraph, Person, RepoInfo,
+    Branch, CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff,
+    GraphBranch, GraphCommit, GraphRow, GraphTip, Head, HistoryGraph, Person, RepoInfo,
     SHORT_OID_LEN, Upstream, layout_graph,
 };
 use cthulhu_git::github::GitHubRepo;
@@ -136,7 +136,13 @@ fn tip(oid: &str) -> GraphTip {
     }
 }
 
-fn opened(name: &str, commits: &[Commit], truncated: bool) -> OpenedRepo {
+/// A commit the history fixtures name. The window paints [`GraphCommit`].
+struct FixtureCommit {
+    oid: String,
+    summary: String,
+}
+
+fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> OpenedRepo {
     let author = person("Ada Lovelace", "ada@example.invalid");
     let mut graph = linear_graph(commits, &author);
     graph.truncated = truncated;
@@ -182,7 +188,7 @@ fn opened(name: &str, commits: &[Commit], truncated: bool) -> OpenedRepo {
 fn opened_graph(name: &str, graph: HistoryGraph) -> OpenedRepo {
     let mut repo = opened(
         name,
-        &[Commit {
+        &[FixtureCommit {
             oid: graph
                 .rows
                 .first()
@@ -206,7 +212,7 @@ fn opened_graph(name: &str, graph: HistoryGraph) -> OpenedRepo {
 }
 
 /// One lane, each commit the parent of the one above it, `main` on the newest.
-fn linear_graph(commits: &[Commit], author: &Person) -> HistoryGraph {
+fn linear_graph(commits: &[FixtureCommit], author: &Person) -> HistoryGraph {
     let inputs: Vec<GraphCommit> = commits
         .iter()
         .enumerate()
@@ -238,7 +244,7 @@ fn linear_graph(commits: &[Commit], author: &Person) -> HistoryGraph {
 fn opened_while_history_loads(name: &str) -> OpenedRepo {
     let mut repo = opened(
         name,
-        &[Commit {
+        &[FixtureCommit {
             oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
             summary: "field notes from the estuary".to_owned(),
         }],
@@ -251,7 +257,7 @@ fn opened_while_history_loads(name: &str) -> OpenedRepo {
 fn one_commit(summary: &str) -> OpenedRepo {
     opened(
         summary,
-        &[Commit {
+        &[FixtureCommit {
             oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
             summary: summary.to_owned(),
         }],
@@ -987,8 +993,8 @@ fn double_clicking_a_divider_resets_only_that_column() {
 
 #[test]
 fn a_thousand_commits_stay_virtualized() {
-    let commits: Vec<Commit> = (0..1000)
-        .map(|index| Commit {
+    let commits: Vec<FixtureCommit> = (0..1000)
+        .map(|index| FixtureCommit {
             oid: format!("{index:040x}"),
             summary: format!("row-{index:04}"),
         })
@@ -1835,11 +1841,11 @@ fn two_commits() -> (OpenedRepo, String, String) {
     let repo = opened(
         "pick-commit",
         &[
-            Commit {
+            FixtureCommit {
                 oid: newer.clone(),
                 summary: "newer estuary note".to_owned(),
             },
-            Commit {
+            FixtureCommit {
                 oid: older.clone(),
                 summary: "older estuary note".to_owned(),
             },

@@ -9,8 +9,8 @@ use std::process::Command;
 
 use cthulhu_git::git::{
     CommitFile, CommitStats, DiffKind, Divergence, Git, GitError, GraphCandidate, GraphTip, Head,
-    History, Person, Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches,
-    commit_hover, file_diff, glance, graph_tips, head_commit_oid, history, inspect, latest_commit,
+    HistoryGraph, Person, Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches,
+    commit_hover, file_diff, glance, graph_tips, head_commit_oid, inspect, latest_commit,
     pull_ff_only, remotes,
 };
 use tempfile::TempDir;
@@ -109,9 +109,25 @@ impl Fixture {
         );
     }
 
-    fn history(&self, limit: usize) -> History {
+    fn history(&self, limit: usize) -> HistoryGraph {
         let info = self.inspect();
-        history(&self.git, &info.root, &info.head, limit).expect("history")
+        let listed = branches(&self.git, &info.root, &info.head).expect("branches");
+        let candidates: Vec<GraphCandidate<'_>> = listed
+            .iter()
+            .map(|branch| GraphCandidate {
+                name: &branch.name,
+                oid: branch.oid.as_deref(),
+                current: branch.current,
+                committer_time: branch.committer_time,
+                checked: branch.current,
+            })
+            .collect();
+        let detached = match &info.head {
+            Head::Detached { .. } => Some(head_commit_oid(&self.git, &info.root).expect("head")),
+            _ => None,
+        };
+        let tips = graph_tips(&candidates, detached.as_deref());
+        branch_graph(&self.git, &info.root, &tips, limit).expect("graph")
     }
 }
 
@@ -264,7 +280,7 @@ fn history_lists_newest_first_with_full_oid() {
 
     let history = fixture.history(100);
     let summaries: Vec<_> = history
-        .commits
+        .rows
         .iter()
         .map(|commit| commit.summary.as_str())
         .collect();
@@ -274,9 +290,9 @@ fn history_lists_newest_first_with_full_oid() {
     );
     assert!(!history.truncated);
 
-    let latest = history.latest().expect("latest commit");
+    let latest = history.rows.first().expect("latest commit");
     assert_eq!(latest.oid, head);
-    assert_eq!(latest.short_oid(), &head[..SHORT_OID_LEN]);
+    assert_eq!(&latest.oid[..SHORT_OID_LEN], &head[..SHORT_OID_LEN]);
 }
 
 #[test]
@@ -286,9 +302,9 @@ fn history_is_truncated_at_the_limit() {
     fixture.commit("Third");
 
     let history = fixture.history(2);
-    assert_eq!(history.commits.len(), 2);
+    assert_eq!(history.rows.len(), 2);
     assert!(history.truncated);
-    assert_eq!(history.commits[0].summary, "Third");
+    assert_eq!(history.rows[0].summary, "Third");
 
     assert!(!fixture.history(3).truncated);
 }
@@ -300,7 +316,7 @@ fn history_follows_a_detached_head() {
     fixture.git(&["checkout", "--detach", "HEAD~1"]);
     let summaries: Vec<_> = fixture
         .history(10)
-        .commits
+        .rows
         .into_iter()
         .map(|commit| commit.summary)
         .collect();
@@ -310,7 +326,7 @@ fn history_follows_a_detached_head() {
 #[test]
 fn empty_repository_has_empty_history() {
     let fixture = Fixture::init();
-    assert_eq!(fixture.history(10), History::default());
+    assert_eq!(fixture.history(10), HistoryGraph::default());
 }
 
 #[test]

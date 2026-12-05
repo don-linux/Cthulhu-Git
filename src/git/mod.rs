@@ -34,9 +34,9 @@ pub use graph::{
     LANE_COLORS, branch_graph, graph_tips, head_commit_oid, layout_graph, painted_lane_color,
 };
 pub use log::{
-    Commit, CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff,
-    History, Person, SHORT_OID_LEN, commit_hover, email_key, file_diff, fold_co_authors, history,
-    latest_commit, parse_co_authors, short_oid,
+    CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, Person,
+    SHORT_OID_LEN, commit_hover, email_key, file_diff, fold_co_authors, latest_commit,
+    parse_co_authors, short_oid,
 };
 pub use reap::reap_process_tree;
 pub use remotes::{Remote, remotes};
