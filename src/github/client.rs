@@ -225,13 +225,19 @@ pub enum FetchError {
 /// Downloads an image. Never sends the token.
 pub fn fetch_image(transport: &dyn Transport, url: &str) -> Result<Vec<u8>, FetchError> {
     let response = http::get(transport, url, None).map_err(|error| match error {
-        HttpError::NotAllowed | HttpError::TooLarge => FetchError::Missing,
-        HttpError::TimedOut | HttpError::Connect | HttpError::Tls(_) => FetchError::Unavailable,
-        other => FetchError::Failed(other.to_string()),
+        HttpError::NotAllowed | HttpError::TooLarge | HttpError::TooManyRedirects => {
+            FetchError::Missing
+        }
+        HttpError::TimedOut | HttpError::Connect | HttpError::Tls(_) | HttpError::Transport(_) => {
+            FetchError::Unavailable
+        }
     })?;
     match response.status {
         200 if !response.body.is_empty() => Ok(response.body),
         200 | 404 | 410 => Err(FetchError::Missing),
+        // 408/425/429 and 5xx are the host, not a missing picture. Remembering
+        // them as a miss keeps the initials until the cache entry expires.
+        408 | 425 | 429 | 500..=599 => Err(FetchError::Unavailable),
         status => Err(FetchError::Failed(format!("HTTP {status}"))),
     }
 }
@@ -421,5 +427,26 @@ mod tests {
             Err(FetchError::Missing)
         );
         assert!(fake.urls().iter().all(|url| !url.contains("evil")));
+    }
+
+    #[test]
+    fn a_rate_limit_or_server_error_is_retried_and_a_404_is_not() {
+        let url = "https://avatars.githubusercontent.com/u/1?s=96";
+        let fake = FakeTransport::default();
+        assert_eq!(
+            fetch_image(&fake, url),
+            Err(FetchError::Unavailable),
+            "a transport failure must not be stored as a miss"
+        );
+        for status in [408, 425, 429, 500, 503] {
+            fake.reply(url, status, &[], b"");
+            assert_eq!(
+                fetch_image(&fake, url),
+                Err(FetchError::Unavailable),
+                "HTTP {status}"
+            );
+        }
+        fake.reply(url, 404, &[], b"");
+        assert_eq!(fetch_image(&fake, url), Err(FetchError::Missing));
     }
 }
