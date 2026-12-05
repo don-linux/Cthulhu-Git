@@ -3,6 +3,7 @@
 //! cells that must stay inside their columns, and the opening line while
 //! history is still loading.
 
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
@@ -10,7 +11,7 @@ use cthulhu_git::git::{
     GraphBranch, GraphCommit, GraphRow, GraphTip, Head, HistoryGraph, Person, RepoInfo,
     SHORT_OID_LEN, Upstream, layout_graph,
 };
-use cthulhu_git::github::GitHubRepo;
+use cthulhu_git::github::{GitHubRepo, HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::accesskit::Role;
 use eframe::egui::output::OutputCommand;
@@ -40,6 +41,7 @@ struct Screen {
     /// This repository's history graph is still being read.
     history_loading: bool,
     actions: Vec<Action>,
+    avatars: AvatarService,
 }
 
 struct RowText<'a> {
@@ -68,6 +70,7 @@ fn screen(
         detail_open,
         history_loading: false,
         actions: Vec::new(),
+        avatars: AvatarService::disabled(),
     }
 }
 
@@ -87,7 +90,6 @@ fn harness_from(
         .build_ui_state(
             |ui, screen| {
                 theme::apply(ui.ctx(), theme::DEFAULT_THEME);
-                let mut avatars = AvatarService::disabled();
                 let produced = repo_view::show(
                     ui,
                     &mut screen.repo,
@@ -101,7 +103,7 @@ fn harness_from(
                         history_loading: screen.history_loading,
                         busy: false,
                     },
-                    &mut avatars,
+                    &mut screen.avatars,
                 );
                 for action in &produced {
                     match action {
@@ -2120,6 +2122,82 @@ fn selecting_a_commit_opens_a_closed_detail_sidebar() {
     assert_eq!(detail_toggles(&harness.state().actions[before..]), 1);
     settle(&mut harness);
     assert_selected(&harness, &newer);
+}
+
+/// GitHub's API with one commit, by Ada, and her picture. Gravatar has
+/// nobody. Reports each URL asked for.
+struct AdasCommit {
+    oid: String,
+    asked: Mutex<mpsc::Sender<String>>,
+}
+
+impl Transport for AdasCommit {
+    fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
+        let _ = self.asked.lock().unwrap().send(url.to_owned());
+        let (status, body) = if url.starts_with("https://api.github.com/") {
+            let commit = format!(
+                r#"[{{"sha": "{}", "commit": {{"author": {{"email": "ada@example.invalid"}}, "committer": null}},
+                    "author": {{"avatar_url": "https://avatars.githubusercontent.com/u/1?v=4"}}, "committer": null}}]"#,
+                self.oid
+            );
+            (200, commit.into_bytes())
+        } else if url.starts_with("https://avatars.githubusercontent.com/") {
+            let mut picture = Vec::new();
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]))
+                .write_to(
+                    &mut std::io::Cursor::new(&mut picture),
+                    image::ImageFormat::Png,
+                )
+                .expect("encode");
+            (200, picture)
+        } else {
+            (404, Vec::new())
+        };
+        Ok(HttpResponse {
+            status,
+            headers: Vec::new(),
+            body,
+        })
+    }
+}
+
+/// The row's commit is the author's, so GitHub's account for it says nothing
+/// about a co-author: theirs is looked up by address alone.
+#[test]
+fn a_co_author_is_not_given_the_authors_picture() {
+    let mut repo = one_commit("field notes from the estuary");
+    repo.github = Some(GitHubRepo {
+        owner: "ada".to_owned(),
+        name: "notes".to_owned(),
+    });
+    repo.graph.rows[0].co_authors = vec![person("Grace Hopper", "grace@example.invalid")];
+    let (sender, asked) = mpsc::channel();
+    let transport = AdasCommit {
+        oid: repo.graph.rows[0].oid.clone(),
+        asked: Mutex::new(sender),
+    };
+    let mut screen = screen(repo, HistoryColumns::default(), false, false);
+    screen.avatars = AvatarService::with_transport(Arc::new(transport), None, true);
+    let mut harness = harness(history_window(), screen);
+    harness.step();
+    // One listing, Ada's picture, and Gravatar for Grace.
+    let mut hosts: Vec<String> = (0..3)
+        .map(|_| {
+            let url = asked
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a lookup stalled");
+            url.split('/').nth(2).unwrap_or_default().to_owned()
+        })
+        .collect();
+    hosts.sort();
+    assert_eq!(
+        hosts,
+        [
+            "api.github.com",
+            "avatars.githubusercontent.com",
+            "gravatar.com"
+        ]
+    );
 }
 
 #[test]

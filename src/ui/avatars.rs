@@ -712,21 +712,76 @@ mod tests {
         );
     }
 
+    /// A picture is kept for a week and a miss for a day, then asked again.
     #[test]
-    fn a_stale_entry_is_unknown() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let cache = DiskCache {
-            dir: dir.path().to_path_buf(),
+    fn the_disk_cache_keeps_an_entry_for_its_age() {
+        const DAY: Duration = Duration::from_hours(24);
+        let rows = [
+            ("a picture of three days", "img", 3 * DAY, true),
+            ("a picture of eight days", "img", 8 * DAY, false),
+            (
+                "a miss of 25 hours",
+                "miss",
+                DAY + Duration::from_hours(1),
+                false,
+            ),
+        ];
+        for (case, extension, age, kept) in rows {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let cache = DiskCache {
+                dir: dir.path().to_path_buf(),
+            };
+            if extension == "img" {
+                cache.store_image("old@example.test", b"bytes");
+            } else {
+                cache.store_miss("old@example.test");
+            }
+            fs::File::options()
+                .write(true)
+                .open(cache.path("old@example.test", extension))
+                .and_then(|file| file.set_modified(SystemTime::now() - age))
+                .expect("age the file");
+            let found = !matches!(cache.lookup("old@example.test"), Cached::Unknown);
+            assert_eq!(found, kept, "{case:?}");
+        }
+    }
+
+    /// Only the newest pictures stay on the GPU; an older one is read again
+    /// from the disk cache when it scrolls back.
+    #[test]
+    fn the_oldest_picture_leaves_the_gpu_past_the_cap() {
+        let ctx = Context::default();
+        let mut service = AvatarService::disabled();
+        let picture = decode(&png(8, 8)).expect("png");
+        let key = |index: usize| format!("{index}@example.test");
+        let ready = |service: &AvatarService| {
+            service
+                .entries
+                .values()
+                .filter(|entry| matches!(entry, Entry::Ready(_)))
+                .count()
         };
-        cache.store_miss("old@example.test");
-        let path = cache.path("old@example.test", "miss");
-        let old = SystemTime::now() - MISS_TTL - Duration::from_secs(60);
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(old))
-            .expect("age the file");
-        assert!(matches!(cache.lookup("old@example.test"), Cached::Unknown));
+        for index in 0..=MAX_TEXTURES {
+            service
+                .done_tx
+                .send(Done {
+                    key: key(index),
+                    loaded: Loaded::Image(picture.clone()),
+                    generation: 0,
+                })
+                .expect("send");
+            if index + 1 == MAX_TEXTURES {
+                service.poll(&ctx);
+                assert_eq!(ready(&service), MAX_TEXTURES, "at the cap");
+            }
+        }
+        service.poll(&ctx);
+        assert_eq!(ready(&service), MAX_TEXTURES, "past the cap");
+        assert!(
+            !service.entries.contains_key(&key(0)),
+            "the oldest is still kept"
+        );
+        assert!(service.entries.contains_key(&key(1)));
     }
 
     #[test]
@@ -812,6 +867,8 @@ mod tests {
         /// Turn avatars off while the first request is held, then let it go.
         TurnOff,
         TurnOn,
+        /// Every retry is due.
+        Expire,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -831,6 +888,8 @@ mod tests {
         avatar: Reply,
         gravatar: Reply,
         hold: bool,
+        /// A token is set first; the API answers 401 to it.
+        rejected_token: bool,
         steps: &'static [Step],
         /// Every request, in order.
         asked: &'static [Host],
@@ -848,6 +907,7 @@ mod tests {
             avatar: Reply::Status(404),
             gravatar: Reply::Status(404),
             hold: false,
+            rejected_token: false,
             steps: &[Step::Ask { repo: false }],
             asked: &[Host::Gravatar],
             end: End::MissingWithoutRepo,
@@ -860,6 +920,7 @@ mod tests {
             avatar: Reply::Status(404),
             gravatar: Reply::Status(404),
             hold: false,
+            rejected_token: false,
             steps: &[Step::Ask { repo: false }, Step::Ask { repo: true }],
             // A 404 for the head is an unpushed commit: the default branch is listed next.
             asked: &[Host::Gravatar, Host::Api, Host::Api, Host::Gravatar],
@@ -873,20 +934,26 @@ mod tests {
             avatar: Reply::TimedOut,
             gravatar: Reply::Picture,
             hold: false,
+            rejected_token: false,
             steps: &[Step::Ask { repo: false }],
             asked: &[Host::Avatar, Host::Gravatar],
             end: End::Picture,
             miss_file: false,
         },
         Lookup {
-            case: "every URL timed out: no miss is stored",
+            case: "every URL timed out: no miss is stored, and a due retry asks again",
             people: &[NOREPLY],
             api: Reply::Status(404),
             avatar: Reply::TimedOut,
             gravatar: Reply::TimedOut,
             hold: false,
-            steps: &[Step::Ask { repo: false }],
-            asked: &[Host::Avatar, Host::Gravatar],
+            rejected_token: false,
+            steps: &[
+                Step::Ask { repo: false },
+                Step::Expire,
+                Step::Ask { repo: false },
+            ],
+            asked: &[Host::Avatar, Host::Gravatar, Host::Avatar, Host::Gravatar],
             end: End::RetryLater,
             miss_file: false,
         },
@@ -897,6 +964,7 @@ mod tests {
             avatar: Reply::Status(404),
             gravatar: Reply::Picture,
             hold: true,
+            rejected_token: false,
             steps: &[
                 Step::Ask { repo: false },
                 Step::TurnOff,
@@ -914,9 +982,49 @@ mod tests {
             avatar: Reply::Status(404),
             gravatar: Reply::Status(404),
             hold: true,
+            rejected_token: false,
             steps: &[Step::Ask { repo: true }, Step::TurnOff],
             asked: &[Host::Api],
             end: End::RetryNow,
+            miss_file: false,
+        },
+        Lookup {
+            case: "the API fails for now: asked again later, no miss stored",
+            people: &["ada@miskatonic.test"],
+            api: Reply::Status(500),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Status(404),
+            hold: false,
+            rejected_token: false,
+            steps: &[Step::Ask { repo: true }],
+            asked: &[Host::Api, Host::Gravatar],
+            end: End::RetryLater,
+            miss_file: false,
+        },
+        Lookup {
+            case: "a rejected token is dropped and the API asked without it",
+            people: &["ada@miskatonic.test"],
+            api: Reply::Status(401),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Status(404),
+            hold: false,
+            rejected_token: true,
+            steps: &[Step::Ask { repo: true }],
+            asked: &[Host::Api, Host::Api, Host::Gravatar],
+            end: End::Missing,
+            miss_file: true,
+        },
+        Lookup {
+            case: "a picture, then avatars off: initials",
+            people: &["ada@miskatonic.test"],
+            api: Reply::Status(404),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Picture,
+            hold: false,
+            rejected_token: false,
+            steps: &[Step::Ask { repo: false }, Step::TurnOff],
+            asked: &[Host::Gravatar],
+            end: End::Picture,
             miss_file: false,
         },
     ];
@@ -980,6 +1088,16 @@ mod tests {
                 .map(|email| person("Someone", email))
                 .collect();
             let held = || net.held.load(Ordering::SeqCst);
+            if row.rejected_token {
+                service.set_token(Some(Token::new("ghp_rejectedtokenvalue")));
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while service.applied.load(Ordering::SeqCst)
+                    != service.generation.load(Ordering::SeqCst)
+                    && Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
             for step in row.steps {
                 match *step {
                     Step::Ask { repo } => {
@@ -995,6 +1113,13 @@ mod tests {
                         settle(&mut service, &ctx, &people, || false);
                     }
                     Step::TurnOn => service.set_enabled(true),
+                    Step::Expire => {
+                        for entry in service.entries.values_mut() {
+                            if let Entry::Retry(at) = entry {
+                                *at = Instant::now();
+                            }
+                        }
+                    }
                 }
             }
             let asked: Vec<Host> = net
@@ -1016,7 +1141,20 @@ mod tests {
                     Some(Entry::Pending) | None => panic!("{case:?}: no answer for {someone:?}"),
                 };
                 assert_eq!(end, row.end, "{case:?}: {someone:?}");
+                if end == End::Picture {
+                    let on = service.enabled.load(Ordering::SeqCst);
+                    let shown = service.texture(&ctx, someone, None, None).is_some();
+                    assert_eq!(
+                        shown, on,
+                        "{case:?}: a picture shows only while avatars are on"
+                    );
+                }
             }
+            assert_eq!(
+                service.api_status().token_rejected,
+                row.rejected_token,
+                "{case:?}"
+            );
             let miss_file = fs::read_dir(dir.path()).expect("cache dir").any(|entry| {
                 entry
                     .expect("entry")
