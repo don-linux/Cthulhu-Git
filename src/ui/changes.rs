@@ -360,11 +360,13 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
 }
 
 fn paint_diff(ui: &mut Ui, diff: &FileDiff, palette: &Palette) {
+    // Only the line cap's notice comes with lines, which follow it.
     if let Some(notice) = &diff.notice {
         ui.label(RichText::new(notice).color(palette.text_muted));
-        return;
-    }
-    if diff.lines.is_empty() {
+        if diff.lines.is_empty() {
+            return;
+        }
+    } else if diff.lines.is_empty() {
         ui.label(RichText::new("No line changes.").color(palette.text_muted));
         return;
     }
@@ -472,7 +474,37 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use egui_kittest::kittest::Queryable;
+
     use super::*;
+
+    #[test]
+    fn a_cut_patch_shows_the_notice_and_its_lines() {
+        let line = |text: &str| DiffLine {
+            kind: DiffKind::Added,
+            old: None,
+            new: Some(1),
+            text: text.to_owned(),
+        };
+        let diff = FileDiff {
+            notice: Some("Showing the first 50,000 lines.".to_owned()),
+            columns: 11,
+            lines: vec![line("first line"), line("second line")],
+        };
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let harness =
+            egui_kittest::Harness::builder().build_ui(|ui| paint_diff(ui, &diff, &palette));
+        for text in [
+            "Showing the first 50,000 lines.",
+            "first line",
+            "second line",
+        ] {
+            assert!(
+                harness.query_by_label(text).is_some(),
+                "{text:?} is not on screen"
+            );
+        }
+    }
 
     /// Same hole as the hover cache: a loading patch was stored without an
     /// order entry, so the cap never dropped a finished read.
