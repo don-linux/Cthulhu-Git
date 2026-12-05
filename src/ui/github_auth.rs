@@ -11,6 +11,7 @@ use cthulhu_git::github::{
     self, ApiError, GitHubUser, RateLimit, Token, TokenStoreError, UreqTransport,
 };
 use eframe::egui::{Context, Id, TextEdit};
+use zeroize::Zeroize;
 
 /// The token field, so its undo history can be cleared.
 pub fn token_field_id() -> Id {
@@ -139,7 +140,9 @@ impl GitHubAuth {
     /// Drops the typed text, its allocation, and the field's undo history,
     /// where egui keeps earlier versions of the text.
     fn forget_draft(&mut self, ctx: &Context) {
-        self.draft = String::new();
+        // Overwrite the bytes, then drop the length. Replacing the `String`
+        // frees the allocation with the token still in it.
+        self.draft.zeroize();
         if let Some(mut state) = TextEdit::load_state(ctx, token_field_id()) {
             state.clear_undoer();
             state.store(ctx, token_field_id());
@@ -290,6 +293,22 @@ impl GitHubAuth {
 mod tests {
     use super::*;
     use eframe::egui::Context;
+
+    #[test]
+    fn forget_draft_wipes_the_typed_token() {
+        let ctx = Context::default();
+        let mut auth = GitHubAuth {
+            draft: "ghp_abcdefghijklmnopqrstuvwxyz".to_owned(),
+            ..GitHubAuth::default()
+        };
+        let capacity = auth.draft.capacity();
+        auth.forget_draft(&ctx);
+        assert!(auth.draft.is_empty());
+        assert!(
+            auth.draft.capacity() >= capacity,
+            "the allocation was freed with the token still in it"
+        );
+    }
 
     #[test]
     fn a_failed_delete_does_not_clear_the_keychain_flag() {
