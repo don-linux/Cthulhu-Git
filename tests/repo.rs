@@ -855,6 +855,39 @@ fn glance_without_an_upstream_leaves_that_line_empty() {
     assert!(glance.upstream.is_none());
 }
 
+/// `%(refname:short)` prints `heads/v1` and `heads/HEAD` when those names are
+/// ambiguous. The repository must still open, under the real branch names.
+#[test]
+fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
+    let repo = Fixture::with_commit();
+    repo.git(&["tag", "v1"]);
+    repo.git(&["branch", "v1"]);
+    // `git branch HEAD` refuses the name. The ref can still exist.
+    repo.git(&["update-ref", "refs/heads/HEAD", "HEAD"]);
+
+    let info = repo.inspect();
+    let listed = branches(&repo.git, &info.root, &info.head).expect("branches");
+    let names: Vec<&str> = listed.iter().map(|branch| branch.name.as_str()).collect();
+    assert!(names.contains(&"main"), "{names:?}");
+    assert!(names.contains(&"v1"), "{names:?}");
+    assert!(names.contains(&"HEAD"), "{names:?}");
+    assert!(names.iter().all(|name| !name.contains('/')), "{names:?}");
+    let v1 = listed
+        .iter()
+        .find(|branch| branch.name == "v1")
+        .expect("v1");
+    assert!(v1.commit_count >= 1, "{v1:?}");
+
+    let oid = repo.git(&["rev-parse", "HEAD"]);
+    let hover = commit_hover(&repo.git, &info.root, &oid).expect("hover");
+    assert!(hover.tags.iter().any(|tag| tag == "v1"), "{:?}", hover.tags);
+    assert!(
+        hover.tags.iter().all(|tag| !tag.starts_with("tags/")),
+        "{:?}",
+        hover.tags
+    );
+}
+
 fn is_local_stamp(stamp: &str) -> bool {
     let bytes = stamp.as_bytes();
     bytes.len() == 16
