@@ -158,9 +158,17 @@ fn parse_divergence(stdout: &[u8]) -> Option<Divergence> {
         return None;
     }
     Some(Divergence {
-        ahead: ahead.parse().ok()?,
-        behind: behind.parse().ok()?,
+        ahead: count(ahead)?,
+        behind: count(behind)?,
     })
+}
+
+/// Digits only. `str::parse` accepts `+5`, which is not a count git prints.
+fn count(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 #[cfg(test)]
@@ -223,6 +231,8 @@ mod tests {
         assert_eq!(parse_divergence(b"2\n"), None);
         assert_eq!(parse_divergence(b"2\t1\t0\n"), None);
         assert_eq!(parse_divergence(b"2\t-1\n"), None);
+        assert_eq!(parse_divergence(b"+2\t1\n"), None);
+        assert_eq!(parse_divergence(b"2\t+1\n"), None);
         assert_eq!(parse_divergence(b"ahead\t1\n"), None);
         assert_eq!(parse_divergence(b"1\t2\nextra\n"), None);
     }

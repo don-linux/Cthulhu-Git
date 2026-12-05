@@ -211,15 +211,23 @@ fn parse_ahead_behind(track: &str) -> Option<(u64, u64)> {
     let inner = track.strip_prefix('[')?.strip_suffix(']')?;
     if let Some(rest) = inner.strip_prefix("ahead ") {
         if let Some((ahead, behind)) = rest.split_once(", behind ") {
-            return Some((ahead.parse().ok()?, behind.parse().ok()?));
+            return Some((count(ahead)?, count(behind)?));
         }
-        return Some((rest.parse().ok()?, 0));
+        return Some((count(rest)?, 0));
     }
     let behind = inner.strip_prefix("behind ")?;
     if behind.contains("ahead ") {
         return None;
     }
-    Some((0, behind.parse().ok()?))
+    Some((0, count(behind)?))
+}
+
+/// Digits only. `str::parse` accepts `+5`, which is not a count git prints.
+fn count(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
@@ -457,5 +465,18 @@ mod tests {
             ["alpha", "zeta"]
         );
         assert!(finished.iter().all(|branch| !branch.current));
+    }
+
+    #[test]
+    fn a_leading_plus_is_not_a_count() {
+        assert_eq!(parse_ahead_behind("[ahead +1]"), None);
+        assert_eq!(parse_ahead_behind("[ahead +1, behind 2]"), None);
+        assert_eq!(parse_ahead_behind("[behind +3]"), None);
+        assert_eq!(parse_ahead_behind("[ahead 4, behind +1]"), None);
+        assert_eq!(parse_ahead_behind("[ahead 4, behind 1]"), Some((4, 1)));
+        assert!(
+            parse_ref_line(b"main\x1fabc\x1f\x1f\x1f\x1f+5").is_none(),
+            "a committer time of +5 is not a timestamp"
+        );
     }
 }
