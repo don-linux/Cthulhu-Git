@@ -565,6 +565,8 @@ const NOTICE_BINARY: &str = "Binary file.";
 const NOTICE_SUBMODULE: &str = "Submodule update.";
 const NOTICE_MODE: &str = "File mode changed.";
 const NOTICE_EMPTY: &str = "No line changes.";
+const NOTICE_NOT_UTF8: &str =
+    "File name is not valid UTF-8. Open the repository in a terminal to see its changes.";
 
 /// The patch of one path. `path` is the post-image path, or the removed path
 /// for a deletion. `:(literal)` keeps a path that starts with `:` from being
@@ -597,6 +599,15 @@ pub fn file_diff(git: &Git, root: &Path, oid: &str, path: &str) -> Result<FileDi
         spec.as_str(),
     ];
     let output = git.require_ok(root, &args)?;
+    // Git listed the name lossy. That name matches no file, so `git show`
+    // prints nothing and the view would say there are no line changes.
+    if output.stdout.is_empty() && path.contains(char::REPLACEMENT_CHARACTER) {
+        return Ok(FileDiff {
+            notice: Some(NOTICE_NOT_UTF8.to_owned()),
+            lines: Vec::new(),
+            columns: 0,
+        });
+    }
     Ok(parse_file_diff(&String::from_utf8_lossy(&output.stdout)))
 }
 
@@ -764,6 +775,66 @@ pub fn short_oid(oid: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    /// Git lists a Latin-1 name with U+FFFD. Asking for that lossy name
+    /// matches no file, so the patch must say why instead of "No line changes."
+    /// macOS rejects the name at creation (`Illegal byte sequence`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_latin1_file_name_is_not_an_empty_patch() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::process::Command;
+
+        let dir = tempfile::TempDir::new().expect("temp");
+        let git = super::super::exec::Git::discover().expect("git");
+        let run = |args: &[&str]| {
+            let status = Command::new(&git.path)
+                .current_dir(dir.path())
+                .args(args)
+                .status()
+                .expect("git");
+            assert!(status.success(), "{args:?}");
+        };
+        run(&["init", "-q"]);
+        std::fs::write(
+            dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt")),
+            "hola\n",
+        )
+        .expect("write");
+        run(&[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=T",
+            "add",
+            "-A",
+        ]);
+        run(&[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=T",
+            "commit",
+            "-q",
+            "-m",
+            "latin-1",
+        ]);
+        let oid = String::from_utf8(
+            Command::new(&git.path)
+                .current_dir(dir.path())
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .expect("rev-parse")
+                .stdout,
+        )
+        .expect("oid")
+        .trim()
+        .to_owned();
+        let lossy = String::from_utf8_lossy(b"caf\xe9.txt").into_owned();
+        let diff = file_diff(&git, dir.path(), &oid, &lossy).expect("diff");
+        assert_eq!(diff.notice.as_deref(), Some(NOTICE_NOT_UTF8));
+        assert!(diff.lines.is_empty());
+    }
+
     use super::*;
 
     const OID_A: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
