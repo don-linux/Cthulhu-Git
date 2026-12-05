@@ -51,7 +51,8 @@ pub(super) fn paint<T: EventListener>(
         }
         let wide = indexed.flags.contains(Flags::WIDE_CHAR);
         let cell = cell_rect(origin, metrics, point.column.0, point.line, wide);
-        if bg != palette.background || selected || on_cursor {
+        // The strip is already filled with the background.
+        if bg != palette.background {
             painter.rect_filled(cell, 0.0, bg);
         }
         if !indexed.flags.contains(Flags::HIDDEN) {
@@ -271,9 +272,10 @@ mod tests {
         }
     }
 
-    /// (case, bytes, painted texts, painted rectangles), with the cursor
-    /// hidden. Hidden text (SGR 8) paints nothing. Every underline and SGR 9
-    /// draw a line across each cell, a space too.
+    /// (case, bytes, painted texts, painted rectangles). The cursor is hidden
+    /// until a row shows it. Hidden text (SGR 8) paints nothing. Every
+    /// underline and SGR 9 draw a line across each cell, a space too. A block
+    /// cursor fills its cell and a bar draws its line; no other cell paints.
     #[test]
     fn paint_draws_the_text_and_the_lines_of_visible_cells() {
         use alacritty_terminal::vte::ansi::Processor;
@@ -281,7 +283,7 @@ mod tests {
         use crate::ui::terminal::{GridSize, term_config};
 
         #[rustfmt::skip]
-        let cases: [(&str, &[u8], &[&str], usize); 8] = [
+        let cases: [(&str, &[u8], &[&str], usize); 10] = [
             ("hidden", b"\x1b[8msecret\x1b[0m visible", &["v", "i", "s", "i", "b", "l", "e"], 0),
             ("underlined", b"\x1b[4mab", &["a", "b"], 2),
             ("double underline", b"\x1b[4:2mab", &["a", "b"], 2),
@@ -290,6 +292,8 @@ mod tests {
             ("underlined and struck", b"\x1b[4;9mab", &["a", "b"], 4),
             ("underlined space", b"\x1b[4m a", &["a"], 2),
             ("hidden and underlined", b"\x1b[8;4mab", &[], 0),
+            ("block cursor", b"ab\x1b[?25h", &["a", "b"], 1),
+            ("bar cursor", b"ab\x1b[6 q\x1b[?25h", &["a", "b"], 1),
         ];
         let palette = crate::ui::theme::DEFAULT_THEME.palette;
         let metrics = grid_metrics(20, 2, 8.0, 16.0);

@@ -1523,7 +1523,8 @@ END
     }
 
     /// The Settings preview runs a real shell, on a screen as wide as its box
-    /// and taller, so a long prompt is not scrolled away, and draws its prompt.
+    /// and taller, so a long prompt is not scrolled away, draws its prompt,
+    /// and asks for the prompt's rows, each as tall as a cell.
     #[cfg(unix)]
     #[test]
     fn the_preview_draws_the_prompt_of_a_tall_shell() {
@@ -1535,14 +1536,15 @@ END
             .with_step_dt(1.0 / 60.0)
             .allow_missing_glyphs()
             .build_ui_state(
-                move |ui, terminal: &mut Option<Terminal>| {
+                move |ui, (terminal, asked): &mut (Option<Terminal>, [f32; 2])| {
                     let palette = super::super::theme::DEFAULT_THEME.palette;
                     show_preview(ui, terminal, &cwd, &palette);
+                    *asked = [preview_height(ui, terminal.as_ref()), cell_size(ui).2];
                 },
-                None,
+                (None, [0.0; 2]),
             );
         let started = std::time::Instant::now();
-        let prompt = |harness: &egui_kittest::Harness<'_, Option<Terminal>>| {
+        let prompt = |harness: &egui_kittest::Harness<'_, (Option<Terminal>, [f32; 2])>| {
             let texts = crate::ui::test_support::painted_texts(harness);
             texts
                 .iter()
@@ -1553,12 +1555,13 @@ END
             harness.step();
             thread::sleep(Duration::from_millis(10));
         }
-        let Some(Terminal::Live(session)) = harness.state() else {
+        let (Some(Terminal::Live(session)), [height, cell_h]) = harness.state() else {
             panic!("the preview has no live shell");
         };
         let term = session.term.lock();
         assert_eq!(term.screen_lines(), PREVIEW_SCREEN_ROWS);
         assert!(term.columns() > 1, "{} columns", term.columns());
+        assert_eq!(*height, prompt_span(&term).len() as f32 * cell_h);
     }
 
     /// (case, screen columns, bytes, prompt rows). A blank row ends the
