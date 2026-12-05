@@ -794,17 +794,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_release_build_ignores_the_sample_keyring_variable() {
-        use std::ffi::OsStr;
-        assert!(
-            !sample_store_for(false, Some(OsStr::new("sample"))),
-            "the token would live only in this process while the page says it is in the system keychain"
-        );
-        assert!(sample_store_for(true, Some(OsStr::new("sample"))));
-        assert!(sample_store_for(true, None));
-    }
-
-    #[test]
     fn debug_never_prints_the_token() {
         let token = Token::new("ghp_supersecretvalue1234567890");
         assert_eq!(format!("{token:?}"), "Token(…)");
@@ -1069,5 +1058,16 @@ mod tests {
             result.expect_err("timed out"),
             "GitHub CLI did not answer in time."
         );
+    }
+
+    #[test]
+    fn a_release_build_ignores_the_sample_keyring_variable() {
+        use std::ffi::OsStr;
+        assert!(
+            !sample_store_for(false, Some(OsStr::new("sample"))),
+            "the token would live only in this process while the page says it is in the system keychain"
+        );
+        assert!(sample_store_for(true, Some(OsStr::new("sample"))));
+        assert!(sample_store_for(true, None));
     }
 }
