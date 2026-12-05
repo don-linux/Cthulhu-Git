@@ -1225,8 +1225,10 @@ mod settings_load_tests {
     fn a_save_keeps_what_another_window_wrote() {
         let dir = TempDir::new().expect("temp dir");
         let path = dir.path().join("settings.json");
-        let mut initial = Settings::default();
-        initial.author_avatars = true;
+        let initial = Settings {
+            author_avatars: true,
+            ..Settings::default()
+        };
         initial.save_to(&path).expect("seed");
         let mut app = app_for_save(initial, Some(path.clone()), true, None);
 
