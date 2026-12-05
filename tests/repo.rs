@@ -986,7 +986,31 @@ fn a_file_patch_holds_only_that_files_lines() {
     repo.git(&["add", "fx/y"]);
     repo.git(&["commit", "-m", "folder"]);
     let foldered = repo.git(&["rev-parse", "HEAD"]);
+    // With copies on, git lists a copy as a rename of its source unless told
+    // to look for renames only.
+    repo.git(&["config", "diff.renames", "copies"]);
+    let forty = (1..=40)
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    repo.write("base", &forty);
+    repo.git(&["add", "base"]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.write("clone", &forty);
+    repo.write("base", &format!("{forty}extra\n"));
+    repo.git(&["add", "base", "clone"]);
+    repo.git(&["commit", "-m", "copy"]);
+    let copied = repo.git(&["rev-parse", "HEAD"]);
     let info = repo.inspect();
+    let clone_previous = commit_hover(&repo.git, &info.root, &copied)
+        .expect("hover")
+        .files
+        .into_iter()
+        .find(|file| file.path == "clone")
+        .expect("clone is listed")
+        .previous;
+
     let cases = [
         (
             "the new path alone is a brand new file",
@@ -1019,6 +1043,14 @@ fn a_file_patch_holds_only_that_files_lines() {
             None,
             (DiffKind::Added, "y1"),
             (DiffKind::Removed, "a"),
+        ),
+        (
+            "a copy, with the previous path the hover listed",
+            &copied,
+            "clone",
+            clone_previous.as_deref(),
+            (DiffKind::Added, "40"),
+            (DiffKind::Added, "extra"),
         ),
     ];
     for (case, oid, path, previous, shown, hidden) in cases {

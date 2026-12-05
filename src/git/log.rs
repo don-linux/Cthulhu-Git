@@ -355,7 +355,9 @@ const HOVER_FORMAT: &str =
 /// second local command; if it fails the commit is still returned.
 ///
 /// `--no-textconv` and `--no-ext-diff` keep a repo-local `diff.<driver>`
-/// from executing when the hover opens.
+/// from executing when the hover opens. `-M` detects renames only: with
+/// `diff.renames=copies` a copy would be listed as a rename of its source,
+/// and its patch would show the source's changes.
 pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, GitError> {
     if !is_commit_oid(oid) {
         return Err(super::exec::rejected(
@@ -369,6 +371,7 @@ pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, Gi
         "--no-color",
         "--no-textconv",
         "--no-ext-diff",
+        "-M",
         "-m",
         "--first-parent",
         "--numstat",
