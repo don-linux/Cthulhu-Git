@@ -777,9 +777,7 @@ fn classify_failure_empty_and_interior_nul() {
         status_raw(128),
         "fatal: detected dubious ownership in repository at '/tmp/a\0b'",
     );
-    assert!(
-        matches!(dubious, GitError::UnsafeRepository(ref path) if path == Path::new("/tmp/a\0b"))
-    );
+    assert!(matches!(dubious, GitError::UnsafeRepository(ref path) if path == Path::new("/cwd")));
     let _ = dubious.to_string();
 }
 
@@ -799,7 +797,7 @@ To add an exception for this directory, call:
         stderr,
     );
     assert!(
-        matches!(error, GitError::UnsafeRepository(ref path) if path == Path::new("/home/not a git repository")),
+        matches!(error, GitError::UnsafeRepository(ref path) if path == Path::new("/cwd")),
         "got {error:?}"
     );
     let rendered = error.to_string();
@@ -827,7 +825,7 @@ To add an exception for this directory, call:
 
 \tgit config --global --add safe.directory '/srv/o'\\''brien/repo'";
     let error = classify_failure(
-        Path::new("/cwd"),
+        Path::new("/srv/o'brien/repo/src"),
         &["rev-parse", "--show-toplevel"],
         status_raw(128),
         stderr,
@@ -838,7 +836,10 @@ To add an exception for this directory, call:
     assert_eq!(path, Path::new("/srv/o'brien/repo"));
     let rendered = error.to_string();
     assert!(rendered.contains("brien"), "{rendered}");
-    assert!(rendered.contains("safe.directory"), "{rendered}");
+    assert!(
+        rendered.contains("safe.directory '/srv/o'\\''brien/repo'"),
+        "{rendered}"
+    );
 }
 
 /// Empty quotes are not a path. The directory git was pointed at is the fallback.
