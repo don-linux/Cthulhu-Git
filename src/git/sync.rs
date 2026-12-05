@@ -69,10 +69,12 @@ pub fn fetch_request(remote: &str, merge: &str, tracking: &str) -> Option<FetchR
     })
 }
 
-/// ASCII controls, whitespace, and the characters git treats specially in a refspec.
+/// ASCII controls, ASCII whitespace, and the characters git treats specially
+/// in a refspec. Git accepts U+00A0 and other Unicode spaces in a ref name;
+/// `is_whitespace` rejects those.
 fn refspec_forbidden(ch: char) -> bool {
     ch.is_ascii_control()
-        || ch.is_whitespace()
+        || ch.is_ascii_whitespace()
         || matches!(ch, ':' | '?' | '*' | '[' | '\\' | '^' | '~')
 }
 
@@ -263,7 +265,7 @@ fn branch_name_is_switchable(name: &str) -> bool {
 
 fn ref_char_forbidden(ch: char) -> bool {
     ch.is_ascii_control()
-        || ch.is_whitespace()
+        || ch.is_ascii_whitespace()
         || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
 }
 
@@ -319,6 +321,22 @@ mod tests {
             assert_eq!(request.remote(), remote);
             assert_eq!(request.refspec(), refspec);
         }
+    }
+
+    #[test]
+    fn a_unicode_space_git_accepts_is_a_legal_branch_name() {
+        let ideographic = "refs/heads/idea\u{3000}1";
+        let request = fetch_request("origin", ideographic, "refs/remotes/origin/idea\u{3000}1")
+            .expect("ideographic space");
+        assert!(request.refspec().contains('\u{3000}'));
+        for name in ["idea\u{00a0}1", "idea\u{2003}1", "idea\u{0085}1"] {
+            assert!(
+                switch_request((2, 43, 0), name).is_some(),
+                "{name:?} is a branch git accepts"
+            );
+        }
+        assert!(switch_request((2, 43, 0), "idea 1").is_none());
+        assert!(switch_request((2, 43, 0), "idea\t1").is_none());
     }
 
     #[test]
