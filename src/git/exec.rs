@@ -891,6 +891,16 @@ mod tests {
         );
     }
 
+    /// `unix` is absolute on Unix. Windows needs a drive or `is_absolute` is false
+    /// and a real ancestor is rejected.
+    fn host_abs(unix: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{unix}")
+        } else {
+            unix.to_owned()
+        }
+    }
+
     fn status_raw(raw: i32) -> ExitStatus {
         #[cfg(unix)]
         {
@@ -1037,23 +1047,26 @@ mod tests {
 
     #[test]
     fn dubious_ownership_reports_repository_root() {
-        let stderr = "fatal: detected dubious ownership in repository at '/srv/shared/repo'\n\
-                      To add an exception for this directory, call:\n\n\
-                      \tgit config --global --add safe.directory /srv/shared/repo";
+        let root = host_abs("/srv/shared/repo");
+        let stderr = format!(
+            "fatal: detected dubious ownership in repository at '{root}'\n\
+             To add an exception for this directory, call:\n\n\
+             \tgit config --global --add safe.directory {root}"
+        );
         let error = classify_failure(
-            Path::new("/srv/shared/repo/sub"),
+            Path::new(&host_abs("/srv/shared/repo/sub")),
             &["rev-parse"],
             status_raw(128),
-            stderr,
+            &stderr,
         );
         let GitError::UnsafeRepository(path) = &error else {
             panic!("expected UnsafeRepository, got {error:?}");
         };
-        assert_eq!(path, Path::new("/srv/shared/repo"));
+        assert_eq!(path, Path::new(&root));
         assert!(
             error
                 .to_string()
-                .contains("git config --global --add safe.directory /srv/shared/repo")
+                .contains(&format!("git config --global --add safe.directory {root}"))
         );
     }
 
