@@ -36,6 +36,9 @@ pub enum Notice {
 enum Outcome {
     Loaded(Result<Option<Token>, TokenStoreError>),
     Saved(Token, Result<(), TokenStoreError>),
+    /// Kept for this session. The settings cannot be written, so the flag
+    /// that would send the next launch to the keychain is lost.
+    Kept(Token),
     Removed(Result<(), TokenStoreError>),
     Verified(Result<(GitHubUser, RateLimit), ApiError>),
     Imported(Result<Token, String>),
@@ -116,8 +119,10 @@ impl GitHubAuth {
     }
 
     /// Saves the pasted token. Something that cannot be a token is refused
-    /// before anything leaves the field.
-    pub fn save_draft(&mut self, ctx: &Context) {
+    /// before anything leaves the field. When `persist` is false the settings
+    /// file could not be read, so the keychain flag would not be written and
+    /// the next launch would never look there.
+    pub fn save_draft(&mut self, ctx: &Context, persist: bool) {
         let Some(token) = Token::parse(&self.draft) else {
             self.notice = Some(Notice::Error(
                 "That does not look like a GitHub token. Paste the whole value, without spaces."
@@ -126,6 +131,10 @@ impl GitHubAuth {
             return;
         };
         self.forget_draft(ctx);
+        if !persist {
+            self.run(ctx, move || Outcome::Kept(token));
+            return;
+        }
         self.run(ctx, move || {
             let result = github::save_token(&token);
             Outcome::Saved(token, result)
@@ -239,6 +248,18 @@ impl GitHubAuth {
                         )));
                     }
                 }
+            }
+            Outcome::Kept(token) => {
+                self.token = Some(token.clone());
+                self.user = None;
+                self.rate = None;
+                self.stored = Stored::Session;
+                changes.push(Change::Token(Some(token)));
+                self.notice = Some(Notice::Error(
+                    "The settings could not be read at startup, so the token is used until \
+                     Cthulhu Git closes, and is not saved."
+                        .to_owned(),
+                ));
             }
             Outcome::Removed(result) => {
                 self.token = None;
@@ -385,5 +406,44 @@ mod tests {
                 "{error:?}: a failed save must not clear github_token_in_keyring, got {changes:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_does_not_claim_the_keychain() {
+        let ctx = Context::default();
+        let mut auth = GitHubAuth {
+            draft: "ghp_abcdefghijklmnopqrstuvwxyz".to_owned(),
+            ..GitHubAuth::default()
+        };
+        auth.save_draft(&ctx, false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut changes = Vec::new();
+        while changes.is_empty() && std::time::Instant::now() < deadline {
+            changes = auth.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            matches!(auth.stored(), Stored::Session),
+            "stored {:?}",
+            auth.stored()
+        );
+        let Some(Notice::Error(text)) = auth.notice() else {
+            panic!("expected an error notice, got {:?}", auth.notice());
+        };
+        assert!(
+            text.contains("not saved"),
+            "the page would say the token is in the system keychain: {text}"
+        );
+        assert!(
+            changes
+                .iter()
+                .any(|change| matches!(change, Change::Token(Some(_))))
+        );
+        assert!(
+            !changes
+                .iter()
+                .any(|change| matches!(change, Change::InKeychain(_))),
+            "the keychain flag cannot be written, got {changes:?}"
+        );
     }
 }

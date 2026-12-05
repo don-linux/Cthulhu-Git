@@ -680,6 +680,7 @@ fn open_settings_with(about: AboutInfo) -> SettingsHarness {
         author_avatars: true,
         api_status: ApiStatus::default(),
         busy: false,
+        settings_writable: true,
         about,
     };
     let harness = Harness::builder()
@@ -1023,6 +1024,7 @@ fn open_font_settings(
         author_avatars: true,
         api_status: ApiStatus::default(),
         busy: false,
+        settings_writable: true,
         about: AboutInfo::current("2.43.0"),
     };
     let mut harness = Harness::builder()

@@ -609,6 +609,7 @@ fn drive_settings(busy: Rc<RefCell<bool>>) -> (Harness<'static, ()>, ActionLog) 
                 author_avatars: true,
                 api_status: ApiStatus::default(),
                 busy: *busy_ui.borrow(),
+                settings_writable: true,
                 about: about_info(),
             };
             let produced = settings::show(ui, None, None, &mut preview, None, &view, &mut github);
