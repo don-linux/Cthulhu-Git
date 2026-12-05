@@ -358,9 +358,10 @@ pub fn show(
     });
     let lit = lit_branch(ui, *view_id, rows);
     let time = ui.input(|input| input.time);
-    if lit.is_some() {
-        ui.ctx().request_repaint_after(GLOW_FRAME);
-    }
+    let lit_color = lit.as_ref().map(|branch| branch.color);
+    // Set while the visible rows are drawn. A lit branch that is scrolled
+    // out of the window does not keep the crest moving.
+    let mut lane_seen = false;
 
     let reveal_detail = ui
         .scope(|ui| {
@@ -392,6 +393,11 @@ pub fn show(
                     origin_x = ui.max_rect().left();
                     ui.set_min_width(layout.content_width);
                     let start = range.start;
+                    if let Some(color) = lit_color {
+                        lane_seen = rows[start..range.end]
+                            .iter()
+                            .any(|row| row_shows_lit_lane(row, color));
+                    }
                     for (offset, row) in rows[range].iter().enumerate() {
                         history_row(ui, row, &layout, row_height, start + offset, &mut cells);
                     }
@@ -402,6 +408,13 @@ pub fn show(
             cells.reveal_detail
         })
         .inner;
+
+    // The crest moves every 16 ms. Ask only while one of its lanes was drawn
+    // and the window has the keyboard: a lit branch scrolled away, or the
+    // app in the background, used to repaint the whole UI forever.
+    if lane_seen && ui.input(|input| input.focused) {
+        ui.ctx().request_repaint_after(GLOW_FRAME);
+    }
 
     let columns = if let Some(columns) = done {
         ui.ctx()
@@ -874,6 +887,11 @@ fn author_cell(
     }
     ui.interact(rect, id, Sense::hover())
         .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, names.as_str()));
+}
+
+/// The lit branch still has a stroke or a dot on this row.
+fn row_shows_lit_lane(row: &GraphRow, color: usize) -> bool {
+    row.commit_color == color || row.traces.iter().any(|trace| trace.color == color)
 }
 
 fn lane_center(graph: Rect, lane: usize, lane_width: f32) -> f32 {
