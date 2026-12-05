@@ -49,7 +49,8 @@ pub struct DiffCache {
     order: Vec<(String, String)>,
     inflight: Option<Inflight>,
     /// Asked for while another read was running. Only the newest is kept.
-    wanted: Option<(String, String)>,
+    /// The third field is the pre-image path of a rename.
+    wanted: Option<(String, String, Option<String>)>,
 }
 
 impl DiffCache {
@@ -73,9 +74,9 @@ impl DiffCache {
             }
         }
         if self.inflight.is_none()
-            && let Some((oid, path)) = self.wanted.take()
+            && let Some((oid, path, previous)) = self.wanted.take()
         {
-            self.start(ctx, root, oid, path);
+            self.start(ctx, root, oid, path, previous);
         }
     }
 
@@ -94,7 +95,7 @@ impl DiffCache {
     ///
     /// Asking again moves the key to the recent end. The diff pane asks for
     /// the file on screen every frame, so that patch is not the one dropped.
-    pub fn request(&mut self, oid: &str, path: &str) {
+    pub fn request(&mut self, oid: &str, path: &str, previous: Option<&str>) {
         let key = (oid.to_owned(), path.to_owned());
         if self.entries.contains_key(&key) {
             self.touch(&key);
@@ -107,7 +108,7 @@ impl DiffCache {
         if busy {
             return;
         }
-        self.wanted = Some(key);
+        self.wanted = Some((oid.to_owned(), path.to_owned(), previous.map(str::to_owned)));
     }
 
     fn touch(&mut self, key: &(String, String)) {
@@ -117,7 +118,14 @@ impl DiffCache {
         }
     }
 
-    fn start(&mut self, ctx: &egui::Context, root: &Path, oid: String, path: String) {
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        oid: String,
+        path: String,
+        previous: Option<String>,
+    ) {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         let root: PathBuf = root.to_path_buf();
@@ -125,7 +133,9 @@ impl DiffCache {
         let worker_path = path.clone();
         thread::spawn(move || {
             let result = Git::discover()
-                .and_then(|git| git::file_diff(&git, &root, &worker_oid, &worker_path))
+                .and_then(|git| {
+                    git::file_diff(&git, &root, &worker_oid, &worker_path, previous.as_deref())
+                })
                 .map_err(|error| error.to_string());
             let _ = sender.send(result);
             ctx.request_repaint();
@@ -199,7 +209,10 @@ pub fn show(
         .selected_file()
         .map(|file| file.diff_path().to_owned())
     {
-        diffs.request(&changes.oid, &path);
+        let previous = changes
+            .selected_file()
+            .and_then(|file| file.previous.clone());
+        diffs.request(&changes.oid, &path, previous.as_deref());
     }
     diffs.poll(ctx, root);
 
@@ -481,14 +494,14 @@ mod tests {
         let oid = |index: usize| format!("{index:040x}");
         let key = |index: usize| (oid(index), "README.md".to_owned());
         for index in 0..=MAX_ENTRIES {
-            cache.request(&oid(index), "README.md");
+            cache.request(&oid(index), "README.md", None);
             let deadline = Instant::now() + Duration::from_secs(5);
             while cache.inflight.is_some() || cache.wanted.is_some() {
                 assert!(Instant::now() < deadline, "{} never finished", oid(index));
                 cache.poll(&ctx, root);
                 thread::sleep(Duration::from_millis(1));
             }
-            cache.request(&oid(0), "README.md");
+            cache.request(&oid(0), "README.md", None);
         }
         assert_eq!(cache.entries.len(), MAX_ENTRIES);
         assert!(
