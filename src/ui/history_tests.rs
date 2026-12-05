@@ -15,8 +15,8 @@ use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::accesskit::Role;
 use eframe::egui::output::OutputCommand;
 use eframe::egui::{self, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase};
-use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use egui_kittest::{Harness, HarnessBuilder};
 
 use super::avatars::AvatarService;
 use super::hover::HoverCache;
@@ -72,7 +72,15 @@ fn screen(
 }
 
 fn harness(size: egui::Vec2, screen: Screen) -> Harness<'static, Screen> {
-    Harness::builder()
+    harness_from(Harness::builder(), size, screen)
+}
+
+fn harness_from(
+    builder: HarnessBuilder<Screen>,
+    size: egui::Vec2,
+    screen: Screen,
+) -> Harness<'static, Screen> {
+    builder
         .with_size(size)
         .with_pixels_per_point(PIXELS_PER_POINT)
         .with_step_dt(1.0 / 60.0)
@@ -162,7 +170,7 @@ fn opened(name: &str, commits: &[Commit], truncated: bool) -> OpenedRepo {
             authored_at: "2026-01-01 00:00".to_owned(),
             message: commit.summary.clone(),
         }),
-        view_id: egui::Id::new(("agent-history", name)),
+        view_id: egui::Id::unique(("agent-history", name)),
         terminal: None,
         github: None,
         hover: HoverCache::default(),
@@ -520,12 +528,14 @@ fn wheel_x(harness: &mut Harness<'_, Screen>, at: Pos2, delta_x: f32) {
         .push(egui::Event::PointerMoved(at));
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit: MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Unknown,
         delta: egui::Vec2::ZERO,
         phase: TouchPhase::Start,
         modifiers: Modifiers::default(),
     });
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit: MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Unknown,
         delta: egui::vec2(delta_x, 0.0),
         phase: TouchPhase::Move,
         modifiers: Modifiers::default(),
@@ -1078,7 +1088,11 @@ fn long_cells_stay_inside_their_columns() {
         message: 20,
         author: 20,
     };
-    let harness = harness(
+    // No bundled face has 字. The app draws it from the system fonts, which
+    // this harness does not load, so the missing glyph is tofu as wide as
+    // a character to elide.
+    let harness = harness_from(
+        Harness::builder().allow_missing_glyphs(),
         egui::vec2(1600.0, HEIGHT),
         screen(repo, columns, false, false),
     );
@@ -1714,12 +1728,14 @@ fn wheel_y(harness: &mut Harness<'_, Screen>, at: Pos2, delta_y: f32) {
         .push(egui::Event::PointerMoved(at));
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit: MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Unknown,
         delta: egui::Vec2::ZERO,
         phase: TouchPhase::Start,
         modifiers: Modifiers::default(),
     });
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit: MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Unknown,
         delta: egui::vec2(0.0, delta_y),
         phase: TouchPhase::Move,
         modifiers: Modifiers::default(),

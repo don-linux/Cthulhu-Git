@@ -811,7 +811,7 @@ fn preview_hit_id() -> Id {
 }
 
 fn preview_view_id() -> Id {
-    Id::new("settings-font-preview")
+    Id::unique("settings-font-preview")
 }
 
 fn nav_button(ui: &mut Ui, label: &str, icon: Icon, selected: bool) -> egui::Response {
@@ -863,7 +863,7 @@ fn note(ui: &mut Ui, text: &str, color: Color32) {
 }
 
 fn page_id() -> Id {
-    Id::new("settings-page")
+    Id::unique("settings-page")
 }
 
 /// Same chrome as the repository bars.
