@@ -309,7 +309,10 @@ pub fn git_child_path(path: &OsStr, extra_dirs_that_exist: &[PathBuf]) -> OsStri
             dirs.push(extra.clone());
         }
     }
-    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
+    // A directory that contains the PATH separator cannot be joined. Returning
+    // the raw parent would keep its relative entries. An empty result tells
+    // [`apply_child_path`] to remove PATH instead.
+    std::env::join_paths(dirs).unwrap_or_default()
 }
 
 const MACOS_HOMEBREW_BIN: &str = "/opt/homebrew/bin";
@@ -332,14 +335,19 @@ fn macos_gui_path_dirs(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 /// would search the working directory.
 fn apply_child_path(command: &mut Command, parent_path: Option<&OsStr>, extras: &[PathBuf]) {
     let path = git_child_path(parent_path.unwrap_or_default(), extras);
-    if parent_path == Some(path.as_os_str()) || (parent_path.is_none() && path.is_empty()) {
+    // An inherited empty PATH compares equal to the filtered result, and it is
+    // the one value that must still be removed: execvp treats it as "search
+    // the working directory", which is the repository.
+    if path.is_empty() {
+        if parent_path.is_some() {
+            command.env_remove("PATH");
+        }
         return;
     }
-    if path.is_empty() {
-        command.env_remove("PATH");
-    } else {
-        command.env("PATH", path);
+    if parent_path == Some(path.as_os_str()) {
+        return;
     }
+    command.env("PATH", path);
 }
 
 /// The single place where git processes are built, so every invocation
@@ -1101,14 +1109,19 @@ mod tests {
         let dirty = joined(&[".".to_owned(), usr.clone()]);
         let with_brew = joined(&[usr.clone(), abs("/brew/bin")]);
         let only_relative = joined(&[".".to_owned(), String::new()]);
+        let empty = OsString::new();
+        let unjoinable = OsString::from(abs(if cfg!(windows) { "/a;b" } else { "/a:b" }));
         // `None`: inherited. `Some(None)`: removed. `Some(Some(path))`: set.
         for (parent, extras, expected) in [
             (Some(&clean), &[][..], None),
             (None, &[][..], None),
             (Some(&dirty), &[][..], Some(Some(clean.clone()))),
             (Some(&only_relative), &[][..], Some(None)),
+            (Some(&empty), &[][..], Some(None)),
             (Some(&clean), &brew[..], Some(Some(with_brew))),
             (None, &brew[..], Some(Some(joined(&[abs("/brew/bin")])))),
+            // A PATH that cannot be joined is removed, never kept unfiltered.
+            (Some(&clean), &[PathBuf::from(&unjoinable)][..], Some(None)),
         ] {
             let mut command = Command::new("git");
             apply_child_path(&mut command, parent.map(OsString::as_os_str), extras);
