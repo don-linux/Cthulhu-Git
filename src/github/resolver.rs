@@ -711,7 +711,10 @@ mod tests {
     #[test]
     fn a_private_repository_without_a_token_is_not_asked_again() {
         let fake = Arc::new(FakeTransport::default());
+        // A 404 that names the head is also what an unpublished commit looks
+        // like, so the default branch is asked once. That 404 is the repository.
         fake.reply(&format!("{LIST}?per_page=100&sha=aaa111"), 404, &[], b"{}");
+        fake.reply(&format!("{LIST}?per_page=100"), 404, &[], b"{}");
         let mut resolver = resolver(&fake);
         let context = context();
         for email in ["a@example.com", "b@example.com"] {
@@ -725,6 +728,6 @@ mod tests {
                 NOW,
             );
         }
-        assert_eq!(fake.urls().len(), 1);
+        assert_eq!(fake.urls().len(), 2);
     }
 }
