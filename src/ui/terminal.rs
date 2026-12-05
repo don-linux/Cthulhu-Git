@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -33,8 +33,8 @@ use alacritty_terminal::term::{
 use alacritty_terminal::tty::{self, Pty};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Event, FontId, Id, Key, Modifiers, Painter, PointerButton,
-    Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+    self, Align2, Color32, CursorIcon, Event, EventFilter, FocusDirection, FontId, Id, Key,
+    Modifiers, Painter, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
 
 use super::theme::Palette;
@@ -200,6 +200,13 @@ fn windows_shell_argv(
     Err("Could not find an absolute PowerShell.".to_owned())
 }
 
+/// alacritty builds the ConPTY command line by pasting the program in
+/// unquoted, and `CreateProcessW` then splits `C:\Program Files\...` at the
+/// space and tries `C:\Program.exe` first. Windows paths cannot contain `"`.
+fn conpty_program(path: &str) -> String {
+    format!("\"{path}\"")
+}
+
 fn windows_join(base: &str, child: &str) -> String {
     let base = base.trim_end_matches(['\\', '/']);
     format!("{base}\\{child}")
@@ -264,18 +271,21 @@ fn this_host() -> HostOs {
     }
 }
 
-fn vars_to_unset() -> Vec<String> {
-    let mut names: Vec<String> = std::env::vars()
-        .map(|(name, _)| name)
-        .filter(|name| cthulhu_git::git::inherited_git_var_is_cleared(name))
+/// Inherited names the shell must not see: what git commands scrub, plus the
+/// GitHub token variables. A name that is not Unicode is skipped, as the git
+/// scrub does; a value that is not Unicode does not matter.
+fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<String> {
+    let mut names: Vec<String> = vars
+        .into_iter()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .filter(|name| {
+            cthulhu_git::git::inherited_git_var_is_cleared(name)
+                || ["GH_TOKEN", "GITHUB_TOKEN"]
+                    .iter()
+                    .any(|token| cthulhu_git::git::env_names_match(token, name))
+        })
         .collect();
-    for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if std::env::var_os(name).is_some() {
-            names.push(name.to_owned());
-        }
-    }
     names.sort();
-    names.dedup();
     names
 }
 
@@ -536,7 +546,7 @@ impl ShellSession {
             &grid,
             bridge.clone(),
         )));
-        let unset = vars_to_unset();
+        let unset = vars_to_unset(std::env::vars_os());
         let unset_refs: Vec<&str> = unset.iter().map(String::as_str).collect();
         let argv = shell_argv(
             this_host(),
@@ -544,8 +554,13 @@ impl ShellSession {
             passwd_shell().as_deref(),
             &unset_refs,
         )?;
+        let program = if cfg!(windows) {
+            conpty_program(&argv.program)
+        } else {
+            argv.program
+        };
         let options = tty::Options {
-            shell: Some(tty::Shell::new(argv.program, argv.args)),
+            shell: Some(tty::Shell::new(program, argv.args)),
             working_directory: Some(cwd.to_path_buf()),
             env: shell_env(),
             ..tty::Options::default()
@@ -580,7 +595,8 @@ impl ShellSession {
                     exited = true;
                 }
                 Ok(Notice::Color(index, format)) => {
-                    let rgb = self.color_rgb(index);
+                    let palette = super::theme::current(ctx).palette;
+                    let rgb = reported_color(self.term.lock().colors(), index, &palette);
                     self.write(format(rgb).as_bytes());
                 }
                 Ok(Notice::Size(format)) => self.write(format(self.size).as_bytes()),
@@ -593,17 +609,6 @@ impl ShellSession {
             }
         }
         exited
-    }
-
-    fn color_rgb(&self, index: usize) -> Rgb {
-        let term = self.term.lock();
-        let colors = term.renderable_content().colors;
-        if index < color::COUNT
-            && let Some(rgb) = colors[index]
-        {
-            return rgb;
-        }
-        Rgb { r: 0, g: 0, b: 0 }
     }
 
     fn write(&self, bytes: &[u8]) {
@@ -781,13 +786,11 @@ fn stop_session(leader: u32) {
         if !should_signal(leader) {
             return;
         }
-        let mine = session_of(std::process::id());
         // Snapshot before anyone is killed. A `setsid` child is absent here
-        // and is reaped from the process tree instead.
-        let members = match session_of(leader) {
-            Some(session) if Some(session) != mine => Some(processes_in_session(session)),
-            _ => None,
-        };
+        // and is reaped from the process tree instead. If our session cannot
+        // be read, the leader's may be ours, so nothing is swept.
+        let members = session_to_sweep(session_of(std::process::id()), session_of(leader))
+            .map(processes_in_session);
         cthulhu_git::git::reap_process_tree(leader);
         if let Some(members) = members {
             for pid in &members {
@@ -803,6 +806,13 @@ fn stop_session(leader: u32) {
     {
         let _ = kill_process_tree(leader);
     }
+}
+
+/// The leader's session, when both sessions are known and differ.
+#[cfg(unix)]
+fn session_to_sweep(mine: Option<i32>, leader: Option<i32>) -> Option<i32> {
+    let (mine, leader) = (mine?, leader?);
+    (leader != mine).then_some(leader)
 }
 
 #[cfg(unix)]
@@ -835,27 +845,14 @@ fn session_of(pid: u32) -> Option<i32> {
         let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         session_from_stat(&text)
     }
-    #[cfg(target_os = "macos")]
-    {
-        session_of_ps(pid)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    // No session sweep off Linux. On macOS `ps -o sess` prints a kernel
+    // pointer that XNU leaves at 0 for every process, so it tells no session
+    // apart. A failed read of our own session used to sweep that 0.
+    #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
         None
     }
-}
-
-#[cfg(target_os = "macos")]
-fn session_of_ps(pid: u32) -> Option<i32> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-o", "sess=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout).ok()?.trim().parse().ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -878,31 +875,7 @@ fn processes_in_session(session: i32) -> Vec<u32> {
     pids
 }
 
-#[cfg(target_os = "macos")]
-fn processes_in_session(session: i32) -> Vec<u32> {
-    let Ok(output) = std::process::Command::new("/bin/ps")
-        .args(["-ax", "-o", "pid=,sess="])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    let Ok(text) = String::from_utf8(output.stdout) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let pid = parts.next()?.parse::<u32>().ok()?;
-            let sess = parts.next()?.parse::<i32>().ok()?;
-            (sess == session).then_some(pid)
-        })
-        .collect()
-}
-
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn processes_in_session(_session: i32) -> Vec<u32> {
     Vec::new()
 }
@@ -1114,6 +1087,13 @@ pub fn show(
         Some(Terminal::Live(session)) => {
             let mut origin = visible;
             if interactive {
+                // Before `interact`: egui moves focus when the focused widget
+                // registers, and Tab itself belongs to the shell.
+                if ui.memory(|memory| memory.has_focus(focus_id(view_id)))
+                    && let Some(direction) = leave_direction(ui)
+                {
+                    ui.memory_mut(|memory| memory.move_focus(direction));
+                }
                 let response = ui.interact(visible, focus_id(view_id), Sense::click_and_drag());
                 let response = response.on_hover_cursor(CursorIcon::Text);
                 if response.hovered() && ui.input(|input| input.pointer.primary_pressed()) {
@@ -1123,6 +1103,15 @@ pub fn show(
                 let focused = response.has_focus();
                 handle_pointer(ui, session, &response, visible, &metrics);
                 if focused {
+                    // egui moves focus on Tab and the arrows and drops it on
+                    // Escape. In a terminal those keys belong to the shell.
+                    let shell_keys = EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    };
+                    ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, shell_keys));
                     handle_keys(ui, session);
                 }
             } else {
@@ -1154,6 +1143,20 @@ pub fn show(
     if restart {
         *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics));
     }
+}
+
+/// Ctrl+Tab and Ctrl+Shift+Tab move focus out of the terminal, as they do
+/// out of GTK and Qt text views, which keep Tab for themselves.
+fn leave_direction(ui: &mut Ui) -> Option<FocusDirection> {
+    ui.input_mut(|input| {
+        if input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
+            Some(FocusDirection::Previous)
+        } else if input.consume_key(Modifiers::CTRL, Key::Tab) {
+            Some(FocusDirection::Next)
+        } else {
+            None
+        }
+    })
 }
 
 fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
@@ -1314,6 +1317,23 @@ fn resolve_color(color: Color, colors: &color::Colors, palette: &Palette) -> Col
             }
             named_color(named, palette)
         }
+    }
+}
+
+/// The answer to a color query (OSC 4, 10, 11, 12): the color the program set,
+/// or else the one this widget paints.
+fn reported_color(colors: &color::Colors, index: usize, palette: &Palette) -> Rgb {
+    let color = match u8::try_from(index) {
+        Ok(ansi) => Color::Indexed(ansi),
+        Err(_) if index == NamedColor::Background as usize => Color::Named(NamedColor::Background),
+        Err(_) if index == NamedColor::Cursor as usize => Color::Named(NamedColor::Cursor),
+        Err(_) => Color::Named(NamedColor::Foreground),
+    };
+    let painted = resolve_color(color, colors, palette);
+    Rgb {
+        r: painted.r(),
+        g: painted.g(),
+        b: painted.b(),
     }
 }
 
@@ -1738,10 +1758,10 @@ fn special_key(session: &ShellSession, key: Key, modifiers: Modifiers) -> Option
         Key::PageDown => csi_tilde(6, modified),
         Key::Delete => csi_tilde(3, modified),
         Key::Insert => csi_tilde(2, modified),
-        Key::F1 => function_key(11, b'P', modified),
-        Key::F2 => function_key(12, b'Q', modified),
-        Key::F3 => function_key(13, b'R', modified),
-        Key::F4 => function_key(14, b'S', modified),
+        Key::F1 => function_key(b'P', modified),
+        Key::F2 => function_key(b'Q', modified),
+        Key::F3 => function_key(b'R', modified),
+        Key::F4 => function_key(b'S', modified),
         Key::F5 => csi_tilde(15, modified),
         Key::F6 => csi_tilde(17, modified),
         Key::F7 => csi_tilde(18, modified),
@@ -1809,11 +1829,13 @@ fn csi_tilde(number: u8, modified: u8) -> Vec<u8> {
     }
 }
 
-fn function_key(number: u8, ss3: u8, modified: u8) -> Vec<u8> {
+/// F1–F4 as xterm sends them and terminfo describes them: SS3 alone
+/// (`kf1`), `CSI 1;<mod>` with modifiers (`kf13`, `kf25`, …).
+fn function_key(ss3: u8, modified: u8) -> Vec<u8> {
     if modified == 1 {
         vec![0x1b, b'O', ss3]
     } else {
-        format!("\x1b[{number};{modified}~").into_bytes()
+        format!("\x1b[1;{modified}{}", ss3 as char).into_bytes()
     }
 }
 
@@ -2058,6 +2080,21 @@ mod tests {
                 assert_ne!(argv.program, "powershell.exe");
             }
             Err(error) => assert!(error.contains("PowerShell"), "{error}"),
+        }
+    }
+
+    /// (our session, the leader's, the session swept). A session that cannot
+    /// be read is never swept.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_cannot_be_read_is_never_swept() {
+        for (mine, leader, swept) in [
+            (Some(7), Some(9), Some(9)),
+            (Some(7), Some(7), None),
+            (None, Some(9), None),
+            (Some(7), None, None),
+        ] {
+            assert_eq!(session_to_sweep(mine, leader), swept, "{mine:?} {leader:?}");
         }
     }
 
@@ -2453,6 +2490,10 @@ END
         .expect("pwsh");
         assert_eq!(both.program, pwsh);
         assert_eq!(both.args, ["-NoLogo"]);
+        assert_eq!(
+            conpty_program(&both.program),
+            r#""C:\Program Files\PowerShell\7\pwsh.exe""#
+        );
 
         let second = windows_shell_argv(
             Some(r"C:\Program Files"),
@@ -2674,6 +2715,150 @@ END
         session.resize(&bigger, 1.0);
         assert_eq!(std::process::id(), pid);
         drop(session);
+    }
+
+    /// Escape, Tab and the arrows belong to the shell (vim, completion,
+    /// history), so they must not move focus out of the terminal. Ctrl+Tab
+    /// does, so the keyboard is never trapped.
+    #[cfg(unix)]
+    #[test]
+    fn focused_terminal_keeps_escape_tab_and_arrows_until_ctrl_tab() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let cwd = dir.path().to_owned();
+        let view_id = Id::new("focus test");
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(640.0, 320.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                move |ui, terminal: &mut Option<Terminal>| {
+                    let _ = ui.button("Above");
+                    let palette = super::super::theme::DEFAULT_THEME.palette;
+                    show(ui, terminal, &cwd, view_id, &palette, true);
+                },
+                None,
+            );
+        let started = std::time::Instant::now();
+        while !matches!(harness.state(), Some(Terminal::Live(_))) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "shell did not start"
+            );
+            harness.step();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let inside = Pos2::new(320.0, 200.0);
+        harness.hover_at(inside);
+        for pressed in [true, false] {
+            harness.event(Event::PointerButton {
+                pos: inside,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            harness.step();
+        }
+        harness.step();
+        let focused = |harness: &egui_kittest::Harness<'_, Option<Terminal>>| {
+            harness
+                .ctx
+                .memory(|memory| memory.has_focus(focus_id(view_id)))
+        };
+        assert!(focused(&harness), "a click focuses the terminal");
+        for key in [Key::Escape, Key::Tab, Key::ArrowUp, Key::ArrowLeft] {
+            harness.key_press(key);
+            harness.step();
+            harness.step();
+            assert!(focused(&harness), "{key:?} moved focus out of the terminal");
+        }
+        for modifiers in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+            harness.key_press_modifiers(modifiers, Key::Tab);
+            harness.step();
+            harness.step();
+            assert!(
+                !focused(&harness),
+                "{modifiers:?}+Tab kept focus in the terminal"
+            );
+            assert!(
+                harness.ctx.memory(|memory| memory.focused()).is_some(),
+                "{modifiers:?}+Tab dropped focus instead of moving it"
+            );
+            harness.hover_at(inside);
+            for pressed in [true, false] {
+                harness.event(Event::PointerButton {
+                    pos: inside,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                harness.step();
+            }
+            harness.step();
+        }
+    }
+
+    #[test]
+    fn function_keys_one_to_four_match_xterm_terminfo() {
+        for (ss3, modified, expected) in [
+            (b'P', 1, "\x1bOP"),
+            (b'P', 2, "\x1b[1;2P"),
+            (b'Q', 2, "\x1b[1;2Q"),
+            (b'S', 2, "\x1b[1;2S"),
+            (b'P', 5, "\x1b[1;5P"),
+        ] {
+            assert_eq!(
+                function_key(ss3, modified),
+                expected.as_bytes(),
+                "{expected:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unset_names_ignore_values_and_names_that_are_not_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let raw = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+        let vars = [
+            (raw(b"GIT_DIR"), raw(b"\xff")),
+            (raw(b"LANG"), raw(b"\xff")),
+            (raw(b"GIT_\xff"), raw(b"x")),
+            (raw(b"GITHUB_TOKEN"), raw(b"\xff")),
+            (raw(b"GIT_SSH_COMMAND"), raw(b"ssh")),
+            // Another variable on Unix, which git and gh never read.
+            (raw(b"github_token"), raw(b"mine")),
+            (raw(b"git_prompt_style"), raw(b"short")),
+        ];
+        assert_eq!(vars_to_unset(vars), ["GITHUB_TOKEN", "GIT_DIR"]);
+    }
+
+    /// Programs such as vim ask for the background (OSC 11) to pick light or
+    /// dark colors, so an unset color must be answered with what is painted.
+    #[test]
+    fn color_queries_report_the_painted_colors() {
+        let palette = super::super::theme::DEFAULT_THEME.palette;
+        let rgb = |color: Color32| Rgb {
+            r: color.r(),
+            g: color.g(),
+            b: color.b(),
+        };
+        let set = Rgb { r: 1, g: 2, b: 3 };
+        let mut colors = color::Colors::default();
+        colors[NamedColor::Cursor] = Some(set);
+        colors[5] = Some(set);
+        for (index, expected) in [
+            (NamedColor::Foreground as usize, rgb(palette.text)),
+            (NamedColor::Background as usize, rgb(palette.background)),
+            (NamedColor::Cursor as usize, set),
+            (1, rgb(stored_fallback(1))),
+            (5, set),
+        ] {
+            assert_eq!(
+                reported_color(&colors, index, &palette),
+                expected,
+                "{index}"
+            );
+        }
     }
 
     fn prompt_on_screen(columns: usize, screen_lines: usize, bytes: &[u8]) -> Range<usize> {
