@@ -551,47 +551,85 @@ fn capture(
         thread::spawn(move || read_capped(stderr, MAX_GIT_OUTPUT, &stderr_exceeded));
 
     let started = Instant::now();
-    let status = loop {
+    loop {
         if exceeded.load(Ordering::Relaxed) {
             stop_group(pid, &mut child);
             let _ = finish_reader(stdout_thread, READER_BUDGET);
             let _ = finish_reader(stderr_thread, READER_BUDGET);
             return Err(output_limit(command_name));
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() >= timeout => {
+        match has_exited(&mut child) {
+            Ok(true) => break,
+            Ok(false) if started.elapsed() >= timeout => {
                 stop_group(pid, &mut child);
                 let _ = finish_reader(stdout_thread, READER_BUDGET);
                 let _ = finish_reader(stderr_thread, READER_BUDGET);
                 return Err(timed_out(command_name, timeout));
             }
-            Ok(None) => thread::sleep(Duration::from_millis(5)),
+            Ok(false) => thread::sleep(Duration::from_millis(5)),
+            // The pid may no longer be git's. Do not signal it.
             Err(error) => {
-                stop_group(pid, &mut child);
                 let _ = finish_reader(stdout_thread, READER_BUDGET);
                 let _ = finish_reader(stderr_thread, READER_BUDGET);
                 return Err(GitError::Spawn(error));
             }
         }
-    };
+    }
 
     let (stdout, stderr) = finish_both(stdout_thread, stderr_thread, pid);
     if let Some(error) = stdout.error.or(stderr.error) {
-        // The child already exited. A grandchild may still hold a pipe.
-        stop_group(pid, &mut child);
+        // git has exited and is not reaped yet. Stop the group, then reap.
+        let _ = reap_exited(pid, &mut child);
         return Err(GitError::Spawn(error));
     }
     if stdout.exceeded || stderr.exceeded {
-        stop_group(pid, &mut child);
+        let _ = reap_exited(pid, &mut child);
         return Err(output_limit(command_name));
     }
+    let status = reap_exited(pid, &mut child)?;
 
     Ok(GitOutput {
         stdout: stdout.bytes,
         stderr: String::from_utf8_lossy(&stderr.bytes).trim().to_owned(),
         status,
     })
+}
+
+/// Whether `child` (git, or `gh` for the token import) has exited. On Unix
+/// it is left unreaped (`WNOWAIT`), so its pid and its group's id stay its
+/// own until `wait` reaps it.
+///
+/// An interrupted wait is retried. With `WNOHANG` the only other failure is
+/// ECHILD: something else reaped the child, so its pid may already name
+/// another process. After an error the caller returns without signaling.
+pub(crate) fn has_exited(child: &mut Child) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use rustix::io::retry_on_intr;
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let pid = Pid::from_child(&*child);
+        Ok(retry_on_intr(|| waitid(WaitId::Pid(pid), options))?.is_some())
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows keeps the pid while the `Child` holds its handle.
+        Ok(child.try_wait()?.is_some())
+    }
+}
+
+/// git has exited and has not been reaped. Stop what is left in its group,
+/// then reap it. The group's id is git's pid until this wait.
+fn reap_exited(pid: u32, child: &mut Child) -> Result<ExitStatus, GitError> {
+    #[cfg(unix)]
+    {
+        super::reap::kill_group(pid);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+    }
+    child.wait().map_err(GitError::Spawn)
 }
 
 fn finish_both(
@@ -607,9 +645,10 @@ fn finish_both(
     ) {
         (Some(stdout), Some(stderr)) => (stdout, stderr),
         (stdout, stderr) => {
-            // The direct child has exited, but a grandchild still holds a pipe.
-            // `setsid` may have moved that grandchild out of the child's group.
-            super::reap::reap_process_tree(pid);
+            // git has exited and is not reaped yet. A grandchild still holds a
+            // pipe. `setsid` may have moved it out of the group; the group
+            // itself is stopped while git's pid still names that group.
+            super::reap::kill_group(pid);
             let stdout = stdout.unwrap_or_else(|| {
                 recv_reader(&stdout_pending, READER_BUDGET).unwrap_or_else(reader_abandoned)
             });

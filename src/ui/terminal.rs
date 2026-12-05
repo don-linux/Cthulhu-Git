@@ -15,6 +15,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 #[cfg(unix)]
@@ -453,7 +454,6 @@ struct InputState {
 pub struct ShellSession {
     term: Arc<FairMutex<Term<Bridge>>>,
     io: EventLoopSender,
-    join: Option<JoinHandle<(EventLoop<Pty, Bridge>, State)>>,
     pid: u32,
     size: WindowSize,
     notices: Receiver<Notice>,
@@ -462,6 +462,14 @@ pub struct ShellSession {
     child_exited: bool,
     /// Keyboard and pointer state that lasts across frames.
     input: InputState,
+}
+
+/// Closes the PTY once its event loop has stopped: after the shell exited, or
+/// on `Msg::Shutdown` when the session is dropped.
+struct Closer {
+    join: JoinHandle<(EventLoop<Pty, Bridge>, State)>,
+    pid: u32,
+    reaped: Arc<AtomicBool>,
 }
 
 struct GridSize {
@@ -496,6 +504,8 @@ struct Metrics {
 struct Bridge {
     ctx: egui::Context,
     tx: mpsc::Sender<Notice>,
+    /// alacritty reports the exit only after it reaped the shell.
+    reaped: Arc<AtomicBool>,
 }
 
 enum Notice {
@@ -511,7 +521,10 @@ impl EventListener for Bridge {
         let notice = match event {
             TermEvent::PtyWrite(text) => Some(Notice::Write(text)),
             TermEvent::ClipboardStore(_, text) => Some(Notice::Copy(text)),
-            TermEvent::Exit | TermEvent::ChildExit(_) => Some(Notice::Exited),
+            TermEvent::Exit | TermEvent::ChildExit(_) => {
+                self.reaped.store(true, Ordering::Relaxed);
+                Some(Notice::Exited)
+            }
             TermEvent::ColorRequest(index, format) => Some(Notice::Color(index, format)),
             TermEvent::TextAreaSizeRequest(format) => Some(Notice::Size(format)),
             TermEvent::Wakeup
@@ -531,30 +544,41 @@ impl EventListener for Bridge {
 
 impl Drop for ShellSession {
     fn drop(&mut self) {
-        // Join on a side thread. Waiting here would freeze the window, and a
-        // pid that the reader already reaped must not be signaled.
+        // The `Closer` stops the shell once the event loop has ended. Waiting
+        // for that here would freeze the window.
+        let _ = self.io.send(Msg::Shutdown);
+    }
+}
+
+impl Closer {
+    /// Wait for the event loop, then stop the shell unless alacritty reaped
+    /// it. The loop is the only one that reaps it until the PTY is dropped, so
+    /// once it has ended, whether it did cannot change. A reaped shell's pid
+    /// may name another process. Windows keeps the pid while the PTY holds
+    /// the child's handle.
+    fn run(self) {
+        let Ok((event_loop, _)) = self.join.join() else {
+            return;
+        };
+        // `join` orders the loop's last store before this load.
+        if cfg!(windows) || !self.reaped.load(Ordering::Relaxed) {
+            stop_session(self.pid);
+        }
         // Stop the session before the PTY is closed. Dropping the PTY
         // SIGHUPs the leader and waits for it, which reparents a `setsid`
         // child before that child can be reaped.
-        let pid = self.pid;
-        let join = self.join.take();
-        let io = self.io.clone();
-        thread::spawn(move || {
-            stop_session(pid);
-            let _ = io.send(Msg::Shutdown);
-            if let Some(join) = join {
-                let _ = join.join();
-            }
-        });
+        drop(event_loop);
     }
 }
 
 impl ShellSession {
-    fn spawn(cwd: &Path, ctx: &egui::Context, metrics: &Metrics) -> Result<Self, String> {
+    fn spawn(cwd: &Path, ctx: &egui::Context, metrics: &Metrics) -> Result<(Self, Closer), String> {
         let (tx, notices) = mpsc::channel();
+        let reaped = Arc::new(AtomicBool::new(false));
         let bridge = Bridge {
             ctx: ctx.clone(),
             tx,
+            reaped: Arc::clone(&reaped),
         };
         let grid = GridSize {
             columns: metrics.cols,
@@ -591,16 +615,16 @@ impl ShellSession {
             .map_err(|error| spawn_error(&error))?;
         let io = event_loop.channel();
         let join = event_loop.spawn();
-        Ok(Self {
+        let session = Self {
             term,
             io,
-            join: Some(join),
             pid,
             size,
             notices,
             child_exited: false,
             input: InputState::default(),
-        })
+        };
+        Ok((session, Closer { join, pid, reaped }))
     }
 
     fn poll(&mut self, ctx: &egui::Context) -> bool {
@@ -1191,11 +1215,16 @@ fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
     let ctx = ctx.clone();
     let cwd = cwd.to_path_buf();
     let metrics = metrics.clone();
-    thread::spawn(move || {
-        let result = ShellSession::spawn(&cwd, &ctx, &metrics);
-        // A dropped receiver means the repository closed first. Drop the
-        // session on this worker, not on the egui thread.
-        let _ = tx.send(result);
+    thread::spawn(move || match ShellSession::spawn(&cwd, &ctx, &metrics) {
+        Ok((session, closer)) => {
+            // A dropped receiver means the repository closed first. Drop the
+            // session on this worker, not on the egui thread.
+            let _ = tx.send(Ok(session));
+            closer.run();
+        }
+        Err(error) => {
+            let _ = tx.send(Err(error));
+        }
     });
     Terminal::Starting(StartingShell { rx })
 }
@@ -2317,16 +2346,18 @@ mod tests {
         let marker = dir.join("marker");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let session = match ShellSession::spawn(&dir, &ctx, &metrics) {
-            Ok(session) => session,
+        let (session, closer) = match ShellSession::spawn(&dir, &ctx, &metrics) {
+            Ok(started) => started,
             Err(error) => panic!("{error}"),
         };
+        let closed = thread::spawn(move || closer.run());
         thread::sleep(Duration::from_millis(400));
         assert!(
             !marker.exists(),
             "relative SHELL executed the planted binary"
         );
         drop(session);
+        let _ = closed.join();
     }
 
     #[cfg(target_os = "linux")]
@@ -2338,10 +2369,11 @@ mod tests {
         let escaped = dir.path().join("escaped");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let session = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
-            Ok(session) => session,
+        let (session, closer) = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
+            Ok(started) => started,
             Err(error) => panic!("{error}"),
         };
+        let closed = thread::spawn(move || closer.run());
         assert_eq!(std::env::var_os("SHELL"), shell_before);
 
         wait_for_shell_output(&session);
@@ -2378,6 +2410,7 @@ mod tests {
             "setsid sleep is not a descendant of the shell"
         );
         drop(session);
+        let _ = closed.join();
 
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(2)
@@ -2799,10 +2832,11 @@ END
         let dir = tempfile::TempDir::new().expect("temp dir");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let mut session = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
-            Ok(session) => session,
+        let (mut session, closer) = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
+            Ok(started) => started,
             Err(error) => panic!("{error}"),
         };
+        let closed = thread::spawn(move || closer.run());
         session.write(b"exit\n");
         let started = std::time::Instant::now();
         let mut saw_exit = false;
@@ -2822,6 +2856,53 @@ END
         session.resize(&bigger, 1.0);
         assert_eq!(std::process::id(), pid);
         drop(session);
+        let _ = closed.join();
+    }
+
+    /// A pid taken by another process after the shell exited is not signaled.
+    /// The event loop reaped the shell before this closer runs, so the stop
+    /// is skipped. Without that, the sleep in the recycled pid's place dies
+    /// from the stop instead of from the TERM this test sends afterwards.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closing_an_exited_shell_spares_the_process_that_took_its_pid() {
+        use std::os::unix::process::CommandExt;
+        use std::os::unix::process::ExitStatusExt;
+
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let mut recycled = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("sleep");
+        let ctx = egui::Context::default();
+        let (session, mut closer) = match ShellSession::spawn(dir.path(), &ctx, &test_metrics()) {
+            Ok(started) => started,
+            Err(error) => panic!("{error}"),
+        };
+        wait_for_shell_output(&session);
+        session.write(b"exit\r");
+        closer.pid = recycled.id();
+        let (finished, done) = mpsc::channel();
+        thread::spawn(move || {
+            closer.run();
+            let _ = finished.send(());
+        });
+        let exited = done.recv_timeout(Duration::from_secs(10));
+        let term = rustix::process::Signal::TERM;
+        let pid = rustix::process::Pid::from_child(&recycled);
+        let _ = rustix::process::kill_process(pid, term);
+        let signal = recycled.wait().ok().and_then(|status| status.signal());
+        drop(session);
+        assert!(exited.is_ok(), "the shell did not exit");
+        assert_eq!(
+            signal,
+            Some(term.as_raw()),
+            "the pid was signaled after the shell exited"
+        );
     }
 
     /// Escape, Tab and the arrows belong to the shell (vim, completion,

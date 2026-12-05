@@ -750,15 +750,22 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<(bool, V
     });
     let started = Instant::now();
     let success = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if started.elapsed() >= timeout => {
+        match crate::git::has_exited(&mut child) {
+            Ok(true) => {
+                let status = child
+                    .wait()
+                    .map_err(|error| format!("GitHub CLI failed: {error}"))?;
+                break status.success();
+            }
+            Ok(false) if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 drop(receiver);
                 return Err("GitHub CLI did not answer in time.".to_owned());
             }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Ok(false) => thread::sleep(Duration::from_millis(10)),
+            // Something else reaped gh. Its pid may already name another
+            // process, so it is not signaled.
             Err(error) => return Err(format!("GitHub CLI failed: {error}")),
         }
     };

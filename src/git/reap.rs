@@ -13,7 +13,8 @@ use std::collections::HashMap;
 #[cfg(unix)]
 const MAX_PPID_STEPS: usize = 64;
 
-/// Kill `pid`'s descendants, then its process group.
+/// Kill `pid`'s descendants, then its process group, while `pid` has not been
+/// reaped yet, so the number still names that process.
 ///
 /// Descendants are signaled first, and twice: a child can fork in between the
 /// two snapshots. The parent is still alive for both, so a `setsid` grandchild
@@ -22,6 +23,27 @@ pub fn reap_process_tree(pid: u32) {
     #[cfg(unix)]
     {
         reap_unix(pid);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+    }
+}
+
+/// Kill the process group that `pid` led, after `pid` has exited and before
+/// it is reaped: until then no other process can get the number, as a pid or
+/// as a group id. Descendants were reparented when it exited, so walking
+/// `PPid` would no longer find them.
+///
+/// Nothing here is called after a wait on the process failed. Other than
+/// EINTR, which the caller retries, that failure is ECHILD, and the pid may
+/// already name another process.
+pub fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        if let Some(leader) = group_leader(pid) {
+            kill_group_of(leader);
+        }
     }
     #[cfg(not(unix))]
     {
@@ -40,7 +62,11 @@ fn reap_unix(pid: u32) {
     // A fork that lands after the first snapshot is still a child of `pid`.
     // Record it before the parent is killed, or that child is reparented to init.
     kill_descendants(pid);
+    kill_group_of(leader);
+}
 
+#[cfg(unix)]
+fn kill_group_of(leader: rustix::process::Pid) {
     // `group_leader` already rejected our group. Check again at the signal:
     // this call must not kill the caller's group.
     if leader == rustix::process::getpgrp() {
@@ -48,9 +74,9 @@ fn reap_unix(pid: u32) {
     }
     // `getpgid` succeeds when this pid has been recycled and returns the new
     // process's group. That id is no longer the git group, so do not signal it.
-    // ESRCH is not that case: reap runs after the leader has exited, and
-    // grandchildren can still be in the group. A free pid makes `getpgid`
-    // return ESRCH; a recycled one makes it succeed.
+    // ESRCH is not that case: the leader may have exited while grandchildren
+    // are still in the group. A free pid makes `getpgid` return ESRCH; a
+    // recycled one makes it succeed.
     if let Ok(pgid) = rustix::process::getpgid(Some(leader))
         && pgid != leader
     {
@@ -218,5 +244,51 @@ mod tests {
         // have grandchildren. `kill_process_group` is a no-op when the group
         // is already empty, which is this `true` process.
         super::reap_process_tree(pid);
+    }
+
+    /// A process left in the group of a leader that has exited, and is not
+    /// reaped yet, is stopped: what `capture` does with git's helpers.
+    #[test]
+    fn killing_the_group_after_the_leader_has_exited_stops_what_is_left() {
+        use std::os::unix::process::CommandExt;
+        use std::os::unix::process::ExitStatusExt;
+
+        use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process, waitid};
+
+        let sleep = |group: u32| {
+            std::process::Command::new("sleep")
+                .arg("600")
+                .process_group(i32::try_from(group).expect("pgid"))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("sleep")
+        };
+        let mut leader = sleep(0);
+        let mut helper = sleep(leader.id());
+        let pid = rustix::process::Pid::from_child(&leader);
+        kill_process(pid, Signal::KILL).expect("stop the leader");
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        let exited = waitid(WaitId::Pid(pid), options).expect("waitid");
+        assert!(exited.is_some(), "the leader has exited");
+
+        super::kill_group(leader.id());
+
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = helper.try_wait().expect("try_wait") {
+                break Some(status);
+            }
+            if started.elapsed() > std::time::Duration::from_secs(2) {
+                let _ = helper.kill();
+                let _ = helper.wait();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        leader.wait().expect("reap the leader");
+        let signal = status.and_then(|status| status.signal());
+        assert_eq!(signal, Some(9), "the helper was left running: {status:?}");
     }
 }
