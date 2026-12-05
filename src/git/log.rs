@@ -760,7 +760,8 @@ pub fn short_oid(oid: &str) -> &str {
 mod tests {
     /// Git lists a Latin-1 name with U+FFFD. Asking for that lossy name
     /// matches no file, so the patch must say why instead of "No line changes."
-    #[cfg(unix)]
+    /// macOS rejects the name at creation (`Illegal byte sequence`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_latin1_file_name_is_not_an_empty_patch() {
         use std::os::unix::ffi::OsStrExt;
