@@ -464,6 +464,50 @@ mod tests {
         assert_eq!(fake.urls().len(), 3);
     }
 
+    /// GitHub answers 404 for a commit that was never pushed. That is not a
+    /// missing repository: the default branch is still listed, and later
+    /// commits are still asked.
+    #[test]
+    fn a_404_for_an_unpushed_commit_does_not_stop_avatars() {
+        let fake = Arc::new(FakeTransport::default());
+        fake.reply(
+            &format!("{LIST}?per_page=100&sha=aaa111"),
+            404,
+            &[],
+            b"{\"message\":\"Not Found\"}",
+        );
+        fake.reply(&format!("{LIST}?per_page=100"), 200, &[], b"[]");
+        fake.reply(
+            &format!("{LIST}?per_page=1&sha=ccc333"),
+            200,
+            &[],
+            format!(
+                "[{}]",
+                commit_json(
+                    "ccc333",
+                    "raw-address@example.com",
+                    Some("https://avatars.githubusercontent.com/u/7?v=4")
+                )
+            )
+            .as_bytes(),
+        );
+        let mut resolver = resolver(&fake);
+        let context = context();
+        let mapped = emails(&["mailmapped@example.com"]);
+        let query = AvatarQuery {
+            emails: &mapped,
+            repo: Some(&context),
+            authored: Some("ccc333"),
+        };
+        let urls = resolver.candidates(&query, NOW);
+        assert_eq!(
+            urls[0],
+            "https://avatars.githubusercontent.com/u/7?v=4&s=96"
+        );
+        assert_eq!(fake.urls().len(), 3);
+        assert!(!resolver.status().token_rejected);
+    }
+
     #[test]
     fn rate_limits_pause_the_api_until_the_reset() {
         let fake = Arc::new(FakeTransport::default());
