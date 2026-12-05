@@ -1023,8 +1023,9 @@ mod tests {
 
     /// gh exits while a grandchild that left its process group still holds
     /// stdout. The import gives up when its budget ends instead of waiting
-    /// for that grandchild.
-    #[cfg(unix)]
+    /// for that grandchild. macOS `setsid` does not leave that pipe open, so
+    /// the reproduction is Linux; the timeout itself is the same on every OS.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_grandchild_holding_stdout_does_not_pin_the_wait() {
         let dir = tempfile::TempDir::new().expect("temp");
