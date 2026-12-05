@@ -198,7 +198,8 @@ pub fn switch_request(version: (u32, u32, u32), name: &str) -> Option<SwitchRequ
 ///
 /// No `--force`. A dirty file that would be overwritten, or a branch checked
 /// out in another worktree, is an error and the repository stays as it was.
-/// This uses the local command limit (60s), not the fetch/pull network limit.
+/// Checkout rewrites the work tree, so it gets the same three minutes as
+/// fetch and pull. The 60s local limit kills a slow checkout halfway.
 pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError> {
     let Some(request) = switch_request(git.version.numbers(), name) else {
         return Err(rejected(
@@ -216,7 +217,7 @@ pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError>
         }
     }
     let args = request.args();
-    git.require_ok(root, &args)?;
+    git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
     Ok(())
 }
 
@@ -397,5 +398,66 @@ mod tests {
             }
             assert!(switch_request(version, "HEAD").is_some());
         }
+    }
+
+    /// A checkout killed at 60s leaves the work tree half written. The switch
+    /// must still be running after that minute; the test then stops it.
+    #[cfg(unix)]
+    #[test]
+    fn switch_keeps_running_past_the_one_minute_limit() {
+        let dir = tempfile::TempDir::new().expect("temp");
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).expect("repo");
+        let pidfile = dir.path().join("pid");
+        let script = dir.path().join("git");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 180\n",
+                pidfile.display()
+            ),
+        )
+        .expect("script");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let git = Git {
+            path: script,
+            version: super::super::exec::GitVersion {
+                major: 2,
+                minor: 43,
+                patch: 0,
+                raw: "2.43.0".to_owned(),
+            },
+        };
+        let pidfile_watch = pidfile.clone();
+        let watcher = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let pid = loop {
+                if let Ok(text) = std::fs::read_to_string(&pidfile_watch)
+                    && let Ok(pid) = text.trim().parse::<i32>()
+                    && pid > 0
+                {
+                    break pid;
+                }
+                if started.elapsed() > std::time::Duration::from_secs(5) {
+                    panic!("switch never started");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            std::thread::sleep(std::time::Duration::from_secs(70));
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .is_ok_and(|status| status.success());
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+            alive
+        });
+        let _ = switch_branch(&git, &root, "main");
+        assert!(
+            watcher.join().expect("watcher"),
+            "git switch was killed at the 60s limit and would leave the checkout half written"
+        );
     }
 }
