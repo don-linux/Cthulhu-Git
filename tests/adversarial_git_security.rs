@@ -2650,10 +2650,11 @@ fn checkout_does_not_run_core_fsmonitor() {
 }
 
 #[test]
-fn slow_checkout_times_out_at_sixty_seconds() {
-    // The fake sleeps for 120s. switch_branch must return at its 60s limit and
-    // kill that sleeper. Do not join the worker: a git that ignores the limit
-    // would pin this test on the join instead of the 90s receive.
+fn slow_checkout_outlives_the_one_minute_read_limit() {
+    // The fake sleeps for 120s. A checkout killed at 60s leaves the work tree
+    // half written, so switch_branch uses the three minute write limit and is
+    // still running after a minute. Stop the sleeper then, instead of waiting
+    // out the whole limit.
     let tmp = TempDir::with_prefix("cthulhu-adv-a-slow-switch-").expect("temp dir");
     let fake = link_fake(tmp.path(), "git");
     write_mode(&fake, "slow-command");
@@ -2666,22 +2667,22 @@ fn slow_checkout_times_out_at_sixty_seconds() {
         let _ = tx.send(switch_branch(&git, &workdir, "main"));
     });
 
-    match rx.recv_timeout(Duration::from_secs(90)) {
-        Ok(Err(GitError::TimedOut { limit, .. })) => {
-            assert_eq!(limit, Duration::from_secs(60));
-            assert_recorded_pid_is_dead(&sleeper);
+    match rx.recv_timeout(Duration::from_secs(70)) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+        Ok(Err(GitError::TimedOut { .. })) => {
+            panic!("switch_branch was killed inside a minute")
         }
-        Ok(Ok(())) => panic!("slow switch_branch returned successfully"),
-        Ok(Err(error)) => panic!(
-            "slow switch_branch must time out at 60s, got {}",
-            brief_error(&error)
-        ),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            panic!("switch_branch still running after 90s; the command limit is 60 seconds")
-        }
+        Ok(other) => panic!("switch_branch finished inside a minute: {other:?}"),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             panic!("switch thread exited without a result");
         }
+    }
+    if let Ok(text) = fs::read_to_string(&sleeper)
+        && let Ok(pid) = text.trim().parse::<i32>()
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
     }
     drop(tmp);
 }
