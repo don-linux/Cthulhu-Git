@@ -452,11 +452,11 @@ jobs:
       - name: Disk image
         run: |
           set -Eeuo pipefail
-          # Two release trees are still on disk. hdiutil needs a free volume
-          # to copy the app into, and macos-26 fills up before that copy ends.
-          # The universal binary is already in dist/. Deleting target is not
-          # enough on a macos-26 image that is already full of simulators,
-          # Xcode caches and APFS snapshots.
+          # The universal binary is already in dist/. Drop the two release
+          # trees and the cargo cache before staging the image. The copy
+          # that used to fail does not run out of room on the runner disk;
+          # it runs out of room inside the volume hdiutil sized for itself.
+          # See the -size override below.
           rm -rf target \
             "$HOME/.cargo/registry" \
             "$HOME/.cargo/git"
@@ -483,7 +483,19 @@ jobs:
           cp README.md LICENSE "$staging/"
           stage_font_licenses "$staging/fonts"
           dmg="dist/cthulhu-git-${LABEL}-macos-universal.dmg"
-          hdiutil create -volname "Cthulhu Git" -srcfolder "$staging" -ov -format UDZO "$dmg"
+          # -srcfolder sizes the temporary volume from the staged tree plus a
+          # small padding (hdiutil(1)). That padding is sometimes smaller than
+          # the copy, which then dies inside the volume:
+          #   could not access /Volumes/Cthulhu Git/.../cthulhu-git - No space left on device
+          # while `df` on the runner still shows tens of GiB free. -size
+          # overrides that calculation. It is the whole image, and the
+          # partition map is not usable by the filesystem, so the image is
+          # twice the staged tree plus 64 MiB.
+          kb="$(du -sk "$staging" | awk '{print $1}')"
+          mb="$(( (kb * 2 + 65536 + 1023) / 1024 ))"
+          printf 'staging %s KiB; disk image %s MiB\n' "$kb" "$mb"
+          du -sh "$staging" "$staging/Cthulhu Git.app/Contents/MacOS/cthulhu-git"
+          hdiutil create -volname "Cthulhu Git" -srcfolder "$staging" -size "${mb}m" -ov -format UDZO "$dmg"
           hdiutil verify "$dmg"
           mount="$RUNNER_TEMP/dmg-mount"
           rm -rf "$mount"
