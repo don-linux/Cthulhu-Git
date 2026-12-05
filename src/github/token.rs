@@ -97,22 +97,23 @@ fn store_error(error: keyring::Error) -> TokenStoreError {
     }
 }
 
-/// `true` for every `cargo test` build and when `CTHULHU_KEYRING=sample`.
+/// `true` only for a `cargo test` build.
 ///
 /// `keyring` 4.2 exposes `use_sample_store` only behind the `cli` feature,
 /// which also links the native stores, and `Entry::new` installs the OS
 /// store on first use. This process-local store is installed instead, before
 /// any `Entry::new`, so tests never build the macOS keychain, Windows
 /// Credential Manager, or Linux Secret Service.
+///
+/// A release build ignores `CTHULHU_KEYRING=sample`. That store lives in
+/// this process, so the page would say the token was saved in the system
+/// keychain and the next launch would find nothing.
 fn sample_store_requested() -> bool {
-    #[cfg(test)]
-    {
-        true
-    }
-    #[cfg(not(test))]
-    {
-        std::env::var_os("CTHULHU_KEYRING").is_some_and(|value| value == "sample")
-    }
+    sample_store_for(cfg!(test), std::env::var_os("CTHULHU_KEYRING").as_deref())
+}
+
+fn sample_store_for(test_build: bool, _keyring: Option<&std::ffi::OsStr>) -> bool {
+    test_build
 }
 
 fn install_sample_store() {
@@ -1073,5 +1074,16 @@ mod tests {
             result.expect_err("timed out"),
             "GitHub CLI did not answer in time."
         );
+    }
+
+    #[test]
+    fn a_release_build_ignores_the_sample_keyring_variable() {
+        use std::ffi::OsStr;
+        assert!(
+            !sample_store_for(false, Some(OsStr::new("sample"))),
+            "the token would live only in this process while the page says it is in the system keychain"
+        );
+        assert!(sample_store_for(true, Some(OsStr::new("sample"))));
+        assert!(sample_store_for(true, None));
     }
 }
