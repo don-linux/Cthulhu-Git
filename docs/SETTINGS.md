@@ -9,7 +9,9 @@ startup   Settings::default_path() -> Settings::load_from(path)
           missing file -> defaults; unreadable/invalid -> defaults + error banner,
           and nothing is saved that session, so the file is left as it is
 decide    command-line folder > settings.last_repository > home screen
-change    mutate CthulhuApp.settings -> CthulhuApp::save_settings() -> Settings::save_to(path)
+change    CthulhuApp::update_settings(change): load_from(path) -> change -> save_to(path) -> adopt
+          the change lands on the file as it is now, so what another window saved is kept;
+          this window adopts the result, avatars switch included
 token     github_token_in_keyring -> GitHubAuth::load reads the keychain on a worker thread
 columns   history_columns is read every frame; a divider release saves it
 font      ui_font and terminal_font are ids of faces compiled into the app
@@ -55,7 +57,7 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/github/token.rs` | `load_token`, `save_token`, `delete_token` | The keychain entry. A stored value that is not a token is an error, not "nothing stored" |
 | `src/settings.rs` | `lenient_columns`, `lenient_per_mille` | Per-field validation of `history_columns`; `180.0` reads as 180 |
 | `src/ui/settings.rs` | `history_page`, `github_page` | The History and GitHub Auth pages |
-| `src/ui/mod.rs` | `CthulhuApp::save_settings` | The only caller of `save_to` |
+| `src/ui/mod.rs` | `CthulhuApp::update_settings` | The only caller of `save_to`. Rereads the file, applies the change, saves and adopts the result |
 
 ## File location
 
@@ -66,6 +68,13 @@ atomic: a temp file next to `settings.json` is renamed over it
 | Windows | `%APPDATA%\don-linux\cthulhu-git\config\settings.json` |
 
 For manual tests on Linux, point `XDG_CONFIG_HOME` at a temp folder.
+
+eframe keeps a second file, `app.ron`, with the window's position, size and
+zoom, the sidebar widths and the rest of egui's memory. It is in
+`$XDG_DATA_HOME/cthulhu-git/` (default `~/.local/share/cthulhu-git/`) on
+Linux, `~/Library/Application Support/cthulhu-git/` on macOS and
+`%APPDATA%\cthulhu-git\data\` on Windows. Deleting it while the app is
+closed resets the zoom and the layout, and leaves `settings.json` alone.
 
 ```json
 {
@@ -124,7 +133,10 @@ one file per address named by the SHA-256 of the trimmed, lowercased
 address: `.img` for a picture (kept 7 days) and `.miss` when none was found
 (kept 1 day, and cleared when the token changes). Only PNG and JPEG are kept
 as `.img`; any other format, GIF included, is a `.miss` and the row shows
-initials. A wait for GitHub's rate limit is never written as a `.miss`.
+initials. A wait for GitHub's rate limit, a server error or a dropped
+connection is never written as a `.miss`, and neither is a miss found outside
+a GitHub repository, where the API was not asked: opening a GitHub repository
+asks again.
 Deleting the folder is safe.
 
 ## Add a setting
@@ -132,13 +144,13 @@ Deleting the folder is safe.
 1. Add the field to `Settings` in `src/settings.rs`, with a doc comment. Its
    type needs a `Default` (older files lack the field and must still load).
 2. Read it where needed (usually `CthulhuApp::new` in `src/ui/mod.rs`).
-3. Where it changes: mutate `self.settings`, then call `self.save_settings()`.
+3. Where it changes: `self.update_settings(|settings| settings.field = value)`.
 4. Add a test in `src/settings.rs` (round trip, and loading a file without it).
 5. Add it to the Fields table above.
 
 ## Rules
 
-- Write only through `CthulhuApp::save_settings` / `Settings::save_to`.
+- Write only through `CthulhuApp::update_settings` / `Settings::save_to`.
 - Never rename or retype a field without `#[serde(alias = "old_name")]` (or a
   migration): users would silently lose that value.
 - Unknown fields are ignored, so a newer file still loads in an older version.

@@ -5,7 +5,7 @@ It uses the Git installed on the machine. Open a repository with the system
 folder dialog or from the recent list to see its current branch, latest
 commit and commit history.
 
-Fetch and fast-forward pull are available. There is no commit, push, stage or diff yet.
+Fetch and fast-forward pull are available. There is no commit, push or stage yet.
 
 ## Requirements
 
@@ -180,7 +180,9 @@ does not stop the search.
    - macOS: `/opt/homebrew/bin/git`, `/usr/local/bin/git`, then the Command
      Line Tools or Xcode `git` when that file exists. `/usr/bin/git` is the
      Xcode stub that opens the installer, so it is tried only after one of
-     those developer copies is present.
+     those developer copies is present, or when the folder `xcode-select -s`
+     chose has a `git` (`/var/db/xcode_select_link`), such as an Xcode under
+     another name.
    - Windows: `%ProgramFiles%\Git\cmd\git.exe`, `%ProgramFiles%\Git\bin\git.exe`,
      `%ProgramFiles(x86)%\Git\cmd\git.exe`,
      `%LOCALAPPDATA%\Programs\Git\cmd\git.exe`, `%USERPROFILE%\scoop\shims\git.exe`
@@ -192,16 +194,18 @@ does not stop the search.
   `core.fsmonitor=` (empty, off), and `GIT_TERMINAL_PROMPT=0` so Git does not wait
   for input or follow replace refs. Optional locks are skipped; a fast-forward
   pull still updates the index and working tree;
-- `LC_ALL=C` so the messages the app matches on stay in English;
+- `LC_ALL=C` so the messages the app matches on stay in English, and
+  `GIT_NO_LAZY_FETCH=1`, unless you set it, so a read does not download a
+  missing object of a partial clone;
 - every inherited `GIT_*` variable is removed, except `GIT_SSH`,
   `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, and `GIT_ASKPASS`. A fixed list cannot
   cover `GIT_EXEC_PATH` or `GIT_CONFIG_KEY_<n>`. `SSH_AUTH_SOCK`, `HOME`, and
   `PATH` stay. Launching the app from a hook cannot redirect it to another
   repository, choose `core.sshCommand`, or run a planted `git-remote-*`;
 - stdout and stderr are capped at 8 MiB. `git --version` is killed after
-  250 ms, reads after 60 s, and fetch or pull after 3 minutes. On Linux and
-  macOS the limit signals the whole process group, so a helper git spawned
-  does not keep the pipe open;
+  250 ms, reads after 60 s, and fetch, pull or a switch after 3 minutes. On
+  Linux and macOS the limit signals the whole process group, so a helper git
+  spawned does not keep the pipe open;
 - on Windows the process is created with `CREATE_NO_WINDOW` so no console
   flashes.
 
@@ -331,7 +335,7 @@ to write those notes and cut a release is in
 
 ## Limits of this version
 
-- No commit, push, stage, diff or file list. Fetch, fast-forward pull, and switching the current local branch are the writes. Switching uses `git switch --no-guess` on Git 2.23 and newer, so HEAD stays attached to that branch and a remote of the same name is not turned into a new local branch. Git 2.15 through 2.22 use `git checkout` after the local ref is confirmed, and a branch name that starts with `-` is refused. There is no `--force`: a dirty file that would be overwritten, or a branch checked out in another worktree, leaves the repository unchanged. The switch updates the work tree, so smudge filters and the `post-checkout` hook run, as they do in a terminal.
+- No commit, push or stage. Fetch, fast-forward pull, and switching the current local branch are the writes. Switching uses `git switch --no-guess` on Git 2.23 and newer, so HEAD stays attached to that branch and a remote of the same name is not turned into a new local branch. Git 2.15 through 2.22 use `git checkout` after the local ref is confirmed, and a branch name that starts with `-` is refused. There is no `--force`: a dirty file that would be overwritten, or a branch checked out in another worktree, leaves the repository unchanged. The switch updates the work tree, so smudge filters and the `post-checkout` hook run. Fetch and pull, like the switch, run what the repository's config names (its ssh command, credential helper, hooks, filters and `gpg.program`), as they do in a terminal: open a folder you did not create only if you would run `git` in it. Fetch and pull refuse a bare repository that Git finds on its own (`safe.bareRepository=explicit`, Git 2.38 and newer), because a clone can carry one with its own hooks.
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column.
 - A co-author is not looked up on the GitHub API by a commit of their own
@@ -341,10 +345,16 @@ to write those notes and cut a release is in
 - GIF avatars are not decoded (only PNG and JPEG). They show initials, and
   that is remembered for a day.
 - A merge commit's hover has no file stats (as in VS Code).
+- Partial clones are not fully covered. With Git 2.45 or newer, the hover
+  card and **View changes** of a blobless clone fail with "could not fetch
+  … from promisor remote" for a file that was never downloaded. Older Git
+  ignores `GIT_NO_LAZY_FETCH`, so opening a partial clone can download
+  objects and run the repository's `core.sshCommand` during a read. Ubuntu
+  22.04 and 24.04 and Debian 12 ship an older Git.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
-  after 250 ms). Fetch and pull are killed after 3 minutes. The window stays
-  responsive, but that command still fails.
+  after 250 ms). Fetch, pull and a switch are killed after 3 minutes. The
+  window stays responsive, but that command still fails.
 - A deleted repository stays in the recent list until it is opened. The open
   then fails and the entry is not removed.
 - Shortening a string at 12 bytes keeps the whole string when that cut would
