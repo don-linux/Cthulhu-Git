@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use cthulhu_git::git::{
-    Branch, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph, RepoInfo, SHORT_OID_LEN,
-    branch_graph, branches, graph_tips, head_commit_oid, inspect, latest_commit, short_oid,
-    switch_branch,
+    Branch, Git, GitError, GitVersion, GraphCandidate, GraphTip, Head, HistoryGraph, RepoInfo,
+    SHORT_OID_LEN, branch_graph, branches, graph_tips, head_commit_oid, inspect, latest_commit,
+    short_oid, switch_branch,
 };
 use tempfile::TempDir;
 
@@ -1067,6 +1067,37 @@ fn checkout_nested_branch_attaches_symbolic_head() {
     assert!(rows[0].current, "{rows:?}");
     assert_eq!(rows[1].name, "main");
     assert!(!rows[1].current, "{rows:?}");
+}
+
+/// Git 2.15 to 2.22 switch with `git checkout <name> --`, which would make a
+/// new local branch from a remote one of that name. Only a local branch is
+/// switched to.
+#[test]
+fn old_git_switches_only_to_a_local_branch() {
+    let repo = Repo::with_commit();
+    repo.git(&["branch", "feature/foo"]);
+    repo.git(&["update-ref", "refs/remotes/origin/remote-only", "HEAD"]);
+    repo.git(&["config", "remote.origin.url", "/nowhere"]);
+    repo.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    let old = Git {
+        version: GitVersion::parse("git version 2.15.0").expect("version"),
+        ..repo.git.clone()
+    };
+
+    switch_branch(&old, &repo.root, "feature/foo").expect("a local branch");
+    assert_switched_to(&repo, "feature/foo");
+    let error = switch_branch(&old, &repo.root, "remote-only").expect_err("remote only");
+    assert!(error.to_string().contains("does not exist"), "{error}");
+    assert_eq!(
+        repo.git(&["branch", "--list", "remote-only"]),
+        "",
+        "a local branch was made from the remote one"
+    );
+    assert_switched_to(&repo, "feature/foo");
 }
 
 #[test]

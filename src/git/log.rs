@@ -1285,6 +1285,11 @@ mod tests {
                 },
             ]
         );
+
+        // egui draws a tab four spaces wide; the view scrolls this far.
+        let tabs =
+            parse_file_diff("diff --git a/t b/t\n--- a/t\n+++ b/t\n@@ -0,0 +1 @@\n+\t\t\t\tx\n");
+        assert_eq!(tabs.columns, 17, "{:?}", tabs.lines);
     }
 
     #[test]

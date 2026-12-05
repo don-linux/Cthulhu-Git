@@ -2815,15 +2815,36 @@ END
         assert!(missing.is_err(), "{missing:?}");
     }
 
+    /// A `SystemRoot` relative to the current drive or folder could run a
+    /// planted `taskkill.exe`.
     #[test]
     fn windows_taskkill_requires_an_absolute_system_root() {
-        let present = |path: &str| path == r"C:\Windows\System32\taskkill.exe";
-        assert_eq!(
-            windows_taskkill_path(Some(r"C:\Windows"), present).expect("taskkill"),
-            r"C:\Windows\System32\taskkill.exe"
-        );
-        assert!(windows_taskkill_path(Some("Windows"), present).is_err());
-        assert!(windows_taskkill_path(None, present).is_err());
+        const ROOTS: [(Option<&str>, Option<&str>); 10] = [
+            (
+                Some(r"C:\Windows"),
+                Some(r"C:\Windows\System32\taskkill.exe"),
+            ),
+            (Some(r"C:\"), Some(r"C:\System32\taskkill.exe")),
+            (
+                Some("C:/Windows"),
+                Some(r"C:/Windows\System32\taskkill.exe"),
+            ),
+            (
+                Some(r"\\srv\share"),
+                Some(r"\\srv\share\System32\taskkill.exe"),
+            ),
+            (Some("Windows"), None),
+            (Some("C:Windows"), None),
+            (Some("C:"), None),
+            (Some(r"\Windows"), None),
+            (Some(r"1:\Windows"), None),
+            (None, None),
+        ];
+        let present = |path: &str| path.ends_with(r"\System32\taskkill.exe");
+        for (root, expected) in ROOTS {
+            let found = windows_taskkill_path(root, present).ok();
+            assert_eq!(found.as_deref(), expected, "{root:?}");
+        }
         assert!(windows_taskkill_path(Some(r"C:\Windows"), |_| false).is_err());
     }
 
