@@ -300,6 +300,10 @@ fn editor_trap_script(dir: &Path, marker: &Path) -> PathBuf {
 
 /// Runs git in `root` with the same isolation as [`Fixture::git`].
 fn repo_git(git: &Git, scratch: &Path, root: &Path, args: &[&str]) -> String {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut command = Command::new(&git.path);
     command.current_dir(root).stdin(Stdio::null());
     common::isolate(&mut command, scratch);
@@ -319,7 +323,7 @@ fn repo_git(git: &Git, scratch: &Path, root: &Path, args: &[&str]) -> String {
 struct DivergedPullSetup {
     _origin: Fixture,
     local_root: PathBuf,
-    _local_tmp: TempDir,
+    local_tmp: TempDir,
     git: Git,
     head_before: String,
     editor_marker: PathBuf,
@@ -404,7 +408,7 @@ fn diverged_pull_setup(configure: impl Fn(&Path, &Path, &Git)) -> DivergedPullSe
     DivergedPullSetup {
         _origin: origin,
         local_root,
-        _local_tmp: local_tmp,
+        local_tmp,
         git,
         head_before,
         editor_marker,
@@ -434,12 +438,11 @@ fn assert_pull_ff_only_rejects_rebase(setup: &DivergedPullSetup) {
     let result = pull_ff_only(&setup.git, &setup.local_root);
     assert!(
         result.is_err(),
-        "divergent pull with rebase config must fail, got {:?}",
-        result
+        "divergent pull with rebase config must fail, got {result:?}"
     );
     let head_after = repo_git(
         &setup.git,
-        setup._local_tmp.path(),
+        setup.local_tmp.path(),
         &setup.local_root,
         &["rev-parse", "HEAD"],
     );
@@ -453,7 +456,7 @@ fn assert_pull_ff_only_rejects_rebase(setup: &DivergedPullSetup) {
 
 fn make_stat_dirty(path: &Path) {
     let file = fs::File::open(path).expect("tracked file");
-    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(86_400))
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_hours(24))
         .expect("set mtime so status must re-read the file");
 }
 
@@ -544,6 +547,10 @@ impl Fixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new(&self.git.path);
         command.current_dir(&self.root).stdin(Stdio::null());
         common::isolate(&mut command, self.tmp.path());
@@ -600,6 +607,10 @@ fn assert_child_opens_within(check: &ChildCheck<'_>, budget: Option<Duration>) {
         .join("adv-a-sentinel");
     let _ = fs::remove_file(&sentinel);
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut command = Command::new(env::current_exe().expect("test binary"));
     command
         .args([
@@ -810,6 +821,10 @@ fn assert_suggestion_is_shell_safe(message: &str, expected_path: &str, marker: &
     write_mode(&recorder, "record-argv");
     let log = marker.with_file_name("argv.log");
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let output = Command::new("/bin/sh")
         .arg("-c")
         .arg(suggestion)
@@ -1361,6 +1376,10 @@ fn assert_history_log_command(command: &str) {
 fn assert_git_honors_trace_var(git: &Git, var: &str, dir: &Path) {
     let proof = dir.join(format!("{var}.proof"));
     let _ = fs::remove_file(&proof);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let output = Command::new(&git.path)
         .arg("--version")
         .stdin(Stdio::null())
@@ -1375,7 +1394,7 @@ fn assert_git_honors_trace_var(git: &Git, var: &str, dir: &Path) {
         "git {var} proof failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let bytes = fs::metadata(&proof).map(|meta| meta.len()).unwrap_or(0);
+    let bytes = fs::metadata(&proof).map_or(0, |meta| meta.len());
     let _ = fs::remove_file(&proof);
     assert!(
         bytes > 0,
@@ -1995,6 +2014,10 @@ fn child_opens_repo_despite_hostile_environment() {
     let action = env::var(CHILD_ACTION).expect("action");
     if let Ok(key) = env::var(CHILD_CONFIG_KEY) {
         let expected = env::var(CHILD_CONFIG_VALUE).expect("expected config value");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let output = Command::new(&git.path)
             .args(["config", "--get", &key])
             .stdin(Stdio::null())

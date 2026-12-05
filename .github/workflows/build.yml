@@ -158,6 +158,8 @@ jobs:
           cp "target/$TARGET/release/cthulhu-git" "$appdir/usr/bin/"
           cp packaging/linux/cthulhu-git.desktop "$appdir/"
           cp packaging/linux/cthulhu-git.desktop "$appdir/usr/share/applications/"
+          mkdir -p "$appdir/usr/share/doc/cthulhu-git"
+          cp LICENSE "$appdir/usr/share/doc/cthulhu-git/"
           cp -R target/icons/hicolor "$appdir/usr/share/icons/"
           stage_font_licenses "$appdir/usr/share/doc/cthulhu-git/fonts"
           cp target/icons/hicolor/256x256/apps/cthulhu-git.png "$appdir/cthulhu-git.png"
@@ -180,6 +182,7 @@ jobs:
           sudo apt-get install -y "./$deb"
           test -x /usr/bin/cthulhu-git
           test -f /usr/share/icons/hicolor/256x256/apps/cthulhu-git.png
+          dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/LICENSE'
           dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/FONTS.md'
           dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt'
           test -f /usr/share/doc/cthulhu-git/fonts/FONTS.md
@@ -197,6 +200,7 @@ jobs:
           test -x squashfs-root/AppRun
           test -f squashfs-root/cthulhu-git.desktop
           test -f squashfs-root/.DirIcon
+          test -f squashfs-root/usr/share/doc/cthulhu-git/LICENSE
           test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/FONTS.md
           test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
 
@@ -331,6 +335,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Free disk space
+        run: |
+          set -Eeuo pipefail
+          df -h /
+          rm -rf "$HOME/Library/Developer/CoreSimulator" \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/watchOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/tvOS DeviceSupport" \
+            "$HOME/Library/Caches/com.apple.dt.Xcode"
+          df -h /
       - name: Rust toolchain
         run: |
           set -Eeuo pipefail
@@ -443,8 +458,16 @@ jobs:
           set -Eeuo pipefail
           # Two release trees are still on disk. hdiutil needs a free volume
           # to copy the app into, and macos-26 fills up before that copy ends.
-          # The universal binary is already in dist/.
-          rm -rf target
+          # The universal binary is already in dist/. Deleting target is not
+          # enough on a macos-26 image that is already full of simulators,
+          # Xcode caches and APFS snapshots.
+          rm -rf target \
+            "$HOME/.cargo/registry" \
+            "$HOME/.cargo/git"
+          if tmutil listlocalsnapshots / >/dev/null 2>&1; then
+            tmutil thinlocalsnapshots / 10000000000 4 || true
+          fi
+          df -h /
           stage_font_licenses() {
             local dest="$1"
             local licence rel family

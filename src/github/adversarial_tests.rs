@@ -208,7 +208,7 @@ fn allowed_host_rejects_tricky_urls() {
     assert!(allowed_host(&huge).is_err());
     let fake = FakeTransport::default();
     assert!(get(&fake, &huge, Some(&secret)).is_err());
-    assert!(fake.urls().is_empty());
+    assert_eq!(fake.urls(), Vec::<String>::new());
 
     let long_ok = format!("https://github.com/{}", "b".repeat(20_000));
     assert_eq!(allowed_host(&long_ok).as_deref(), Ok("github.com"));
@@ -571,8 +571,8 @@ fn parse_commit_accounts_nulls_missing_fields_and_non_arrays() {
     );
 
     let empty = parse_commit_accounts(b"[]").expect("empty array");
-    assert!(empty.authors.is_empty());
-    assert!(empty.committers.is_empty());
+    assert_eq!(empty.authors, []);
+    assert_eq!(empty.committers, []);
 
     for body in [
         &b"null"[..],
@@ -626,7 +626,7 @@ fn parse_commit_accounts_huge_array() {
         accounts.authors[COUNT - 1].1.email,
         format!("person{}@example.com", COUNT - 1)
     );
-    assert!(accounts.committers.is_empty());
+    assert_eq!(accounts.committers, []);
 }
 
 #[test]
@@ -918,7 +918,7 @@ fn noreply_addresses_never_hit_the_api() {
         assert_eq!(urls[0], direct, "{email}");
         assert!(urls[1].starts_with("https://gravatar.com/avatar/"));
     }
-    assert!(fake.urls().is_empty());
+    assert_eq!(fake.urls(), Vec::<String>::new());
 
     let warm = list_url(100, Some("aaa111"));
     fake.reply(&warm, 200, &[], b"[]");
@@ -1004,7 +1004,7 @@ fn token_parse_bounds_and_debug_hide_the_value() {
     let value = "a".repeat(20);
     let parsed = Token::parse(&format!(" \t{value}\n")).expect("trimmed");
     assert_eq!(parsed.expose(), value);
-    assert!(!parsed.expose().chars().any(|ch| ch.is_whitespace()));
+    assert!(!parsed.expose().chars().any(char::is_whitespace));
     assert_eq!(format!("{parsed:?}"), "Token(…)");
     assert!(!format!("{parsed:?}").contains(&value));
     assert!(!format!("{:?}", Some(parsed)).contains(&value));
@@ -1061,12 +1061,11 @@ proptest! {
                 panic!("{requested} was sent ({error})");
             });
             prop_assert!(ALLOWED.contains(&host.as_str()), "{requested}");
-            match auth_value(headers) {
-                Some(value) => {
-                    prop_assert_eq!(host, "api.github.com");
-                    prop_assert_eq!(value, expected.as_str());
-                }
-                None => prop_assert_ne!(host, "api.github.com"),
+            if let Some(value) = auth_value(headers) {
+                prop_assert_eq!(host, "api.github.com");
+                prop_assert_eq!(value, expected.as_str());
+            } else {
+                prop_assert_ne!(host, "api.github.com");
             }
         }
     }

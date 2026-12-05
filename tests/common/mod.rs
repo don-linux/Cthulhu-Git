@@ -8,7 +8,10 @@
 //! working directory. Git configuration is applied only to the [`Command`]
 //! passed to [`isolate`].
 
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "each integration-test crate compiles this file and calls a different subset"
+)]
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -129,6 +132,10 @@ pub fn init_repo(git: &Path, scratch: &Path) -> PathBuf {
 }
 
 fn run_isolated(git: &Path, scratch: &Path, cwd: &Path, args: &[&str]) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut command = Command::new(git);
     command.current_dir(cwd);
     isolate(&mut command, scratch);
@@ -180,6 +187,10 @@ fn linux_stat_state(text: &str) -> Option<&str> {
 #[cfg(target_os = "macos")]
 fn process_is_alive(pid: u32) -> bool {
     let pid_text = pid.to_string();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let kill = Command::new("/bin/kill")
         .args(["-0", &pid_text])
         .stdin(Stdio::null())
@@ -194,6 +205,10 @@ fn process_is_alive(pid: u32) -> bool {
             return false;
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let Ok(ps) = Command::new("/bin/ps")
         .args(["-o", "state=", "-p", &pid_text])
         .stdin(Stdio::null())
@@ -210,6 +225,10 @@ fn process_is_alive(pid: u32) -> bool {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn process_is_alive(pid: u32) -> bool {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stdin(Stdio::null())
@@ -283,6 +302,10 @@ fn set_executable(path: &Path) {
 pub fn strip_acls(path: &Path) {
     #[cfg(target_os = "macos")]
     {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let _ = Command::new("/bin/chmod").arg("-N").arg(path).status();
     }
     #[cfg(target_os = "linux")]
@@ -292,6 +315,10 @@ pub fn strip_acls(path: &Path) {
             .map(Path::new)
             .find(|candidate| candidate.is_file());
         if let Some(setfacl) = setfacl {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let _ = Command::new(setfacl).args(["-b", "--"]).arg(path).status();
         }
     }

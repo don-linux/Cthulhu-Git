@@ -42,7 +42,7 @@ fn logical_lines(text: &str) -> Vec<&str> {
         if crlf {
             chars.next();
         }
-        start = chars.peek().map(|(next, _)| *next).unwrap_or(text.len());
+        start = chars.peek().map_or(text.len(), |(next, _)| *next);
     }
     lines.push(&text[start..]);
     lines
@@ -456,10 +456,10 @@ Co-authored-by: Other Person <other@example.com>\n";
     );
 
     assert_eq!(commits[1].oid, parent_a);
-    assert!(commits[1].parents.is_empty());
+    assert_eq!(commits[1].parents, Vec::<String>::new());
     assert_eq!(commits[1].summary, "root");
-    assert!(commits[1].co_authors.is_empty());
-    assert!(commits[1].author.aliases.is_empty());
+    assert_eq!(commits[1].co_authors, []);
+    assert_eq!(commits[1].author.aliases, Vec::<String>::new());
 }
 
 #[test]
@@ -492,8 +492,8 @@ fn parse_co_authors_crlf_tabs_case_duplicates_and_brackets() {
     assert_eq!(reference_co_authors(text), expected);
     assert_eq!(parse_co_authors(text), expected);
     let indented = "  Co-authored-by: Indented <in@example.com>";
-    assert!(reference_co_authors(indented).is_empty());
-    assert!(parse_co_authors(indented).is_empty());
+    assert_eq!(reference_co_authors(indented), []);
+    assert_eq!(parse_co_authors(indented), []);
 }
 
 #[test]
@@ -509,16 +509,18 @@ fn parse_co_authors_very_long_line() {
     assert_eq!(reference_co_authors(&line), parsed);
 
     let noise = "a".repeat(100_000);
-    assert!(parse_co_authors(&noise).is_empty());
-    assert!(reference_co_authors(&noise).is_empty());
+    assert_eq!(parse_co_authors(&noise), []);
+    assert_eq!(reference_co_authors(&noise), []);
 
     // Many `<` before the closing `>`: a scan per bracket was quadratic, and
     // so were thousands of distinct co-authors. Both stay linear.
     let brackets = format!("Co-authored-by: a {}>b>", "<".repeat(1 << 20));
-    assert!(parse_co_authors(&brackets).is_empty());
-    let many: String = (0..20_000)
-        .map(|n| format!("Co-authored-by: N{n} <n{n}@x.test>\n"))
-        .collect();
+    assert_eq!(parse_co_authors(&brackets), []);
+    let mut many = String::new();
+    for n in 0..20_000 {
+        use std::fmt::Write as _;
+        let _ = writeln!(many, "Co-authored-by: N{n} <n{n}@x.test>");
+    }
     assert_eq!(parse_co_authors(&many).len(), 20_000);
 }
 
@@ -600,7 +602,7 @@ fn fold_co_authors_email_case_name_alias_and_empty_name() {
 
     let mut spaced = Person::new("Ada ", "ada@example.com");
     let kept = fold_co_authors(&mut spaced, vec![Person::new("ada", "alt@example.com")]);
-    assert!(kept.is_empty());
+    assert_eq!(kept, []);
     assert_eq!(spaced.aliases, vec!["alt@example.com".to_owned()]);
     assert_eq!(spaced.name, "Ada ");
 
@@ -609,7 +611,7 @@ fn fold_co_authors_email_case_name_alias_and_empty_name() {
         &mut whitespace_name,
         vec![Person::new("Ada", "alt@example.com")],
     );
-    assert!(whitespace_name.aliases.is_empty());
+    assert_eq!(whitespace_name.aliases, Vec::<String>::new());
     assert_eq!(kept, vec![Person::new("Ada", "alt@example.com")]);
 }
 
@@ -758,7 +760,7 @@ proptest! {
         let author_key = norm_email(&author.email);
         let author_name = author.name.trim().to_lowercase();
         if author_name.is_empty() {
-            assert!(folded.aliases.is_empty());
+            assert_eq!(folded.aliases, Vec::<String>::new());
         }
         for person in &kept {
             assert_ne!(person.email_key(), author_key);
@@ -792,8 +794,8 @@ proptest! {
     #[test]
     fn parse_remote_config_never_panics(bytes in arb_bytes()) {
         for remote in parse_remote_config(&bytes) {
-            assert!(!remote.name.is_empty());
-            assert!(!remote.url.is_empty());
+            assert_ne!(remote.name, "");
+            assert_ne!(remote.url, "");
             assert_eq!(remote.url.trim(), remote.url);
             assert!(!remote.name.contains('\n'));
             assert!(!remote.name.contains('\0'));

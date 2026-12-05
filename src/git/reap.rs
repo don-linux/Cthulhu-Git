@@ -190,6 +190,10 @@ fn ppid_from_status(pid: u32) -> Option<u32> {
 #[cfg(target_os = "macos")]
 fn snapshot_ppids() -> HashMap<u32, u32> {
     let mut ppids = HashMap::new();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let Ok(output) = std::process::Command::new("/bin/ps")
         .args(["-ax", "-o", "pid=,ppid="])
         .output()
@@ -225,6 +229,10 @@ fn snapshot_ppids() -> HashMap<u32, u32> {
 mod tests {
     #[test]
     fn reap_returns_after_the_leader_has_exited() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut child = std::process::Command::new("true")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -256,6 +264,10 @@ mod tests {
         use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process, waitid};
 
         let sleep = |group: u32| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             std::process::Command::new("sleep")
                 .arg("600")
                 .process_group(i32::try_from(group).expect("pgid"))

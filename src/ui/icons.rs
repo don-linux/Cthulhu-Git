@@ -260,9 +260,11 @@ fn logo_texture(ctx: &Context) -> TextureHandle {
     if let Some(texture) = ctx.data(|data| data.get_temp(id)) {
         return texture;
     }
-    let rgba = image::load_from_memory(include_bytes!(concat!(env!("OUT_DIR"), "/icon-256.png")))
-        .expect("icon-256.png rendered by build.rs")
-        .into_rgba8();
+    let rgba =
+        match image::load_from_memory(include_bytes!(concat!(env!("OUT_DIR"), "/icon-256.png"))) {
+            Ok(image) => image.into_rgba8(),
+            Err(error) => panic!("icon-256.png rendered by build.rs: {error}"),
+        };
     let image = ColorImage::from_rgba_unmultiplied(
         [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),

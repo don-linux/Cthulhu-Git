@@ -413,7 +413,7 @@ fn assert_issue_segments(text: &str) {
         let trailing: String = label
             .chars()
             .rev()
-            .take_while(|c| c.is_ascii_digit())
+            .take_while(char::is_ascii_digit)
             .collect::<String>()
             .chars()
             .rev()
@@ -1152,15 +1152,11 @@ fn about_puts_the_copyright_opposite_copy_version_info() {
     );
     assert!(
         (notice.left() - version.left()).abs() < 2.0,
-        "copyright {:?} version {:?}",
-        notice,
-        version
+        "copyright {notice:?} version {version:?}"
     );
     assert!(
         copy.left() > notice.right() + 100.0,
-        "copy {:?} should sit across from {:?}",
-        copy,
-        notice
+        "copy {copy:?} should sit across from {notice:?}"
     );
     assert!(
         (copy.center().y - notice.center().y).abs() < 16.0,
