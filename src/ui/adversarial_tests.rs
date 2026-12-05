@@ -2238,13 +2238,13 @@ saw() {
 
 emit_graph() {
   subject=$1
-  printf '%s\037%s\037%s\037%s\037%s\037%s\037%s\036' \
+  printf '%s\037%s\037%s<%s>%s<%s>\037%s\036' \
     "$OID" "" "cthulhu" "cthulhu@example.invalid" "cthulhu" "cthulhu@example.invalid" "$subject"
 }
 
 emit_detail() {
   message=$1
-  printf '%s\037%s\037%s\037%s\037%s\037%s\037\036%s\n' \
+  printf '%s\037%s<%s>%s<%s>\037%s\037\036%s\n' \
     "$OID" "cthulhu" "cthulhu@example.invalid" "cthulhu" "cthulhu@example.invalid" \
     "2026-01-01 00:00" "$message"
 }
