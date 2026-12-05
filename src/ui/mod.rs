@@ -24,12 +24,14 @@ mod icons;
 mod network_tests;
 mod repo_view;
 mod settings;
+mod task;
 mod terminal;
 pub mod theme;
 mod widgets;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
@@ -197,7 +199,9 @@ impl CthulhuApp {
         } else {
             AvatarService::new(avatar_cache_dir(), settings.author_avatars)
         };
-        let mut github = GitHubAuth::default();
+        let mut github = GitHubAuth::new(Arc::new(gh::UreqTransport::default()), |name| {
+            std::env::var_os(name)
+        });
         // Only a user who saved a token ever reaches the keychain.
         if settings.github_token_in_keyring {
             github.load(ctx);
@@ -234,7 +238,7 @@ impl CthulhuApp {
             // open stays on a worker thread: the window is visible then,
             // and blocking it would freeze the UI.
             let result = load(&path);
-            if app.finish_open(path, result) {
+            if app.finish_open(&path, result) {
                 app.start_open_graph(ctx);
             }
         }
@@ -375,7 +379,7 @@ impl CthulhuApp {
         let Some(opening) = self.opening.take() else {
             return;
         };
-        if self.finish_open(opening.path, result) {
+        if self.finish_open(&opening.path, result) {
             self.start_open_graph(ctx);
         }
     }
@@ -384,7 +388,7 @@ impl CthulhuApp {
     ///
     /// The history graph is not part of this result. A later log failure stays
     /// on the repository screen and keeps `last_repository`.
-    fn finish_open(&mut self, path: PathBuf, result: OpenResult) -> bool {
+    fn finish_open(&mut self, path: &Path, result: OpenResult) -> bool {
         match result {
             Ok(refreshed) => {
                 self.error = None;
@@ -421,9 +425,9 @@ impl CthulhuApp {
             }
             Err(message) => {
                 self.error = Some(message);
-                if self.settings.last_repository.as_deref() == Some(path.as_path()) {
+                if self.settings.last_repository.as_deref() == Some(path) {
                     self.update_settings(|settings| {
-                        if settings.last_repository.as_deref() == Some(path.as_path()) {
+                        if settings.last_repository.as_deref() == Some(path) {
                             settings.forget_last_repository();
                         }
                     });
@@ -481,6 +485,8 @@ impl CthulhuApp {
                 change(&mut current);
                 let written = current.save_to(&path);
                 self.settings = current;
+                // Another window may have turned avatars off in the file.
+                self.avatars.set_enabled(self.settings.author_avatars);
                 if let Err(error) = written {
                     self.note_error(&error.to_string());
                 }
@@ -714,6 +720,10 @@ struct Refreshed {
 
 /// One repository at a time. A dropped receiver stops the loop; the git
 /// command already running is left to finish under its own time limit.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the worker thread owns the sender and the egui context until the scan ends"
+)]
 fn scan_glances(paths: Vec<PathBuf>, sender: Sender<GlanceMsg>, ctx: egui::Context) {
     let git = Git::discover().ok();
     for path in paths {
@@ -775,7 +785,7 @@ struct SyncJob {
     receiver: Receiver<Result<Refreshed, String>>,
 }
 
-fn run_sync(root: &Path, command: SyncCommand) -> Result<Refreshed, String> {
+fn run_sync(root: &Path, command: &SyncCommand) -> Result<Refreshed, String> {
     let git = Git::discover().map_err(|error| error.to_string())?;
     match &command {
         SyncCommand::Fetch(branch) => {
@@ -814,8 +824,7 @@ fn apply_refresh(repo: &mut OpenedRepo, refreshed: Refreshed) {
             let checked = previous
                 .iter()
                 .find(|listed| listed.branch.name == branch.name)
-                .map(|listed| listed.checked)
-                .unwrap_or(false);
+                .is_some_and(|listed| listed.checked);
             ListedBranch { branch, checked }
         })
         .collect();
@@ -888,7 +897,7 @@ impl CthulhuApp {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = run_sync(&root, command);
+            let result = run_sync(&root, &command);
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -976,7 +985,7 @@ impl CthulhuApp {
             match result {
                 Ok(graph) => {
                     repo.graph = graph;
-                    repo.graph_selection = load.selection.clone();
+                    repo.graph_selection.clone_from(&load.selection);
                     repo.graph_requested = load.selection;
                     clear_error = true;
                 }
@@ -1135,11 +1144,16 @@ mod selection_tests {
 mod settings_load_tests {
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
 
+    use cthulhu_git::git::Person;
+    use cthulhu_git::github::{HttpError, HttpResponse, Transport};
     use cthulhu_git::settings::Settings;
+    use eframe::egui;
     use tempfile::TempDir;
 
-    use super::avatars::AvatarService;
+    use super::avatars::{AvatarService, Offline};
     use super::github_auth::GitHubAuth;
     use super::{CthulhuApp, Screen, loaded_settings, should_persist};
 
@@ -1165,7 +1179,7 @@ mod settings_load_tests {
             graph_generation: 0,
             sync_job: None,
             avatars: AvatarService::disabled(),
-            github: GitHubAuth::default(),
+            github: GitHubAuth::new(std::sync::Arc::new(Offline), |_| None),
             git_version: None,
             git_probe: None,
             glances: std::collections::HashMap::new(),
@@ -1217,7 +1231,7 @@ mod settings_load_tests {
         fs::write(&path, original).expect("write");
 
         let load_path = blocked_load_path(&path, dir.path());
-        let _guard = Unreadable::block(&path);
+        let guard = Unreadable::block(&path);
         let loaded = Settings::load_from(&load_path);
         let (settings, loaded_ok, message) = loaded_settings(Some(loaded));
         assert!(!loaded_ok);
@@ -1226,10 +1240,20 @@ mod settings_load_tests {
 
         let mut app = app_for_save(settings, Some(path.clone()), loaded_ok, message.clone());
         app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
-        drop(_guard);
+        drop(guard);
 
         assert_eq!(fs::read(&path).expect("read"), original);
         assert_eq!(app.error, message);
+    }
+
+    /// Reports every URL asked for, and refuses it.
+    struct Asked(Mutex<mpsc::Sender<String>>);
+
+    impl Transport for Asked {
+        fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
+            let _ = self.0.lock().unwrap().send(url.to_owned());
+            Err(HttpError::NotAllowed)
+        }
     }
 
     #[test]
@@ -1242,6 +1266,9 @@ mod settings_load_tests {
         };
         initial.save_to(&path).expect("seed");
         let mut app = app_for_save(initial, Some(path.clone()), true, None);
+        let (sender, asked) = mpsc::channel();
+        app.avatars =
+            AvatarService::with_transport(Arc::new(Asked(Mutex::new(sender))), None, true);
 
         let mut other = Settings::load_from(&path).expect("other reads");
         other.author_avatars = false;
@@ -1254,6 +1281,14 @@ mod settings_load_tests {
         assert!(!saved.author_avatars);
         assert_eq!(saved.last_repository.as_deref(), Some(dir.path()));
         assert!(!app.settings.author_avatars);
+        let ada = Person::new("Ada", "ada@miskatonic.test");
+        app.avatars
+            .texture(&egui::Context::default(), &ada, None, None);
+        assert_eq!(
+            asked.recv_timeout(Duration::from_millis(500)).ok(),
+            None,
+            "avatars are still fetched after the other window turned them off"
+        );
     }
 
     #[test]

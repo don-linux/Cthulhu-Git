@@ -7,6 +7,11 @@
 //! - Windows targets: a multi-size `.ico` plus `VERSIONINFO`, compiled into the
 //!   executable so Explorer, the taskbar and Task Manager show the icon and name.
 
+#![expect(
+    clippy::expect_used,
+    reason = "a missing tool or asset fails the build; there is no caller to return the error to"
+)]
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -61,7 +66,8 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let tree = load_svg(ICON_SVG, fs::read(ICON_SVG).expect("read assets/icon.svg"));
+    let icon = fs::read(ICON_SVG).expect("read assets/icon.svg");
+    let tree = load_svg(ICON_SVG, &icon);
 
     let png = render(&tree, 256)
         .encode_png()
@@ -76,8 +82,8 @@ fn main() {
     }
 }
 
-fn load_svg(path: &str, data: Vec<u8>) -> usvg::Tree {
-    usvg::Tree::from_data(&data, &usvg::Options::default())
+fn load_svg(path: &str, data: &[u8]) -> usvg::Tree {
+    usvg::Tree::from_data(data, &usvg::Options::default())
         .unwrap_or_else(|error| panic!("parse {path}: {error}"))
 }
 
@@ -89,7 +95,8 @@ fn render_ui_icons(out_dir: &Path) {
     for name in UI_ICONS {
         let path = format!("{UI_ICONS_DIR}/{name}.svg");
         let svg = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
-        let tree = load_svg(&path, svg.replace("currentColor", "#ffffff").into_bytes());
+        let svg = svg.replace("currentColor", "#ffffff");
+        let tree = load_svg(&path, svg.as_bytes());
         let rgba = straight_rgba(&render(&tree, UI_ICON_SIZE));
         fs::write(icons_dir.join(format!("{name}.rgba")), rgba)
             .unwrap_or_else(|error| panic!("write the {name} icon: {error}"));
@@ -279,6 +286,12 @@ fn git_executable() -> Option<PathBuf> {
 }
 
 fn git_line(program: &Path, args: &[&str]) -> Option<String> {
+    // The host git reads one revision for the version resource. It is not a
+    // repository command, so it does not go through `git::exec`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "reads the source revision for the version resource, not a repository git command"
+    )]
     let output = Command::new(program).args(args).output().ok()?;
     if !output.status.success() {
         return None;

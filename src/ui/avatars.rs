@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -28,9 +28,9 @@ use eframe::egui::{
 use super::theme::Palette;
 
 const WORKERS: usize = 4;
-const IMAGE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const IMAGE_TTL: Duration = Duration::from_hours(168);
 /// Short, so a token added later or a new Gravatar shows up within a day.
-const MISS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const MISS_TTL: Duration = Duration::from_hours(24);
 /// Decoder limits: avatars are 96 px, nothing legitimate is near these.
 const MAX_SIDE: u32 = 1024;
 const MAX_DECODE_BYTES: u64 = 16 * 1024 * 1024;
@@ -43,6 +43,9 @@ enum Entry {
     Pending,
     Ready(TextureHandle),
     Missing,
+    /// No picture, but there was no GitHub repository to ask the API about.
+    /// A lookup that has one asks again.
+    MissingWithoutRepo,
     /// Nothing yet, but the API may answer later (it was paused or failed).
     Retry(Instant),
 }
@@ -57,6 +60,7 @@ struct Job {
 enum Loaded {
     Image(ColorImage),
     Missing,
+    MissingWithoutRepo,
     RetryAt(Instant),
 }
 
@@ -72,7 +76,9 @@ struct Done {
 const MAX_TEXTURES: usize = 512;
 
 pub struct AvatarService {
-    enabled: bool,
+    /// Read by the workers too, so a queued lookup stops when avatars are
+    /// turned off.
+    enabled: Arc<AtomicBool>,
     cache: Option<DiskCache>,
     /// Held by a worker for a whole API round trip. The UI thread never locks it.
     resolver: Arc<Mutex<AvatarResolver>>,
@@ -96,11 +102,7 @@ pub struct AvatarService {
 impl AvatarService {
     /// `cache_dir` is the per-user cache folder; `None` keeps avatars in memory only.
     pub fn new(cache_dir: Option<PathBuf>, enabled: bool) -> Self {
-        Self::with_transport(
-            Arc::new(UreqTransport::default()),
-            cache_dir.map(|dir| DiskCache { dir }),
-            enabled,
-        )
+        Self::with_transport(Arc::new(UreqTransport::default()), cache_dir, enabled)
     }
 
     /// Never fetches and draws initials only. For tests and when avatars are off.
@@ -108,15 +110,16 @@ impl AvatarService {
         Self::with_transport(Arc::new(Offline), None, false)
     }
 
-    fn with_transport(
+    /// [`Self::new`] with the transport given.
+    pub(crate) fn with_transport(
         transport: Arc<dyn Transport>,
-        cache: Option<DiskCache>,
+        cache_dir: Option<PathBuf>,
         enabled: bool,
     ) -> Self {
         let (done_tx, done_rx) = mpsc::channel();
         Self {
-            enabled,
-            cache,
+            enabled: Arc::new(AtomicBool::new(enabled)),
+            cache: cache_dir.map(|dir| DiskCache { dir }),
             resolver: Arc::new(Mutex::new(AvatarResolver::new(transport))),
             status: Arc::new(Mutex::new(ApiStatus::default())),
             generation: Arc::new(AtomicU64::new(0)),
@@ -130,8 +133,10 @@ impl AvatarService {
         }
     }
 
+    /// Turning avatars off stops the queued lookups; only a request already
+    /// on the wire finishes.
     pub fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
+        self.enabled.store(enabled, Ordering::SeqCst);
     }
 
     /// A different token may reach more repositories: the API answers and the
@@ -184,11 +189,14 @@ impl AvatarService {
                     ))
                 }
                 // Asked with a token that has since changed: ask again.
-                Loaded::Missing | Loaded::RetryAt(_) if done.generation != generation => {
+                Loaded::Missing | Loaded::MissingWithoutRepo | Loaded::RetryAt(_)
+                    if done.generation != generation =>
+                {
                     self.entries.remove(&done.key);
                     continue;
                 }
                 Loaded::Missing => Entry::Missing,
+                Loaded::MissingWithoutRepo => Entry::MissingWithoutRepo,
                 Loaded::RetryAt(at) => Entry::Retry(at),
             };
             self.entries.insert(done.key, entry);
@@ -211,7 +219,7 @@ impl AvatarService {
         repo: Option<&RepoContext>,
         authored: Option<&str>,
     ) -> Option<TextureHandle> {
-        if !self.enabled {
+        if !self.enabled.load(Ordering::SeqCst) {
             return None;
         }
         let key = person.email_key();
@@ -221,8 +229,9 @@ impl AvatarService {
         match self.entries.get(&key) {
             Some(Entry::Ready(texture)) => return Some(texture.clone()),
             Some(Entry::Pending | Entry::Missing) => return None,
+            Some(Entry::MissingWithoutRepo) if repo.is_none() => return None,
             Some(Entry::Retry(at)) if Instant::now() < *at => return None,
-            Some(Entry::Retry(_)) | None => {}
+            Some(Entry::MissingWithoutRepo | Entry::Retry(_)) | None => {}
         }
         self.entries.insert(key.clone(), Entry::Pending);
         let job = Job {
@@ -250,18 +259,18 @@ impl AvatarService {
                 let status = Arc::clone(&self.status);
                 let cache = self.cache.clone();
                 let applied = Arc::clone(&self.applied);
+                let enabled = Arc::clone(&self.enabled);
                 let done = self.done_tx.clone();
                 let ctx = ctx.clone();
                 let spawned = thread::Builder::new()
                     .name(format!("avatar-{index}"))
                     .spawn(move || {
                         loop {
-                            let job = match lock(&receiver).recv() {
-                                Ok(job) => job,
-                                Err(_) => return,
+                            let Ok(job) = lock(&receiver).recv() else {
+                                return;
                             };
                             let (loaded, generation) =
-                                load(&job, &resolver, &applied, &status, cache.as_ref());
+                                load(&job, &resolver, &applied, &status, &enabled, cache.as_ref());
                             if done
                                 .send(Done {
                                     key: job.key,
@@ -290,14 +299,13 @@ impl AvatarService {
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn load(
@@ -305,9 +313,14 @@ fn load(
     resolver: &Mutex<AvatarResolver>,
     applied: &AtomicU64,
     status: &Mutex<ApiStatus>,
+    enabled: &AtomicBool,
     cache: Option<&DiskCache>,
 ) -> (Loaded, u64) {
     let seen = |loaded| (loaded, applied.load(Ordering::Acquire));
+    // Avatars were turned off while this lookup waited. `RetryAt(now)` ends
+    // the pending entry, so turning them back on asks again.
+    let stopped = || seen(Loaded::RetryAt(Instant::now()));
+    let off = || !enabled.load(Ordering::SeqCst);
     match cache.map(|cache| cache.lookup(&job.key)) {
         Some(Cached::Image(bytes)) => {
             if let Some(image) = decode(&bytes) {
@@ -320,6 +333,10 @@ fn load(
     let now = now_unix();
     let (answer, transport) = {
         let mut resolver = lock(resolver);
+        // Checked with the lock held: lookups queue on it while one asks the API.
+        if off() {
+            return stopped();
+        }
         let answer = resolver.resolve(
             &AvatarQuery {
                 emails: &job.emails,
@@ -333,6 +350,9 @@ fn load(
     };
     let mut retryable = false;
     for url in &answer.urls {
+        if off() {
+            return stopped();
+        }
         match fetch_image(transport.as_ref(), url) {
             Ok(bytes) => {
                 if let Some(image) = decode(&bytes) {
@@ -342,7 +362,7 @@ fn load(
                     return seen(Loaded::Image(image));
                 }
             }
-            Err(FetchError::Missing) | Err(FetchError::Failed(_)) => {}
+            Err(FetchError::Missing | FetchError::Failed(_)) => {}
             Err(FetchError::Unavailable) => retryable = true,
         }
     }
@@ -353,10 +373,16 @@ fn load(
         // The API may still find this person: do not remember a miss.
         let wait = answer
             .retry_at
-            .map(|at| Duration::from_secs(at.saturating_sub(now)))
-            .unwrap_or(RETRY_AFTER)
+            .map_or(RETRY_AFTER, |at| {
+                Duration::from_secs(at.saturating_sub(now))
+            })
             .max(Duration::from_secs(1));
         return seen(Loaded::RetryAt(Instant::now() + wait));
+    }
+    // Without a repository the API was not asked, so the miss is not final
+    // and stays off the disk.
+    if job.repo.is_none() {
+        return seen(Loaded::MissingWithoutRepo);
     }
     if let Some(cache) = cache {
         cache.store_miss(&job.key);
@@ -501,7 +527,7 @@ fn fresh(path: &std::path::Path, ttl: Duration) -> bool {
 }
 
 /// Refuses every request.
-struct Offline;
+pub(crate) struct Offline;
 
 impl Transport for Offline {
     fn get_once(&self, _: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
@@ -686,21 +712,76 @@ mod tests {
         );
     }
 
+    /// A picture is kept for a week and a miss for a day, then asked again.
     #[test]
-    fn a_stale_entry_is_unknown() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let cache = DiskCache {
-            dir: dir.path().to_path_buf(),
+    fn the_disk_cache_keeps_an_entry_for_its_age() {
+        const DAY: Duration = Duration::from_hours(24);
+        let rows = [
+            ("a picture of three days", "img", 3 * DAY, true),
+            ("a picture of eight days", "img", 8 * DAY, false),
+            (
+                "a miss of 25 hours",
+                "miss",
+                DAY + Duration::from_hours(1),
+                false,
+            ),
+        ];
+        for (case, extension, age, kept) in rows {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let cache = DiskCache {
+                dir: dir.path().to_path_buf(),
+            };
+            if extension == "img" {
+                cache.store_image("old@example.test", b"bytes");
+            } else {
+                cache.store_miss("old@example.test");
+            }
+            fs::File::options()
+                .write(true)
+                .open(cache.path("old@example.test", extension))
+                .and_then(|file| file.set_modified(SystemTime::now() - age))
+                .expect("age the file");
+            let found = !matches!(cache.lookup("old@example.test"), Cached::Unknown);
+            assert_eq!(found, kept, "{case:?}");
+        }
+    }
+
+    /// Only the newest pictures stay on the GPU; an older one is read again
+    /// from the disk cache when it scrolls back.
+    #[test]
+    fn the_oldest_picture_leaves_the_gpu_past_the_cap() {
+        let ctx = Context::default();
+        let mut service = AvatarService::disabled();
+        let picture = decode(&png(8, 8)).expect("png");
+        let key = |index: usize| format!("{index}@example.test");
+        let ready = |service: &AvatarService| {
+            service
+                .entries
+                .values()
+                .filter(|entry| matches!(entry, Entry::Ready(_)))
+                .count()
         };
-        cache.store_miss("old@example.test");
-        let path = cache.path("old@example.test", "miss");
-        let old = SystemTime::now() - MISS_TTL - Duration::from_secs(60);
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(old))
-            .expect("age the file");
-        assert!(matches!(cache.lookup("old@example.test"), Cached::Unknown));
+        for index in 0..=MAX_TEXTURES {
+            service
+                .done_tx
+                .send(Done {
+                    key: key(index),
+                    loaded: Loaded::Image(picture.clone()),
+                    generation: 0,
+                })
+                .expect("send");
+            if index + 1 == MAX_TEXTURES {
+                service.poll(&ctx);
+                assert_eq!(ready(&service), MAX_TEXTURES, "at the cap");
+            }
+        }
+        service.poll(&ctx);
+        assert_eq!(ready(&service), MAX_TEXTURES, "past the cap");
+        assert!(
+            !service.entries.contains_key(&key(0)),
+            "the oldest is still kept"
+        );
+        assert!(service.entries.contains_key(&key(1)));
     }
 
     #[test]
@@ -713,122 +794,377 @@ mod tests {
         assert!(service.entries.is_empty());
     }
 
-    #[test]
-    fn an_offline_service_ends_with_initials() {
-        let ctx = Context::default();
-        let mut service = AvatarService::with_transport(Arc::new(Offline), None, true);
-        let ada = person("Ada", "ada@miskatonic.test");
-        assert!(service.texture(&ctx, &ada, None, None).is_none());
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while matches!(
-            service.entries.get("ada@miskatonic.test"),
-            Some(Entry::Pending)
-        ) && std::time::Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-            service.poll(&ctx);
+    /// The fake network: one reply per kind of host, every URL recorded.
+    /// With a hold, the first request waits until the test sends on it.
+    struct Net {
+        api: Reply,
+        avatar: Reply,
+        gravatar: Reply,
+        asked: Mutex<Vec<String>>,
+        hold: Mutex<Option<Receiver<()>>>,
+        held: AtomicBool,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Reply {
+        Picture,
+        Status(u16),
+        TimedOut,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Host {
+        Api,
+        /// `avatars.githubusercontent.com` or `github.com/<login>.png`.
+        Avatar,
+        Gravatar,
+    }
+
+    fn host(url: &str) -> Host {
+        if url.starts_with("https://api.github.com/") {
+            Host::Api
+        } else if url.starts_with("https://gravatar.com/") {
+            Host::Gravatar
+        } else {
+            Host::Avatar
         }
-        assert!(matches!(
-            service.entries.get("ada@miskatonic.test"),
-            Some(Entry::Missing)
-        ));
-        assert!(service.texture(&ctx, &ada, None, None).is_none());
     }
 
-    struct FirstTimeout {
-        direct: String,
-        gravatar: String,
-        picture: Vec<u8>,
-    }
-
-    impl Transport for FirstTimeout {
+    impl Transport for Net {
         fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
-            if url == self.direct {
-                return Err(HttpError::TimedOut);
+            self.asked.lock().unwrap().push(url.to_owned());
+            let hold = self.hold.lock().unwrap().take();
+            if let Some(hold) = hold {
+                self.held.store(true, Ordering::SeqCst);
+                let _ = hold.recv_timeout(Duration::from_secs(5));
+                self.held.store(false, Ordering::SeqCst);
             }
-            if url == self.gravatar {
-                return Ok(HttpResponse {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: self.picture.clone(),
-                });
+            let reply = match host(url) {
+                Host::Api => self.api,
+                Host::Avatar => self.avatar,
+                Host::Gravatar => self.gravatar,
+            };
+            let (status, body) = match reply {
+                Reply::Picture => (200, png(8, 8)),
+                Reply::Status(status) => (status, Vec::new()),
+                Reply::TimedOut => return Err(HttpError::TimedOut),
+            };
+            Ok(HttpResponse {
+                status,
+                headers: Vec::new(),
+                body,
+            })
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        /// `texture` for every person, with or without a GitHub
+        /// repository, then wait for the answers or for a held request.
+        Ask {
+            repo: bool,
+        },
+        /// Turn avatars off while the first request is held, then let it go.
+        TurnOff,
+        TurnOn,
+        /// Every retry is due.
+        Expire,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum End {
+        Picture,
+        Missing,
+        MissingWithoutRepo,
+        /// Asked again on the next frame that draws the person.
+        RetryNow,
+        RetryLater,
+    }
+
+    struct Lookup {
+        case: &'static str,
+        people: &'static [&'static str],
+        api: Reply,
+        avatar: Reply,
+        gravatar: Reply,
+        hold: bool,
+        /// A token is set first; the API answers 401 to it.
+        rejected_token: bool,
+        steps: &'static [Step],
+        /// Every request, in order.
+        asked: &'static [Host],
+        end: End,
+        miss_file: bool,
+    }
+
+    const NOREPLY: &str = "1+ada@users.noreply.github.com";
+
+    const LOOKUPS: &[Lookup] = &[
+        Lookup {
+            case: "nothing without a repository: not final, and not asked again without one",
+            people: &["ada@miskatonic.test"],
+            api: Reply::Status(404),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Status(404),
+            hold: false,
+            rejected_token: false,
+            steps: &[Step::Ask { repo: false }, Step::Ask { repo: false }],
+            asked: &[Host::Gravatar],
+            end: End::MissingWithoutRepo,
+            miss_file: false,
+        },
+        Lookup {
+            case: "nothing without a repository, then the API is asked in a GitHub one",
+            people: &["ada@miskatonic.test"],
+            api: Reply::Status(404),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Status(404),
+            hold: false,
+            rejected_token: false,
+            steps: &[Step::Ask { repo: false }, Step::Ask { repo: true }],
+            // A 404 for the head is an unpushed commit: the default branch is listed next.
+            asked: &[Host::Gravatar, Host::Api, Host::Api, Host::Gravatar],
+            end: End::Missing,
+            miss_file: true,
+        },
+        Lookup {
+            case: "a timeout tries the next URL",
+            people: &[NOREPLY],
+            api: Reply::Status(404),
+            avatar: Reply::TimedOut,
+            gravatar: Reply::Picture,
+            hold: false,
+            rejected_token: false,
+            steps: &[Step::Ask { repo: false }],
+            asked: &[Host::Avatar, Host::Gravatar],
+            end: End::Picture,
+            miss_file: false,
+        },
+        Lookup {
+            case: "every URL timed out: no miss is stored, a retry waits, and a due one asks again",
+            people: &[NOREPLY],
+            api: Reply::Status(404),
+            avatar: Reply::TimedOut,
+            gravatar: Reply::TimedOut,
+            hold: false,
+            rejected_token: false,
+            steps: &[
+                Step::Ask { repo: false },
+                Step::Ask { repo: false },
+                Step::Expire,
+                Step::Ask { repo: false },
+            ],
+            asked: &[Host::Avatar, Host::Gravatar, Host::Avatar, Host::Gravatar],
+            end: End::RetryLater,
+            miss_file: false,
+        },
+        Lookup {
+            case: "turned off mid-lookup: the next URL waits until it is back on",
+            people: &[NOREPLY],
+            api: Reply::Status(404),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Picture,
+            hold: true,
+            rejected_token: false,
+            steps: &[
+                Step::Ask { repo: false },
+                Step::TurnOff,
+                Step::TurnOn,
+                Step::Ask { repo: false },
+            ],
+            asked: &[Host::Avatar, Host::Avatar, Host::Gravatar],
+            end: End::Picture,
+            miss_file: false,
+        },
+        Lookup {
+            case: "turned off while the API answers one person: the queued one asks nothing",
+            people: &["ada@miskatonic.test", "west@arkham.test"],
+            api: Reply::Status(500),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Status(404),
+            hold: true,
+            rejected_token: false,
+            steps: &[Step::Ask { repo: true }, Step::TurnOff],
+            asked: &[Host::Api],
+            end: End::RetryNow,
+            miss_file: false,
+        },
+        Lookup {
+            case: "the API fails for now: asked again later, no miss stored",
+            people: &["ada@miskatonic.test"],
+            api: Reply::Status(500),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Status(404),
+            hold: false,
+            rejected_token: false,
+            steps: &[Step::Ask { repo: true }],
+            asked: &[Host::Api, Host::Gravatar],
+            end: End::RetryLater,
+            miss_file: false,
+        },
+        Lookup {
+            case: "a rejected token is dropped and the API asked without it",
+            people: &["ada@miskatonic.test"],
+            api: Reply::Status(401),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Status(404),
+            hold: false,
+            rejected_token: true,
+            steps: &[Step::Ask { repo: true }],
+            asked: &[Host::Api, Host::Api, Host::Gravatar],
+            end: End::Missing,
+            miss_file: true,
+        },
+        Lookup {
+            case: "a picture, then avatars off: initials",
+            people: &["ada@miskatonic.test"],
+            api: Reply::Status(404),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Picture,
+            hold: false,
+            rejected_token: false,
+            steps: &[Step::Ask { repo: false }, Step::TurnOff],
+            asked: &[Host::Gravatar],
+            end: End::Picture,
+            miss_file: false,
+        },
+    ];
+
+    fn pending(service: &AvatarService, people: &[Person]) -> bool {
+        people.iter().any(|person| {
+            matches!(
+                service.entries.get(&person.email_key()),
+                Some(Entry::Pending)
+            )
+        })
+    }
+
+    /// Polls until no lookup is pending, or until `stop` says so.
+    fn settle(
+        service: &mut AvatarService,
+        ctx: &Context,
+        people: &[Person],
+        stop: impl Fn() -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            service.poll(ctx);
+            if !pending(service, people) || stop() {
+                return;
             }
-            Err(HttpError::NotAllowed)
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
     #[test]
-    fn a_timeout_tries_the_next_avatar_url() {
-        let email = "1+ada@users.noreply.github.com";
-        let direct = cthulhu_git::github::direct_avatar_url(email).expect("direct");
-        let gravatar = cthulhu_git::github::gravatar_url(email);
-        let transport = Arc::new(FirstTimeout {
-            direct,
-            gravatar,
-            picture: png(8, 8),
-        });
-        let ctx = Context::default();
-        let mut service = AvatarService::with_transport(transport, None, true);
-        let ada = person("Ada", email);
-        assert!(service.texture(&ctx, &ada, None, None).is_none());
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !matches!(
-            service.entries.get(email),
-            Some(Entry::Ready(_)) | Some(Entry::Missing) | Some(Entry::Retry(_))
-        ) && std::time::Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-            service.poll(&ctx);
+    fn a_lookup_ends_with_a_picture_a_miss_or_a_retry() {
+        let context = RepoContext {
+            repo: cthulhu_git::github::GitHubRepo {
+                owner: "miskatonic".to_owned(),
+                name: "lanterns".to_owned(),
+            },
+            head: "ab".repeat(20),
+        };
+        for row in LOOKUPS {
+            let case = row.case;
+            let (release, hold) = mpsc::channel();
+            let net = Arc::new(Net {
+                api: row.api,
+                avatar: row.avatar,
+                gravatar: row.gravatar,
+                asked: Mutex::new(Vec::new()),
+                hold: Mutex::new(row.hold.then_some(hold)),
+                held: AtomicBool::new(false),
+            });
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let ctx = Context::default();
+            let mut service = AvatarService::with_transport(
+                Arc::clone(&net) as Arc<dyn Transport>,
+                Some(dir.path().to_path_buf()),
+                true,
+            );
+            let people: Vec<Person> = row
+                .people
+                .iter()
+                .map(|email| person("Someone", email))
+                .collect();
+            let held = || net.held.load(Ordering::SeqCst);
+            if row.rejected_token {
+                service.set_token(Some(Token::new("ghp_rejectedtokenvalue")));
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while service.applied.load(Ordering::SeqCst)
+                    != service.generation.load(Ordering::SeqCst)
+                    && Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            for step in row.steps {
+                match *step {
+                    Step::Ask { repo } => {
+                        for someone in &people {
+                            service.texture(&ctx, someone, repo.then_some(&context), None);
+                        }
+                        settle(&mut service, &ctx, &people, held);
+                    }
+                    Step::TurnOff => {
+                        settle(&mut service, &ctx, &people, || row.hold && held());
+                        service.set_enabled(false);
+                        let _ = release.send(());
+                        settle(&mut service, &ctx, &people, || false);
+                    }
+                    Step::TurnOn => service.set_enabled(true),
+                    Step::Expire => {
+                        for entry in service.entries.values_mut() {
+                            if let Entry::Retry(at) = entry {
+                                *at = Instant::now();
+                            }
+                        }
+                    }
+                }
+            }
+            let asked: Vec<Host> = net
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|url| host(url))
+                .collect();
+            assert_eq!(asked, row.asked, "{case:?}");
+            let now = Instant::now();
+            for someone in &people {
+                let end = match service.entries.get(&someone.email_key()) {
+                    Some(Entry::Ready(_)) => End::Picture,
+                    Some(Entry::Missing) => End::Missing,
+                    Some(Entry::MissingWithoutRepo) => End::MissingWithoutRepo,
+                    Some(Entry::Retry(at)) if *at > now => End::RetryLater,
+                    Some(Entry::Retry(_)) => End::RetryNow,
+                    Some(Entry::Pending) | None => panic!("{case:?}: no answer for {someone:?}"),
+                };
+                assert_eq!(end, row.end, "{case:?}: {someone:?}");
+                if end == End::Picture {
+                    let on = service.enabled.load(Ordering::SeqCst);
+                    let shown = service.texture(&ctx, someone, None, None).is_some();
+                    assert_eq!(
+                        shown, on,
+                        "{case:?}: a picture shows only while avatars are on"
+                    );
+                }
+            }
+            assert_eq!(
+                service.api_status().token_rejected,
+                row.rejected_token,
+                "{case:?}"
+            );
+            let miss_file = fs::read_dir(dir.path()).expect("cache dir").any(|entry| {
+                entry
+                    .expect("entry")
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "miss")
+            });
+            assert_eq!(miss_file, row.miss_file, "{case:?}");
         }
-        assert!(
-            matches!(service.entries.get(email), Some(Entry::Ready(_))),
-            "the gravatar should be used after the github avatar times out, got {:?}",
-            service.entries.get(email).map(std::mem::discriminant)
-        );
-    }
-
-    struct AlwaysTimeout;
-
-    impl Transport for AlwaysTimeout {
-        fn get_once(&self, _: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
-            Err(HttpError::TimedOut)
-        }
-    }
-
-    #[test]
-    fn every_timeout_retries_without_a_miss_file() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let ctx = Context::default();
-        let mut service = AvatarService::with_transport(
-            Arc::new(AlwaysTimeout),
-            Some(DiskCache {
-                dir: dir.path().to_path_buf(),
-            }),
-            true,
-        );
-        let email = "1+ada@users.noreply.github.com";
-        let ada = person("Ada", email);
-        assert!(service.texture(&ctx, &ada, None, None).is_none());
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !matches!(service.entries.get(email), Some(Entry::Retry(_)))
-            && std::time::Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-            service.poll(&ctx);
-        }
-        assert!(
-            matches!(service.entries.get(email), Some(Entry::Retry(_))),
-            "got {:?}",
-            service.entries.get(email).map(std::mem::discriminant)
-        );
-        let files: Vec<_> = fs::read_dir(dir.path())
-            .expect("dir")
-            .map(|entry| entry.expect("entry").file_name())
-            .collect();
-        assert!(
-            files.is_empty(),
-            "a timeout must not be stored as a miss: {files:?}"
-        );
     }
 
     /// A planted `{hash}.img.{pid}.tmp` symlink must not be followed. The
@@ -886,9 +1222,10 @@ mod tests {
     }
 
     /// A miss written for the previous token must not be reported as the
-    /// answer of a token that has not been applied yet.
+    /// answer of a token that has not been applied yet, and an answer for a
+    /// token since replaced is dropped, so the next frame asks again.
     #[test]
-    fn a_disk_miss_keeps_the_generation_that_was_applied() {
+    fn a_miss_counts_for_the_token_it_was_read_under() {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let cache = DiskCache {
             dir: dir.path().to_path_buf(),
@@ -904,11 +1241,30 @@ mod tests {
         };
         let resolver = Mutex::new(AvatarResolver::new(Arc::new(Offline)));
         let status = Mutex::new(ApiStatus::default());
-        let (loaded, generation) = load(&job, &resolver, &applied, &status, Some(&cache));
+        let enabled = AtomicBool::new(true);
+        let (loaded, generation) = load(&job, &resolver, &applied, &status, &enabled, Some(&cache));
         assert!(matches!(loaded, Loaded::Missing));
         assert_eq!(
             generation, 5,
             "the miss belongs to the token already applied, not the one just queued"
         );
+        let ctx = Context::default();
+        for (case, answered_under, kept) in [
+            ("a token since replaced", generation, false),
+            ("the current token", generation + 1, true),
+        ] {
+            let mut service = AvatarService::disabled();
+            service.generation.store(generation + 1, Ordering::SeqCst);
+            service
+                .done_tx
+                .send(Done {
+                    key: key.to_owned(),
+                    loaded: Loaded::Missing,
+                    generation: answered_under,
+                })
+                .expect("send");
+            service.poll(&ctx);
+            assert_eq!(service.entries.contains_key(key), kept, "{case:?}");
+        }
     }
 }

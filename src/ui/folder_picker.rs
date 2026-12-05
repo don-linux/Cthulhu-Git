@@ -37,6 +37,10 @@ impl FolderPicker {
 
     /// `None` while the dialog is open, then `Some(folder)`, or `Some(None)`
     /// when the user cancelled.
+    #[expect(
+        clippy::option_option,
+        reason = "still choosing, a chosen folder, and a cancelled dialog are three answers"
+    )]
     pub fn poll(&self) -> Option<Option<PathBuf>> {
         match self.receiver.try_recv() {
             Ok(picked) => Some(picked),

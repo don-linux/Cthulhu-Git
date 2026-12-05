@@ -16,7 +16,7 @@ use cthulhu_git::git::{
 use tempfile::TempDir;
 
 struct Fixture {
-    _tmp: TempDir,
+    tmp: TempDir,
     root: PathBuf,
     git: Git,
 }
@@ -27,11 +27,7 @@ impl Fixture {
         let tmp = TempDir::with_prefix("cthulhu-repo-").expect("temp dir");
         let root = tmp.path().join("cthulhu-demo");
         fs::create_dir(&root).expect("repo dir");
-        Self {
-            _tmp: tmp,
-            root,
-            git,
-        }
+        Self { tmp, root, git }
     }
 
     fn init() -> Self {
@@ -55,12 +51,16 @@ impl Fixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new(&self.git.path);
         command
             .current_dir(&self.root)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE");
-        without_user_git_config(&mut command, self._tmp.path());
+        without_user_git_config(&mut command, self.tmp.path());
         command.args(args);
         let output = command.output().expect("run git");
         assert!(
@@ -91,12 +91,16 @@ impl Fixture {
     }
 
     fn commit_at(&self, message: &str, date: &str) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new(&self.git.path);
         command
             .current_dir(&self.root)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE");
-        without_user_git_config(&mut command, self._tmp.path());
+        without_user_git_config(&mut command, self.tmp.path());
         command
             .env("GIT_AUTHOR_DATE", date)
             .env("GIT_COMMITTER_DATE", date)
@@ -144,9 +148,13 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
 
     let local_tmp = TempDir::with_prefix("cthulhu-pull-").expect("temp dir");
     let local_root = local_tmp.path().join("local");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut clone = Command::new(&origin.git.path);
     clone.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
-    without_user_git_config(&mut clone, origin._tmp.path());
+    without_user_git_config(&mut clone, origin.tmp.path());
     clone.args([
         "clone",
         "--",
@@ -161,7 +169,7 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
     );
 
     let local = Fixture {
-        _tmp: local_tmp,
+        tmp: local_tmp,
         root: local_root,
         git: origin.git.clone(),
     };
@@ -389,7 +397,7 @@ fn branches_report_commit_counts_and_ahead_behind() {
     assert_eq!(detail.oid, fixture.git(&["rev-parse", "HEAD"]));
     assert_eq!(detail.author.name, "cthulhu");
     assert_eq!(detail.author.email, "cthulhu@example.invalid");
-    assert!(detail.co_authors.is_empty());
+    assert_eq!(detail.co_authors, [] as [cthulhu_git::git::Person; 0]);
     assert!(
         detail
             .message
@@ -436,8 +444,8 @@ fn graph_and_latest_commit_read_co_author_trailers() {
         .iter()
         .find(|row| row.summary == "Awaken")
         .expect("awaken row");
-    assert!(awaken.co_authors.is_empty());
-    assert!(awaken.author.aliases.is_empty());
+    assert_eq!(awaken.co_authors, [] as [cthulhu_git::git::Person; 0]);
+    assert_eq!(awaken.author.aliases, [] as [std::string::String; 0]);
 
     let detail = latest_commit(&fixture.git, &info.root, &info.head)
         .expect("detail")
@@ -535,14 +543,17 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
         merged.files
     );
     assert!(merged.stats.is_some_and(|stats| stats.files >= 1));
-    assert!(merged.tags.is_empty());
+    assert_eq!(merged.tags, [] as [std::string::String; 0]);
 }
 
 #[test]
 fn remotes_are_listed_in_config_order() {
     let fixture = Fixture::with_commit();
     let info = fixture.inspect();
-    assert!(remotes(&fixture.git, &info.root).expect("none").is_empty());
+    assert_eq!(
+        remotes(&fixture.git, &info.root).expect("none"),
+        [] as [cthulhu_git::git::Remote; 0]
+    );
 
     fixture.git(&[
         "remote",
@@ -660,7 +671,10 @@ fn graph_shows_where_a_branch_leaves_main() {
         .expect("feature row");
     assert_eq!(graph.rows[feature_at + 1].summary, "Awaken");
     assert_eq!(graph.rows[feature_at + 1].commit_lane, 0);
-    assert!(graph.rows[feature_at + 1].branches.is_empty());
+    assert_eq!(
+        graph.rows[feature_at + 1].branches,
+        [] as [cthulhu_git::git::GraphBranch; 0]
+    );
 
     let limited = branch_graph(&fixture.git, &info.root, &tips, 1).expect("limited graph");
     assert!(limited.truncated);
@@ -668,7 +682,7 @@ fn graph_shows_where_a_branch_leaves_main() {
     assert_eq!(limited.rows[0].summary, "On main");
 
     let empty = branch_graph(&fixture.git, &info.root, &[], 10).expect("no tips");
-    assert!(empty.rows.is_empty());
+    assert_eq!(empty.rows, [] as [cthulhu_git::git::GraphRow; 0]);
 }
 
 #[test]
@@ -784,6 +798,10 @@ fn inherited_git_dir_does_not_redirect_inspection() {
     let decoy = Fixture::with_commit();
     decoy.git(&["switch", "-c", "decoy"]);
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let output = Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
@@ -913,7 +931,7 @@ fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
     use std::os::unix::fs::PermissionsExt;
 
     let origin = Fixture::with_commit();
-    let bare = origin._tmp.path().join("vendored.git");
+    let bare = origin.tmp.path().join("vendored.git");
     origin.git(&[
         "clone",
         "--bare",
@@ -926,12 +944,16 @@ fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
         ("branch.main.merge", "refs/heads/main"),
         ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
     ] {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new(&origin.git.path);
         command.current_dir(&bare).args(["config", key, value]);
         let output = command.output().expect("config");
         assert!(output.status.success(), "{key}");
     }
-    let marker = origin._tmp.path().join("hook-ran");
+    let marker = origin.tmp.path().join("hook-ran");
     let hook = bare.join("hooks/reference-transaction");
     fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).expect("hook");
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -944,34 +966,103 @@ fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
     assert!(!marker.exists(), "the bare repository's hook ran");
 }
 
+/// The patch of one file holds that file's lines and no other file's.
 #[test]
-fn a_renamed_file_patch_includes_the_old_path() {
+fn a_file_patch_holds_only_that_files_lines() {
     let repo = Fixture::init();
     repo.write("old.txt", "one\ntwo\n");
     repo.git(&["add", "old.txt"]);
     repo.git(&["commit", "-m", "add"]);
     repo.git(&["mv", "old.txt", "new.txt"]);
-    fs::write(repo.root.join("new.txt"), "one\nthree\n").expect("edit");
+    repo.write("new.txt", "one\nthree\n");
     repo.git(&["add", "new.txt"]);
     repo.git(&["commit", "-m", "rename"]);
-    let oid = repo.git(&["rev-parse", "HEAD"]);
+    let renamed = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("fx", "a\nb\n");
+    repo.git(&["add", "fx"]);
+    repo.git(&["commit", "-m", "file"]);
+    repo.git(&["rm", "-q", "fx"]);
+    repo.write("fx/y", "y1\ny2\n");
+    repo.git(&["add", "fx/y"]);
+    repo.git(&["commit", "-m", "folder"]);
+    let foldered = repo.git(&["rev-parse", "HEAD"]);
+    // With copies on, git lists a copy as a rename of its source unless told
+    // to look for renames only.
+    repo.git(&["config", "diff.renames", "copies"]);
+    let forty = (1..=40)
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    repo.write("base", &forty);
+    repo.git(&["add", "base"]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.write("clone", &forty);
+    repo.write("base", &format!("{forty}extra\n"));
+    repo.git(&["add", "base", "clone"]);
+    repo.git(&["commit", "-m", "copy"]);
+    let copied = repo.git(&["rev-parse", "HEAD"]);
     let info = repo.inspect();
-    let only_new = file_diff(&repo.git, &info.root, &oid, "new.txt", None).expect("new path");
-    let both =
-        file_diff(&repo.git, &info.root, &oid, "new.txt", Some("old.txt")).expect("both paths");
-    let removed = |diff: &cthulhu_git::git::FileDiff| {
-        diff.lines
-            .iter()
-            .any(|line| line.kind == DiffKind::Removed && line.text == "two")
-    };
-    assert!(
-        !removed(&only_new),
-        "the new path alone is a brand new file: {only_new:?}"
-    );
-    assert!(
-        removed(&both),
-        "the old path must be in the patch: {both:?}"
-    );
+    let clone_previous = commit_hover(&repo.git, &info.root, &copied)
+        .expect("hover")
+        .files
+        .into_iter()
+        .find(|file| file.path == "clone")
+        .expect("clone is listed")
+        .previous;
+
+    let cases = [
+        (
+            "the new path alone is a brand new file",
+            &renamed,
+            "new.txt",
+            None,
+            (DiffKind::Added, "three"),
+            (DiffKind::Removed, "two"),
+        ),
+        (
+            "a rename includes the old path",
+            &renamed,
+            "new.txt",
+            Some("old.txt"),
+            (DiffKind::Removed, "two"),
+            (DiffKind::Added, "two"),
+        ),
+        (
+            "a file a folder replaced",
+            &foldered,
+            "fx",
+            None,
+            (DiffKind::Removed, "a"),
+            (DiffKind::Added, "y1"),
+        ),
+        (
+            "a file in the folder that replaced a file",
+            &foldered,
+            "fx/y",
+            None,
+            (DiffKind::Added, "y1"),
+            (DiffKind::Removed, "a"),
+        ),
+        (
+            "a copy, with the previous path the hover listed",
+            &copied,
+            "clone",
+            clone_previous.as_deref(),
+            (DiffKind::Added, "40"),
+            (DiffKind::Added, "extra"),
+        ),
+    ];
+    for (case, oid, path, previous, shown, hidden) in cases {
+        let diff = file_diff(&repo.git, &info.root, oid, path, previous).expect(case);
+        let has = |(kind, text): (DiffKind, &str)| {
+            diff.lines
+                .iter()
+                .any(|line| line.kind == kind && line.text == text)
+        };
+        assert!(has(shown), "{case:?}: {shown:?} is missing from {diff:?}");
+        assert!(!has(hidden), "{case:?}: {hidden:?} is in {diff:?}");
+    }
 }
 
 fn is_local_stamp(stamp: &str) -> bool {

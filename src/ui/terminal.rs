@@ -285,6 +285,7 @@ fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<St
                     .iter()
                     .any(|token| cthulhu_git::git::env_names_match(token, name))
         })
+        .chain(alacritty_window_vars())
         .collect();
     names.sort();
     names
@@ -362,14 +363,43 @@ fn shell_env_from(
     env.insert("TERM".to_owned(), term_name(alacritty_installed).to_owned());
     env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
     if locale_is_unset(lang, lc_all, lc_ctype) {
-        env.insert("LANG".to_owned(), "en_US.UTF-8".to_owned());
+        // Linux ships `C.UTF-8` without a generated locale. `en_US.UTF-8`
+        // exists only where it was generated, and bash warns when it is
+        // missing. macOS ships `en_US.UTF-8`.
+        let locale = if cfg!(target_os = "linux") {
+            "C.UTF-8"
+        } else {
+            "en_US.UTF-8"
+        };
+        env.insert("LANG".to_owned(), locale.to_owned());
+    }
+    // ConPTY cannot drop an inherited name. An empty value is what gh reads
+    // as no token. An empty `GIT_DIR` is not an unset one, so those stay.
+    if cfg!(windows) {
+        env.insert("GH_TOKEN".to_owned(), String::new());
+        env.insert("GITHUB_TOKEN".to_owned(), String::new());
     }
     env
 }
 
+/// What alacritty would set from the window id passed to `tty::new`. The
+/// strip has no window of its own, so both would be `0`.
+fn alacritty_window_vars() -> impl Iterator<Item = String> {
+    #[cfg(unix)]
+    {
+        ["ALACRITTY_WINDOW_ID", "WINDOWID"]
+            .into_iter()
+            .map(str::to_owned)
+    }
+    #[cfg(not(unix))]
+    {
+        std::iter::empty()
+    }
+}
+
 fn locale_is_unset(lang: Option<&str>, lc_all: Option<&str>, lc_ctype: Option<&str>) -> bool {
     fn blank(value: Option<&str>) -> bool {
-        value.is_none_or(|text| text.is_empty())
+        value.is_none_or(str::is_empty)
     }
     blank(lang) && blank(lc_all) && blank(lc_ctype)
 }
@@ -472,7 +502,7 @@ struct Closer {
     pid: u32,
     reaped: Arc<AtomicBool>,
     /// Dropped when [`Closer::run`] returns, so [`close_all`] can wait.
-    _stopped: mpsc::Sender<()>,
+    stopped: mpsc::Sender<()>,
     ctx: egui::Context,
     /// Tells the strip the shell is gone, including when the loop ended
     /// without alacritty reaping an exit.
@@ -574,7 +604,7 @@ impl Closer {
             // child before that child can be reaped.
             drop(event_loop);
         }
-        drop(self._stopped);
+        drop(self.stopped);
         // alacritty reports only an exit it reaped. A loop that ended on a
         // PTY error, or whose thread panicked, would leave the strip live.
         let _ = self.notices.send(Notice::Exited);
@@ -644,7 +674,7 @@ impl ShellSession {
                 join,
                 pid,
                 reaped,
-                _stopped: stopped_tx,
+                stopped: stopped_tx,
                 ctx: ctx.clone(),
                 notices: notices_tx,
             },
@@ -770,8 +800,8 @@ fn pty_size_is_safe(size: WindowSize) -> bool {
         && rows >= 1
         && width >= 1
         && height >= 1
-        && cols * width <= u32::from(u16::MAX)
-        && rows * height <= u32::from(u16::MAX)
+        && u16::try_from(cols * width).is_ok()
+        && u16::try_from(rows * height).is_ok()
 }
 
 fn child_can_be_resized(pid: u32) -> bool {
@@ -823,8 +853,7 @@ fn pty_pid(pty: &Pty) -> u32 {
     {
         pty.child_watcher()
             .pid()
-            .map(std::num::NonZeroU32::get)
-            .unwrap_or(0)
+            .map_or(0, std::num::NonZeroU32::get)
     }
 }
 
@@ -835,7 +864,7 @@ fn should_signal(pid: u32) -> bool {
     if pid <= 1 {
         return false;
     }
-    let Some(parsed) = rustix::process::Pid::from_raw(pid as i32) else {
+    let Some(parsed) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
         return false;
     };
     if parsed == rustix::process::getpid() || parsed == rustix::process::getpgrp() {
@@ -888,7 +917,7 @@ fn signal_pid(pid: u32, signal: rustix::process::Signal) {
     if !should_signal(pid) {
         return;
     }
-    let Some(pid) = rustix::process::Pid::from_raw(pid as i32) else {
+    let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
         return;
     };
     let _ = rustix::process::kill_process(pid, signal);
@@ -950,6 +979,8 @@ fn processes_in_session(_session: i32) -> Vec<u32> {
 
 #[cfg(windows)]
 fn kill_process_tree(pid: u32) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if pid <= 1 {
         return Ok(());
     }
@@ -957,8 +988,10 @@ fn kill_process_tree(pid: u32) -> Result<(), String> {
     let program = windows_taskkill_path(std::env::var("SystemRoot").ok().as_deref(), |path| {
         Path::new(path).is_file()
     })?;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let status = std::process::Command::new(&program)
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .stdin(std::process::Stdio::null())
@@ -1053,7 +1086,7 @@ const PREVIEW_MAX_LINES: usize = 8;
 ///
 /// One row until the shell is on screen. A live shell reports the prompt
 /// block that ends at the cursor.
-pub fn preview_line_count(terminal: &Option<Terminal>) -> usize {
+pub fn preview_line_count(terminal: Option<&Terminal>) -> usize {
     let Some(Terminal::Live(session)) = terminal else {
         return 1;
     };
@@ -1067,13 +1100,18 @@ pub fn preview_line_count(terminal: &Option<Terminal>) -> usize {
 /// and a shell leaves one after command output. That blank stays out of the
 /// preview. A block longer than [`PREVIEW_MAX_LINES`] keeps the rows nearest
 /// the cursor.
+/// A grid coordinate. A terminal taller than `i32::MAX` rows is not a real window.
+fn grid_i32(value: usize) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
 fn prompt_span<T: EventListener>(term: &Term<T>) -> Range<usize> {
     let rows = term.screen_lines();
     if rows == 0 {
         return 0..1;
     }
     let content = term.renderable_content();
-    let offset = content.display_offset as i32;
+    let offset = grid_i32(content.display_offset);
     let cursor_line = content.cursor.point.line.0;
     let mut filled = vec![false; rows];
     for indexed in content.display_iter {
@@ -1084,14 +1122,14 @@ fn prompt_span<T: EventListener>(term: &Term<T>) -> Range<usize> {
             continue;
         }
         let row = indexed.point.line.0 + offset;
-        if row < 0 || row >= rows as i32 {
+        if row < 0 || row >= grid_i32(rows) {
             continue;
         }
         if cell_holds_prompt(indexed.cell) {
             filled[row as usize] = true;
         }
     }
-    let cursor_row = (cursor_line + offset).clamp(0, rows as i32 - 1) as usize;
+    let cursor_row = (cursor_line + offset).clamp(0, grid_i32(rows) - 1) as usize;
     prompt_rows(&filled, cursor_row, PREVIEW_MAX_LINES)
 }
 
@@ -2152,7 +2190,7 @@ mod tests {
         let bash =
             shell_argv(HostOs::Linux, Some(OsStr::new("/bin/bash")), None, &[]).expect("bash");
         assert_eq!(bash.program, "/bin/bash");
-        assert!(bash.args.is_empty());
+        assert_eq!(bash.args, Vec::<String>::new());
 
         let login =
             shell_argv(HostOs::Macos, Some(OsStr::new("/bin/bash")), None, &[]).expect("login");
@@ -2326,6 +2364,10 @@ mod tests {
             sleeper.display(),
             leader_file.display()
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut child = std::process::Command::new("setsid")
             .args(["/bin/sh", "-c", &script])
             .stdin(std::process::Stdio::null())
@@ -2361,6 +2403,10 @@ mod tests {
         std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755))
             .expect("chmod planted shell");
 
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args([
                 "--exact",
@@ -2593,13 +2639,12 @@ END
             {
                 return pid;
             }
-            if started.elapsed() > Duration::from_secs(2) {
-                panic!(
-                    "pid file {} was not written\n{}",
-                    path.display(),
-                    screen_text(session)
-                );
-            }
+            assert!(
+                started.elapsed() <= Duration::from_secs(2),
+                "pid file {} was not written\n{}",
+                path.display(),
+                screen_text(session)
+            );
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -2651,9 +2696,11 @@ END
             {
                 return pid;
             }
-            if started.elapsed() > Duration::from_secs(2) {
-                panic!("pid file {} was not written", path.display());
-            }
+            assert!(
+                started.elapsed() <= Duration::from_secs(2),
+                "pid file {} was not written",
+                path.display()
+            );
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -2768,22 +2815,52 @@ END
         assert!(missing.is_err(), "{missing:?}");
     }
 
+    /// A `SystemRoot` relative to the current drive or folder could run a
+    /// planted `taskkill.exe`.
     #[test]
     fn windows_taskkill_requires_an_absolute_system_root() {
-        let present = |path: &str| path == r"C:\Windows\System32\taskkill.exe";
-        assert_eq!(
-            windows_taskkill_path(Some(r"C:\Windows"), present).expect("taskkill"),
-            r"C:\Windows\System32\taskkill.exe"
-        );
-        assert!(windows_taskkill_path(Some("Windows"), present).is_err());
-        assert!(windows_taskkill_path(None, present).is_err());
+        const ROOTS: [(Option<&str>, Option<&str>); 10] = [
+            (
+                Some(r"C:\Windows"),
+                Some(r"C:\Windows\System32\taskkill.exe"),
+            ),
+            (Some(r"C:\"), Some(r"C:\System32\taskkill.exe")),
+            (
+                Some("C:/Windows"),
+                Some(r"C:/Windows\System32\taskkill.exe"),
+            ),
+            (
+                Some(r"\\srv\share"),
+                Some(r"\\srv\share\System32\taskkill.exe"),
+            ),
+            (Some("Windows"), None),
+            (Some("C:Windows"), None),
+            (Some("C:"), None),
+            (Some(r"\Windows"), None),
+            (Some(r"1:\Windows"), None),
+            (None, None),
+        ];
+        let present = |path: &str| path.ends_with(r"\System32\taskkill.exe");
+        for (root, expected) in ROOTS {
+            let found = windows_taskkill_path(root, present).ok();
+            assert_eq!(found.as_deref(), expected, "{root:?}");
+        }
         assert!(windows_taskkill_path(Some(r"C:\Windows"), |_| false).is_err());
     }
 
     #[test]
     fn dock_launch_shell_gets_utf8_locale() {
         let env = shell_env_from(false, None, None, None);
-        assert_eq!(env.get("LANG").map(String::as_str), Some("en_US.UTF-8"));
+        let locale = if cfg!(target_os = "linux") {
+            "C.UTF-8"
+        } else {
+            "en_US.UTF-8"
+        };
+        assert_eq!(env.get("LANG").map(String::as_str), Some(locale));
+        if cfg!(windows) {
+            assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(""));
+            assert_eq!(env.get("GITHUB_TOKEN").map(String::as_str), Some(""));
+        }
 
         let kept = shell_env_from(false, Some("fr_FR.UTF-8"), None, None);
         assert_eq!(kept.get("LANG"), None);
@@ -2889,7 +2966,7 @@ END
         >::new();
         // "hi" is aGk= in standard base64.
         parser.advance(&mut term, b"\x1b]52;c;aGk=\x07");
-        assert!(copies.lock().expect("clipboard").is_empty());
+        assert_eq!(copies.lock().expect("clipboard").as_slice(), &[""; 0]);
         assert_eq!(term_config().osc52, Osc52::Disabled);
 
         let accepted = Arc::new(Mutex::new(Vec::new()));
@@ -2963,6 +3040,10 @@ END
         use std::os::unix::process::ExitStatusExt;
 
         let dir = tempfile::TempDir::new().expect("temp dir");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut recycled = std::process::Command::new("/bin/sleep")
             .arg("600")
             .process_group(0)
@@ -3060,7 +3141,7 @@ END
                 "{modifiers:?}+Tab kept focus in the terminal"
             );
             assert!(
-                harness.ctx.memory(|memory| memory.focused()).is_some(),
+                harness.ctx.memory(eframe::egui::Memory::focused).is_some(),
                 "{modifiers:?}+Tab dropped focus instead of moving it"
             );
             harness.hover_at(inside);
@@ -3093,7 +3174,10 @@ END
             (raw(b"github_token"), raw(b"mine")),
             (raw(b"git_prompt_style"), raw(b"short")),
         ];
-        assert_eq!(vars_to_unset(vars), ["GITHUB_TOKEN", "GIT_DIR"]);
+        assert_eq!(
+            vars_to_unset(vars),
+            ["ALACRITTY_WINDOW_ID", "GITHUB_TOKEN", "GIT_DIR", "WINDOWID"]
+        );
     }
 
     /// Programs such as vim ask for the background (OSC 11) to pick light or

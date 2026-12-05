@@ -209,6 +209,9 @@ pub struct CommitDetail {
 const DETAIL_FORMAT: &str =
     "--format=%H%x1f%aN<%aE>%an<%ae>%x1f%ad%x1f%(trailers:only,unfold)%x1e%B";
 
+/// Git's `i18n.logOutputEncoding` would otherwise recode names and messages.
+pub(crate) const UTF8_OUTPUT: &str = "--encoding=UTF-8";
+
 /// Reads `HEAD`'s newest commit. An unborn branch has none, so git is not asked.
 ///
 /// The record is not NUL-terminated. A NUL inside the message stays in
@@ -228,6 +231,7 @@ pub fn latest_commit(
     let args = [
         "log",
         "-1",
+        UTF8_OUTPUT,
         "--date=format-local:%Y-%m-%d %H:%M",
         DETAIL_FORMAT,
         "--no-textconv",
@@ -270,7 +274,7 @@ pub(crate) fn parse_commit_detail(stdout: &[u8]) -> Option<CommitDetail> {
     if oid.is_empty() || !oid.iter().all(u8::is_ascii_hexdigit) || authored_at.is_empty() {
         return None;
     }
-    let message = String::from_utf8_lossy(message).into_owned();
+    let message = cut_message(String::from_utf8_lossy(message).into_owned());
     let (author, co_authors) = author_and_co_authors(identity, &trailers);
     Some(CommitDetail {
         oid: String::from_utf8_lossy(oid).into_owned(),
@@ -351,7 +355,9 @@ const HOVER_FORMAT: &str =
 /// second local command; if it fails the commit is still returned.
 ///
 /// `--no-textconv` and `--no-ext-diff` keep a repo-local `diff.<driver>`
-/// from executing when the hover opens.
+/// from executing when the hover opens. `-M` detects renames only: with
+/// `diff.renames=copies` a copy would be listed as a rename of its source,
+/// and its patch would show the source's changes.
 pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, GitError> {
     if !is_commit_oid(oid) {
         return Err(super::exec::rejected(
@@ -361,9 +367,11 @@ pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, Gi
     }
     let args = [
         "show",
+        UTF8_OUTPUT,
         "--no-color",
         "--no-textconv",
         "--no-ext-diff",
+        "-M",
         "-m",
         "--first-parent",
         "--numstat",
@@ -425,10 +433,11 @@ pub(crate) fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
 /// up to the first record separator, the message up to the last group
 /// separator, and the numstat after it.
 ///
-/// The group separator ends the message. Numstat paths are not expected to
-/// contain that byte; one that does is rejected with the rest of the record.
+/// `-z` puts a NUL right after the format's group separator. A message
+/// cannot hold a NUL, so the first `0x1d 0x00` ends the record even when a
+/// numstat path holds `0x1d`.
 pub(crate) fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
-    let end = stdout.iter().rposition(|byte| *byte == RECORD_END)?;
+    let end = stdout.windows(2).position(|pair| pair == [RECORD_END, 0])?;
     let (record, stat) = (&stdout[..end], &stdout[end + 1..]);
     let parts = split_fields(record, 2)?;
     let oid = parts[0];
@@ -441,9 +450,11 @@ pub(crate) fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
         return None;
     }
     let authored_unix = std::str::from_utf8(unix).ok()?.trim().parse().ok()?;
-    let message = String::from_utf8_lossy(message)
-        .trim_end_matches(['\n', '\r'])
-        .to_owned();
+    let message = cut_message(
+        String::from_utf8_lossy(message)
+            .trim_end_matches(['\n', '\r'])
+            .to_owned(),
+    );
     let (author, co_authors) = author_and_co_authors(identity, &trailers);
     let files = parse_numstat(stat)?;
     let stats = stats_from_files(&files);
@@ -563,7 +574,26 @@ pub struct FileDiff {
     pub columns: usize,
 }
 
+/// The longest message or subject kept. A commit can carry megabytes, and
+/// the hover card lays out every line of it on each frame.
+pub(crate) const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+
+/// `message` cut at [`MAX_MESSAGE_BYTES`] on a character boundary, with `…`
+/// when something was dropped.
+pub(crate) fn cut_message(mut message: String) -> String {
+    if message.len() > MAX_MESSAGE_BYTES {
+        message.truncate(message.floor_char_boundary(MAX_MESSAGE_BYTES));
+        message.push('…');
+    }
+    message
+}
+
 const NOTICE_BINARY: &str = "Binary file.";
+const NOTICE_CUT: &str =
+    "Showing the first 50,000 lines. Open the repository in a terminal to see the rest.";
+/// The most lines a diff keeps, so a generated file does not hold hundreds of
+/// MiB in the diff cache.
+const MAX_DIFF_LINES: usize = 50_000;
 const NOTICE_SUBMODULE: &str = "Submodule update.";
 const NOTICE_MODE: &str = "File mode changed.";
 const NOTICE_EMPTY: &str = "No line changes.";
@@ -572,7 +602,9 @@ const NOTICE_NOT_UTF8: &str =
 
 /// The patch of one path. `path` is the post-image path, or the removed path
 /// for a deletion. `:(literal)` keeps a path that starts with `:` from being
-/// read as pathspec magic.
+/// read as pathspec magic. A pathspec also matches the files under a folder
+/// of that name, which a commit that turns a file into a folder has; the
+/// `exclude` spec keeps them out.
 ///
 /// `--no-textconv` and `--no-ext-diff` are required here: `git show -p`
 /// otherwise runs the repository's textconv and external diff commands.
@@ -598,10 +630,18 @@ pub fn file_diff(
             "the previous path is empty",
         ));
     }
-    let new_spec = format!(":(literal){path}");
-    let old_spec = previous.map(|old| format!(":(literal){old}"));
+    let specs: Vec<String> = std::iter::once(path)
+        .chain(previous)
+        .flat_map(|path| {
+            [
+                format!(":(literal){path}"),
+                format!(":(exclude,literal){path}/"),
+            ]
+        })
+        .collect();
     let mut args = vec![
         "show",
+        UTF8_OUTPUT,
         "--no-color",
         "--no-textconv",
         "--no-ext-diff",
@@ -611,11 +651,8 @@ pub fn file_diff(
         "-p",
         oid,
         "--",
-        new_spec.as_str(),
     ];
-    if let Some(old) = old_spec.as_deref() {
-        args.push(old);
-    }
+    args.extend(specs.iter().map(String::as_str));
     let output = git.require_ok(root, &args)?;
     // Git listed the name lossy. That name matches no file, so `git show`
     // prints nothing and the view would say there are no line changes.
@@ -650,7 +687,12 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
     let mut old_no = 0u32;
     let mut new_no = 0u32;
     let mut in_hunk = false;
+    let mut cut = false;
     for line in text.lines() {
+        if lines.len() == MAX_DIFF_LINES {
+            cut = true;
+            break;
+        }
         if line.starts_with("diff --git ") {
             in_hunk = false;
             continue;
@@ -671,6 +713,16 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
             continue;
         }
         let Some(prefix) = line.chars().next() else {
+            // `diff.suppressBlankEmpty` prints a blank context line with no
+            // leading space. `git apply` reads that line as context.
+            lines.push(DiffLine {
+                kind: DiffKind::Context,
+                old: (old_no > 0).then_some(old_no),
+                new: (new_no > 0).then_some(new_no),
+                text: String::new(),
+            });
+            old_no = old_no.saturating_add(1);
+            new_no = new_no.saturating_add(1);
             continue;
         };
         match prefix {
@@ -726,7 +778,7 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
         .max()
         .unwrap_or(0);
     FileDiff {
-        notice: None,
+        notice: cut.then(|| NOTICE_CUT.to_owned()),
         lines,
         columns,
     }
@@ -781,8 +833,7 @@ fn hunk_starts(line: &str) -> Option<(u32, u32)> {
 
 fn spec_start(spec: &str) -> Option<u32> {
     spec.split_once(',')
-        .map(|(start, _)| start)
-        .unwrap_or(spec)
+        .map_or(spec, |(start, _)| start)
         .parse()
         .ok()
 }
@@ -798,6 +849,10 @@ mod tests {
     /// macOS rejects the name at creation (`Illegal byte sequence`).
     #[cfg(target_os = "linux")]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture creates a non-UTF-8 path with the discovered git binary"
+    )]
     fn a_latin1_file_name_is_not_an_empty_patch() {
         use std::os::unix::ffi::OsStrExt;
         use std::process::Command;
@@ -850,12 +905,31 @@ mod tests {
         let lossy = String::from_utf8_lossy(b"caf\xe9.txt").into_owned();
         let diff = file_diff(&git, dir.path(), &oid, &lossy, None).expect("diff");
         assert_eq!(diff.notice.as_deref(), Some(NOTICE_NOT_UTF8));
-        assert!(diff.lines.is_empty());
+        assert_eq!(diff.lines.len(), 0);
     }
 
     use super::*;
 
     const OID_A: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+    #[test]
+    fn a_long_message_is_cut_on_a_character_and_a_long_diff_says_so() {
+        let long = format!("á{}", "b".repeat(MAX_MESSAGE_BYTES));
+        let cut = cut_message(long);
+        assert!(cut.ends_with('…'));
+        assert!(cut.len() <= MAX_MESSAGE_BYTES + '…'.len_utf8());
+        assert_eq!(cut_message("short".to_owned()), "short");
+
+        let mut text = String::from("diff --git a/f b/f\n");
+        text.push_str("@@ -1,1 +1,1 @@\n");
+        for _ in 0..MAX_DIFF_LINES {
+            text.push_str("+line\n");
+        }
+        text.push_str("+past the cap\n");
+        let diff = parse_file_diff(&text);
+        assert_eq!(diff.lines.len(), MAX_DIFF_LINES);
+        assert_eq!(diff.notice.as_deref(), Some(NOTICE_CUT));
+    }
 
     /// What `%(trailers:only)` prints for these test messages: their
     /// `Co-authored-by` lines.
@@ -966,9 +1040,9 @@ mod tests {
 
     #[test]
     fn co_author_key_must_start_the_line() {
-        assert!(parse_co_authors("  Co-authored-by: A <a@b>").is_empty());
-        assert!(parse_co_authors("Co-authored").is_empty());
-        assert!(parse_co_authors("").is_empty());
+        assert_eq!(parse_co_authors("  Co-authored-by: A <a@b>"), []);
+        assert_eq!(parse_co_authors("Co-authored"), []);
+        assert_eq!(parse_co_authors(""), []);
     }
 
     #[test]
@@ -1025,7 +1099,7 @@ mod tests {
             elapsed < std::time::Duration::from_secs(2),
             "folding 8000 aliases took {elapsed:?}"
         );
-        assert!(kept.is_empty());
+        assert_eq!(kept.len(), 0);
         assert_eq!(author.aliases.len(), 8_000);
         assert_eq!(author.emails().len(), 8_001);
     }
@@ -1038,7 +1112,7 @@ mod tests {
         out.extend_from_slice(&trailer_lines(message));
         out.push(TRAILERS_END);
         out.extend_from_slice(message);
-        out.push(RECORD_END);
+        out.extend_from_slice(&[RECORD_END, 0]);
         out.extend_from_slice(numstat);
         out
     }
@@ -1095,7 +1169,7 @@ mod tests {
                 deletions: 7,
             })
         );
-        assert!(hover.tags.is_empty());
+        assert_eq!(hover.tags, Vec::<String>::new());
     }
 
     #[test]
@@ -1136,7 +1210,7 @@ mod tests {
         assert_eq!(parse_numstat(b"\n"), Some(Vec::new()));
         let empty = hover_record(b"Merge branch 'topic'\n", b"\n");
         let hover = parse_commit_hover(&empty).expect("empty");
-        assert!(hover.files.is_empty());
+        assert_eq!(hover.files, []);
         assert_eq!(hover.stats, None);
     }
 
@@ -1160,14 +1234,14 @@ mod tests {
             parse_tag_names(b"v1,0\0\nv0.0.1\r\n"),
             ["v1,0".to_owned(), "v0.0.1".to_owned()]
         );
-        assert!(parse_tag_names(b"").is_empty());
-        assert!(parse_tag_names(b"\n").is_empty());
+        assert_eq!(parse_tag_names(b""), Vec::<String>::new());
+        assert_eq!(parse_tag_names(b"\n"), Vec::<String>::new());
     }
 
     #[test]
     fn unified_diff_numbers_lines_and_keeps_the_no_newline_marker() {
         let diff = parse_file_diff(
-            "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -1,2 +1,2 @@\n kept\n-old line\n+new line\n\\ No newline at end of file\n",
+            "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -1,3 +1,3 @@\n kept\n\n-old line\n+new line\n\\ No newline at end of file\n",
         );
         assert_eq!(diff.notice, None);
         assert_eq!(
@@ -1177,7 +1251,7 @@ mod tests {
                     kind: DiffKind::Hunk,
                     old: None,
                     new: None,
-                    text: "@@ -1,2 +1,2 @@".to_owned(),
+                    text: "@@ -1,3 +1,3 @@".to_owned(),
                 },
                 DiffLine {
                     kind: DiffKind::Context,
@@ -1186,15 +1260,21 @@ mod tests {
                     text: "kept".to_owned(),
                 },
                 DiffLine {
-                    kind: DiffKind::Removed,
+                    kind: DiffKind::Context,
                     old: Some(2),
+                    new: Some(2),
+                    text: String::new(),
+                },
+                DiffLine {
+                    kind: DiffKind::Removed,
+                    old: Some(3),
                     new: None,
                     text: "old line".to_owned(),
                 },
                 DiffLine {
                     kind: DiffKind::Added,
                     old: None,
-                    new: Some(2),
+                    new: Some(3),
                     text: "new line".to_owned(),
                 },
                 DiffLine {
@@ -1205,6 +1285,11 @@ mod tests {
                 },
             ]
         );
+
+        // egui draws a tab four spaces wide; the view scrolls this far.
+        let tabs =
+            parse_file_diff("diff --git a/t b/t\n--- a/t\n+++ b/t\n@@ -0,0 +1 @@\n+\t\t\t\tx\n");
+        assert_eq!(tabs.columns, 17, "{:?}", tabs.lines);
     }
 
     #[test]

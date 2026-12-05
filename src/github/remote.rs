@@ -170,6 +170,8 @@ mod tests {
             "https://evil.example#@github.com/o/r",
             "https://evil.example?@github.com/o/r",
             "https://evil.example\\@github.com/o/r",
+            "https://evil.example @github.com/o/r",
+            "https://a\u{7}@github.com/o/r",
             "https://github.com:8443/o/r",
             "/srv/git/repo.git",
             "",

@@ -202,6 +202,8 @@ const MACOS_USR_LOCAL_GIT: &str = "/usr/local/bin/git";
 const MACOS_MACPORTS_GIT: &str = "/opt/local/bin/git";
 const MACOS_CLT_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 const MACOS_XCODE_GIT: &str = "/Applications/Xcode.app/Contents/Developer/usr/bin/git";
+/// `xcode-select -p` when the selected Xcode is not named Xcode.app.
+const MACOS_SELECTED_GIT: &str = "/var/db/xcode_select_link/usr/bin/git";
 const MACOS_SHIM_GIT: &str = "/usr/bin/git";
 
 /// Finder starts the app with a `PATH` that has no Homebrew. `/usr/bin/git`
@@ -209,10 +211,17 @@ const MACOS_SHIM_GIT: &str = "/usr/bin/git";
 /// never exits, so it is searched only when a real developer git is already
 /// installed. MacPorts lives at `/opt/local/bin/git`, after Homebrew and
 /// `/usr/local`. `exists` is injected so Linux tests can lock the table.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    all(not(test), not(target_os = "macos")),
+    expect(
+        dead_code,
+        reason = "macOS search paths run on macOS, and tests call them on every OS"
+    )
+)]
 fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let clt = Path::new(MACOS_CLT_GIT);
     let xcode = Path::new(MACOS_XCODE_GIT);
+    let selected = Path::new(MACOS_SELECTED_GIT);
     let mut paths = vec![
         PathBuf::from(MACOS_HOMEBREW_GIT),
         PathBuf::from(MACOS_USR_LOCAL_GIT),
@@ -224,13 +233,22 @@ fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     if exists(xcode) {
         paths.push(xcode.to_path_buf());
     }
-    if exists(clt) || exists(xcode) {
+    if exists(selected) {
+        paths.push(selected.to_path_buf());
+    }
+    if exists(clt) || exists(xcode) || exists(selected) {
         paths.push(PathBuf::from(MACOS_SHIM_GIT));
     }
     paths
 }
 
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(
+    all(not(test), not(target_os = "linux")),
+    expect(
+        dead_code,
+        reason = "Linux fallback paths run on Linux, and tests call them on every OS"
+    )
+)]
 fn linux_fallback_paths() -> Vec<PathBuf> {
     ["/usr/bin/git", "/usr/local/bin/git"]
         .into_iter()
@@ -240,7 +258,7 @@ fn linux_fallback_paths() -> Vec<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn platform_fallbacks() -> Vec<PathBuf> {
-    macos_fallback_paths(|path| path.is_file())
+    macos_fallback_paths(Path::is_file)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -512,6 +530,22 @@ mod tests {
     }
 
     #[test]
+    fn macos_fallbacks_trust_an_xcode_selected_under_another_name() {
+        let selected = Path::new(MACOS_SELECTED_GIT);
+        let paths = macos_fallback_paths(|path| path == selected);
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from(MACOS_HOMEBREW_GIT),
+                PathBuf::from(MACOS_USR_LOCAL_GIT),
+                PathBuf::from(MACOS_MACPORTS_GIT),
+                PathBuf::from(MACOS_SELECTED_GIT),
+                PathBuf::from(MACOS_SHIM_GIT),
+            ]
+        );
+    }
+
+    #[test]
     fn macos_fallbacks_include_xcode_git_only_when_that_file_exists() {
         let xcode = Path::new(MACOS_XCODE_GIT);
         let paths = macos_fallback_paths(|path| path == xcode);
@@ -633,7 +667,7 @@ mod tests {
             fallbacks: Vec::new(),
             skip_paths: Vec::new(),
         };
-        assert!(find_git_in(&inputs).searched.is_empty());
+        assert_eq!(find_git_in(&inputs).searched, Vec::<PathBuf>::new());
     }
 
     #[test]

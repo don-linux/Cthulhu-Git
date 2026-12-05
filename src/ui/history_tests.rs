@@ -3,6 +3,7 @@
 //! cells that must stay inside their columns, and the opening line while
 //! history is still loading.
 
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
@@ -10,7 +11,7 @@ use cthulhu_git::git::{
     GraphBranch, GraphCommit, GraphRow, GraphTip, Head, HistoryGraph, Person, RepoInfo,
     SHORT_OID_LEN, Upstream, layout_graph,
 };
-use cthulhu_git::github::GitHubRepo;
+use cthulhu_git::github::{GitHubRepo, HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::accesskit::Role;
 use eframe::egui::output::OutputCommand;
@@ -40,6 +41,7 @@ struct Screen {
     /// This repository's history graph is still being read.
     history_loading: bool,
     actions: Vec<Action>,
+    avatars: AvatarService,
 }
 
 struct RowText<'a> {
@@ -68,6 +70,7 @@ fn screen(
         detail_open,
         history_loading: false,
         actions: Vec::new(),
+        avatars: AvatarService::disabled(),
     }
 }
 
@@ -87,7 +90,6 @@ fn harness_from(
         .build_ui_state(
             |ui, screen| {
                 theme::apply(ui.ctx(), theme::DEFAULT_THEME);
-                let mut avatars = AvatarService::disabled();
                 let produced = repo_view::show(
                     ui,
                     &mut screen.repo,
@@ -101,7 +103,7 @@ fn harness_from(
                         history_loading: screen.history_loading,
                         busy: false,
                     },
-                    &mut avatars,
+                    &mut screen.avatars,
                 );
                 for action in &produced {
                     match action {
@@ -192,8 +194,7 @@ fn opened_graph(name: &str, graph: HistoryGraph) -> OpenedRepo {
             oid: graph
                 .rows
                 .first()
-                .map(|row| row.oid.clone())
-                .unwrap_or_else(|| "0".repeat(40)),
+                .map_or_else(|| "0".repeat(40), |row| row.oid.clone()),
             summary: "placeholder".to_owned(),
         }],
         false,
@@ -221,8 +222,7 @@ fn linear_graph(commits: &[FixtureCommit], author: &Person) -> HistoryGraph {
             summary: commit.summary.clone(),
             parents: commits
                 .get(index + 1)
-                .map(|parent| vec![parent.oid.clone()])
-                .unwrap_or_default(),
+                .map_or_default(|parent| vec![parent.oid.clone()]),
             author: author.clone(),
             co_authors: Vec::new(),
         })
@@ -425,7 +425,11 @@ fn aligned_edges(
     let names: Vec<_> = headers.iter().map(|(name, _)| *name).collect();
     let mut previous = -1isize;
     for name in &names {
-        let index = TITLES.iter().position(|title| title == name).unwrap() as isize;
+        let index = TITLES
+            .iter()
+            .position(|title| title == name)
+            .unwrap()
+            .cast_signed();
         assert!(
             index > previous,
             "{case}: titles out of order: {}",
@@ -517,8 +521,10 @@ fn pointer_over_history(harness: &Harness<'_, Screen>, height: f32) -> Pos2 {
     let title = headers
         .iter()
         .find(|(name, _)| *name == "Commit Hash" || *name == "Branch" || *name == "Graph")
-        .map(|(_, rect)| *rect)
-        .unwrap_or_else(|| panic!("no visible column\n{}", labels(harness)));
+        .map_or_else(
+            || panic!("no visible column\n{}", labels(harness)),
+            |(_, rect)| *rect,
+        );
     // A few points into the title keeps the pointer over the history body
     // and off the sidebars, below the single commit row.
     Pos2::new(title.left() + 8.0, height - 120.0)
@@ -745,7 +751,7 @@ fn titles_line_up_with_their_cells_at_several_widths() {
                     &case,
                     &row,
                     true,
-                    width == 900.0 && branches_open && detail_open,
+                    (width - 900.0).abs() < 0.5 && branches_open && detail_open,
                 );
             }
         }
@@ -1076,6 +1082,7 @@ fn long_cells_stay_inside_their_columns() {
         }],
         truncated: false,
         columns: 1,
+        tips_left_out: 0,
     };
     let repo = opened_graph("long-cells", graph);
     let (summary, short_oid, author_label, branch_label) = row_text(&repo);
@@ -1332,7 +1339,8 @@ fn assert_titles_do_not_move(
         let index = TITLES
             .iter()
             .position(|title| title == name)
-            .unwrap_or_else(|| panic!("unexpected title {name}")) as isize;
+            .unwrap_or_else(|| panic!("unexpected title {name}"))
+            .cast_signed();
         assert!(
             index > previous,
             "titles out of left-to-right order: {}",
@@ -1723,8 +1731,7 @@ fn repaint_delay(harness: &Harness<'_, Screen>) -> Duration {
         .output()
         .viewport_output
         .get(&egui::ViewportId::ROOT)
-        .map(|viewport| viewport.repaint_delay)
-        .unwrap_or(Duration::MAX)
+        .map_or(Duration::MAX, |viewport| viewport.repaint_delay)
 }
 
 fn wheel_y(harness: &mut Harness<'_, Screen>, at: Pos2, delta_y: f32) {
@@ -1868,8 +1875,10 @@ fn header_title(harness: &Harness<'_, Screen>, name: &str) -> egui::Rect {
     header_row(harness)
         .into_iter()
         .find(|(title, _)| *title == name)
-        .map(|(_, rect)| rect)
-        .unwrap_or_else(|| panic!("missing {name} title\n{}", labels(harness)))
+        .map_or_else(
+            || panic!("missing {name} title\n{}", labels(harness)),
+            |(_, rect)| rect,
+        )
 }
 
 /// Right-hand padding of the hash column, past the glyphs.
@@ -1892,7 +1901,7 @@ fn graph_point(harness: &Harness<'_, Screen>, row_y: f32) -> Pos2 {
     let hash = header_title(harness, "Commit Hash");
     let left = graph.left() - super::history::CELL_PAD;
     let right = hash.left() - super::history::CELL_PAD;
-    Pos2::new((left + right) / 2.0, row_y)
+    Pos2::new(f32::midpoint(left, right), row_y)
 }
 
 fn selection_rows(harness: &Harness<'_, Screen>) -> Vec<egui::Rect> {
@@ -2115,6 +2124,82 @@ fn selecting_a_commit_opens_a_closed_detail_sidebar() {
     assert_selected(&harness, &newer);
 }
 
+/// GitHub's API with one commit, by Ada, and her picture. Gravatar has
+/// nobody. Reports each URL asked for.
+struct AdasCommit {
+    oid: String,
+    asked: Mutex<mpsc::Sender<String>>,
+}
+
+impl Transport for AdasCommit {
+    fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
+        let _ = self.asked.lock().unwrap().send(url.to_owned());
+        let (status, body) = if url.starts_with("https://api.github.com/") {
+            let commit = format!(
+                r#"[{{"sha": "{}", "commit": {{"author": {{"email": "ada@example.invalid"}}, "committer": null}},
+                    "author": {{"avatar_url": "https://avatars.githubusercontent.com/u/1?v=4"}}, "committer": null}}]"#,
+                self.oid
+            );
+            (200, commit.into_bytes())
+        } else if url.starts_with("https://avatars.githubusercontent.com/") {
+            let mut picture = Vec::new();
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]))
+                .write_to(
+                    &mut std::io::Cursor::new(&mut picture),
+                    image::ImageFormat::Png,
+                )
+                .expect("encode");
+            (200, picture)
+        } else {
+            (404, Vec::new())
+        };
+        Ok(HttpResponse {
+            status,
+            headers: Vec::new(),
+            body,
+        })
+    }
+}
+
+/// The row's commit is the author's, so GitHub's account for it says nothing
+/// about a co-author: theirs is looked up by address alone.
+#[test]
+fn a_co_author_is_not_given_the_authors_picture() {
+    let mut repo = one_commit("field notes from the estuary");
+    repo.github = Some(GitHubRepo {
+        owner: "ada".to_owned(),
+        name: "notes".to_owned(),
+    });
+    repo.graph.rows[0].co_authors = vec![person("Grace Hopper", "grace@example.invalid")];
+    let (sender, asked) = mpsc::channel();
+    let transport = AdasCommit {
+        oid: repo.graph.rows[0].oid.clone(),
+        asked: Mutex::new(sender),
+    };
+    let mut screen = screen(repo, HistoryColumns::default(), false, false);
+    screen.avatars = AvatarService::with_transport(Arc::new(transport), None, true);
+    let mut harness = harness(history_window(), screen);
+    harness.step();
+    // One listing, Ada's picture, and Gravatar for Grace.
+    let mut hosts: Vec<String> = (0..3)
+        .map(|_| {
+            let url = asked
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a lookup stalled");
+            url.split('/').nth(2).unwrap_or_default().to_owned()
+        })
+        .collect();
+    hosts.sort();
+    assert_eq!(
+        hosts,
+        [
+            "api.github.com",
+            "avatars.githubusercontent.com",
+            "gravatar.com"
+        ]
+    );
+}
+
 #[test]
 fn selected_commit_shows_the_hover_details() {
     let (mut repo, newer, _) = two_commits();
@@ -2125,7 +2210,8 @@ fn selected_commit_shows_the_hover_details() {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_secs() as i64;
+        .as_secs()
+        .cast_signed();
     repo.hover.store_ready(CommitHover {
         oid: newer.clone(),
         author: person("Ada Lovelace", "ada@example.invalid"),
@@ -2240,7 +2326,7 @@ fn clicking_the_sidebar_hash_copies_it() {
     );
     let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
     click_at(&mut harness, at);
-    assert!(copied_texts(&harness).is_empty());
+    assert_eq!(copied_texts(&harness), Vec::<String>::new());
     settle(&mut harness);
     assert_selected(&harness, &newer);
     assert!(
@@ -2429,7 +2515,7 @@ fn panel_toggle_rects(harness: &Harness<'_, Screen>) -> Vec<egui::Rect> {
         .collect();
     let top = buttons
         .iter()
-        .map(|rect| rect.top())
+        .map(eframe::egui::Rect::top)
         .fold(f32::MAX, f32::min);
     buttons
         .into_iter()

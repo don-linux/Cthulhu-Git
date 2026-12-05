@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::exec::{Git, GitError, classify_failure, rejected};
 
 /// Fetch and pull talk to a network. A local read stays on the shorter limit.
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
 
 /// `git pull --ff-only --no-rebase`, with no remote and no branch: git uses
 /// the upstream. `--no-rebase` skips `pull.rebase` and `branch.<name>.rebase`
@@ -259,7 +259,11 @@ fn branch_name_is_switchable(name: &str) -> bool {
         return false;
     }
     name.split('/').all(|component| {
-        !component.is_empty() && !component.starts_with('.') && !component.ends_with(".lock")
+        !component.is_empty()
+            && !component.starts_with('.')
+            && !component
+                .get(component.len().saturating_sub(5)..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".lock"))
     })
 }
 
@@ -438,6 +442,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn switch_keeps_running_past_the_one_minute_limit() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::TempDir::new().expect("temp");
         let root = dir.path().join("repo");
         std::fs::create_dir(&root).expect("repo");
@@ -451,7 +457,6 @@ mod tests {
             ),
         )
         .expect("script");
-        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
         let git = Git {
             path: script,
@@ -472,16 +477,25 @@ mod tests {
                 {
                     break pid;
                 }
-                if started.elapsed() > std::time::Duration::from_secs(5) {
-                    panic!("switch never started");
-                }
+                assert!(
+                    started.elapsed() <= std::time::Duration::from_secs(5),
+                    "switch never started"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(20));
             };
             std::thread::sleep(std::time::Duration::from_secs(70));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let alive = std::process::Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .status()
                 .is_ok_and(|status| status.success());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let _ = std::process::Command::new("kill")
                 .args(["-TERM", &pid.to_string()])
                 .status();

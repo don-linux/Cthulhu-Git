@@ -4,10 +4,9 @@
 //! -p` of the file that was clicked, so a large commit does not pull every
 //! diff up front. egui draws only the visible lines.
 
+use super::task::{Stopped, Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
 
 use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git};
 use eframe::egui::{
@@ -39,7 +38,7 @@ enum CachedPatch<'a> {
 struct Inflight {
     oid: String,
     path: String,
-    receiver: Receiver<Result<FileDiff, String>>,
+    task: Task<Result<FileDiff, String>>,
 }
 
 /// Patches already read, and the one `git show -p` in flight.
@@ -56,12 +55,10 @@ pub struct DiffCache {
 impl DiffCache {
     pub fn poll(&mut self, ctx: &egui::Context, root: &Path) {
         if let Some(inflight) = &self.inflight {
-            let result = match inflight.receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => {
-                    Some(Err("The diff stopped unexpectedly.".to_owned()))
-                }
+            let result = match inflight.task.poll() {
+                Some(Ok(result)) => Some(result),
+                Some(Err(Stopped)) => Some(Err("The diff stopped unexpectedly.".to_owned())),
+                None => None,
             };
             if let Some(result) = result {
                 let state = match result {
@@ -126,28 +123,20 @@ impl DiffCache {
         path: String,
         previous: Option<String>,
     ) {
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
         let root: PathBuf = root.to_path_buf();
         let worker_oid = oid.clone();
         let worker_path = path.clone();
-        thread::spawn(move || {
-            let result = Git::discover()
+        let task = Task::spawn(ctx, move || {
+            Git::discover()
                 .and_then(|git| {
                     git::file_diff(&git, &root, &worker_oid, &worker_path, previous.as_deref())
                 })
-                .map_err(|error| error.to_string());
-            let _ = sender.send(result);
-            ctx.request_repaint();
+                .map_err(|error| error.to_string())
         });
         // Same as the hover cache: the order is recorded when the entry is
         // created. A finished read finds the key present and would not queue it.
         self.insert((oid.clone(), path.clone()), State::Loading);
-        self.inflight = Some(Inflight {
-            oid,
-            path,
-            receiver,
-        });
+        self.inflight = Some(Inflight { oid, path, task });
     }
 
     fn cached(&self, oid: &str, path: &str) -> Option<CachedPatch<'_>> {
@@ -371,11 +360,13 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
 }
 
 fn paint_diff(ui: &mut Ui, diff: &FileDiff, palette: &Palette) {
+    // Only the line cap's notice comes with lines, which follow it.
     if let Some(notice) = &diff.notice {
         ui.label(RichText::new(notice).color(palette.text_muted));
-        return;
-    }
-    if diff.lines.is_empty() {
+        if diff.lines.is_empty() {
+            return;
+        }
+    } else if diff.lines.is_empty() {
         ui.label(RichText::new("No line changes.").color(palette.text_muted));
         return;
     }
@@ -480,9 +471,40 @@ fn text_format(color: Color32, font_id: FontId) -> TextFormat {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
     use std::time::{Duration, Instant};
 
+    use egui_kittest::kittest::Queryable;
+
     use super::*;
+
+    #[test]
+    fn a_cut_patch_shows_the_notice_and_its_lines() {
+        let line = |text: &str| DiffLine {
+            kind: DiffKind::Added,
+            old: None,
+            new: Some(1),
+            text: text.to_owned(),
+        };
+        let diff = FileDiff {
+            notice: Some("Showing the first 50,000 lines.".to_owned()),
+            columns: 11,
+            lines: vec![line("first line"), line("second line")],
+        };
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let harness =
+            egui_kittest::Harness::builder().build_ui(|ui| paint_diff(ui, &diff, &palette));
+        for text in [
+            "Showing the first 50,000 lines.",
+            "first line",
+            "second line",
+        ] {
+            assert!(
+                harness.query_by_label(text).is_some(),
+                "{text:?} is not on screen"
+            );
+        }
+    }
 
     /// Same hole as the hover cache: a loading patch was stored without an
     /// order entry, so the cap never dropped a finished read.

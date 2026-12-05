@@ -31,7 +31,8 @@ pub use exec::{
 pub use glance::{CommitGlance, Divergence, RepoGlance, glance};
 pub use graph::{
     GraphBranch, GraphCandidate, GraphCommit, GraphRow, GraphTip, GraphTrace, HistoryGraph,
-    LANE_COLORS, branch_graph, graph_tips, head_commit_oid, layout_graph, painted_lane_color,
+    LANE_COLORS, MAX_TIPS, branch_graph, graph_tips, head_commit_oid, layout_graph,
+    painted_lane_color,
 };
 pub use log::{
     CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, Person,
