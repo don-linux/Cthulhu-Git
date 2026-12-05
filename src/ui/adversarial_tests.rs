@@ -35,7 +35,7 @@ use std::thread;
 use std::time::Duration;
 
 use cthulhu_git::git::{
-    Branch, Commit, CommitDetail, CommitGlance, Divergence, GraphCommit, GraphTip, Head, Person,
+    Branch, CommitDetail, CommitGlance, Divergence, GraphCommit, GraphTip, Head, Person,
     RepoGlance, RepoInfo, Upstream, layout_graph,
 };
 use cthulhu_git::github::ApiStatus;
@@ -434,7 +434,7 @@ fn click_leftmost_top_button<State>(harness: &Harness<'_, State>) {
     buttons[chosen].click();
 }
 
-fn opened(name: &str, commits: Vec<Commit>, truncated: bool) -> OpenedRepo {
+fn opened(name: &str, commits: Vec<FixtureCommit>, truncated: bool) -> OpenedRepo {
     let commit_count = commits.len() as u64;
     let latest = commits.first().map(|commit| CommitDetail {
         oid: commit.oid.clone(),
@@ -965,7 +965,7 @@ fn sync_name(kind: SyncKind) -> &'static str {
 }
 
 /// One lane, each commit the parent of the one above it, `main` on the newest.
-fn linear_graph(commits: &[Commit]) -> cthulhu_git::git::HistoryGraph {
+fn linear_graph(commits: &[FixtureCommit]) -> cthulhu_git::git::HistoryGraph {
     let inputs: Vec<GraphCommit> = commits
         .iter()
         .enumerate()
@@ -983,7 +983,7 @@ fn linear_graph(commits: &[Commit]) -> cthulhu_git::git::HistoryGraph {
     layout_graph(&inputs, &graph_tips(commits))
 }
 
-fn graph_tips(commits: &[Commit]) -> Vec<GraphTip> {
+fn graph_tips(commits: &[FixtureCommit]) -> Vec<GraphTip> {
     commits
         .first()
         .map(|commit| GraphTip {
@@ -997,8 +997,14 @@ fn graph_tips(commits: &[Commit]) -> Vec<GraphTip> {
         .collect()
 }
 
-fn commit(summary: &str) -> Commit {
-    Commit {
+/// A commit the history fixtures name. The window paints [`GraphCommit`].
+struct FixtureCommit {
+    oid: String,
+    summary: String,
+}
+
+fn commit(summary: &str) -> FixtureCommit {
+    FixtureCommit {
         oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
         summary: summary.to_owned(),
     }
@@ -2176,7 +2182,7 @@ fn the_branch_menu_stays_closed_while_fetch_pull_or_checkout_runs() {
 #[test]
 fn adversarial_thousand_commits_are_virtualized() {
     let commits = (0..1000)
-        .map(|index| Commit {
+        .map(|index| FixtureCommit {
             oid: format!("{index:040x}"),
             summary: format!("commit-{index:04}"),
         })

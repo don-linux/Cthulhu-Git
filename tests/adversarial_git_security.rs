@@ -23,8 +23,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use cthulhu_git::git::{
-    DiscoverInputs, Git, GitError, GraphTip, Head, OVERRIDE_VAR, branch_graph, discover_with,
-    fetch, history, inspect, pull_ff_only, switch_branch,
+    DiscoverInputs, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph, OVERRIDE_VAR,
+    branch_graph, branches, discover_with, fetch, graph_tips, head_commit_oid, inspect,
+    pull_ff_only, switch_branch,
 };
 use tempfile::TempDir;
 
@@ -737,7 +738,7 @@ fn open_and_keep_history(fixture: &Fixture, marker: &Path, what: &str) {
     let history = info
         .as_ref()
         .ok()
-        .and_then(|info| history(&fixture.git, &info.root, &info.head, 10).ok());
+        .and_then(|info| commits_from_head(&fixture.git, &info.root, &info.head, 10).ok());
     assert_did_not_run(marker, what);
     let info =
         info.unwrap_or_else(|error| panic!("{what} failed while opening the repository: {error}"));
@@ -746,12 +747,41 @@ fn open_and_keep_history(fixture: &Fixture, marker: &Path, what: &str) {
     let history = history.unwrap_or_else(|| panic!("{what} failed while reading history"));
     assert_eq!(
         history
-            .commits
+            .rows
             .iter()
             .map(|commit| commit.summary.as_str())
             .collect::<Vec<_>>(),
         ["first"]
     );
+}
+
+/// The commits the window paints from this open, newest first.
+fn commits_from_head(
+    git: &Git,
+    root: &Path,
+    head: &Head,
+    limit: usize,
+) -> Result<HistoryGraph, GitError> {
+    if matches!(head, Head::Unborn(_)) {
+        return branch_graph(git, root, &[], limit);
+    }
+    let listed = branches(git, root, head)?;
+    let candidates: Vec<GraphCandidate<'_>> = listed
+        .iter()
+        .map(|branch| GraphCandidate {
+            name: &branch.name,
+            oid: branch.oid.as_deref(),
+            current: branch.current,
+            committer_time: branch.committer_time,
+            checked: branch.current,
+        })
+        .collect();
+    let detached = match head {
+        Head::Detached { .. } => Some(head_commit_oid(git, root)?),
+        _ => None,
+    };
+    let tips = graph_tips(&candidates, detached.as_deref());
+    branch_graph(git, root, &tips, limit)
 }
 
 fn dubious_stderr(path: &str) -> String {
@@ -2048,9 +2078,9 @@ fn child_opens_repo_despite_hostile_environment() {
         );
 
         if action == "history" {
-            let history = history(&git, &info.root, &info.head, 10).expect("history");
+            let history = commits_from_head(&git, &info.root, &info.head, 10).expect("history");
             let got = history
-                .commits
+                .rows
                 .iter()
                 .map(|commit| format!("{} {}", commit.oid, commit.summary))
                 .collect::<Vec<_>>()

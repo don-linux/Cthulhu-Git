@@ -17,7 +17,7 @@ use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
 
 use super::exec::{GitError, GitVersion, MIN_GIT_VERSION, classify_failure};
-use super::log::{SHORT_OID_LEN, parse_log, short_oid};
+use super::log::{SHORT_OID_LEN, short_oid};
 use super::repo::{Head, parse_head};
 use crate::settings::{FILE_NAME, HistoryColumns, MAX_RECENT_REPOSITORIES, Settings};
 
@@ -163,38 +163,6 @@ fn last_porcelain_headers(stdout: &[u8]) -> (Option<String>, Option<String>) {
         }
     }
     (oid, head)
-}
-
-fn arb_hex_oid() -> impl Strategy<Value = String> {
-    prop::collection::vec(
-        prop::sample::select(b"0123456789abcdefABCDEF".to_vec()),
-        1..64,
-    )
-    .prop_map(|bytes| String::from_utf8(bytes).expect("hex is ascii"))
-}
-
-fn arb_log_records() -> impl Strategy<Value = Vec<u8>> {
-    prop::collection::vec(
-        (arb_hex_oid(), prop::collection::vec(any::<u8>(), 0..48)),
-        0..6,
-    )
-    .prop_map(|records| {
-        let mut out = Vec::new();
-        for (oid, summary) in records {
-            out.extend(oid.as_bytes());
-            out.push(0x1f);
-            out.extend(summary);
-            out.push(0);
-        }
-        out
-    })
-}
-
-fn arb_log_bytes() -> impl Strategy<Value = Vec<u8>> {
-    prop_oneof![
-        3 => arb_bytes(),
-        2 => arb_log_records(),
-    ]
 }
 
 fn arb_stderr() -> impl Strategy<Value = String> {
@@ -359,23 +327,6 @@ proptest! {
                     // Empty names are accepted by the parser.
                     assert!(rendered.starts_with(name));
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn parse_log_never_panics_and_oids_are_hex(bytes in arb_log_bytes()) {
-        let parsed = parse_log(&bytes);
-        if let Some(commits) = &parsed {
-            for commit in commits {
-                assert!(!commit.oid.is_empty());
-                assert!(commit.oid.bytes().all(|byte| byte.is_ascii_hexdigit()));
-                assert!(std::str::from_utf8(commit.summary.as_bytes()).is_ok());
-                let short = commit.short_oid();
-                assert!(commit.oid.starts_with(short));
-                assert!(short.len() <= SHORT_OID_LEN);
-                assert!(short.len() <= commit.oid.len());
-                assert_eq!(short.len(), SHORT_OID_LEN.min(commit.oid.len()));
             }
         }
     }
@@ -744,24 +695,6 @@ fn parse_head_empty_and_interior_nul() {
         parse_head(unborn).expect("unborn").to_string(),
         " (no commits yet)"
     );
-}
-
-#[test]
-fn parse_log_empty_and_interior_nul() {
-    assert_eq!(parse_log(b""), Some(Vec::new()));
-    assert_eq!(parse_log(&[0, 0, 0]), Some(Vec::new()));
-    assert_eq!(parse_log(b"ab\0cd\x1fsum"), None);
-
-    let commits = parse_log(b"abcd\x1fsum\0ff\x1fnext").expect("log");
-    assert_eq!(commits.len(), 2);
-    assert_eq!(commits[0].oid, "abcd");
-    assert_eq!(commits[0].summary, "sum");
-    assert_eq!(commits[0].short_oid(), "abcd");
-    assert!(std::str::from_utf8(commits[0].summary.as_bytes()).is_ok());
-    assert_eq!(commits[1].oid, "ff");
-    assert_eq!(commits[1].summary, "next");
-    assert!(commits[1].short_oid().len() <= commits[1].oid.len());
-    assert!(commits[1].short_oid().len() <= SHORT_OID_LEN);
 }
 
 #[test]
