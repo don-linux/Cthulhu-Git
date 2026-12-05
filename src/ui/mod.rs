@@ -335,8 +335,9 @@ impl CthulhuApp {
                 github_auth::Change::Token(token) => self.avatars.set_token(token),
                 github_auth::Change::InKeychain(stored) => {
                     if self.settings.github_token_in_keyring != stored {
-                        self.settings.github_token_in_keyring = stored;
-                        self.save_settings();
+                        self.update_settings(|settings| {
+                            settings.github_token_in_keyring = stored;
+                        });
                     }
                 }
             }
@@ -386,8 +387,8 @@ impl CthulhuApp {
         match result {
             Ok(refreshed) => {
                 self.error = None;
-                self.settings.remember_repository(&refreshed.info.root);
-                self.save_settings();
+                let root = refreshed.info.root.clone();
+                self.update_settings(|settings| settings.remember_repository(&root));
                 self.opened_count += 1;
                 self.screen = Screen::Repo(Box::new(OpenedRepo {
                     info: refreshed.info,
@@ -420,8 +421,11 @@ impl CthulhuApp {
             Err(message) => {
                 self.error = Some(message);
                 if self.settings.last_repository.as_deref() == Some(path.as_path()) {
-                    self.settings.forget_last_repository();
-                    self.save_settings();
+                    self.update_settings(|settings| {
+                        if settings.last_repository.as_deref() == Some(path.as_path()) {
+                            settings.forget_last_repository();
+                        }
+                    });
                 }
                 self.screen = Screen::Home;
                 false
@@ -455,25 +459,43 @@ impl CthulhuApp {
         }
     }
 
-    /// A failed save keeps the app running; the message joins any current error.
+    /// Applies `change` to the settings file as it is now and adopts the result.
     ///
-    /// A failed load leaves `loaded_ok` false. Writing then would replace the
-    /// file the user still has, including recents, the theme, and
-    /// `github_token_in_keyring`.
-    fn save_settings(&mut self) {
+    /// Another window may have saved since this one read the file. Writing
+    /// this window's own copy would bring back what the other one changed.
+    /// A file that cannot be read is not written. A failed load at startup
+    /// (`loaded_ok` false) never writes. A failed save keeps the app running;
+    /// the message joins any current error.
+    fn update_settings(&mut self, change: impl FnOnce(&mut Settings)) {
         if !should_persist(self.loaded_ok) {
+            change(&mut self.settings);
             return;
         }
-        let Some(path) = &self.settings_path else {
+        let Some(path) = self.settings_path.clone() else {
+            change(&mut self.settings);
             return;
         };
-        if let Err(save_error) = self.settings.save_to(path) {
-            let message = save_error.to_string();
-            self.error = Some(match self.error.take() {
-                Some(previous) => format!("{previous}\n{message}"),
-                None => message,
-            });
+        match Settings::load_from(&path) {
+            Ok(mut current) => {
+                change(&mut current);
+                let written = current.save_to(&path);
+                self.settings = current;
+                if let Err(error) = written {
+                    self.note_error(&error.to_string());
+                }
+            }
+            Err(error) => {
+                change(&mut self.settings);
+                self.note_error(&error.to_string());
+            }
         }
+    }
+
+    fn note_error(&mut self, message: &str) {
+        self.error = Some(match self.error.take() {
+            Some(previous) => format!("{previous}\n{message}"),
+            None => message.to_owned(),
+        });
     }
 
     /// The folder dialog starts next to the most recent repository.
@@ -624,27 +646,27 @@ impl eframe::App for CthulhuApp {
                     self.font_preview = None;
                 }
                 Action::ToggleBranchesSidebar => {
-                    self.settings.history_sidebar_hidden = !self.settings.history_sidebar_hidden;
-                    self.save_settings();
+                    let hidden = !self.settings.history_sidebar_hidden;
+                    self.update_settings(|settings| settings.history_sidebar_hidden = hidden);
                 }
                 Action::ToggleDetailSidebar => {
-                    self.settings.detail_sidebar_hidden = !self.settings.detail_sidebar_hidden;
-                    self.save_settings();
+                    let hidden = !self.settings.detail_sidebar_hidden;
+                    self.update_settings(|settings| settings.detail_sidebar_hidden = hidden);
                 }
                 Action::ToggleTerminal => {
-                    self.settings.terminal_hidden = !self.settings.terminal_hidden;
-                    if !self.settings.terminal_hidden {
-                        self.settings.detail_sidebar_hidden = false;
-                    }
-                    self.save_settings();
+                    let hidden = !self.settings.terminal_hidden;
+                    self.update_settings(|settings| {
+                        settings.terminal_hidden = hidden;
+                        if !hidden {
+                            settings.detail_sidebar_hidden = false;
+                        }
+                    });
                 }
                 Action::SetUiFont(name) => {
-                    self.settings.set_ui_font(name);
-                    self.save_settings();
+                    self.update_settings(|settings| settings.set_ui_font(name));
                 }
                 Action::SetTerminalFont(name) => {
-                    self.settings.set_terminal_font(name);
-                    self.save_settings();
+                    self.update_settings(|settings| settings.set_terminal_font(name));
                 }
                 Action::Fetch(branch) => {
                     self.start_sync(ui.ctx(), SyncCommand::Fetch(branch));
@@ -658,14 +680,12 @@ impl eframe::App for CthulhuApp {
                 Action::SetHistoryColumns(columns) => {
                     let columns = columns.normalized();
                     if self.settings.history_columns != columns {
-                        self.settings.history_columns = columns;
-                        self.save_settings();
+                        self.update_settings(|settings| settings.history_columns = columns);
                     }
                 }
                 Action::SetAuthorAvatars(on) => {
-                    self.settings.author_avatars = on;
                     self.avatars.set_enabled(on);
-                    self.save_settings();
+                    self.update_settings(|settings| settings.author_avatars = on);
                 }
             }
         }
@@ -1194,12 +1214,35 @@ mod settings_load_tests {
         assert!(!should_persist(loaded_ok));
 
         let mut app = app_for_save(settings, Some(path.clone()), loaded_ok, message.clone());
-        app.settings.theme = Some("ink".to_owned());
-        app.save_settings();
+        app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
         drop(_guard);
 
         assert_eq!(fs::read(&path).expect("read"), original);
         assert_eq!(app.error, message);
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_window_wrote() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("settings.json");
+        let initial = Settings {
+            author_avatars: true,
+            ..Settings::default()
+        };
+        initial.save_to(&path).expect("seed");
+        let mut app = app_for_save(initial, Some(path.clone()), true, None);
+
+        let mut other = Settings::load_from(&path).expect("other reads");
+        other.author_avatars = false;
+        other.remember_repository(dir.path());
+        other.save_to(&path).expect("other saves");
+
+        app.update_settings(|settings| settings.set_ui_font(Some("inter".to_owned())));
+        let saved = Settings::load_from(&path).expect("reload");
+        assert_eq!(saved.ui_font.as_deref(), Some("inter"));
+        assert!(!saved.author_avatars);
+        assert_eq!(saved.last_repository.as_deref(), Some(dir.path()));
+        assert!(!app.settings.author_avatars);
     }
 
     #[test]
