@@ -131,8 +131,9 @@ fn override_var_is_cthulhu_git() {
     assert_eq!(OVERRIDE_VAR, "CTHULHU_GIT");
 }
 
-/// Bare `git` has no slash, so a correct override must run the executable in
-/// the child cwd (`2.43.0`) rather than a different git found via PATH.
+/// Bare `git` has no slash. Discovery anchors it to the directory it runs in,
+/// so the executable there (`2.43.0`) wins over a different git on PATH, and
+/// the stored program is absolute.
 #[test]
 fn relative_bare_override_uses_cwd_git_not_path() {
     let tmp = temp();
@@ -163,22 +164,26 @@ fn child_relative_bare_override_uses_cwd_git() {
     })
     .expect("bare relative override");
 
+    assert!(
+        git.path.is_absolute(),
+        "a relative override must be stored absolute, got {}",
+        git.path.display()
+    );
     assert_eq!(
-        git.path,
-        PathBuf::from("git"),
-        "override must be probed as given"
+        dunce::canonicalize(&git.path).expect("canon stored"),
+        dunce::canonicalize(Path::new("git")).expect("canon cwd git")
     );
     assert_eq!(
         git.version.raw,
         "2.43.0",
-        "bare CTHULHU_GIT=git must run ./git in the cwd (2.43.0), not the different git on PATH (2.40.0); got {} from {}",
+        "bare CTHULHU_GIT=git must run the git in the directory where it was discovered (2.43.0), not the different git on PATH (2.40.0); got {} from {}",
         git.version.raw,
         git.path.display()
     );
 }
 
-/// A relative override that contains a slash is cwd-relative for both
-/// `metadata` and `Command::new`.
+/// A relative override that contains a slash is anchored to the directory
+/// where discovery runs, then stored absolute.
 #[test]
 fn relative_slash_override_uses_cwd_git() {
     let tmp = temp();
@@ -214,7 +219,11 @@ fn child_relative_slash_override_uses_cwd_git() {
     .expect("slash relative override");
 
     assert_eq!(git.version.raw, "2.43.0", "{git:?}");
-    assert_eq!(git.path, PathBuf::from("./git"));
+    assert!(git.path.is_absolute(), "{}", git.path.display());
+    assert_eq!(
+        dunce::canonicalize(&git.path).expect("canon stored"),
+        dunce::canonicalize(Path::new("./git")).expect("canon cwd git")
+    );
 }
 
 #[test]
