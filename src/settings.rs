@@ -167,9 +167,15 @@ where
     D: Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value::<HistoryColumns>(value)
-        .unwrap_or_default()
-        .normalized())
+    // serde would also read an array, field by field in order, so
+    // `[300, 300]` became branch 300 and graph 300. The field doc says a
+    // value that is not an object keeps every default.
+    let columns = if value.is_object() {
+        serde_json::from_value(value).unwrap_or_default()
+    } else {
+        HistoryColumns::default()
+    };
+    Ok(columns.normalized())
 }
 
 impl Default for Settings {
@@ -819,7 +825,8 @@ mod tests {
         for json in [
             r#"{ "history_columns": null }"#,
             r#"{ "history_columns": 12 }"#,
-            r#"{ "history_columns": [1, 2, 3] }"#,
+            // Widths in range, but not under their names. serde would read them in order.
+            r#"{ "history_columns": [300, 300, 300] }"#,
         ] {
             fs::write(&path, json).expect("write");
             assert_eq!(
