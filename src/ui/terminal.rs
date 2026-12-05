@@ -473,6 +473,10 @@ struct Closer {
     reaped: Arc<AtomicBool>,
     /// Dropped when [`Closer::run`] returns, so [`close_all`] can wait.
     _stopped: mpsc::Sender<()>,
+    ctx: egui::Context,
+    /// Tells the strip the shell is gone, including when the loop ended
+    /// without alacritty reaping an exit.
+    notices: mpsc::Sender<Notice>,
 }
 
 struct GridSize {
@@ -560,18 +564,21 @@ impl Closer {
     /// may name another process. Windows keeps the pid while the PTY holds
     /// the child's handle.
     fn run(self) {
-        let Ok((event_loop, _)) = self.join.join() else {
-            return;
-        };
-        // `join` orders the loop's last store before this load.
-        if cfg!(windows) || !self.reaped.load(Ordering::Relaxed) {
-            stop_session(self.pid);
+        if let Ok((event_loop, _)) = self.join.join() {
+            // `join` orders the loop's last store before this load.
+            if cfg!(windows) || !self.reaped.load(Ordering::Relaxed) {
+                stop_session(self.pid);
+            }
+            // Stop the session before the PTY is closed. Dropping the PTY
+            // SIGHUPs the leader and waits for it, which reparents a `setsid`
+            // child before that child can be reaped.
+            drop(event_loop);
         }
-        // Stop the session before the PTY is closed. Dropping the PTY
-        // SIGHUPs the leader and waits for it, which reparents a `setsid`
-        // child before that child can be reaped.
-        drop(event_loop);
         drop(self._stopped);
+        // alacritty reports only an exit it reaped. A loop that ended on a
+        // PTY error, or whose thread panicked, would leave the strip live.
+        let _ = self.notices.send(Notice::Exited);
+        self.ctx.request_repaint();
     }
 }
 
@@ -615,6 +622,7 @@ impl ShellSession {
         let size = window_size(metrics, ctx.pixels_per_point());
         let pty = tty::new(&options, size, 0).map_err(|error| spawn_error(&error))?;
         let pid = pty_pid(&pty);
+        let notices_tx = bridge.tx.clone();
         let event_loop = EventLoop::new(Arc::clone(&term), bridge, pty, false, false)
             .map_err(|error| spawn_error(&error))?;
         let io = event_loop.channel();
@@ -637,6 +645,8 @@ impl ShellSession {
                 pid,
                 reaped,
                 _stopped: stopped_tx,
+                ctx: ctx.clone(),
+                notices: notices_tx,
             },
         ))
     }
@@ -2399,6 +2409,23 @@ mod tests {
         );
         drop(session);
         let _ = closed.join();
+    }
+
+    /// Shutting the event loop down is not an exit alacritty reaped, so the
+    /// closer has to tell the strip. Otherwise it stays live and frozen.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_strip_learns_when_the_shell_loop_ends_without_an_exit() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let ctx = egui::Context::default();
+        let (mut session, closer) =
+            ShellSession::spawn(dir.path(), &ctx, &test_metrics()).expect("shell");
+        let _ = session.io.send(Msg::Shutdown);
+        closer.run();
+        assert!(
+            session.poll(&ctx),
+            "the strip stayed live after the shell loop ended"
+        );
     }
 
     #[cfg(target_os = "linux")]
