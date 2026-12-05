@@ -43,6 +43,9 @@ enum Entry {
     Pending,
     Ready(TextureHandle),
     Missing,
+    /// No picture, but there was no GitHub repository to ask the API about.
+    /// A lookup that has one asks again.
+    MissingWithoutRepo,
     /// Nothing yet, but the API may answer later (it was paused or failed).
     Retry(Instant),
 }
@@ -57,6 +60,7 @@ struct Job {
 enum Loaded {
     Image(ColorImage),
     Missing,
+    MissingWithoutRepo,
     RetryAt(Instant),
 }
 
@@ -188,11 +192,14 @@ impl AvatarService {
                     ))
                 }
                 // Asked with a token that has since changed: ask again.
-                Loaded::Missing | Loaded::RetryAt(_) if done.generation != generation => {
+                Loaded::Missing | Loaded::MissingWithoutRepo | Loaded::RetryAt(_)
+                    if done.generation != generation =>
+                {
                     self.entries.remove(&done.key);
                     continue;
                 }
                 Loaded::Missing => Entry::Missing,
+                Loaded::MissingWithoutRepo => Entry::MissingWithoutRepo,
                 Loaded::RetryAt(at) => Entry::Retry(at),
             };
             self.entries.insert(done.key, entry);
@@ -225,8 +232,9 @@ impl AvatarService {
         match self.entries.get(&key) {
             Some(Entry::Ready(texture)) => return Some(texture.clone()),
             Some(Entry::Pending | Entry::Missing) => return None,
+            Some(Entry::MissingWithoutRepo) if repo.is_none() => return None,
             Some(Entry::Retry(at)) if Instant::now() < *at => return None,
-            Some(Entry::Retry(_)) | None => {}
+            Some(Entry::MissingWithoutRepo | Entry::Retry(_)) | None => {}
         }
         self.entries.insert(key.clone(), Entry::Pending);
         let job = Job {
@@ -373,6 +381,11 @@ fn load(
             })
             .max(Duration::from_secs(1));
         return seen(Loaded::RetryAt(Instant::now() + wait));
+    }
+    // Without a repository the API was not asked, so the miss is not final
+    // and stays off the disk.
+    if job.repo.is_none() {
+        return seen(Loaded::MissingWithoutRepo);
     }
     if let Some(cache) = cache {
         cache.store_miss(&job.key);
@@ -808,6 +821,7 @@ mod tests {
     enum End {
         Picture,
         Missing,
+        MissingWithoutRepo,
         /// Asked again on the next frame that draws the person.
         RetryNow,
         RetryLater,
@@ -831,7 +845,7 @@ mod tests {
 
     const LOOKUPS: &[Lookup] = &[
         Lookup {
-            case: "nothing anywhere",
+            case: "nothing without a repository: not final",
             people: &["ada@miskatonic.test"],
             api: Reply::Status(404),
             avatar: Reply::Status(404),
@@ -839,6 +853,19 @@ mod tests {
             hold: false,
             steps: &[Step::Ask { repo: false }],
             asked: &[Host::Gravatar],
+            end: End::MissingWithoutRepo,
+            miss_file: false,
+        },
+        Lookup {
+            case: "nothing without a repository, then the API is asked in a GitHub one",
+            people: &["ada@miskatonic.test"],
+            api: Reply::Status(404),
+            avatar: Reply::Status(404),
+            gravatar: Reply::Status(404),
+            hold: false,
+            steps: &[Step::Ask { repo: false }, Step::Ask { repo: true }],
+            // A 404 for the head is an unpushed commit: the default branch is listed next.
+            asked: &[Host::Gravatar, Host::Api, Host::Api, Host::Gravatar],
             end: End::Missing,
             miss_file: true,
         },
@@ -988,6 +1015,7 @@ mod tests {
                 let end = match service.entries.get(&someone.email_key()) {
                     Some(Entry::Ready(_)) => End::Picture,
                     Some(Entry::Missing) => End::Missing,
+                    Some(Entry::MissingWithoutRepo) => End::MissingWithoutRepo,
                     Some(Entry::Retry(at)) if *at > now => End::RetryLater,
                     Some(Entry::Retry(_)) => End::RetryNow,
                     Some(Entry::Pending) | None => panic!("{case:?}: no answer for {someone:?}"),
