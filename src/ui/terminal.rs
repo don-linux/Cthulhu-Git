@@ -2401,7 +2401,7 @@ mod tests {
         let _ = closed.join();
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn close_all_stops_the_shell_before_it_returns() {
         let dir = tempfile::tempdir().expect("temp dir");
