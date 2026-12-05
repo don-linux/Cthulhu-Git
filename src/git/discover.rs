@@ -320,13 +320,18 @@ mod tests {
     /// later run inside the repository, so the stored program has to be absolute.
     #[test]
     fn a_relative_override_is_anchored_to_the_process_directory() {
-        let dir = TempDir::with_prefix("cthulhu-override-rel-").expect("temp dir");
-        let program = dir
-            .path()
-            .join(if cfg!(windows) { "git.exe" } else { "git" });
+        // Under the process directory, including on Windows, where a temp
+        // folder on another drive cannot be written as a relative path.
+        let dir = env::current_dir()
+            .expect("cwd")
+            .join("target/cthulhu-override-rel");
+        let _cleanup = RemoveDir(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let name = if cfg!(windows) { "git.exe" } else { "git" };
+        let program = dir.join(name);
         fs_write_executable(&program);
 
-        let relative = relative_to_current_dir(&program);
+        let relative = PathBuf::from("target/cthulhu-override-rel").join(name);
         assert!(relative.is_relative(), "{}", relative.display());
         let anchored = anchored_override(&relative).expect("executable override");
         assert!(anchored.is_absolute(), "{}", anchored.display());
@@ -357,6 +362,14 @@ mod tests {
         assert!(matches!(error, GitError::BadOverride(path) if path == missing));
     }
 
+    struct RemoveDir<'a>(&'a Path);
+
+    impl Drop for RemoveDir<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+
     fn fs_write_executable(path: &Path) {
         std::fs::write(path, b"#!/bin/sh\nprintf '%s\\n' 'git version 2.43.0'\n").expect("write");
         #[cfg(unix)]
@@ -364,25 +377,6 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-    }
-
-    fn relative_to_current_dir(target: &Path) -> PathBuf {
-        let cwd = env::current_dir().expect("cwd");
-        let absolute = std::path::absolute(target).expect("absolute target");
-        let base: Vec<_> = cwd.components().collect();
-        let target: Vec<_> = absolute.components().collect();
-        let mut shared = 0;
-        while shared < base.len() && shared < target.len() && base[shared] == target[shared] {
-            shared += 1;
-        }
-        let mut relative = PathBuf::new();
-        for _ in shared..base.len() {
-            relative.push("..");
-        }
-        for component in &target[shared..] {
-            relative.push(component);
-        }
-        relative
     }
 
     #[test]

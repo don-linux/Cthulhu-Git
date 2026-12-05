@@ -1110,7 +1110,8 @@ mod tests {
         let with_brew = joined(&[usr.clone(), abs("/brew/bin")]);
         let only_relative = joined(&[".".to_owned(), String::new()]);
         let empty = OsString::new();
-        let unjoinable = OsString::from(abs(if cfg!(windows) { "/a;b" } else { "/a:b" }));
+        // Unix refuses `:` in a PATH entry. Windows quotes `;` and refuses `"`.
+        let unjoinable = OsString::from(if cfg!(windows) { r#"C:\a"b"# } else { "/a:b" });
         // `None`: inherited. `Some(None)`: removed. `Some(Some(path))`: set.
         for (parent, extras, expected) in [
             (Some(&clean), &[][..], None),
