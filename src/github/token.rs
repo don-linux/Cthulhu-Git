@@ -16,6 +16,9 @@ use zeroize::{Zeroize, Zeroizing};
 const KEYRING_SERVICE: &str = "io.github.don-linux.cthulhu-git";
 const KEYRING_USER: &str = "github.com";
 const GH_TIMEOUT: Duration = Duration::from_secs(5);
+/// `gh auth token` is one line. The buffer is allocated up front so a
+/// reallocation does not leave an unwiped copy of the token.
+const GH_OUTPUT_CAP: usize = 64 * 1024;
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Fine-grained token form with Contents and Metadata read-only already
@@ -744,8 +747,10 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<(bool, V
     // wait on that grandchild.
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let mut bytes = Zeroizing::new(Vec::new());
-        let _ = (&mut stdout).take(64 * 1024).read_to_end(&mut bytes);
+        let mut bytes = gh_output_buffer();
+        let _ = (&mut stdout)
+            .take(GH_OUTPUT_CAP as u64)
+            .read_to_end(&mut bytes);
         let _ = sender.send(bytes);
     });
     let started = Instant::now();
@@ -786,11 +791,22 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<(bool, V
     Ok((true, std::mem::take(&mut *stdout)))
 }
 
+/// Allocated before the read. `Vec::new()` grows by reallocating, and the
+/// freed chunks still hold the token.
+fn gh_output_buffer() -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(Vec::with_capacity(GH_OUTPUT_CAP))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Mutex, MutexGuard};
 
     use super::*;
+
+    #[test]
+    fn gh_output_buffer_is_allocated_before_the_read() {
+        assert!(gh_output_buffer().capacity() >= GH_OUTPUT_CAP);
+    }
 
     #[test]
     fn debug_never_prints_the_token() {
