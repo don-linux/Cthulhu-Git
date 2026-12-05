@@ -202,14 +202,6 @@ fn line_is_not_a_repository(stderr: &str) -> bool {
     })
 }
 
-/// Path inside the first `'...'` after `repository at '`. A longer kept path
-/// (an apostrophe in the name) still starts with this slice.
-fn dubious_quoted_path(stderr: &str) -> Option<&str> {
-    let (_, rest) = stderr.split_once("repository at '")?;
-    let (path, _) = rest.split_once('\'')?;
-    Some(path)
-}
-
 fn arb_path_string() -> impl Strategy<Value = String> {
     prop_oneof![
         4 => arb_text(24),
@@ -370,24 +362,13 @@ proptest! {
             let GitError::UnsafeRepository(path) = &error else {
                 panic!("expected UnsafeRepository, got {error:?}");
             };
-            match dubious_quoted_path(&stderr) {
-                // The first quoted slice is a prefix of the path that is kept.
-                // Equality is not required: a later apostrophe currently truncates
-                // the repository path (report G2), and a fix may keep the rest.
-                Some(quoted) if !quoted.is_empty() => {
-                    let shown = path.to_string_lossy();
-                    assert!(!shown.is_empty());
-                    assert!(
-                        shown.starts_with(quoted),
-                        "path {shown:?} does not start with quoted {quoted:?}"
-                    );
-                }
-                Some(_) => {
-                    // An empty quoted path is not required to fall back to cwd.
-                    assert!(path.as_os_str().is_empty() || path == cwd_path);
-                }
-                None => assert_eq!(path, cwd_path),
-            }
+            // A path git did not find by walking up from cwd is replaced by
+            // cwd. On this platform that means an absolute ancestor, or cwd.
+            assert!(
+                path == cwd_path || (path.is_absolute() && cwd_path.starts_with(path)),
+                "path {} is neither cwd nor a directory that contains it",
+                path.display()
+            );
             if !path.as_os_str().is_empty() {
                 assert!(rendered.contains(&path.display().to_string()));
             }
@@ -777,9 +758,7 @@ fn classify_failure_empty_and_interior_nul() {
         status_raw(128),
         "fatal: detected dubious ownership in repository at '/tmp/a\0b'",
     );
-    assert!(
-        matches!(dubious, GitError::UnsafeRepository(ref path) if path == Path::new("/tmp/a\0b"))
-    );
+    assert!(matches!(dubious, GitError::UnsafeRepository(ref path) if path == Path::new("/cwd")));
     let _ = dubious.to_string();
 }
 
@@ -799,7 +778,7 @@ To add an exception for this directory, call:
         stderr,
     );
     assert!(
-        matches!(error, GitError::UnsafeRepository(ref path) if path == Path::new("/home/not a git repository")),
+        matches!(error, GitError::UnsafeRepository(ref path) if path == Path::new("/cwd")),
         "got {error:?}"
     );
     let rendered = error.to_string();
@@ -821,24 +800,37 @@ To add an exception for this directory, call:
 /// An apostrophe in the path is escaped in git's suggested command as `'\''`.
 #[test]
 fn dubious_ownership_apostrophe_keeps_the_path() {
-    let stderr = "\
-fatal: detected dubious ownership in repository at '/srv/o'brien/repo'
-To add an exception for this directory, call:
-
-\tgit config --global --add safe.directory '/srv/o'\\''brien/repo'";
+    let (root, cwd, quoted) = if cfg!(windows) {
+        (
+            "C:/srv/o'brien/repo",
+            "C:/srv/o'brien/repo/src",
+            "safe.directory 'C:/srv/o'\\''brien/repo'",
+        )
+    } else {
+        (
+            "/srv/o'brien/repo",
+            "/srv/o'brien/repo/src",
+            "safe.directory '/srv/o'\\''brien/repo'",
+        )
+    };
+    let stderr = format!(
+        "fatal: detected dubious ownership in repository at '{root}'\n\
+         To add an exception for this directory, call:\n\n\
+         \tgit config --global --add {quoted}"
+    );
     let error = classify_failure(
-        Path::new("/cwd"),
+        Path::new(cwd),
         &["rev-parse", "--show-toplevel"],
         status_raw(128),
-        stderr,
+        &stderr,
     );
     let GitError::UnsafeRepository(path) = &error else {
         panic!("expected UnsafeRepository, got {error:?}");
     };
-    assert_eq!(path, Path::new("/srv/o'brien/repo"));
+    assert_eq!(path, Path::new(root));
     let rendered = error.to_string();
     assert!(rendered.contains("brien"), "{rendered}");
-    assert!(rendered.contains("safe.directory"), "{rendered}");
+    assert!(rendered.contains(quoted), "{rendered}");
 }
 
 /// Empty quotes are not a path. The directory git was pointed at is the fallback.
