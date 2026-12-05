@@ -555,7 +555,13 @@ const NOTICE_EMPTY: &str = "No line changes.";
 ///
 /// `--no-textconv` and `--no-ext-diff` are required here: `git show -p`
 /// otherwise runs the repository's textconv and external diff commands.
-pub fn file_diff(git: &Git, root: &Path, oid: &str, path: &str) -> Result<FileDiff, GitError> {
+pub fn file_diff(
+    git: &Git,
+    root: &Path,
+    oid: &str,
+    path: &str,
+    previous: Option<&str>,
+) -> Result<FileDiff, GitError> {
     if !is_commit_oid(oid) {
         return Err(super::exec::rejected(
             "git show",
@@ -565,8 +571,15 @@ pub fn file_diff(git: &Git, root: &Path, oid: &str, path: &str) -> Result<FileDi
     if path.is_empty() || path.as_bytes().contains(&0) {
         return Err(super::exec::rejected("git show", "the path is empty"));
     }
-    let spec = format!(":(literal){path}");
-    let args = [
+    if previous.is_some_and(|old| old.is_empty() || old.as_bytes().contains(&0)) {
+        return Err(super::exec::rejected(
+            "git show",
+            "the previous path is empty",
+        ));
+    }
+    let new_spec = format!(":(literal){path}");
+    let old_spec = previous.map(|old| format!(":(literal){old}"));
+    let mut args = vec![
         "show",
         "--no-color",
         "--no-textconv",
@@ -577,8 +590,11 @@ pub fn file_diff(git: &Git, root: &Path, oid: &str, path: &str) -> Result<FileDi
         "-p",
         oid,
         "--",
-        spec.as_str(),
+        new_spec.as_str(),
     ];
+    if let Some(old) = old_spec.as_deref() {
+        args.push(old);
+    }
     let output = git.require_ok(root, &args)?;
     Ok(parse_file_diff(&String::from_utf8_lossy(&output.stdout)))
 }
