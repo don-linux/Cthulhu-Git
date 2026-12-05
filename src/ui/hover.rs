@@ -90,15 +90,30 @@ impl HoverCache {
     }
 
     /// Starts a read unless this commit is already stored or in flight.
+    ///
+    /// Asking again moves the key to the recent end of the order. The card
+    /// and the sidebar ask for the commit on screen every frame, so that one
+    /// is not the entry the cap drops.
     pub(super) fn request(&mut self, oid: &str) {
+        if self.entries.contains_key(oid) {
+            self.touch(oid);
+            return;
+        }
         let busy_with_it = self
             .inflight
             .as_ref()
             .is_some_and(|(inflight, _)| inflight == oid);
-        if self.entries.contains_key(oid) || busy_with_it {
+        if busy_with_it {
             return;
         }
         self.wanted = Some(oid.to_owned());
+    }
+
+    fn touch(&mut self, oid: &str) {
+        if let Some(index) = self.order.iter().position(|key| key == oid) {
+            let key = self.order.remove(index);
+            self.order.push(key);
+        }
     }
 
     fn start(&mut self, ctx: &Context, root: &Path, oid: String) {
@@ -113,7 +128,10 @@ impl HoverCache {
             let _ = sender.send(result);
             ctx.request_repaint();
         });
-        self.entries.insert(oid.clone(), State::Loading);
+        // Record the key when the read starts. Recording it only when the
+        // read finishes finds the key already present and never queues it,
+        // so the cap never drops anything.
+        self.insert(oid.clone(), State::Loading);
         self.inflight = Some((oid, receiver));
     }
 
@@ -611,6 +629,8 @@ pub(crate) fn relative_time(now: i64, then: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -706,6 +726,37 @@ mod tests {
         ] {
             assert_eq!(mailto_url(refused), None, "{refused}");
         }
+    }
+
+    /// Every read goes through a worker. A commit asked for again, as the one
+    /// on screen is every frame, stays. The one asked for longest ago leaves.
+    /// Filling the map through `insert` skipped the bug: `start` stored the
+    /// loading entry without recording its order.
+    #[test]
+    fn the_cache_forgets_the_commit_asked_for_longest_ago() {
+        let ctx = egui::Context::default();
+        let root = Path::new("/no/such/cthulhu-repo");
+        let mut cache = HoverCache::default();
+        let oid = |index: usize| format!("{index:040x}");
+        for index in 0..=MAX_ENTRIES {
+            cache.request(&oid(index));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while cache.inflight.is_some() || cache.wanted.is_some() {
+                assert!(Instant::now() < deadline, "{} never finished", oid(index));
+                cache.poll(&ctx, root);
+                thread::sleep(Duration::from_millis(1));
+            }
+            cache.request(&oid(0));
+        }
+        assert_eq!(cache.entries.len(), MAX_ENTRIES);
+        assert!(
+            cache.entries.contains_key(&oid(0)),
+            "the commit on screen was dropped"
+        );
+        assert!(
+            !cache.entries.contains_key(&oid(1)),
+            "the oldest read is still kept"
+        );
     }
 
     #[test]

@@ -91,16 +91,30 @@ impl DiffCache {
     }
 
     /// Starts a read unless this file is already stored or in flight.
+    ///
+    /// Asking again moves the key to the recent end. The diff pane asks for
+    /// the file on screen every frame, so that patch is not the one dropped.
     pub fn request(&mut self, oid: &str, path: &str) {
         let key = (oid.to_owned(), path.to_owned());
+        if self.entries.contains_key(&key) {
+            self.touch(&key);
+            return;
+        }
         let busy = self
             .inflight
             .as_ref()
             .is_some_and(|inflight| inflight.oid == oid && inflight.path == path);
-        if self.entries.contains_key(&key) || busy {
+        if busy {
             return;
         }
         self.wanted = Some(key);
+    }
+
+    fn touch(&mut self, key: &(String, String)) {
+        if let Some(index) = self.order.iter().position(|stored| stored == key) {
+            let stored = self.order.remove(index);
+            self.order.push(stored);
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context, root: &Path, oid: String, path: String) {
@@ -116,8 +130,9 @@ impl DiffCache {
             let _ = sender.send(result);
             ctx.request_repaint();
         });
-        self.entries
-            .insert((oid.clone(), path.clone()), State::Loading);
+        // Same as the hover cache: the order is recorded when the entry is
+        // created. A finished read finds the key present and would not queue it.
+        self.insert((oid.clone(), path.clone()), State::Loading);
         self.inflight = Some(Inflight {
             oid,
             path,
@@ -447,5 +462,42 @@ fn text_format(color: Color32, font_id: FontId) -> TextFormat {
         font_id,
         color,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Same hole as the hover cache: a loading patch was stored without an
+    /// order entry, so the cap never dropped a finished read.
+    #[test]
+    fn the_cache_forgets_the_patch_asked_for_longest_ago() {
+        let ctx = egui::Context::default();
+        let root = Path::new("/no/such/cthulhu-repo");
+        let mut cache = DiffCache::default();
+        let oid = |index: usize| format!("{index:040x}");
+        let key = |index: usize| (oid(index), "README.md".to_owned());
+        for index in 0..=MAX_ENTRIES {
+            cache.request(&oid(index), "README.md");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while cache.inflight.is_some() || cache.wanted.is_some() {
+                assert!(Instant::now() < deadline, "{} never finished", oid(index));
+                cache.poll(&ctx, root);
+                thread::sleep(Duration::from_millis(1));
+            }
+            cache.request(&oid(0), "README.md");
+        }
+        assert_eq!(cache.entries.len(), MAX_ENTRIES);
+        assert!(
+            cache.entries.contains_key(&key(0)),
+            "the patch on screen was dropped"
+        );
+        assert!(
+            !cache.entries.contains_key(&key(1)),
+            "the oldest read is still kept"
+        );
     }
 }
