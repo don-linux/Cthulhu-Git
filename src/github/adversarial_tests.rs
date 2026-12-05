@@ -186,7 +186,7 @@ fn allowed_host_rejects_tricky_urls() {
                 assert!(ALLOWED.contains(&host.as_str()), "{url} reached {host}");
                 assert_eq!(Some(host.as_str()), expect, "{url}");
             }
-            Err(HttpError::NotAllowed(_)) => assert_eq!(expect, None, "{url} was refused"),
+            Err(HttpError::NotAllowed) => assert_eq!(expect, None, "{url} was refused"),
             Err(other) => panic!("{url} -> {other}"),
         }
 
@@ -332,13 +332,21 @@ fn http_downgrade_and_foreign_redirects_are_not_requested() {
             "https://api.github.com.evil.example/x",
         ),
         ("https://github.com/start", " https://evil.example/x"),
+        (
+            "https://api.github.com/start",
+            "https://user:pass@evil example/?access_token=pass",
+        ),
     ];
     for (start, location) in cases {
         let fake = script(&[(start, 302, &[("Location", location)], b"")]);
         let error = get(&fake, start, Some(&secret)).expect_err(location);
+        let message = error.to_string();
         assert!(
-            matches!(error, HttpError::NotAllowed(_)),
-            "{location} -> {error}"
+            matches!(error, HttpError::NotAllowed)
+                && message == "refused to request a URL that is not plain HTTPS on a GitHub host"
+                && !message.contains("pass")
+                && !message.contains(location),
+            "{location} -> {message}"
         );
         assert_eq!(fake.urls(), vec![(*start).to_owned()], "{location}");
         assert_token_only_on_api(&fake, &secret);
@@ -355,7 +363,7 @@ fn http_downgrade_and_foreign_redirects_are_not_requested() {
     )]);
     assert!(matches!(
         get(&conflicting, "https://api.github.com/start", Some(&secret)),
-        Err(HttpError::NotAllowed(_))
+        Err(HttpError::NotAllowed)
     ));
     assert_eq!(
         conflicting.urls(),
