@@ -738,9 +738,10 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<(bool, V
         .stdout
         .take()
         .ok_or_else(|| "GitHub CLI output was not captured.".to_owned())?;
-    // `Zeroizing` clears the buffer if the caller times out and drops the
-    // receiver, and if `send` fails because that receiver is already gone.
-    // Joining the reader would wait on a grandchild that still holds the pipe.
+    // A grandchild of gh may hold the pipe after gh exits, so the reader is
+    // waited for only as long as the budget lasts, never joined. A buffer
+    // sent after that is wiped with the channel. Joining the reader would
+    // wait on that grandchild.
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Zeroizing::new(Vec::new());
@@ -761,12 +762,21 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<(bool, V
             Err(error) => return Err(format!("GitHub CLI failed: {error}")),
         }
     };
-    let mut stdout = receiver
-        .recv()
-        .unwrap_or_else(|_| Zeroizing::new(Vec::new()));
+    // A failed gh has no token to read. Waiting for its stdout is what pinned
+    // the import when a grandchild kept the pipe open.
+    if !success {
+        return Ok((false, Vec::new()));
+    }
+    let mut stdout = match receiver.recv_timeout(timeout.saturating_sub(started.elapsed())) {
+        Ok(bytes) => bytes,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            return Err("GitHub CLI did not answer in time.".to_owned());
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Zeroizing::new(Vec::new()),
+    };
     // Move the bytes out. `stdout`'s drop still wipes the wrapper; `gh_cli_token`
     // wipes this copy after parsing.
-    Ok((success, std::mem::take(&mut *stdout)))
+    Ok((true, std::mem::take(&mut *stdout)))
 }
 
 #[cfg(test)]
@@ -1008,6 +1018,37 @@ mod tests {
         assert!(
             last_set.is_some_and(|set| last_delete.is_some_and(|delete| delete > set)),
             "a set that lands after the delete would resurrect the secret, log={log:?}"
+        );
+    }
+
+    /// gh exits while a grandchild that left its process group still holds
+    /// stdout. The import gives up when its budget ends instead of waiting
+    /// for that grandchild. macOS `setsid` does not leave that pipe open, so
+    /// the reproduction is Linux; the timeout itself is the same on every OS.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_grandchild_holding_stdout_does_not_pin_the_wait() {
+        let dir = tempfile::TempDir::new().expect("temp");
+        let pidfile = dir.path().join("pid");
+        let script = format!(
+            "setsid sh -c 'echo $$ > \"{}\"; exec sleep 30' &\nprintf '%s\\n' 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'\n",
+            pidfile.display()
+        );
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(script);
+        let started = Instant::now();
+        let result = run_with_timeout(&mut command, Duration::from_millis(400));
+        let elapsed = started.elapsed();
+        if let Ok(text) = std::fs::read_to_string(&pidfile) {
+            let _ = Command::new("kill").args(["-9", text.trim()]).status();
+        }
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the wait was pinned for {elapsed:?}"
+        );
+        assert_eq!(
+            result.expect_err("timed out"),
+            "GitHub CLI did not answer in time."
         );
     }
 }
