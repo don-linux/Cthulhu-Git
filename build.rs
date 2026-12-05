@@ -14,6 +14,9 @@ use std::process::Command;
 
 use resvg::{tiny_skia, usvg};
 
+#[path = "build_revision.rs"]
+mod build_revision;
+
 const ICON_SVG: &str = "assets/icon.svg";
 
 /// Host program name. The build script runs on the host, even when the
@@ -200,7 +203,8 @@ END
 /// are then `unknown`.
 fn embed_source_revision() {
     let head = Path::new(".git/HEAD");
-    if head.is_file() {
+    let in_checkout = head.is_file();
+    if in_checkout {
         println!("cargo:rerun-if-changed=.git/HEAD");
         if let Ok(contents) = fs::read_to_string(head)
             && let Some(reference) = contents.trim().strip_prefix("ref: ")
@@ -218,6 +222,7 @@ fn embed_source_revision() {
     let date = git
         .as_deref()
         .and_then(|program| git_line(program, &["log", "-1", "--format=%cs"]));
+    let found = commit.is_some() && date.is_some();
     println!(
         "cargo:rustc-env=CTHULHU_GIT_COMMIT={}",
         commit.map_or_else(|| "unknown".to_owned(), |value| sanitize_commit(&value))
@@ -226,6 +231,9 @@ fn embed_source_revision() {
         "cargo:rustc-env=CTHULHU_GIT_COMMIT_DATE={}",
         date.map_or_else(|| "unknown".to_owned(), |value| sanitize_date(&value))
     );
+    if let Some(warning) = build_revision::checkout_revision_warning(in_checkout, found) {
+        println!("cargo::warning={warning}");
+    }
 }
 
 /// windres strings are double-quoted. A quote or backslash in `OUT_DIR`
