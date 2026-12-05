@@ -689,6 +689,9 @@ fn gh_fallbacks(home: Option<&Path>) -> Vec<PathBuf> {
     if let Some(home) = home {
         paths.push(home.join(".local").join("bin").join(gh_name()));
     }
+    // A relative home or ProgramFiles would resolve against the current
+    // directory, where a repository could plant its own gh.
+    paths.retain(|path| path.is_absolute());
     paths
 }
 
@@ -867,6 +870,13 @@ mod tests {
                 .any(|path| path == &local),
             "the user-local gh install must be on the fallback list"
         );
+        for home in [Path::new("rel"), Path::new("")] {
+            let fallbacks = gh_fallbacks(Some(home));
+            assert!(
+                fallbacks.iter().all(|path| path.is_absolute()),
+                "a relative home would run gh from the repository: {home:?} {fallbacks:?}"
+            );
+        }
     }
 
     #[test]
