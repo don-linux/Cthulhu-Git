@@ -502,7 +502,7 @@ struct Closer {
     pid: u32,
     reaped: Arc<AtomicBool>,
     /// Dropped when [`Closer::run`] returns, so [`close_all`] can wait.
-    _stopped: mpsc::Sender<()>,
+    stopped: mpsc::Sender<()>,
     ctx: egui::Context,
     /// Tells the strip the shell is gone, including when the loop ended
     /// without alacritty reaping an exit.
@@ -604,7 +604,7 @@ impl Closer {
             // child before that child can be reaped.
             drop(event_loop);
         }
-        drop(self._stopped);
+        drop(self.stopped);
         // alacritty reports only an exit it reaped. A loop that ended on a
         // PTY error, or whose thread panicked, would leave the strip live.
         let _ = self.notices.send(Notice::Exited);
@@ -674,7 +674,7 @@ impl ShellSession {
                 join,
                 pid,
                 reaped,
-                _stopped: stopped_tx,
+                stopped: stopped_tx,
                 ctx: ctx.clone(),
                 notices: notices_tx,
             },

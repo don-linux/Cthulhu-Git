@@ -442,6 +442,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn switch_keeps_running_past_the_one_minute_limit() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::TempDir::new().expect("temp");
         let root = dir.path().join("repo");
         std::fs::create_dir(&root).expect("repo");
@@ -455,7 +457,6 @@ mod tests {
             ),
         )
         .expect("script");
-        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
         let git = Git {
             path: script,
@@ -476,16 +477,25 @@ mod tests {
                 {
                     break pid;
                 }
-                if started.elapsed() > std::time::Duration::from_secs(5) {
-                    panic!("switch never started");
-                }
+                assert!(
+                    started.elapsed() <= std::time::Duration::from_secs(5),
+                    "switch never started"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(20));
             };
             std::thread::sleep(std::time::Duration::from_secs(70));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let alive = std::process::Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .status()
                 .is_ok_and(|status| status.success());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let _ = std::process::Command::new("kill")
                 .args(["-TERM", &pid.to_string()])
                 .status();

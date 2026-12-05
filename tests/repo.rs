@@ -931,7 +931,7 @@ fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
     use std::os::unix::fs::PermissionsExt;
 
     let origin = Fixture::with_commit();
-    let bare = origin._tmp.path().join("vendored.git");
+    let bare = origin.tmp.path().join("vendored.git");
     origin.git(&[
         "clone",
         "--bare",
@@ -944,12 +944,16 @@ fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
         ("branch.main.merge", "refs/heads/main"),
         ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
     ] {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new(&origin.git.path);
         command.current_dir(&bare).args(["config", key, value]);
         let output = command.output().expect("config");
         assert!(output.status.success(), "{key}");
     }
-    let marker = origin._tmp.path().join("hook-ran");
+    let marker = origin.tmp.path().join("hook-ran");
     let hook = bare.join("hooks/reference-transaction");
     fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).expect("hook");
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");

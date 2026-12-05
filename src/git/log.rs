@@ -840,6 +840,10 @@ mod tests {
     /// macOS rejects the name at creation (`Illegal byte sequence`).
     #[cfg(target_os = "linux")]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture creates a non-UTF-8 path with the discovered git binary"
+    )]
     fn a_latin1_file_name_is_not_an_empty_patch() {
         use std::os::unix::ffi::OsStrExt;
         use std::process::Command;
@@ -892,7 +896,7 @@ mod tests {
         let lossy = String::from_utf8_lossy(b"caf\xe9.txt").into_owned();
         let diff = file_diff(&git, dir.path(), &oid, &lossy, None).expect("diff");
         assert_eq!(diff.notice.as_deref(), Some(NOTICE_NOT_UTF8));
-        assert!(diff.lines.is_empty());
+        assert_eq!(diff.lines.len(), 0);
     }
 
     use super::*;
@@ -1086,7 +1090,7 @@ mod tests {
             elapsed < std::time::Duration::from_secs(2),
             "folding 8000 aliases took {elapsed:?}"
         );
-        assert!(kept.is_empty());
+        assert_eq!(kept.len(), 0);
         assert_eq!(author.aliases.len(), 8_000);
         assert_eq!(author.emails().len(), 8_001);
     }

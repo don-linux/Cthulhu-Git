@@ -422,9 +422,9 @@ impl CthulhuApp {
             }
             Err(message) => {
                 self.error = Some(message);
-                if self.settings.last_repository.as_deref() == Some(path.as_path()) {
+                if self.settings.last_repository.as_deref() == Some(path) {
                     self.update_settings(|settings| {
-                        if settings.last_repository.as_deref() == Some(path.as_path()) {
+                        if settings.last_repository.as_deref() == Some(path) {
                             settings.forget_last_repository();
                         }
                     });
@@ -1221,7 +1221,7 @@ mod settings_load_tests {
         fs::write(&path, original).expect("write");
 
         let load_path = blocked_load_path(&path, dir.path());
-        let _guard = Unreadable::block(&path);
+        let guard = Unreadable::block(&path);
         let loaded = Settings::load_from(&load_path);
         let (settings, loaded_ok, message) = loaded_settings(Some(loaded));
         assert!(!loaded_ok);
@@ -1230,7 +1230,7 @@ mod settings_load_tests {
 
         let mut app = app_for_save(settings, Some(path.clone()), loaded_ok, message.clone());
         app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
-        drop(_guard);
+        drop(guard);
 
         assert_eq!(fs::read(&path).expect("read"), original);
         assert_eq!(app.error, message);

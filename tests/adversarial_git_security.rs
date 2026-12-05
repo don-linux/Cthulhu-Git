@@ -2703,6 +2703,10 @@ fn slow_checkout_outlives_the_one_minute_read_limit() {
     if let Ok(text) = fs::read_to_string(&sleeper)
         && let Ok(pid) = text.trim().parse::<i32>()
     {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let _ = Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .status();

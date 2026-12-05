@@ -323,7 +323,7 @@ mod tests {
         };
         let capacity = auth.draft.capacity();
         auth.forget_draft(&ctx);
-        assert!(auth.draft.is_empty());
+        assert_eq!(auth.draft, "");
         assert!(
             auth.draft.capacity() >= capacity,
             "the allocation was freed with the token still in it"
