@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::task::{Stopped, Task};
 
 use cthulhu_git::git::{self, CommitHover, CommitStats, Git, GraphBranch, GraphRow, Person};
 use cthulhu_git::github::{GitHubRepo, RepoContext};
@@ -45,7 +45,7 @@ pub(super) enum CachedCommit<'a> {
 pub struct HoverCache {
     entries: HashMap<String, State>,
     order: Vec<String>,
-    inflight: Option<(String, Receiver<Result<CommitHover, String>>)>,
+    inflight: Option<(String, Task<Result<CommitHover, String>>)>,
     /// Asked for while another read was running. Only the newest is kept.
     wanted: Option<String>,
 }
@@ -53,13 +53,13 @@ pub struct HoverCache {
 impl HoverCache {
     /// Collects a finished read and starts the next one.
     pub fn poll(&mut self, ctx: &Context, root: &Path) {
-        if let Some((oid, receiver)) = &self.inflight {
-            let result = match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => {
+        if let Some((oid, task)) = &self.inflight {
+            let result = match task.poll() {
+                Some(Ok(result)) => Some(result),
+                Some(Err(Stopped)) => {
                     Some(Err("The commit details stopped unexpectedly.".to_owned()))
                 }
+                None => None,
             };
             if let Some(result) = result {
                 let state = match result {
@@ -117,22 +117,18 @@ impl HoverCache {
     }
 
     fn start(&mut self, ctx: &Context, root: &Path, oid: String) {
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
         let root: PathBuf = root.to_path_buf();
         let worker_oid = oid.clone();
-        thread::spawn(move || {
-            let result = Git::discover()
+        let task = Task::spawn(ctx, move || {
+            Git::discover()
                 .and_then(|git| git::commit_hover(&git, &root, &worker_oid))
-                .map_err(|error| error.to_string());
-            let _ = sender.send(result);
-            ctx.request_repaint();
+                .map_err(|error| error.to_string())
         });
         // Record the key when the read starts. Recording it only when the
         // read finishes finds the key already present and never queues it,
         // so the cap never drops anything.
         self.insert(oid.clone(), State::Loading);
-        self.inflight = Some((oid, receiver));
+        self.inflight = Some((oid, task));
     }
 
     /// The read for `oid`, when one has been asked for.
@@ -598,8 +594,7 @@ fn line_with_links(
 pub(super) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |elapsed| elapsed.as_secs().cast_signed())
 }
 
 /// "just now", "5 minutes ago", "3 days ago", "2 years ago". A time in the
@@ -629,6 +624,8 @@ pub(crate) fn relative_time(now: i64, then: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -777,8 +774,9 @@ mod tests {
     #[test]
     fn only_the_newest_request_waits_while_one_is_running() {
         let mut cache = HoverCache::default();
-        let (_sender, receiver) = mpsc::channel();
-        cache.inflight = Some(("a".repeat(40), receiver));
+        let (sender, receiver) = mpsc::channel();
+        cache.inflight = Some(("a".repeat(40), Task::from_receiver(receiver)));
+        let _keep = sender;
         cache.request(&"a".repeat(40));
         assert_eq!(cache.wanted, None);
         cache.request(&"b".repeat(40));

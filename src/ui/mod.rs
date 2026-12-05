@@ -24,6 +24,7 @@ mod icons;
 mod network_tests;
 mod repo_view;
 mod settings;
+mod task;
 mod terminal;
 pub mod theme;
 mod widgets;
@@ -233,7 +234,7 @@ impl CthulhuApp {
             // open stays on a worker thread: the window is visible then,
             // and blocking it would freeze the UI.
             let result = load(&path);
-            if app.finish_open(path, result) {
+            if app.finish_open(&path, result) {
                 app.start_open_graph(ctx);
             }
         }
@@ -373,7 +374,7 @@ impl CthulhuApp {
         let Some(opening) = self.opening.take() else {
             return;
         };
-        if self.finish_open(opening.path, result) {
+        if self.finish_open(&opening.path, result) {
             self.start_open_graph(ctx);
         }
     }
@@ -382,7 +383,7 @@ impl CthulhuApp {
     ///
     /// The history graph is not part of this result. A later log failure stays
     /// on the repository screen and keeps `last_repository`.
-    fn finish_open(&mut self, path: PathBuf, result: OpenResult) -> bool {
+    fn finish_open(&mut self, path: &Path, result: OpenResult) -> bool {
         match result {
             Ok(refreshed) => {
                 self.error = None;
@@ -419,7 +420,7 @@ impl CthulhuApp {
             }
             Err(message) => {
                 self.error = Some(message);
-                if self.settings.last_repository.as_deref() == Some(path.as_path()) {
+                if self.settings.last_repository.as_deref() == Some(path) {
                     self.settings.forget_last_repository();
                     self.save_settings();
                 }
@@ -683,6 +684,10 @@ struct Refreshed {
 
 /// One repository at a time. A dropped receiver stops the loop; the git
 /// command already running is left to finish under its own time limit.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the worker thread owns the sender and the egui context until the scan ends"
+)]
 fn scan_glances(paths: Vec<PathBuf>, sender: Sender<GlanceMsg>, ctx: egui::Context) {
     let git = Git::discover().ok();
     for path in paths {
@@ -744,7 +749,7 @@ struct SyncJob {
     receiver: Receiver<Result<Refreshed, String>>,
 }
 
-fn run_sync(root: &Path, command: SyncCommand) -> Result<Refreshed, String> {
+fn run_sync(root: &Path, command: &SyncCommand) -> Result<Refreshed, String> {
     let git = Git::discover().map_err(|error| error.to_string())?;
     match &command {
         SyncCommand::Fetch(branch) => {
@@ -783,8 +788,7 @@ fn apply_refresh(repo: &mut OpenedRepo, refreshed: Refreshed) {
             let checked = previous
                 .iter()
                 .find(|listed| listed.branch.name == branch.name)
-                .map(|listed| listed.checked)
-                .unwrap_or(false);
+                .is_some_and(|listed| listed.checked);
             ListedBranch { branch, checked }
         })
         .collect();
@@ -857,7 +861,7 @@ impl CthulhuApp {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = run_sync(&root, command);
+            let result = run_sync(&root, &command);
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -945,7 +949,7 @@ impl CthulhuApp {
             match result {
                 Ok(graph) => {
                     repo.graph = graph;
-                    repo.graph_selection = load.selection.clone();
+                    repo.graph_selection.clone_from(&load.selection);
                     repo.graph_requested = load.selection;
                     clear_error = true;
                 }
@@ -1186,7 +1190,7 @@ mod settings_load_tests {
         fs::write(&path, original).expect("write");
 
         let load_path = blocked_load_path(&path, dir.path());
-        let _guard = Unreadable::block(&path);
+        let guard = Unreadable::block(&path);
         let loaded = Settings::load_from(&load_path);
         let (settings, loaded_ok, message) = loaded_settings(Some(loaded));
         assert!(!loaded_ok);
@@ -1196,7 +1200,7 @@ mod settings_load_tests {
         let mut app = app_for_save(settings, Some(path.clone()), loaded_ok, message.clone());
         app.settings.theme = Some("ink".to_owned());
         app.save_settings();
-        drop(_guard);
+        drop(guard);
 
         assert_eq!(fs::read(&path).expect("read"), original);
         assert_eq!(app.error, message);

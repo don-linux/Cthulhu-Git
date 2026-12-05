@@ -79,7 +79,12 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
 
     let mut rows = Vec::with_capacity(refs.len());
     for parsed in refs {
-        let commit_count = commit_count(git, root, &parsed.name)?;
+        // Count by oid. A branch whose name is not UTF-8 still opens; the
+        // ref path would not survive the command line.
+        let commit_count = match parsed.oid.as_deref() {
+            Some(oid) => commit_count(git, root, oid)?,
+            None => 0,
+        };
         rows.push(Branch {
             name: parsed.name,
             oid: parsed.oid,
@@ -92,12 +97,9 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
     Ok(finish(rows, head))
 }
 
-fn commit_count(git: &Git, root: &Path, name: &str) -> Result<u64, GitError> {
-    let spec = format!("refs/heads/{name}");
-    // The revision is a full ref, so it cannot be read as an option. `--`
-    // belongs after the revision; putting it first makes git treat the ref as
-    // a path and reject the command.
-    let args = ["rev-list", "--count", spec.as_str()];
+fn commit_count(git: &Git, root: &Path, oid: &str) -> Result<u64, GitError> {
+    // The revision is a commit hash, so it cannot be read as an option.
+    let args = ["rev-list", "--count", oid];
     let output = git.require_ok(root, &args)?;
     parse_count(&output.stdout).ok_or_else(|| {
         super::exec::rejected(
@@ -169,6 +171,10 @@ fn parse_ref_line(line: &[u8]) -> Option<ParsedRef> {
 
 /// Empty when the branch has no commit. Anything that is not an integer rejects
 /// the whole record.
+#[expect(
+    clippy::option_option,
+    reason = "no timestamp, a timestamp, and a record that must be rejected are three answers"
+)]
 fn parse_committer_time(bytes: &[u8]) -> Option<Option<i64>> {
     if bytes.is_empty() {
         return Some(None);

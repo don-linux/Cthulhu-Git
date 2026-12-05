@@ -101,6 +101,7 @@ impl HistoryColumns {
     pub const RANGE: std::ops::RangeInclusive<u16> = 20..=1000;
 
     /// Puts each field outside [`Self::RANGE`] back to its own default.
+    #[must_use]
     pub fn normalized(self) -> Self {
         let defaults = Self::default();
         let keep = |value: u16, default: u16| {
@@ -243,7 +244,7 @@ impl Settings {
         // truncating that same file and publishing a mix of both documents.
         let _guard = save_lock()
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fail = |error: io::Error| SettingsError::Write(path.to_path_buf(), error);
 
         if let Some(parent) = path.parent() {
@@ -344,7 +345,7 @@ fn normalize_font_name(slot: &mut Option<String>) {
 
 /// Font id safe to store and to show in a warning.
 ///
-/// Trims, strips bidi controls (U+202A–U+202E and U+2066–U+2069), and keeps
+/// Trims, strips control characters, bidi marks and line separators, and keeps
 /// at most 128 bytes. An interior newline is rejected, and so is a name that
 /// is empty afterwards. The stored value is this sanitized token, or `None`.
 pub fn sanitize_font_name(name: &str) -> Option<String> {
@@ -352,7 +353,7 @@ pub fn sanitize_font_name(name: &str) -> Option<String> {
     if trimmed.is_empty() || has_interior_newline(trimmed) {
         return None;
     }
-    let stripped: String = trimmed.chars().filter(|ch| !is_bidi_control(*ch)).collect();
+    let stripped: String = trimmed.chars().filter(|ch| !is_hidden(*ch)).collect();
     let stripped = stripped.trim();
     if stripped.is_empty() {
         None
@@ -365,8 +366,18 @@ fn has_interior_newline(name: &str) -> bool {
     name.contains(['\n', '\r'])
 }
 
-fn is_bidi_control(ch: char) -> bool {
-    matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+fn is_hidden(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 fn truncate_to_bytes(text: &str, max: usize) -> String {
@@ -692,6 +703,8 @@ mod tests {
         settings.set_terminal_font(Some("\u{202E}obel-mono".to_owned()));
         let stored = settings.terminal_font.clone().expect("sanitized");
         assert_eq!(stored, "obel-mono");
+        settings.set_ui_font(Some("ob\0el\u{1b}-\u{200F}mo\u{85}no".to_owned()));
+        assert_eq!(settings.ui_font.as_deref(), Some("obel-mono"));
         assert!(!stored.contains('\u{202E}'));
 
         settings.set_ui_font(Some("obel\nmono".to_owned()));

@@ -107,6 +107,10 @@ fn child_path(path_git_dir: &Path) -> OsString {
 }
 
 fn reexec_child(test_name: &str, cwd: &Path, path_git_dir: &Path) -> std::process::Output {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     Command::new(env::current_exe().expect("test binary"))
         .args([
             "--exact",

@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -127,7 +127,7 @@ fn format_not_found(tried: &[PathBuf]) -> String {
             .iter()
             .map(|path| path.display().to_string())
             .collect();
-        message.push_str(&format!(" Searched: {}", tried.join(", ")));
+        let _ = write!(message, " Searched: {}", tried.join(", "));
     }
     message
 }
@@ -359,6 +359,10 @@ fn apply_child_path(command: &mut Command, parent_path: Option<&OsStr>, extras: 
 /// The single place where git processes are built, so every invocation
 /// (including `--version`) gets the same environment and window flags.
 fn command(program: &Path) -> Command {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this function is the one git child builder; every other call is rejected so a command cannot skip the scrub"
+    )]
     let mut command = Command::new(program);
     command
         .stdin(Stdio::null())
@@ -398,7 +402,7 @@ fn command(program: &Path) -> Command {
     // helpers such as `git-credential-manager` and a Homebrew `ssh`. Append
     // those directories on macOS only, after the user's entries.
     let extras = if cfg!(target_os = "macos") {
-        macos_gui_path_dirs(|dir| dir.is_dir())
+        macos_gui_path_dirs(std::path::Path::is_dir)
     } else {
         Vec::new()
     };
@@ -1174,6 +1178,10 @@ mod tests {
             // A PATH that cannot be joined is removed, never kept unfiltered.
             (Some(&clean), &[PathBuf::from(&unjoinable)][..], Some(None)),
         ] {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let mut command = Command::new("git");
             apply_child_path(&mut command, parent.map(OsString::as_os_str), extras);
             let path = command

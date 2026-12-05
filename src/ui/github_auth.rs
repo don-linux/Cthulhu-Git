@@ -154,8 +154,7 @@ impl GitHubAuth {
         self.run(ctx, move || {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_secs())
-                .unwrap_or(0);
+                .map_or(0, |elapsed| elapsed.as_secs());
             Outcome::Verified(github::authenticated_user(
                 &UreqTransport::default(),
                 &token,
@@ -173,7 +172,7 @@ impl GitHubAuth {
     /// user's choice.
     pub fn use_env(&mut self) {
         if let Some((name, token)) = github::token_from_env() {
-            self.draft = token.expose().to_owned();
+            token.expose().clone_into(&mut self.draft);
             self.notice = Some(Notice::Info(format!(
                 "Filled from {name}. Press Save to keep it."
             )));
@@ -273,7 +272,7 @@ impl GitHubAuth {
                 }));
             }
             Outcome::Imported(Ok(token)) => {
-                self.draft = token.expose().to_owned();
+                token.expose().clone_into(&mut self.draft);
                 self.notice = Some(Notice::Info(
                     "Filled from GitHub CLI. Press Save to keep it.".to_owned(),
                 ));

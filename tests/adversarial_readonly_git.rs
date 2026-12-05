@@ -129,6 +129,10 @@ fn fixture_git(git: &Path, scratch: &Path, root: &Path, args: &[&str]) -> String
     fs::write(&global, "").expect("empty global gitconfig");
     fs::write(&system, "").expect("empty system gitconfig");
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut command = Command::new(git);
     command
         .current_dir(root)
@@ -165,6 +169,10 @@ fn fixture_git(git: &Path, scratch: &Path, root: &Path, args: &[&str]) -> String
 fn hover_and_file_diff_do_not_run_textconv() {
     let home = TempDir::new().expect("private home");
     let xdg = TempDir::new().expect("private xdg");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut child = Command::new(env::current_exe().expect("test binary"));
     child
         .args([

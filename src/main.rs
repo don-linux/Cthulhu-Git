@@ -58,8 +58,13 @@ fn startup_folder(arg: Option<std::ffi::OsString>) -> Option<PathBuf> {
 /// taskbar and Dock.
 #[cfg(not(target_os = "macos"))]
 fn window_icon() -> egui::IconData {
-    eframe::icon_data::from_png_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/icon-256.png")))
-        .expect("icon-256.png rendered by build.rs")
+    match eframe::icon_data::from_png_bytes(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/icon-256.png"
+    ))) {
+        Ok(icon) => icon,
+        Err(error) => panic!("icon-256.png rendered by build.rs: {error}"),
+    }
 }
 
 /// On macOS an empty icon keeps eframe away from the Dock, so it shows

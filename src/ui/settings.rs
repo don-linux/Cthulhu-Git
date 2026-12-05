@@ -688,8 +688,9 @@ fn github_page(ui: &mut Ui, palette: &Palette, github: &mut GitHubAuth, api: &Ap
             let limit = github
                 .rate()
                 .and_then(|rate| Some((rate.remaining?, rate.limit?)))
-                .map(|(remaining, limit)| format!(" · {remaining}/{limit} requests left this hour"))
-                .unwrap_or_default();
+                .map_or_default(|(remaining, limit)| {
+                    format!(" · {remaining}/{limit} requests left this hour")
+                });
             colored(
                 ui,
                 &format!("Connected as {login}{limit}"),
@@ -706,8 +707,7 @@ fn github_page(ui: &mut Ui, palette: &Palette, github: &mut GitHubAuth, api: &Ap
         if let Some(until) = api.paused_until {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_secs())
-                .unwrap_or(0);
+                .map_or(0, |elapsed| elapsed.as_secs());
             if until > now {
                 let minutes = (until - now).div_ceil(60);
                 colored(
@@ -779,7 +779,7 @@ fn github_page(ui: &mut Ui, palette: &Palette, github: &mut GitHubAuth, api: &Ap
 /// Pointer and keyboard are ignored.
 fn shell_preview(ui: &mut Ui, palette: &Palette, preview: &mut Option<Terminal>, cwd: &Path) {
     let row = terminal_row_height(ui);
-    let lines = terminal::preview_line_count(preview) as f32;
+    let lines = terminal::preview_line_count(preview.as_ref()) as f32;
     let size = Vec2::new(ui.available_width(), row * lines + PREVIEW_PAD * 2.0);
     let drawn = ui.allocate_ui(size, |ui| {
         ui.set_min_size(size);

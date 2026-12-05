@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::exec::{Git, GitError, classify_failure, rejected};
 
 /// Fetch and pull talk to a network. A local read stays on the shorter limit.
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
 
 /// `git pull --ff-only --no-rebase`, with no remote and no branch: git uses
 /// the upstream. `--no-rebase` skips `pull.rebase` and `branch.<name>.rebase`
@@ -241,7 +241,11 @@ fn branch_name_is_switchable(name: &str) -> bool {
         return false;
     }
     name.split('/').all(|component| {
-        !component.is_empty() && !component.starts_with('.') && !component.ends_with(".lock")
+        !component.is_empty()
+            && !component.starts_with('.')
+            && !component
+                .get(component.len().saturating_sub(5)..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".lock"))
     })
 }
 

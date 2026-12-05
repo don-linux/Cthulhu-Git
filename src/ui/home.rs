@@ -222,7 +222,7 @@ fn recent_cards(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>)
             ui.spacing_mut().item_spacing = Vec2::splat(CARD_GAP);
             for path in state.recent {
                 let facts = facts(state.glances, path);
-                if recent_card(ui, path, facts, !state.busy).clicked() {
+                if recent_card(ui, path, &facts, !state.busy).clicked() {
                     *action = Some(Action::Open(path.clone()));
                 }
             }
@@ -238,7 +238,7 @@ fn facts<'a>(glances: &'a HashMap<PathBuf, Glance>, path: &Path) -> Facts<'a> {
     }
 }
 
-fn recent_card(ui: &mut Ui, path: &Path, facts: Facts<'_>, enabled: bool) -> egui::Response {
+fn recent_card(ui: &mut Ui, path: &Path, facts: &Facts<'_>, enabled: bool) -> egui::Response {
     let path_text = path.display().to_string();
     let palette = theme::current(ui.ctx()).palette;
     // Reserve the card on the wrapping layout itself. A nested scope is placed
@@ -302,7 +302,7 @@ fn paint_card(ui: &Ui, rect: Rect, hovered: bool, enabled: bool, palette: &theme
     );
 }
 
-fn card_body(ui: &mut Ui, path: &Path, facts: Facts<'_>, hovered: bool) {
+fn card_body(ui: &mut Ui, path: &Path, facts: &Facts<'_>, hovered: bool) {
     let palette = theme::current(ui.ctx()).palette;
     ui.spacing_mut().item_spacing.y = 2.0;
     card_line(
@@ -347,19 +347,16 @@ fn card_body(ui: &mut Ui, path: &Path, facts: Facts<'_>, hovered: bool) {
                 }
                 None => card_line(ui, muted_small(" ", palette.text_muted)),
             }
-            match &glance.latest {
-                Some(line) => {
-                    if line.subject.is_empty() {
-                        card_line(ui, RichText::new(" "));
-                    } else {
-                        card_line(ui, RichText::new(&line.subject).color(palette.text));
-                    }
-                    card_line(ui, muted_small(&line.when, palette.text_muted));
-                }
-                None => {
+            if let Some(line) = &glance.latest {
+                if line.subject.is_empty() {
                     card_line(ui, RichText::new(" "));
-                    card_line(ui, muted_small(" ", palette.text_muted));
+                } else {
+                    card_line(ui, RichText::new(&line.subject).color(palette.text));
                 }
+                card_line(ui, muted_small(&line.when, palette.text_muted));
+            } else {
+                card_line(ui, RichText::new(" "));
+                card_line(ui, muted_small(" ", palette.text_muted));
             }
         }
     }
@@ -438,7 +435,8 @@ fn status_line(ui: &mut Ui, state: &HomeState<'_>) {
 }
 
 fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }

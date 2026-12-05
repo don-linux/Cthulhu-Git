@@ -143,6 +143,10 @@ fn finder_path_child_sees_homebrew_bin() {
         std::ffi::OsStr::new(finder),
         &[PathBuf::from("/opt/homebrew/bin")],
     );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let output = Command::new(&git)
         .env("PATH", &child_path)
         .arg("--version")
@@ -200,6 +204,10 @@ fn git_no_lazy_fetch_is_set_without_overriding_a_parent_value() {
 
 #[cfg(unix)]
 fn reexec_lazy(preset: Option<&str>) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut command = Command::new(std::env::current_exe().expect("test binary"));
     command.args([
         "--exact",
@@ -329,6 +337,10 @@ fn nfd_filename_matches_nfc_index() {
         vec!["add", "--", name],
         vec!["commit", "-m", "nfd"],
     ] {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new(&git.path);
         command
             .current_dir(&root)

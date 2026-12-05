@@ -239,6 +239,10 @@ impl AvatarResolver {
 
     /// `Some(Some(url))` when an address has an avatar, `Some(None)` when
     /// GitHub already said none of them has one, `None` when unknown.
+    #[expect(
+        clippy::option_option,
+        reason = "an address with no avatar, an address not asked yet, and a found URL are three answers"
+    )]
     fn lookup(&mut self, repo: &GitHubRepo, emails: &[String]) -> Option<Option<String>> {
         let state = self.state(repo);
         let mut all_unlinked = !emails.is_empty();
@@ -274,6 +278,12 @@ impl AvatarResolver {
         }
     }
 
+    fn pause_until(now: u64, until: Option<u64>) -> u64 {
+        const MAX_PAUSE_SECS: u64 = 24 * 60 * 60;
+        let until = until.unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS));
+        until.min(now.saturating_add(MAX_PAUSE_SECS))
+    }
+
     fn ask(
         &mut self,
         repo: &GitHubRepo,
@@ -298,15 +308,11 @@ impl AvatarResolver {
             Ok((_, rate)) => {
                 self.status.rate = Some(*rate);
                 if rate.remaining == Some(0) {
-                    self.status.paused_until = Some(
-                        rate.reset_at
-                            .unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS)),
-                    );
+                    self.status.paused_until = Some(Self::pause_until(now, rate.reset_at));
                 }
             }
             Err(ApiError::RateLimited { until }) => {
-                self.status.paused_until =
-                    Some(until.unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS)));
+                self.status.paused_until = Some(Self::pause_until(now, *until));
             }
             Err(ApiError::NotFound | ApiError::Forbidden | ApiError::Unauthorized) => {
                 self.state(repo).unavailable = true;
@@ -336,9 +342,10 @@ mod tests {
     }
 
     fn commit_json(sha: &str, email: &str, avatar: Option<&str>) -> String {
-        let author = avatar
-            .map(|url| format!(r#"{{"avatar_url": "{url}"}}"#))
-            .unwrap_or_else(|| "null".to_owned());
+        let author = avatar.map_or_else(
+            || "null".to_owned(),
+            |url| format!(r#"{{"avatar_url": "{url}"}}"#),
+        );
         format!(
             r#"{{"sha": "{sha}", "commit": {{"author": {{"email": "{email}"}}, "committer": null}},
                 "author": {author}, "committer": null}}"#
@@ -372,7 +379,7 @@ mod tests {
             "https://avatars.githubusercontent.com/u/199161495?s=96"
         );
         assert!(urls[1].starts_with("https://gravatar.com/avatar/"));
-        assert!(fake.urls().is_empty());
+        assert_eq!(fake.urls(), Vec::<String>::new());
     }
 
     #[test]

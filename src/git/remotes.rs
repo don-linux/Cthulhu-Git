@@ -88,10 +88,10 @@ mod tests {
 
     #[test]
     fn skips_malformed_entries() {
-        assert!(parse_remote_config(b"").is_empty());
-        assert!(parse_remote_config(b"remote.origin.url\0").is_empty());
-        assert!(parse_remote_config(b"remote..url\nx\0").is_empty());
-        assert!(parse_remote_config(b"remote.origin.url\n\0").is_empty());
-        assert!(parse_remote_config(b"core.editor\nvim\0").is_empty());
+        assert_eq!(parse_remote_config(b""), []);
+        assert_eq!(parse_remote_config(b"remote.origin.url\0"), []);
+        assert_eq!(parse_remote_config(b"remote..url\nx\0"), []);
+        assert_eq!(parse_remote_config(b"remote.origin.url\n\0"), []);
+        assert_eq!(parse_remote_config(b"core.editor\nvim\0"), []);
     }
 }
