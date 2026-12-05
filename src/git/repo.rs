@@ -161,6 +161,10 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
 }
 
 #[cfg(not(unix))]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the Unix twin consumes these bytes as an OsString"
+)]
 fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
 }

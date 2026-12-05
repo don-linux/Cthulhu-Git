@@ -239,7 +239,13 @@ fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     paths
 }
 
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(
+    all(not(test), not(target_os = "linux")),
+    expect(
+        dead_code,
+        reason = "Linux fallback paths run on Linux, and tests call them on every OS"
+    )
+)]
 fn linux_fallback_paths() -> Vec<PathBuf> {
     ["/usr/bin/git", "/usr/local/bin/git"]
         .into_iter()
@@ -249,7 +255,7 @@ fn linux_fallback_paths() -> Vec<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn platform_fallbacks() -> Vec<PathBuf> {
-    macos_fallback_paths(|path| path.is_file())
+    macos_fallback_paths(Path::is_file)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
