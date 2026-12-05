@@ -20,6 +20,9 @@ const GH_TIMEOUT: Duration = Duration::from_secs(5);
 /// reallocation does not leave an unwiped copy of the token.
 const GH_OUTPUT_CAP: usize = 64 * 1024;
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// A load can sit behind an unlock prompt. A save or a delete stays short,
+/// so a stuck write does not pin the settings page.
+const KEYCHAIN_LOAD_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Fine-grained token form with Contents and Metadata read-only already
 /// chosen (GitHub's documented template parameters).
@@ -130,17 +133,17 @@ fn native_entry() -> Result<keyring::Entry, TokenStoreError> {
     keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(store_error)
 }
 
-fn lock<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Blocks on the keychain; call it off the UI thread. `None` when nothing is stored.
 /// A stored value that is not a token is an error, not "nothing stored", so
 /// the settings keep pointing at the keychain.
 pub fn load_token() -> Result<Option<Token>, TokenStoreError> {
-    match dispatch(Kind::Load, keychain_timeout())? {
+    match dispatch(Kind::Load, keychain_load_timeout())? {
         KeychainReply::Loaded(result) => result,
         KeychainReply::Finished(_) => Err(TokenStoreError::Failed(
             "the keychain worker returned the wrong result".to_owned(),
@@ -175,6 +178,16 @@ fn keychain_timeout() -> Duration {
         }
     }
     KEYCHAIN_TIMEOUT
+}
+
+fn keychain_load_timeout() -> Duration {
+    #[cfg(test)]
+    {
+        if let Some(timeout) = *lock(&TIMEOUT_OVERRIDE) {
+            return timeout;
+        }
+    }
+    KEYCHAIN_LOAD_TIMEOUT
 }
 
 /// One worker, one generation per call. A caller that hits the deadline marks
@@ -269,6 +282,10 @@ fn worker_sender() -> Result<&'static Sender<Job>, TokenStoreError> {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the thread owns the receiver and drops it, which disconnects the channel"
+)]
 fn worker_loop(incoming: Receiver<Job>) {
     while let Ok(job) = incoming.recv() {
         {
@@ -378,6 +395,10 @@ fn discarded_error() -> TokenStoreError {
     TokenStoreError::Locked("the keychain result belonged to an older request".to_owned())
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the previous secret is owned here so its memory is wiped when this returns"
+)]
 fn revert_save(previous: Option<Zeroizing<String>>) {
     let reverted = match &previous {
         Some(old) => write_secret(old),
@@ -391,7 +412,7 @@ fn revert_save(previous: Option<Zeroizing<String>>) {
 fn read_secret() -> Result<Option<Zeroizing<String>>, TokenStoreError> {
     if sample_store_requested() {
         install_sample_store();
-        return sample_get();
+        return Ok(sample_get());
     }
     match native_entry()?.get_password() {
         Ok(value) => Ok(Some(Zeroizing::new(value))),
@@ -423,9 +444,9 @@ fn delete_secret() -> Result<(), TokenStoreError> {
     }
 }
 
-fn sample_get() -> Result<Option<Zeroizing<String>>, TokenStoreError> {
+fn sample_get() -> Option<Zeroizing<String>> {
     let store = lock(&SAMPLE);
-    Ok(store.password.clone().map(Zeroizing::new))
+    store.password.clone().map(Zeroizing::new)
 }
 
 fn sample_set(password: &str) {
@@ -548,7 +569,7 @@ fn wait_if_set_gate_closed() {
     while gate.closed {
         gate = SET_GATE_CV
             .wait(gate)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
     gate.waiters -= 1;
     SET_GATE_CV.notify_all();
@@ -607,15 +628,15 @@ fn wait_for_keychain(pred: impl Fn(usize, bool, usize) -> bool) {
         if pred(status.queued, status.running, waiters) {
             return;
         }
-        if Instant::now() >= deadline {
-            panic!(
-                "timed out waiting for the keychain worker (queued={}, running={})",
-                status.queued, status.running
-            );
-        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the keychain worker (queued={}, running={})",
+            status.queued,
+            status.running
+        );
         let (next, _) = WORKER_STATUS_CV
             .wait_timeout(status, Duration::from_millis(50))
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         status = next;
     }
 }
@@ -657,6 +678,10 @@ pub fn gh_cli_token() -> Result<Token, String> {
     let gh = find_gh(path_var.as_deref(), home.as_deref())
         .ok_or_else(|| "GitHub CLI (gh) was not found.".to_owned())?;
     let output = run_with_timeout(
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         Command::new(&gh)
             .args(["auth", "token", "--hostname", "github.com"])
             .env("GH_PROMPT_DISABLED", "1")
@@ -682,8 +707,7 @@ fn gh_name() -> &'static str {
 fn gh_fallbacks(home: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = if cfg!(windows) {
         std::env::var_os("ProgramFiles")
-            .map(|dir| vec![PathBuf::from(dir).join("GitHub CLI").join("gh.exe")])
-            .unwrap_or_default()
+            .map_or_default(|dir| vec![PathBuf::from(dir).join("GitHub CLI").join("gh.exe")])
     } else {
         ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
             .into_iter()
@@ -915,6 +939,10 @@ mod tests {
     fn a_hung_child_is_killed_after_the_timeout() {
         let started = Instant::now();
         let result = run_with_timeout(
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             Command::new("/bin/sh").args(["-c", "sleep 5"]),
             Duration::from_millis(100),
         );
@@ -922,6 +950,10 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3));
 
         let (ok, out) = run_with_timeout(
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             Command::new("/bin/sh").args(["-c", "printf ghp_abcdefghijklmnopqrstuvwxyz"]),
             Duration::from_secs(5),
         )
@@ -1068,12 +1100,20 @@ mod tests {
             "setsid sh -c 'echo $$ > \"{}\"; exec sleep 30' &\nprintf '%s\\n' 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'\n",
             pidfile.display()
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new("sh");
         command.arg("-c").arg(script);
         let started = Instant::now();
         let result = run_with_timeout(&mut command, Duration::from_millis(400));
         let elapsed = started.elapsed();
         if let Ok(text) = std::fs::read_to_string(&pidfile) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let _ = Command::new("kill").args(["-9", text.trim()]).status();
         }
         assert!(

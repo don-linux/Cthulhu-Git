@@ -79,7 +79,7 @@ fn assert_read_or_write(error: &SettingsError) {
     );
 }
 
-fn flag_torn(torn: &Mutex<Option<String>>, detail: String) {
+fn flag_torn(torn: &Mutex<Option<String>>, detail: &str) {
     let mut slot = torn.lock().expect("torn lock");
     if slot.is_none() {
         let clipped: String = detail.chars().take(240).collect();
@@ -101,7 +101,7 @@ fn note_if_torn(path: &Path, torn: &Mutex<Option<String>>) {
             if settings.recent_repositories.len() > MAX_RECENT_REPOSITORIES {
                 flag_torn(
                     torn,
-                    format!(
+                    &format!(
                         "recent list longer than {MAX_RECENT_REPOSITORIES}: {}",
                         settings.recent_repositories.len()
                     ),
@@ -113,12 +113,12 @@ fn note_if_torn(path: &Path, torn: &Mutex<Option<String>>) {
             let sample: String = String::from_utf8_lossy(&bytes).chars().take(120).collect();
             flag_torn(
                 torn,
-                format!("{error}; len {} sample {sample:?}", bytes.len()),
+                &format!("{error}; len {} sample {sample:?}", bytes.len()),
             );
         }
         Err(SettingsError::Read(_, error))
             if error.kind() == ErrorKind::NotFound || error.kind() == ErrorKind::Interrupted => {}
-        Err(error) => flag_torn(torn, error.to_string()),
+        Err(error) => flag_torn(torn, &error.to_string()),
     }
 }
 
@@ -175,7 +175,7 @@ fn null_option_fields_load_as_none() {
     let loaded = Settings::load_from(&path).expect("null option fields");
     assert_eq!(loaded.theme, None);
     assert_eq!(loaded.last_repository, None);
-    assert!(loaded.recent_repositories.is_empty());
+    assert_eq!(loaded.recent_repositories, [] as [std::path::PathBuf; 0]);
     assert!(!loaded.history_sidebar_hidden);
     assert!(!loaded.detail_sidebar_hidden);
     assert!(loaded.terminal_hidden);
@@ -240,7 +240,7 @@ fn five_mib_of_open_braces_is_an_error() {
     match loaded {
         Ok(Err(error)) => assert_parse(&error),
         Ok(Ok(settings)) => panic!("deeply nested braces loaded: {settings:?}"),
-        Err(_) => panic!("load panicked on a 5 MiB run of '{{'"),
+        Err(panic) => panic!("load panicked on a 5 MiB run of '{{': {panic:?}"),
     }
     assert_eq!(fs::read(&path).expect("read back"), bytes);
 }
@@ -265,7 +265,7 @@ fn five_mib_json_string_is_an_error() {
     match loaded {
         Ok(Err(error)) => assert_parse(&error),
         Ok(Ok(settings)) => panic!("huge JSON string loaded as settings: {settings:?}"),
-        Err(_) => panic!("load panicked on a 5 MiB JSON string"),
+        Err(panic) => panic!("load panicked on a 5 MiB JSON string: {panic:?}"),
     }
     assert_eq!(fs::read(&path).expect("read back"), bytes);
 }
@@ -437,6 +437,9 @@ fn stale_temp_file_is_overwritten_and_removed() {
 
 #[test]
 fn concurrent_saves_leave_valid_json() {
+    // One 50-save burst often ends on a clean rename, which hides an earlier
+    // torn publish. Repeat the burst so a shared temp file cannot slip through.
+    const BURSTS: usize = 16;
     let dir = temp_dir();
     let path = settings_path(&dir);
     Settings::default().save_to(&path).expect("seed");
@@ -444,9 +447,6 @@ fn concurrent_saves_leave_valid_json() {
     let start = Barrier::new(2);
     let finished = AtomicUsize::new(0);
     let torn = Mutex::new(None);
-    // One 50-save burst often ends on a clean rename, which hides an earlier
-    // torn publish. Repeat the burst so a shared temp file cannot slip through.
-    const BURSTS: usize = 16;
     thread::scope(|scope| {
         scope.spawn(|| {
             loop {

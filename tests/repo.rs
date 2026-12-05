@@ -16,7 +16,7 @@ use cthulhu_git::git::{
 use tempfile::TempDir;
 
 struct Fixture {
-    _tmp: TempDir,
+    tmp: TempDir,
     root: PathBuf,
     git: Git,
 }
@@ -27,11 +27,7 @@ impl Fixture {
         let tmp = TempDir::with_prefix("cthulhu-repo-").expect("temp dir");
         let root = tmp.path().join("cthulhu-demo");
         fs::create_dir(&root).expect("repo dir");
-        Self {
-            _tmp: tmp,
-            root,
-            git,
-        }
+        Self { tmp, root, git }
     }
 
     fn init() -> Self {
@@ -55,12 +51,16 @@ impl Fixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new(&self.git.path);
         command
             .current_dir(&self.root)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE");
-        without_user_git_config(&mut command, self._tmp.path());
+        without_user_git_config(&mut command, self.tmp.path());
         command.args(args);
         let output = command.output().expect("run git");
         assert!(
@@ -91,12 +91,16 @@ impl Fixture {
     }
 
     fn commit_at(&self, message: &str, date: &str) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new(&self.git.path);
         command
             .current_dir(&self.root)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE");
-        without_user_git_config(&mut command, self._tmp.path());
+        without_user_git_config(&mut command, self.tmp.path());
         command
             .env("GIT_AUTHOR_DATE", date)
             .env("GIT_COMMITTER_DATE", date)
@@ -144,9 +148,13 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
 
     let local_tmp = TempDir::with_prefix("cthulhu-pull-").expect("temp dir");
     let local_root = local_tmp.path().join("local");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut clone = Command::new(&origin.git.path);
     clone.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
-    without_user_git_config(&mut clone, origin._tmp.path());
+    without_user_git_config(&mut clone, origin.tmp.path());
     clone.args([
         "clone",
         "--",
@@ -161,7 +169,7 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
     );
 
     let local = Fixture {
-        _tmp: local_tmp,
+        tmp: local_tmp,
         root: local_root,
         git: origin.git.clone(),
     };
@@ -389,7 +397,7 @@ fn branches_report_commit_counts_and_ahead_behind() {
     assert_eq!(detail.oid, fixture.git(&["rev-parse", "HEAD"]));
     assert_eq!(detail.author.name, "cthulhu");
     assert_eq!(detail.author.email, "cthulhu@example.invalid");
-    assert!(detail.co_authors.is_empty());
+    assert_eq!(detail.co_authors, [] as [cthulhu_git::git::Person; 0]);
     assert!(
         detail
             .message
@@ -436,8 +444,8 @@ fn graph_and_latest_commit_read_co_author_trailers() {
         .iter()
         .find(|row| row.summary == "Awaken")
         .expect("awaken row");
-    assert!(awaken.co_authors.is_empty());
-    assert!(awaken.author.aliases.is_empty());
+    assert_eq!(awaken.co_authors, [] as [cthulhu_git::git::Person; 0]);
+    assert_eq!(awaken.author.aliases, [] as [std::string::String; 0]);
 
     let detail = latest_commit(&fixture.git, &info.root, &info.head)
         .expect("detail")
@@ -535,14 +543,17 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
         merged.files
     );
     assert!(merged.stats.is_some_and(|stats| stats.files >= 1));
-    assert!(merged.tags.is_empty());
+    assert_eq!(merged.tags, [] as [std::string::String; 0]);
 }
 
 #[test]
 fn remotes_are_listed_in_config_order() {
     let fixture = Fixture::with_commit();
     let info = fixture.inspect();
-    assert!(remotes(&fixture.git, &info.root).expect("none").is_empty());
+    assert_eq!(
+        remotes(&fixture.git, &info.root).expect("none"),
+        [] as [cthulhu_git::git::Remote; 0]
+    );
 
     fixture.git(&[
         "remote",
@@ -660,7 +671,10 @@ fn graph_shows_where_a_branch_leaves_main() {
         .expect("feature row");
     assert_eq!(graph.rows[feature_at + 1].summary, "Awaken");
     assert_eq!(graph.rows[feature_at + 1].commit_lane, 0);
-    assert!(graph.rows[feature_at + 1].branches.is_empty());
+    assert_eq!(
+        graph.rows[feature_at + 1].branches,
+        [] as [cthulhu_git::git::GraphBranch; 0]
+    );
 
     let limited = branch_graph(&fixture.git, &info.root, &tips, 1).expect("limited graph");
     assert!(limited.truncated);
@@ -668,7 +682,7 @@ fn graph_shows_where_a_branch_leaves_main() {
     assert_eq!(limited.rows[0].summary, "On main");
 
     let empty = branch_graph(&fixture.git, &info.root, &[], 10).expect("no tips");
-    assert!(empty.rows.is_empty());
+    assert_eq!(empty.rows, [] as [cthulhu_git::git::GraphRow; 0]);
 }
 
 #[test]
@@ -784,6 +798,10 @@ fn inherited_git_dir_does_not_redirect_inspection() {
     let decoy = Fixture::with_commit();
     decoy.git(&["switch", "-c", "decoy"]);
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let output = Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",

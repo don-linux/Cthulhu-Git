@@ -28,9 +28,9 @@ use eframe::egui::{
 use super::theme::Palette;
 
 const WORKERS: usize = 4;
-const IMAGE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const IMAGE_TTL: Duration = Duration::from_hours(168);
 /// Short, so a token added later or a new Gravatar shows up within a day.
-const MISS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const MISS_TTL: Duration = Duration::from_hours(24);
 /// Decoder limits: avatars are 96 px, nothing legitimate is near these.
 const MAX_SIDE: u32 = 1024;
 const MAX_DECODE_BYTES: u64 = 16 * 1024 * 1024;
@@ -256,9 +256,8 @@ impl AvatarService {
                     .name(format!("avatar-{index}"))
                     .spawn(move || {
                         loop {
-                            let job = match lock(&receiver).recv() {
-                                Ok(job) => job,
-                                Err(_) => return,
+                            let Ok(job) = lock(&receiver).recv() else {
+                                return;
                             };
                             let (loaded, generation) =
                                 load(&job, &resolver, &applied, &status, cache.as_ref());
@@ -290,14 +289,13 @@ impl AvatarService {
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn load(
@@ -342,7 +340,7 @@ fn load(
                     return seen(Loaded::Image(image));
                 }
             }
-            Err(FetchError::Missing) | Err(FetchError::Failed(_)) => {}
+            Err(FetchError::Missing | FetchError::Failed(_)) => {}
             Err(FetchError::Unavailable) => retryable = true,
         }
     }
@@ -353,8 +351,9 @@ fn load(
         // The API may still find this person: do not remember a miss.
         let wait = answer
             .retry_at
-            .map(|at| Duration::from_secs(at.saturating_sub(now)))
-            .unwrap_or(RETRY_AFTER)
+            .map_or(RETRY_AFTER, |at| {
+                Duration::from_secs(at.saturating_sub(now))
+            })
             .max(Duration::from_secs(1));
         return seen(Loaded::RetryAt(Instant::now() + wait));
     }
@@ -774,7 +773,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !matches!(
             service.entries.get(email),
-            Some(Entry::Ready(_)) | Some(Entry::Missing) | Some(Entry::Retry(_))
+            Some(Entry::Ready(_) | Entry::Missing | Entry::Retry(_))
         ) && std::time::Instant::now() < deadline
         {
             thread::sleep(Duration::from_millis(10));

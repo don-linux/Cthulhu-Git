@@ -277,7 +277,7 @@ proptest! {
         assert_eq!(MIN_GIT_VERSION, (2, 15, 0));
         if let Some(parsed) = GitVersion::parse(&input) {
             assert_eq!(parsed.numbers(), (parsed.major, parsed.minor, parsed.patch));
-            assert!(!parsed.raw.is_empty());
+            assert_ne!(parsed.raw, "");
             assert_eq!(parsed.raw.trim(), parsed.raw);
             assert_eq!(parsed.to_string(), parsed.raw);
             assert_eq!(parsed.is_supported(), version_meets_floor(&parsed));
@@ -346,7 +346,7 @@ proptest! {
         let status = status_raw(status_bits);
         let error = classify_failure(cwd_path, &arg_refs, status, &stderr);
         let rendered = error.to_string();
-        assert!(!rendered.is_empty());
+        assert_ne!(rendered, "");
 
         if line_is_not_a_repository(&stderr) {
             match &error {

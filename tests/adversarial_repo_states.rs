@@ -69,6 +69,10 @@ impl Repo {
     }
 
     fn command(&self, cwd: &Path) -> Command {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let mut command = Command::new(&self.git.path);
         command
             .current_dir(cwd)
@@ -247,7 +251,7 @@ impl Repo {
 
 /// A failed history read must not be reported as "this path is not a repository".
 /// The open already returned `RepoInfo`.
-fn assert_history_failure_stays_off_the_open(error: GitError) {
+fn assert_history_failure_stays_off_the_open(error: &GitError) {
     assert!(
         !matches!(
             error,
@@ -281,11 +285,11 @@ fn assert_subject_preserved(summary: &str) {
 
 /// A bare repo is a repository. Opening it yields a branch/HEAD, or a typed
 /// error that says the repository is bare — not "not a git repository".
-fn assert_bare_open(result: Result<RepoInfo, GitError>, canonical: &Path, head: Head) {
+fn assert_bare_open(result: Result<RepoInfo, GitError>, canonical: &Path, head: &Head) {
     match result {
         Ok(info) => {
             assert_eq!(info.root, canonical);
-            assert_eq!(info.head, head);
+            assert_eq!(&info.head, head);
             let expected_name = canonical
                 .file_name()
                 .expect("bare repo name")
@@ -357,9 +361,21 @@ fn ascii_control_subject_is_preserved() {
 }
 
 #[test]
-fn one_mebibyte_subject_is_returned() {
+fn one_mebibyte_subject_is_cut_and_history_still_opens() {
     let summary = "A".repeat(1024 * 1024);
-    assert_subject_preserved(&summary);
+    let repo = Repo::init_named("subjects");
+    let mut message = summary.into_bytes();
+    message.push(b'\n');
+    repo.commit_bytes(&message);
+    let hist = repo
+        .open_history(5)
+        .expect("a one mebibyte subject must not fail the history walk");
+    assert_eq!(hist.rows.len(), 1);
+    assert!(!hist.truncated);
+    let shown = &hist.rows[0].summary;
+    assert!(shown.ends_with('…'), "the subject is cut");
+    assert!(shown.len() < 1024 * 1024);
+    assert!(shown.chars().all(|ch| ch == 'A' || ch == '…'));
 }
 
 #[test]
@@ -449,7 +465,7 @@ fn bare_clone_is_not_reported_as_not_a_repository() {
     assert_bare_open(
         inspect(&repo.git, &bare),
         &canonical,
-        Head::Branch("main".to_owned()),
+        &Head::Branch("main".to_owned()),
     );
 }
 
@@ -464,7 +480,7 @@ fn bare_init_is_not_reported_as_not_a_repository() {
     assert_bare_open(
         inspect(&repo.git, &repo.root),
         &repo.canonical(),
-        Head::Unborn("main".to_owned()),
+        &Head::Unborn("main".to_owned()),
     );
 }
 
@@ -735,7 +751,7 @@ fn non_utf8_directory_name_inspects() {
     let repo = Repo::init_named(OsStr::from_bytes(b"rlyeh_\xff_deep"));
     let info = inspect(&repo.git, &repo.root).expect("non-utf8 directory name");
     assert_eq!(info.root, repo.canonical());
-    assert!(!info.name.is_empty());
+    assert_ne!(info.name, "");
     assert_eq!(info.head, Head::Unborn("main".to_owned()));
     assert_eq!(
         repo.graph_from(&info, 5).expect("history"),
@@ -1407,7 +1423,7 @@ fn detached_head_opens_when_the_history_walk_fails() {
     }];
     let graphed = branch_graph(&repo.git, &info.root, &tips, 10)
         .expect_err("history graph fails independently of inspect");
-    assert_history_failure_stays_off_the_open(graphed);
+    assert_history_failure_stays_off_the_open(&graphed);
     assert_eq!(
         info.head,
         Head::Detached {

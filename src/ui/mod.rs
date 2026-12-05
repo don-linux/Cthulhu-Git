@@ -24,6 +24,7 @@ mod icons;
 mod network_tests;
 mod repo_view;
 mod settings;
+mod task;
 mod terminal;
 pub mod theme;
 mod widgets;
@@ -234,7 +235,7 @@ impl CthulhuApp {
             // open stays on a worker thread: the window is visible then,
             // and blocking it would freeze the UI.
             let result = load(&path);
-            if app.finish_open(path, result) {
+            if app.finish_open(&path, result) {
                 app.start_open_graph(ctx);
             }
         }
@@ -375,7 +376,7 @@ impl CthulhuApp {
         let Some(opening) = self.opening.take() else {
             return;
         };
-        if self.finish_open(opening.path, result) {
+        if self.finish_open(&opening.path, result) {
             self.start_open_graph(ctx);
         }
     }
@@ -384,7 +385,7 @@ impl CthulhuApp {
     ///
     /// The history graph is not part of this result. A later log failure stays
     /// on the repository screen and keeps `last_repository`.
-    fn finish_open(&mut self, path: PathBuf, result: OpenResult) -> bool {
+    fn finish_open(&mut self, path: &Path, result: OpenResult) -> bool {
         match result {
             Ok(refreshed) => {
                 self.error = None;
@@ -714,6 +715,10 @@ struct Refreshed {
 
 /// One repository at a time. A dropped receiver stops the loop; the git
 /// command already running is left to finish under its own time limit.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the worker thread owns the sender and the egui context until the scan ends"
+)]
 fn scan_glances(paths: Vec<PathBuf>, sender: Sender<GlanceMsg>, ctx: egui::Context) {
     let git = Git::discover().ok();
     for path in paths {
@@ -775,7 +780,7 @@ struct SyncJob {
     receiver: Receiver<Result<Refreshed, String>>,
 }
 
-fn run_sync(root: &Path, command: SyncCommand) -> Result<Refreshed, String> {
+fn run_sync(root: &Path, command: &SyncCommand) -> Result<Refreshed, String> {
     let git = Git::discover().map_err(|error| error.to_string())?;
     match &command {
         SyncCommand::Fetch(branch) => {
@@ -814,8 +819,7 @@ fn apply_refresh(repo: &mut OpenedRepo, refreshed: Refreshed) {
             let checked = previous
                 .iter()
                 .find(|listed| listed.branch.name == branch.name)
-                .map(|listed| listed.checked)
-                .unwrap_or(false);
+                .is_some_and(|listed| listed.checked);
             ListedBranch { branch, checked }
         })
         .collect();
@@ -888,7 +892,7 @@ impl CthulhuApp {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = run_sync(&root, command);
+            let result = run_sync(&root, &command);
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -976,7 +980,7 @@ impl CthulhuApp {
             match result {
                 Ok(graph) => {
                     repo.graph = graph;
-                    repo.graph_selection = load.selection.clone();
+                    repo.graph_selection.clone_from(&load.selection);
                     repo.graph_requested = load.selection;
                     clear_error = true;
                 }

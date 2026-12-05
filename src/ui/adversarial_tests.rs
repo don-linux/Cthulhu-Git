@@ -116,6 +116,10 @@ fn reexec(test_name: &str) -> Output {
 fn reexec_env(test_name: &str, extra: &[(&str, &OsStr)], clear_git_override: bool) -> Output {
     let config = temp_dir("cthulhu-adv-ui-config-");
     let home = temp_dir("cthulhu-adv-ui-home-");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut command = Command::new(std::env::current_exe().expect("test executable"));
     command
         .args([
@@ -236,6 +240,10 @@ fn git_program() -> PathBuf {
 
 fn run_git(root: &Path, args: &[&str]) {
     let scratch = root.parent().unwrap_or(root);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut command = Command::new(git_program());
     command
         .current_dir(root)
@@ -434,7 +442,7 @@ fn click_leftmost_top_button<State>(harness: &Harness<'_, State>) {
     buttons[chosen].click();
 }
 
-fn opened(name: &str, commits: Vec<FixtureCommit>, truncated: bool) -> OpenedRepo {
+fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> OpenedRepo {
     let commit_count = commits.len() as u64;
     let latest = commits.first().map(|commit| CommitDetail {
         oid: commit.oid.clone(),
@@ -443,9 +451,9 @@ fn opened(name: &str, commits: Vec<FixtureCommit>, truncated: bool) -> OpenedRep
         authored_at: "2026-01-01 00:00".to_owned(),
         message: commit.summary.clone(),
     });
-    let mut graph = linear_graph(&commits);
+    let mut graph = linear_graph(commits);
     graph.truncated = truncated;
-    let tips = graph_tips(&commits);
+    let tips = graph_tips(commits);
     OpenedRepo {
         info: RepoInfo {
             root: PathBuf::from("/repos").join(name),
@@ -517,7 +525,7 @@ fn listed_branch(name: &str, current: bool) -> ListedBranch {
 }
 
 fn repo_at(name: &str, head: Head, branches: Vec<ListedBranch>) -> OpenedRepo {
-    let mut repo = opened(name, vec![commit("one")], false);
+    let mut repo = opened(name, &[commit("one")], false);
     repo.info.head = head;
     repo.branches = branches;
     repo
@@ -594,10 +602,10 @@ fn about_info() -> AboutInfo {
     }
 }
 
-fn drive_settings(busy: Rc<RefCell<bool>>) -> (Harness<'static, ()>, ActionLog) {
+fn drive_settings(busy: &Rc<RefCell<bool>>) -> (Harness<'static, ()>, ActionLog) {
     let actions = Rc::new(RefCell::new(Vec::new()));
     let actions_ui = Rc::clone(&actions);
-    let busy_ui = Rc::clone(&busy);
+    let busy_ui = Rc::clone(busy);
     let mut preview: Option<Terminal> = None;
     let mut github = GitHubAuth::default();
     let harness = Harness::builder()
@@ -854,8 +862,7 @@ fn on_screen(rect: egui::Rect) -> bool {
 fn menu_row_ready<State>(harness: &Harness<'_, State>, name: &str) -> bool {
     let bottom_y = bottom_bar_buttons(harness)
         .first()
-        .map(|rect| rect.center().y)
-        .unwrap_or(f32::MAX);
+        .map_or(f32::MAX, |rect| rect.center().y);
     buttons_labeled(harness, name).iter().any(|node| {
         let rect = node.rect();
         on_screen(rect)
@@ -975,8 +982,7 @@ fn linear_graph(commits: &[FixtureCommit]) -> cthulhu_git::git::HistoryGraph {
             summary: commit.summary.clone(),
             parents: commits
                 .get(index + 1)
-                .map(|parent| vec![parent.oid.clone()])
-                .unwrap_or_default(),
+                .map_or_default(|parent| vec![parent.oid.clone()]),
             author: Person::new("cthulhu", "cthulhu@example.invalid"),
             co_authors: Vec::new(),
         })
@@ -1400,13 +1406,11 @@ fn recent_cards_keep_the_same_size() {
     assert_eq!(wrapped.len(), 3, "three recents");
     assert!(
         (wrapped[0].min.y - wrapped[1].min.y).abs() <= 1.0,
-        "first row should share a top: {:?}",
-        wrapped
+        "first row should share a top: {wrapped:?}"
     );
     assert!(
         wrapped[2].min.y + 1.0 >= wrapped[0].max.y,
-        "third card did not wrap onto the next row: {:?}",
-        wrapped
+        "third card did not wrap onto the next row: {wrapped:?}"
     );
     assert!(
         (wrapped[2].size() - wrapped[0].size()).length() <= 1.0,
@@ -1537,8 +1541,7 @@ fn home_action(actions: &RefCell<Option<Action>>) -> String {
     actions
         .borrow()
         .as_ref()
-        .map(describe_action)
-        .unwrap_or_else(|| "None".to_owned())
+        .map_or_else(|| "None".to_owned(), describe_action)
 }
 
 fn click_labeled<State>(harness: &Harness<'_, State>, label: &str) {
@@ -1565,7 +1568,7 @@ fn label_rect<State>(harness: &Harness<'_, State>, exact: &str) -> egui::Rect {
 #[test]
 fn history_titles_start_where_their_columns_start() {
     let summary = "lantern inventory";
-    let mut repo = opened("labels", vec![commit(summary)], false);
+    let mut repo = opened("labels", &[commit(summary)], false);
     let harness = Harness::builder()
         .with_size(egui::Vec2::new(1600.0, 500.0))
         .with_pixels_per_point(PIXELS_PER_POINT)
@@ -1621,7 +1624,7 @@ fn history_titles_start_where_their_columns_start() {
 
 #[test]
 fn a_narrow_history_keeps_its_titles_in_order() {
-    let mut repo = opened("narrow", vec![commit("ritual")], false);
+    let mut repo = opened("narrow", &[commit("ritual")], false);
     let harness = ui_harness(|ui| {
         theme::apply(ui.ctx(), theme::DEFAULT_THEME);
         let _ = show_repo(ui, &mut repo, true, true, false);
@@ -1634,7 +1637,7 @@ fn a_narrow_history_keeps_its_titles_in_order() {
 fn adversarial_min_window_long_name_and_bidi_summary() {
     let name = "N".repeat(400);
     let summary = "port \u{202E}starboard\u{202C} side";
-    let mut repo = opened(&name, vec![commit(summary)], false);
+    let mut repo = opened(&name, &[commit(summary)], false);
     let harness = ui_harness(|ui| {
         let _ = show_repo(ui, &mut repo, true, true, false);
     });
@@ -1699,7 +1702,7 @@ fn every_button_and_checkbox_has_an_accessible_name() {
 #[test]
 fn fetch_and_pull_sit_beside_the_branch_name() {
     let scratch = temp_dir("cthulhu-adv-ui-beside-");
-    let mut repo = opened("beside", vec![commit("one")], false);
+    let mut repo = opened("beside", &[commit("one")], false);
     repo.info.root = scratch.path().join("beside");
     fs::create_dir_all(&repo.info.root).expect("repo root");
     seed_latest_hover(&mut repo);
@@ -1761,7 +1764,7 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
     );
 
     let long = "b".repeat(240);
-    let mut repo = opened("beside-long", vec![commit("one")], false);
+    let mut repo = opened("beside-long", &[commit("one")], false);
     repo.info.root = scratch.path().join("beside-long");
     fs::create_dir_all(&repo.info.root).expect("repo root");
     seed_latest_hover(&mut repo);
@@ -1845,7 +1848,7 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
 #[test]
 fn a_bidi_branch_name_stays_inside_the_bottom_bar() {
     let name = "topic\u{202E}evil";
-    let mut repo = opened("bidi-branch", vec![commit("one")], false);
+    let mut repo = opened("bidi-branch", &[commit("one")], false);
     repo.info.head = Head::Branch(name.to_owned());
     repo.branches[0].branch.name = name.to_owned();
     let harness = ui_harness(|ui| {
@@ -1874,7 +1877,7 @@ fn a_bidi_branch_name_stays_inside_the_bottom_bar() {
 
 #[test]
 fn the_minimum_window_keeps_folder_branch_fetch_and_pull_reachable() {
-    let mut repo = opened("minimum", vec![commit("one")], false);
+    let mut repo = opened("minimum", &[commit("one")], false);
     let harness = ui_harness(|ui| {
         let _ = show_repo(ui, &mut repo, true, true, false);
     });
@@ -1892,7 +1895,7 @@ fn the_minimum_window_keeps_folder_branch_fetch_and_pull_reachable() {
 #[test]
 fn the_folder_button_browses_once_and_ignores_a_second_click_while_busy() {
     let (mut harness, drive, actions) =
-        drive_repo(closed_repo(opened("browse", vec![commit("one")], false)));
+        drive_repo(closed_repo(opened("browse", &[commit("one")], false)));
     let row = bottom_bar_buttons(&harness);
     assert!(row.len() >= 2, "bottom row\n{}", button_dump(&harness));
     let home_index = (0..row.len())
@@ -1940,7 +1943,7 @@ fn the_folder_button_browses_once_and_ignores_a_second_click_while_busy() {
 #[test]
 fn the_settings_folder_button_sits_right_of_home_and_browses() {
     let busy = Rc::new(RefCell::new(false));
-    let (mut harness, actions) = drive_settings(Rc::clone(&busy));
+    let (mut harness, actions) = drive_settings(&busy);
     let row = top_bar_buttons(&harness);
     assert!(
         row.len() >= 3,
@@ -2182,13 +2185,13 @@ fn the_branch_menu_stays_closed_while_fetch_pull_or_checkout_runs() {
 
 #[test]
 fn adversarial_thousand_commits_are_virtualized() {
-    let commits = (0..1000)
+    let commits: Vec<_> = (0..1000)
         .map(|index| FixtureCommit {
             oid: format!("{index:040x}"),
             summary: format!("commit-{index:04}"),
         })
         .collect();
-    let mut repo = opened("bulk-history", commits, true);
+    let mut repo = opened("bulk-history", &commits, true);
     let harness = ui_harness(|ui| {
         let _ = show_repo(ui, &mut repo, true, false, false);
     });
@@ -2753,11 +2756,8 @@ fn assert_history_contains(link: &Path, root: &Path) {
     let expected = canonical_repo(root);
     let hits = history_hits(link);
     assert!(
-        hits.iter().any(|hit| {
-            fs::canonicalize(&hit.path)
-                .ok()
-                .is_some_and(|path| path == expected)
-        }),
+        hits.iter()
+            .any(|hit| { fs::canonicalize(&hit.path).is_ok_and(|path| path == expected) }),
         "no history log for {}\n{hits:?}",
         expected.display()
     );

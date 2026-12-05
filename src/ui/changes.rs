@@ -4,10 +4,9 @@
 //! -p` of the file that was clicked, so a large commit does not pull every
 //! diff up front. egui draws only the visible lines.
 
+use super::task::{Stopped, Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
 
 use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git};
 use eframe::egui::{
@@ -39,7 +38,7 @@ enum CachedPatch<'a> {
 struct Inflight {
     oid: String,
     path: String,
-    receiver: Receiver<Result<FileDiff, String>>,
+    task: Task<Result<FileDiff, String>>,
 }
 
 /// Patches already read, and the one `git show -p` in flight.
@@ -56,12 +55,10 @@ pub struct DiffCache {
 impl DiffCache {
     pub fn poll(&mut self, ctx: &egui::Context, root: &Path) {
         if let Some(inflight) = &self.inflight {
-            let result = match inflight.receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => {
-                    Some(Err("The diff stopped unexpectedly.".to_owned()))
-                }
+            let result = match inflight.task.poll() {
+                Some(Ok(result)) => Some(result),
+                Some(Err(Stopped)) => Some(Err("The diff stopped unexpectedly.".to_owned())),
+                None => None,
             };
             if let Some(result) = result {
                 let state = match result {
@@ -126,28 +123,20 @@ impl DiffCache {
         path: String,
         previous: Option<String>,
     ) {
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
         let root: PathBuf = root.to_path_buf();
         let worker_oid = oid.clone();
         let worker_path = path.clone();
-        thread::spawn(move || {
-            let result = Git::discover()
+        let task = Task::spawn(ctx, move || {
+            Git::discover()
                 .and_then(|git| {
                     git::file_diff(&git, &root, &worker_oid, &worker_path, previous.as_deref())
                 })
-                .map_err(|error| error.to_string());
-            let _ = sender.send(result);
-            ctx.request_repaint();
+                .map_err(|error| error.to_string())
         });
         // Same as the hover cache: the order is recorded when the entry is
         // created. A finished read finds the key present and would not queue it.
         self.insert((oid.clone(), path.clone()), State::Loading);
-        self.inflight = Some(Inflight {
-            oid,
-            path,
-            receiver,
-        });
+        self.inflight = Some(Inflight { oid, path, task });
     }
 
     fn cached(&self, oid: &str, path: &str) -> Option<CachedPatch<'_>> {
@@ -480,6 +469,7 @@ fn text_format(color: Color32, font_id: FontId) -> TextFormat {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use super::*;

@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use cthulhu_git::git::{GraphBranch, GraphRow, Person};
+use cthulhu_git::git::{GraphBranch, GraphRow, MAX_TIPS, Person};
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -298,6 +298,16 @@ pub fn show(
         );
         ui.add_space(4.0);
     }
+    if graph.tips_left_out > 0 {
+        let left_out = graph.tips_left_out;
+        ui.label(
+            RichText::new(format!(
+                "The history follows {MAX_TIPS} checked branches; uncheck some to follow the other {left_out}."
+            ))
+            .color(palette.text_muted),
+        );
+        ui.add_space(4.0);
+    }
 
     let live_id = view_id.with("history-columns-live");
     let origin_id = view_id.with("history-origin-x");
@@ -305,8 +315,8 @@ pub fn show(
         .ctx()
         .data(|data| data.get_temp(live_id))
         .unwrap_or(saved);
-    let text_font = scaled(ui, TextStyle::Body);
-    let mono_font = scaled(ui, TextStyle::Monospace);
+    let text_font = scaled(ui, &TextStyle::Body);
+    let mono_font = scaled(ui, &TextStyle::Monospace);
     let hash_width = ui
         .painter()
         .layout_no_wrap(
@@ -450,7 +460,7 @@ fn share_for(wanted: f32, min: f32, panel: f32) -> u16 {
     per_mille_for(wanted, panel)
 }
 
-fn scaled(ui: &Ui, style: TextStyle) -> FontId {
+fn scaled(ui: &Ui, style: &TextStyle) -> FontId {
     let mut font = style.resolve(ui.style());
     font.size *= TEXT_SCALE;
     font
@@ -1080,11 +1090,11 @@ fn add_glow_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glo
 /// Ring outside the commit dot. `inner` is the opaque circle; `outer` is where
 /// the aura fades out. `peak` is the alpha at the circle's edge.
 fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: Color32, peak: u8) {
+    const STEPS: usize = 16;
     if outer < inner + 0.5 {
         return;
     }
-    const STEPS: usize = 16;
-    let mid_radius = (inner + outer) * 0.5;
+    let mid_radius = f32::midpoint(inner, outer);
     let rings = [
         (inner, peak),
         (mid_radius, glow_share(peak, GLOW_EDGE_SHARE)),
@@ -1220,10 +1230,10 @@ fn add_crest_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, gl
 
 /// Soft spot on the commit dot, fading at `radius`.
 fn add_crest_disc(mesh: &mut Mesh, center: Pos2, radius: f32, color: Color32, lobe: f32) {
+    const STEPS: usize = 12;
     if radius < 0.5 {
         return;
     }
-    const STEPS: usize = 12;
     let rings = [(0.0, 1.0), (0.55, 0.45), (1.0, 0.0)];
     let base = mesh.vertices.len() as u32;
     for (scale, share) in rings {

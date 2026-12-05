@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::exec::{Git, GitError};
-use super::log::{Person, author_and_co_authors};
+use super::log::{Person, UTF8_OUTPUT, author_and_co_authors};
 
 /// Between the subject and the trailer block: a different byte from the
 /// field separator, so a unit separator in either one stays put.
@@ -68,6 +68,8 @@ pub struct HistoryGraph {
     pub truncated: bool,
     /// Widest row, so the hash column lines up down the list.
     pub columns: usize,
+    /// Checked tips past [`MAX_TIPS`], whose history was not asked for.
+    pub tips_left_out: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,6 +272,10 @@ pub fn painted_lane_color(color: usize) -> usize {
     color % LANE_COLORS
 }
 
+/// The most tips one `git log` names. Windows caps a command line at 32 767
+/// characters, and a SHA-256 tip takes 65 with its space.
+pub const MAX_TIPS: usize = 300;
+
 /// Commits reachable from `tips`, newest first, laid out into lanes.
 ///
 /// An empty tip list or a limit of zero does not run git. Passing the same
@@ -302,15 +308,13 @@ pub fn branch_graph(
         "log".to_owned(),
         "--date-order".to_owned(),
         "-z".to_owned(),
+        UTF8_OUTPUT.to_owned(),
         GRAPH_FORMAT.to_owned(),
         "--no-color".to_owned(),
         max_count,
     ];
-    let mut seen = HashSet::new();
-    for tip in tips {
-        if seen.insert(tip.oid.as_str()) {
-            owned.push(tip.oid.clone());
-        }
+    for oid in oids_to_follow(tips) {
+        owned.push(oid.to_owned());
     }
     owned.push("--".to_owned());
     let args: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -327,7 +331,21 @@ pub fn branch_graph(
 
     let mut graph = layout_graph(&commits, tips);
     graph.truncated = truncated;
+    graph.tips_left_out = tips.len().saturating_sub(MAX_TIPS);
     Ok(graph)
+}
+
+/// Oids `git log` is asked for: the principal and the current tip first,
+/// then the rest, at most [`MAX_TIPS`], with a repeated oid kept once.
+fn oids_to_follow(tips: &[GraphTip]) -> Vec<&str> {
+    let (first, rest): (Vec<_>, Vec<_>) = tips.iter().partition(|tip| tip.principal || tip.current);
+    let mut seen = HashSet::new();
+    first
+        .into_iter()
+        .chain(rest)
+        .take(MAX_TIPS)
+        .filter_map(|tip| seen.insert(tip.oid.as_str()).then_some(tip.oid.as_str()))
+        .collect()
 }
 
 fn is_oid(oid: &str) -> bool {
@@ -360,7 +378,7 @@ fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
     let (author, co_authors) = author_and_co_authors(identity, &String::from_utf8_lossy(trailers));
     Some(GraphCommit {
         oid: String::from_utf8_lossy(oid).into_owned(),
-        summary: String::from_utf8_lossy(summary).into_owned(),
+        summary: super::log::cut_message(String::from_utf8_lossy(summary).into_owned()),
         parents: parse_parents(parents)?,
         author,
         co_authors,
@@ -398,8 +416,7 @@ pub fn layout_graph(commits: &[GraphCommit], tips: &[GraphTip]) -> HistoryGraph 
     let spine_color = tips
         .iter()
         .find(|tip| tip.principal)
-        .map(|tip| tip.color)
-        .unwrap_or(0);
+        .map_or(0, |tip| tip.color);
     let colors = commit_colors(commits, tips, &trunk, spine_color);
     let mut remaining: HashSet<String> = commits.iter().map(|commit| commit.oid.clone()).collect();
     let mut lanes: Vec<Lane> = Vec::new();
@@ -429,6 +446,7 @@ pub fn layout_graph(commits: &[GraphCommit], tips: &[GraphTip]) -> HistoryGraph 
         rows,
         truncated: false,
         columns,
+        tips_left_out: 0,
     }
 }
 
@@ -828,6 +846,30 @@ mod tests {
 
     const OID_A: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
     const OID_B: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
+    #[test]
+    fn only_three_hundred_tips_are_asked_for_and_the_principal_is_first() {
+        let mut tips: Vec<GraphTip> = (0..MAX_TIPS)
+            .map(|index| GraphTip {
+                name: format!("b{index}"),
+                oid: format!("{index:040x}"),
+                color: 1,
+                principal: false,
+                current: false,
+            })
+            .collect();
+        tips.push(GraphTip {
+            name: "main".to_owned(),
+            oid: "f".repeat(40),
+            color: 0,
+            principal: true,
+            current: true,
+        });
+        let asked = oids_to_follow(&tips);
+        assert_eq!(asked.len(), MAX_TIPS);
+        assert_eq!(asked[0], "f".repeat(40));
+        assert_eq!(tips.len().saturating_sub(MAX_TIPS), 1);
+    }
     const OID_C: &str = "8b137891791fe96927ad78e64b0aad7bded08eec";
 
     fn record_with(
@@ -1059,7 +1101,7 @@ mod tests {
         assert!(graph.rows.iter().all(|row| row.commit_lane == 0));
         assert_eq!(graph.rows[0].branches[0].name, "main");
         assert_eq!(graph.rows[0].commit_color, 0);
-        assert!(graph.rows[1].branches.is_empty());
+        assert_eq!(graph.rows[1].branches, []);
         assert_eq!(
             graph.rows[0].traces,
             vec![GraphTrace {
@@ -1116,7 +1158,7 @@ mod tests {
         let base = &graph.rows[2];
         assert_eq!(base.summary, "base");
         assert_eq!(base.commit_lane, 0);
-        assert!(base.branches.is_empty());
+        assert_eq!(base.branches, []);
     }
 
     #[test]
@@ -1181,7 +1223,7 @@ mod tests {
             &[spine("main", "a", 0)],
         );
         assert_eq!(graph.columns, 1);
-        assert!(graph.rows[0].traces.is_empty());
+        assert_eq!(graph.rows[0].traces, []);
     }
 
     #[test]
@@ -1621,7 +1663,7 @@ mod tests {
             },
             choice("feature", OID_A, false, Some(10), false),
         ];
-        assert!(graph_tips(&branches, None).is_empty());
+        assert_eq!(graph_tips(&branches, None), []);
     }
 
     #[test]
