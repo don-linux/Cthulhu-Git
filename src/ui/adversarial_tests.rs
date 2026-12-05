@@ -780,7 +780,7 @@ fn describe_action(action: &Action) -> String {
         Action::ToggleTerminal => "ToggleTerminal".to_owned(),
         Action::SetUiFont(name) => format!("SetUiFont({name:?})"),
         Action::SetTerminalFont(name) => format!("SetTerminalFont({name:?})"),
-        Action::Fetch(upstream) => format!("Fetch({upstream})"),
+        Action::Fetch(branch) => format!("Fetch({branch})"),
         Action::Pull => "Pull".to_owned(),
         Action::Checkout(name) => format!("Checkout({name})"),
         Action::SetHistoryColumns(_) => "SetHistoryColumns".to_owned(),
@@ -1660,6 +1660,7 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
     seed_latest_hover(&mut repo);
     repo.branches[0].branch.upstream = Upstream::Tracking {
         name: "origin/main".to_owned(),
+        remote: true,
         ahead: 1,
         behind: 0,
     };
@@ -1723,6 +1724,7 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
     repo.branches[0].branch.name = long.clone();
     repo.branches[0].branch.upstream = Upstream::Tracking {
         name: "origin/main".to_owned(),
+        remote: true,
         ahead: 0,
         behind: 0,
     };
@@ -2332,7 +2334,7 @@ case "$subcommand" in
     exit 0
     ;;
   for-each-ref)
-    printf '%s\037%s\037%s\037%s\037%s\n' main "$OID" "" "" 1700000000
+    printf '%s\037%s\037%s\037%s\037%s\037%s\n' main "$OID" "" "" "" 1700000000
     exit 0
     ;;
   rev-list)
