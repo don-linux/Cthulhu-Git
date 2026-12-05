@@ -20,8 +20,7 @@ const TRAILERS_START: u8 = 0x1e;
 /// Oid, parents, author after and before `.mailmap`, subject, then the
 /// trailer block. `%(trailers)` with `only` and `unfold` exists since Git
 /// 2.15, the minimum this app accepts.
-const GRAPH_FORMAT: &str =
-    "--format=%H%x1f%P%x1f%aN%x1f%aE%x1f%an%x1f%ae%x1f%s%x1e%(trailers:only,unfold)";
+const GRAPH_FORMAT: &str = "--format=%H%x1f%P%x1f%aN<%aE>%an<%ae>%x1f%s%x1e%(trailers:only,unfold)";
 
 /// How many lane colors the history view cycles. Principal is always `0`.
 /// The theme paints `color % LANE_COLORS`, so this is the palette length too.
@@ -349,11 +348,10 @@ pub(crate) fn parse_graph_log(stdout: &[u8]) -> Option<Vec<GraphCommit>> {
 }
 
 fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
-    let parts = super::log::split_fields(record, 7)?;
+    let parts = super::log::split_fields(record, 3)?;
     let oid = parts[0];
     let parents = parts[1];
-    let identity = [parts[2], parts[3], parts[4], parts[5]];
-    let rest = parts[6];
+    let (identity, rest) = super::log::split_idents(parts[2])?;
     let split = rest.iter().rposition(|byte| *byte == TRAILERS_START)?;
     let (summary, trailers) = (&rest[..split], &rest[split + 1..]);
     if !is_oid(&String::from_utf8_lossy(oid)) {
@@ -826,7 +824,6 @@ fn commit_colors(
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::super::log::FIELD_SEPARATOR;
     use super::*;
 
     const OID_A: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -840,18 +837,11 @@ mod tests {
         summary: &[u8],
         trailers: &[u8],
     ) -> Vec<u8> {
-        let mut out = oid.as_bytes().to_vec();
-        for field in [
-            parents.as_bytes(),
-            author.0.as_bytes(),
-            author.1.as_bytes(),
-            author.0.as_bytes(),
-            author.1.as_bytes(),
-        ] {
-            out.push(FIELD_SEPARATOR);
-            out.extend_from_slice(field);
-        }
-        out.push(FIELD_SEPARATOR);
+        let mut out = format!(
+            "{oid}\x1f{parents}\x1f{}<{}>{}<{}>\x1f",
+            author.0, author.1, author.0, author.1
+        )
+        .into_bytes();
         out.extend_from_slice(summary);
         out.push(TRAILERS_START);
         out.extend_from_slice(trailers);
@@ -979,18 +969,10 @@ mod tests {
 
     #[test]
     fn a_mailmapped_author_named_again_in_a_trailer_is_not_a_co_author() {
-        let mut out = OID_A.as_bytes().to_vec();
-        for field in [
-            "",
-            "Great Old One",
-            "great@rlyeh.test",
-            "cthulhu",
-            "cthulhu@example.invalid",
-        ] {
-            out.push(FIELD_SEPARATOR);
-            out.extend_from_slice(field.as_bytes());
-        }
-        out.push(FIELD_SEPARATOR);
+        let mut out = format!(
+            "{OID_A}\x1f\x1fGreat Old One<great@rlyeh.test>cthulhu<cthulhu@example.invalid>\x1f"
+        )
+        .into_bytes();
         out.extend_from_slice(b"Rise\x1fagain");
         out.push(TRAILERS_START);
         out.extend_from_slice(

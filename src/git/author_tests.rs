@@ -142,18 +142,7 @@ fn graph_record(
     subject: &str,
     trailers: &str,
 ) -> Vec<u8> {
-    let mut out = Vec::new();
-    for part in [
-        oid.as_bytes(),
-        parents.as_bytes(),
-        name.as_bytes(),
-        email.as_bytes(),
-        name.as_bytes(),
-        email.as_bytes(),
-    ] {
-        out.extend_from_slice(part);
-        out.push(0x1f);
-    }
+    let mut out = format!("{oid}\x1f{parents}\x1f{name}<{email}>{name}<{email}>\x1f").into_bytes();
     out.extend_from_slice(subject.as_bytes());
     out.push(0x1e);
     out.extend_from_slice(trailers.as_bytes());
