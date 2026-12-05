@@ -13,7 +13,7 @@
     reason = "each integration-test crate compiles this file and calls a different subset"
 )]
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -250,7 +250,9 @@ pub fn sh_quote(path: &Path) -> String {
 ///
 /// The body is POSIX `sh`. A missing shebang is given `#!/bin/sh`. The file
 /// is published with a rename so a concurrent exec keeps the previous inode
-/// (`ETXTBSY`).
+/// (`ETXTBSY`). nextest runs each test in its own process, and every one
+/// stages its copy in a file of its own: a shared staging name is truncated
+/// or renamed away by another test while this one still writes it.
 pub fn shared_script(name: &str, body: &str) -> PathBuf {
     static SCRIPTS: OnceLock<Mutex<std::collections::HashMap<String, PathBuf>>> = OnceLock::new();
     let scripts = SCRIPTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
@@ -262,21 +264,25 @@ pub fn shared_script(name: &str, body: &str) -> PathBuf {
         panic!("CARGO_TARGET_TMPDIR is set when integration tests compile shared_script");
     });
     let path = Path::new(root).join(name);
-    let staged = path.with_extension("tmp");
     let text = if body.starts_with("#!") {
         body.to_owned()
     } else {
         format!("#!/bin/sh\n{body}")
     };
-    {
-        let mut file = File::create(&staged)
-            .unwrap_or_else(|error| panic!("write {}: {error}", staged.display()));
-        file.write_all(text.as_bytes())
-            .unwrap_or_else(|error| panic!("write {}: {error}", staged.display()));
-        let _ = file.sync_all();
-    }
+    let mut staged = tempfile::Builder::new()
+        .prefix(name)
+        .suffix(".tmp")
+        .tempfile_in(root)
+        .unwrap_or_else(|error| panic!("stage {name}: {error}"));
+    staged
+        .write_all(text.as_bytes())
+        .unwrap_or_else(|error| panic!("write {name}: {error}"));
+    let _ = staged.as_file().sync_all();
+    // Closed before the rename: running a file still open for writing fails.
+    let staged = staged.into_temp_path();
     set_executable(&staged);
-    fs::rename(&staged, &path)
+    staged
+        .persist(&path)
         .unwrap_or_else(|error| panic!("install {}: {error}", path.display()));
     guard.insert(name.to_owned(), path.clone());
     path
@@ -340,7 +346,7 @@ pub fn become_setsid_sleeper(pid_file: &Path) {
         std::process::exit(1);
     }
     let pid = std::process::id();
-    let mut file = match File::create(pid_file) {
+    let mut file = match fs::File::create(pid_file) {
         Ok(file) => file,
         Err(error) => {
             eprintln!("pid file {}: {error}", pid_file.display());
