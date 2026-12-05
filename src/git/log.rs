@@ -599,7 +599,9 @@ const NOTICE_NOT_UTF8: &str =
 
 /// The patch of one path. `path` is the post-image path, or the removed path
 /// for a deletion. `:(literal)` keeps a path that starts with `:` from being
-/// read as pathspec magic.
+/// read as pathspec magic. A pathspec also matches the files under a folder
+/// of that name, which a commit that turns a file into a folder has; the
+/// `exclude` spec keeps them out.
 ///
 /// `--no-textconv` and `--no-ext-diff` are required here: `git show -p`
 /// otherwise runs the repository's textconv and external diff commands.
@@ -625,8 +627,15 @@ pub fn file_diff(
             "the previous path is empty",
         ));
     }
-    let new_spec = format!(":(literal){path}");
-    let old_spec = previous.map(|old| format!(":(literal){old}"));
+    let specs: Vec<String> = std::iter::once(path)
+        .chain(previous)
+        .flat_map(|path| {
+            [
+                format!(":(literal){path}"),
+                format!(":(exclude,literal){path}/"),
+            ]
+        })
+        .collect();
     let mut args = vec![
         "show",
         UTF8_OUTPUT,
@@ -639,11 +648,8 @@ pub fn file_diff(
         "-p",
         oid,
         "--",
-        new_spec.as_str(),
     ];
-    if let Some(old) = old_spec.as_deref() {
-        args.push(old);
-    }
+    args.extend(specs.iter().map(String::as_str));
     let output = git.require_ok(root, &args)?;
     // Git listed the name lossy. That name matches no file, so `git show`
     // prints nothing and the view would say there are no line changes.

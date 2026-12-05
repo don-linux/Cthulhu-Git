@@ -966,34 +966,71 @@ fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
     assert!(!marker.exists(), "the bare repository's hook ran");
 }
 
+/// The patch of one file holds that file's lines and no other file's.
 #[test]
-fn a_renamed_file_patch_includes_the_old_path() {
+fn a_file_patch_holds_only_that_files_lines() {
     let repo = Fixture::init();
     repo.write("old.txt", "one\ntwo\n");
     repo.git(&["add", "old.txt"]);
     repo.git(&["commit", "-m", "add"]);
     repo.git(&["mv", "old.txt", "new.txt"]);
-    fs::write(repo.root.join("new.txt"), "one\nthree\n").expect("edit");
+    repo.write("new.txt", "one\nthree\n");
     repo.git(&["add", "new.txt"]);
     repo.git(&["commit", "-m", "rename"]);
-    let oid = repo.git(&["rev-parse", "HEAD"]);
+    let renamed = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("fx", "a\nb\n");
+    repo.git(&["add", "fx"]);
+    repo.git(&["commit", "-m", "file"]);
+    repo.git(&["rm", "-q", "fx"]);
+    repo.write("fx/y", "y1\ny2\n");
+    repo.git(&["add", "fx/y"]);
+    repo.git(&["commit", "-m", "folder"]);
+    let foldered = repo.git(&["rev-parse", "HEAD"]);
     let info = repo.inspect();
-    let only_new = file_diff(&repo.git, &info.root, &oid, "new.txt", None).expect("new path");
-    let both =
-        file_diff(&repo.git, &info.root, &oid, "new.txt", Some("old.txt")).expect("both paths");
-    let removed = |diff: &cthulhu_git::git::FileDiff| {
-        diff.lines
-            .iter()
-            .any(|line| line.kind == DiffKind::Removed && line.text == "two")
-    };
-    assert!(
-        !removed(&only_new),
-        "the new path alone is a brand new file: {only_new:?}"
-    );
-    assert!(
-        removed(&both),
-        "the old path must be in the patch: {both:?}"
-    );
+    let cases = [
+        (
+            "the new path alone is a brand new file",
+            &renamed,
+            "new.txt",
+            None,
+            (DiffKind::Added, "three"),
+            (DiffKind::Removed, "two"),
+        ),
+        (
+            "a rename includes the old path",
+            &renamed,
+            "new.txt",
+            Some("old.txt"),
+            (DiffKind::Removed, "two"),
+            (DiffKind::Added, "two"),
+        ),
+        (
+            "a file a folder replaced",
+            &foldered,
+            "fx",
+            None,
+            (DiffKind::Removed, "a"),
+            (DiffKind::Added, "y1"),
+        ),
+        (
+            "a file in the folder that replaced a file",
+            &foldered,
+            "fx/y",
+            None,
+            (DiffKind::Added, "y1"),
+            (DiffKind::Removed, "a"),
+        ),
+    ];
+    for (case, oid, path, previous, shown, hidden) in cases {
+        let diff = file_diff(&repo.git, &info.root, oid, path, previous).expect(case);
+        let has = |(kind, text): (DiffKind, &str)| {
+            diff.lines
+                .iter()
+                .any(|line| line.kind == kind && line.text == text)
+        };
+        assert!(has(shown), "{case:?}: {shown:?} is missing from {diff:?}");
+        assert!(!has(hidden), "{case:?}: {hidden:?} is in {diff:?}");
+    }
 }
 
 fn is_local_stamp(stamp: &str) -> bool {
