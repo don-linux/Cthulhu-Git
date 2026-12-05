@@ -30,7 +30,7 @@ use std::process::Command;
 #[cfg(unix)]
 use std::process::Output;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -45,7 +45,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use tempfile::TempDir;
 
-use super::avatars::AvatarService;
+use super::avatars::{AvatarService, Offline};
 use super::github_auth::GitHubAuth;
 use super::home::{self, Glance, HomeState};
 use super::hover::HoverCache;
@@ -607,7 +607,7 @@ fn drive_settings(busy: &Rc<RefCell<bool>>) -> (Harness<'static, ()>, ActionLog)
     let actions_ui = Rc::clone(&actions);
     let busy_ui = Rc::clone(busy);
     let mut preview: Option<Terminal> = None;
-    let mut github = GitHubAuth::default();
+    let mut github = GitHubAuth::new(Arc::new(Offline), |_| None);
     let harness = Harness::builder()
         .with_size(WINDOW_SIZE)
         .with_pixels_per_point(PIXELS_PER_POINT)

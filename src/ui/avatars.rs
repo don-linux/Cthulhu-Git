@@ -500,7 +500,7 @@ fn fresh(path: &std::path::Path, ttl: Duration) -> bool {
 }
 
 /// Refuses every request.
-struct Offline;
+pub(crate) struct Offline;
 
 impl Transport for Offline {
     fn get_once(&self, _: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {

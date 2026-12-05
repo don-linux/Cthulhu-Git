@@ -52,6 +52,11 @@ const POSSIBLE_LATER: [&str; 5] = [
     "Who approved or merged a pull request",
 ];
 
+/// No network and an empty environment.
+fn offline_auth() -> GitHubAuth {
+    GitHubAuth::new(std::sync::Arc::new(avatars::Offline), |_| None)
+}
+
 fn proptest_config() -> ProptestConfig {
     ProptestConfig {
         cases: 64,
@@ -671,7 +676,7 @@ type SettingsHarness = (
 );
 
 fn open_settings_with(about: AboutInfo) -> SettingsHarness {
-    let github = Rc::new(RefCell::new(GitHubAuth::default()));
+    let github = Rc::new(RefCell::new(offline_auth()));
     let github_ui = Rc::clone(&github);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let actions_ui = Rc::clone(&actions);
@@ -1017,7 +1022,7 @@ fn open_font_settings(
     let actions_ui = Rc::clone(&actions);
     let service = Rc::new(RefCell::new(super::fonts::FontService::default()));
     let service_ui = Rc::clone(&service);
-    let github = Rc::new(RefCell::new(GitHubAuth::default()));
+    let github = Rc::new(RefCell::new(offline_auth()));
     let github_ui = Rc::clone(&github);
     let mut preview = None;
     let view = SettingsView {

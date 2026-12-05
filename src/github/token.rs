@@ -655,12 +655,13 @@ fn wait_for<T: Send + 'static>(
         .map_err(|_| TokenStoreError::Locked("the keychain did not answer in time".to_owned()))
 }
 
-/// `GH_TOKEN`, then `GITHUB_TOKEN`, the names GitHub CLI reads.
-pub fn token_from_env() -> Option<(&'static str, Token)> {
+/// `GH_TOKEN`, then `GITHUB_TOKEN`, the names GitHub CLI reads. `read` is
+/// `std::env::var_os` in the app.
+pub fn token_from_env(
+    read: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<(&'static str, Token)> {
     ["GH_TOKEN", "GITHUB_TOKEN"].into_iter().find_map(|name| {
-        let Ok(raw) = std::env::var(name) else {
-            return None;
-        };
+        let raw = read(name)?.into_string().ok()?;
         // `Zeroizing` clears the environment value on both the parse failure
         // and the success path. `Token` keeps its own copy.
         let value = Zeroizing::new(raw);
