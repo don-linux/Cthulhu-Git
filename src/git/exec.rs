@@ -137,7 +137,7 @@ fn format_unsafe(path: &Path) -> String {
         "Git refuses to open {0} because it is owned by another user. \
          If you trust it, run: git config --global --add safe.directory {1}",
         path.display(),
-        shell_single_quote(&path.to_string_lossy())
+        shell_quote(&path.to_string_lossy())
     )
 }
 
@@ -741,8 +741,11 @@ pub(crate) fn classify_failure(
     }
 
     if stderr.contains("detected dubious ownership") {
+        // ssh forwards a server's stderr without a `remote:` prefix. Git names
+        // the folder it found walking up from `cwd`, so any other path,
+        // including `*`, did not come from git.
         let path = dubious_ownership_path(stderr)
-            .filter(|path| !path.as_os_str().is_empty())
+            .filter(|path| encloses(path, cwd))
             .unwrap_or_else(|| cwd.to_path_buf());
         return GitError::UnsafeRepository(path);
     }
@@ -832,6 +835,32 @@ fn unquote_shell_single(token: &str) -> Option<String> {
     None
 }
 
+/// Whether `dir` is absolute and is `cwd` or one of its ancestors, as written
+/// or once both resolve. Git reports the real path, which differs from `cwd`
+/// under a symlink such as macOS `/tmp`.
+fn encloses(dir: &Path, cwd: &Path) -> bool {
+    dir.is_absolute()
+        && (cwd.starts_with(dir)
+            || matches!(
+                (dunce::canonicalize(dir), dunce::canonicalize(cwd)),
+                (Ok(dir), Ok(cwd)) if cwd.starts_with(&dir)
+            ))
+}
+
+/// One shell word, quoted as git quotes its own hint (`sq_quote_buf_pretty`):
+/// bare when every character is an ASCII letter, a digit or one of
+/// `+,-./:=@_^`. `cmd.exe` keeps single quotes as part of the word, so a
+/// quoted `C:/x/repo` would add an entry that never matches.
+fn shell_quote(text: &str) -> String {
+    if text
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || "+,-./:=@_^".contains(ch))
+    {
+        return text.to_owned();
+    }
+    shell_single_quote(text)
+}
+
 fn shell_single_quote(text: &str) -> String {
     let mut quoted = String::from("'");
     for ch in text.chars() {
@@ -860,6 +889,16 @@ mod tests {
             super::READER_BUDGET * 2 < std::time::Duration::from_secs(8),
             "a grandchild holding stdout must still return inside 8s"
         );
+    }
+
+    /// `unix` is absolute on Unix. Windows needs a drive or `is_absolute` is false
+    /// and a real ancestor is rejected.
+    fn host_abs(unix: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{unix}")
+        } else {
+            unix.to_owned()
+        }
     }
 
     fn status_raw(raw: i32) -> ExitStatus {
@@ -1008,23 +1047,26 @@ mod tests {
 
     #[test]
     fn dubious_ownership_reports_repository_root() {
-        let stderr = "fatal: detected dubious ownership in repository at '/srv/shared/repo'\n\
-                      To add an exception for this directory, call:\n\n\
-                      \tgit config --global --add safe.directory /srv/shared/repo";
+        let root = host_abs("/srv/shared/repo");
+        let stderr = format!(
+            "fatal: detected dubious ownership in repository at '{root}'\n\
+             To add an exception for this directory, call:\n\n\
+             \tgit config --global --add safe.directory {root}"
+        );
         let error = classify_failure(
-            Path::new("/srv/shared/repo/sub"),
+            Path::new(&host_abs("/srv/shared/repo/sub")),
             &["rev-parse"],
             status_raw(128),
-            stderr,
+            &stderr,
         );
         let GitError::UnsafeRepository(path) = &error else {
             panic!("expected UnsafeRepository, got {error:?}");
         };
-        assert_eq!(path, Path::new("/srv/shared/repo"));
+        assert_eq!(path, Path::new(&root));
         assert!(
             error
                 .to_string()
-                .contains("git config --global --add safe.directory '/srv/shared/repo'")
+                .contains(&format!("git config --global --add safe.directory {root}"))
         );
     }
 
@@ -1041,6 +1083,53 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!("`git status --porcelain=v2` failed ({status})")
+        );
+    }
+
+    #[test]
+    fn a_dubious_path_outside_cwd_is_not_offered() {
+        let stderr = "fatal: detected dubious ownership in repository at '/etc'\n\
+                      \tgit config --global --add safe.directory '*'";
+        let error = classify_failure(
+            Path::new("/home/u/repo"),
+            &["fetch"],
+            status_raw(128),
+            stderr,
+        );
+        let GitError::UnsafeRepository(path) = &error else {
+            panic!("expected UnsafeRepository, got {error:?}");
+        };
+        assert_eq!(path, Path::new("/home/u/repo"));
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains("safe.directory /home/u/repo"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("safe.directory '*'"), "{rendered}");
+        assert!(!rendered.contains("safe.directory /etc"), "{rendered}");
+    }
+
+    #[test]
+    fn safe_directory_is_quoted_only_when_the_path_needs_it() {
+        let plain = classify_failure(
+            Path::new("C:/x/repo"),
+            &["status"],
+            status_raw(128),
+            "fatal: detected dubious ownership in repository at 'C:/x/repo'",
+        );
+        assert!(
+            plain.to_string().contains("safe.directory C:/x/repo"),
+            "{plain}"
+        );
+        let quoted = classify_failure(
+            Path::new("/srv/café"),
+            &["status"],
+            status_raw(128),
+            "fatal: detected dubious ownership in repository at '/srv/café'",
+        );
+        assert!(
+            quoted.to_string().contains("safe.directory '/srv/café'"),
+            "{quoted}"
         );
     }
 
