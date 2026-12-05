@@ -786,13 +786,11 @@ fn stop_session(leader: u32) {
         if !should_signal(leader) {
             return;
         }
-        let mine = session_of(std::process::id());
         // Snapshot before anyone is killed. A `setsid` child is absent here
-        // and is reaped from the process tree instead.
-        let members = match session_of(leader) {
-            Some(session) if Some(session) != mine => Some(processes_in_session(session)),
-            _ => None,
-        };
+        // and is reaped from the process tree instead. If our session cannot
+        // be read, the leader's may be ours, so nothing is swept.
+        let members = session_to_sweep(session_of(std::process::id()), session_of(leader))
+            .map(processes_in_session);
         cthulhu_git::git::reap_process_tree(leader);
         if let Some(members) = members {
             for pid in &members {
@@ -808,6 +806,13 @@ fn stop_session(leader: u32) {
     {
         let _ = kill_process_tree(leader);
     }
+}
+
+/// The leader's session, when both sessions are known and differ.
+#[cfg(unix)]
+fn session_to_sweep(mine: Option<i32>, leader: Option<i32>) -> Option<i32> {
+    let (mine, leader) = (mine?, leader?);
+    (leader != mine).then_some(leader)
 }
 
 #[cfg(unix)]
@@ -840,27 +845,14 @@ fn session_of(pid: u32) -> Option<i32> {
         let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         session_from_stat(&text)
     }
-    #[cfg(target_os = "macos")]
-    {
-        session_of_ps(pid)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    // No session sweep off Linux. On macOS `ps -o sess` prints a kernel
+    // pointer that XNU leaves at 0 for every process, so it tells no session
+    // apart. A failed read of our own session used to sweep that 0.
+    #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
         None
     }
-}
-
-#[cfg(target_os = "macos")]
-fn session_of_ps(pid: u32) -> Option<i32> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-o", "sess=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout).ok()?.trim().parse().ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -883,31 +875,7 @@ fn processes_in_session(session: i32) -> Vec<u32> {
     pids
 }
 
-#[cfg(target_os = "macos")]
-fn processes_in_session(session: i32) -> Vec<u32> {
-    let Ok(output) = std::process::Command::new("/bin/ps")
-        .args(["-ax", "-o", "pid=,sess="])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-    let Ok(text) = String::from_utf8(output.stdout) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let pid = parts.next()?.parse::<u32>().ok()?;
-            let sess = parts.next()?.parse::<i32>().ok()?;
-            (sess == session).then_some(pid)
-        })
-        .collect()
-}
-
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn processes_in_session(_session: i32) -> Vec<u32> {
     Vec::new()
 }
@@ -2112,6 +2080,21 @@ mod tests {
                 assert_ne!(argv.program, "powershell.exe");
             }
             Err(error) => assert!(error.contains("PowerShell"), "{error}"),
+        }
+    }
+
+    /// (our session, the leader's, the session swept). A session that cannot
+    /// be read is never swept.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_cannot_be_read_is_never_swept() {
+        for (mine, leader, swept) in [
+            (Some(7), Some(9), Some(9)),
+            (Some(7), Some(7), None),
+            (None, Some(9), None),
+            (Some(7), None, None),
+        ] {
+            assert_eq!(session_to_sweep(mine, leader), swept, "{mine:?} {leader:?}");
         }
     }
 
