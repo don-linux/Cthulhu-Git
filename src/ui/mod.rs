@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
+use std::time::Duration;
 
 use cthulhu_git::git::{
     self, Branch, CommitDetail, Git, GraphCandidate, GraphTip, Head, HistoryGraph, RepoInfo,
@@ -510,6 +511,15 @@ fn loaded_settings(
 }
 
 impl eframe::App for CthulhuApp {
+    fn on_exit(&mut self) {
+        let repo = match &mut self.screen {
+            Screen::Repo(repo) => repo.terminal.take(),
+            Screen::Home => None,
+        };
+        let preview = self.font_preview.take();
+        terminal::close_all(repo.into_iter().chain(preview), Duration::from_secs(2));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.poll_opening(ui.ctx());
         self.poll_graph();

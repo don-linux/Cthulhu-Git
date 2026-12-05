@@ -18,8 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
-#[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State};
@@ -462,6 +461,8 @@ pub struct ShellSession {
     child_exited: bool,
     /// Keyboard and pointer state that lasts across frames.
     input: InputState,
+    /// Disconnects once [`Closer::run`] has stopped the shell.
+    stopped: Receiver<()>,
 }
 
 /// Closes the PTY once its event loop has stopped: after the shell exited, or
@@ -470,6 +471,8 @@ struct Closer {
     join: JoinHandle<(EventLoop<Pty, Bridge>, State)>,
     pid: u32,
     reaped: Arc<AtomicBool>,
+    /// Dropped when [`Closer::run`] returns, so [`close_all`] can wait.
+    _stopped: mpsc::Sender<()>,
 }
 
 struct GridSize {
@@ -568,6 +571,7 @@ impl Closer {
         // SIGHUPs the leader and waits for it, which reparents a `setsid`
         // child before that child can be reaped.
         drop(event_loop);
+        drop(self._stopped);
     }
 }
 
@@ -615,6 +619,7 @@ impl ShellSession {
             .map_err(|error| spawn_error(&error))?;
         let io = event_loop.channel();
         let join = event_loop.spawn();
+        let (stopped_tx, stopped) = mpsc::channel();
         let session = Self {
             term,
             io,
@@ -623,8 +628,17 @@ impl ShellSession {
             notices,
             child_exited: false,
             input: InputState::default(),
+            stopped,
         };
-        Ok((session, Closer { join, pid, reaped }))
+        Ok((
+            session,
+            Closer {
+                join,
+                pid,
+                reaped,
+                _stopped: stopped_tx,
+            },
+        ))
     }
 
     fn poll(&mut self, ctx: &egui::Context) -> bool {
@@ -960,6 +974,33 @@ pub fn surrender_focus(ctx: &egui::Context, view_id: Id) {
 }
 
 /// Apply PTY replies and notice a shell that exited on its own.
+/// Stops every shell the way closing its panel does, and waits up to `limit`
+/// in all for the closers to finish. Once `main` returns, those threads die
+/// with the process, and a job that ignores SIGHUP or left the session
+/// outlives the app.
+pub fn close_all(terminals: impl IntoIterator<Item = Terminal>, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let mut sessions = Vec::new();
+    for terminal in terminals {
+        match terminal {
+            Terminal::Starting(starting) => {
+                if let Ok(Ok(session)) = starting.rx.recv_timeout(left()) {
+                    sessions.push(session);
+                }
+            }
+            Terminal::Live(session) => sessions.push(session),
+            Terminal::Exited { .. } => {}
+        }
+    }
+    for session in &sessions {
+        let _ = session.io.send(Msg::Shutdown);
+    }
+    for session in &sessions {
+        let _ = session.stopped.recv_timeout(left());
+    }
+}
+
 pub fn service(ctx: &egui::Context, terminal: &mut Option<Terminal>) {
     adopt_starting(terminal);
     let Some(Terminal::Live(session)) = terminal else {
@@ -2357,6 +2398,31 @@ mod tests {
             "relative SHELL executed the planted binary"
         );
         drop(session);
+        let _ = closed.join();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn close_all_stops_the_shell_before_it_returns() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let ctx = egui::Context::default();
+        let (session, closer) =
+            ShellSession::spawn(dir.path(), &ctx, &test_metrics()).expect("shell");
+        let pid = session.pid;
+        let closed = thread::spawn(move || closer.run());
+        let started = std::time::Instant::now();
+        while !process_is_running(pid) {
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "shell never started"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        close_all(
+            std::iter::once(Terminal::Live(session)),
+            Duration::from_secs(2),
+        );
+        assert!(!process_is_running(pid), "the shell was still running");
         let _ = closed.join();
     }
 
