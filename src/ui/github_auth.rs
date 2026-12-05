@@ -393,6 +393,58 @@ mod tests {
         );
     }
 
+    /// The button reads GitHub CLI's names, `GH_TOKEN` first, and offers
+    /// only a value that is a token. Saving stays the user's choice.
+    #[test]
+    fn the_token_from_the_environment_fills_the_field() {
+        type Env = fn(&str) -> Option<OsString>;
+        let rows: [(&str, Env, Option<&str>); 5] = [
+            ("nothing set", |_| None, None),
+            (
+                "GH_TOKEN",
+                |name| (name == "GH_TOKEN").then(|| TOKEN.into()),
+                Some("GH_TOKEN"),
+            ),
+            (
+                "GITHUB_TOKEN",
+                |name| (name == "GITHUB_TOKEN").then(|| TOKEN.into()),
+                Some("GITHUB_TOKEN"),
+            ),
+            (
+                "both: GH_TOKEN wins",
+                |name| {
+                    Some(
+                        if name == "GH_TOKEN" {
+                            TOKEN
+                        } else {
+                            "ghp_zyxwvutsrqponmlkjihgfedcba"
+                        }
+                        .into(),
+                    )
+                },
+                Some("GH_TOKEN"),
+            ),
+            (
+                "a value that is not a token",
+                |_| Some("hunter2".into()),
+                None,
+            ),
+        ];
+        for (case, env, from) in rows {
+            let mut auth = GitHubAuth::new(Arc::new(Offline), env);
+            assert_eq!(auth.has_env_token(), from.is_some(), "{case:?}");
+            auth.use_env();
+            assert_eq!(auth.draft, from.map_or("", |_| TOKEN), "{case:?}");
+            let notice = from
+                .map(|name| Notice::Info(format!("Filled from {name}. Press Save to keep it.")));
+            assert_eq!(auth.notice(), notice.as_ref(), "{case:?}");
+            assert!(
+                auth.user().is_none(),
+                "{case:?}: nothing is saved or checked"
+            );
+        }
+    }
+
     #[test]
     fn forget_draft_wipes_the_typed_token() {
         let ctx = Context::default();

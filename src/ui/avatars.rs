@@ -901,14 +901,14 @@ mod tests {
 
     const LOOKUPS: &[Lookup] = &[
         Lookup {
-            case: "nothing without a repository: not final",
+            case: "nothing without a repository: not final, and not asked again without one",
             people: &["ada@miskatonic.test"],
             api: Reply::Status(404),
             avatar: Reply::Status(404),
             gravatar: Reply::Status(404),
             hold: false,
             rejected_token: false,
-            steps: &[Step::Ask { repo: false }],
+            steps: &[Step::Ask { repo: false }, Step::Ask { repo: false }],
             asked: &[Host::Gravatar],
             end: End::MissingWithoutRepo,
             miss_file: false,
@@ -941,7 +941,7 @@ mod tests {
             miss_file: false,
         },
         Lookup {
-            case: "every URL timed out: no miss is stored, and a due retry asks again",
+            case: "every URL timed out: no miss is stored, a retry waits, and a due one asks again",
             people: &[NOREPLY],
             api: Reply::Status(404),
             avatar: Reply::TimedOut,
@@ -949,6 +949,7 @@ mod tests {
             hold: false,
             rejected_token: false,
             steps: &[
+                Step::Ask { repo: false },
                 Step::Ask { repo: false },
                 Step::Expire,
                 Step::Ask { repo: false },
@@ -1221,9 +1222,10 @@ mod tests {
     }
 
     /// A miss written for the previous token must not be reported as the
-    /// answer of a token that has not been applied yet.
+    /// answer of a token that has not been applied yet, and an answer for a
+    /// token since replaced is dropped, so the next frame asks again.
     #[test]
-    fn a_disk_miss_keeps_the_generation_that_was_applied() {
+    fn a_miss_counts_for_the_token_it_was_read_under() {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let cache = DiskCache {
             dir: dir.path().to_path_buf(),
@@ -1246,5 +1248,23 @@ mod tests {
             generation, 5,
             "the miss belongs to the token already applied, not the one just queued"
         );
+        let ctx = Context::default();
+        for (case, answered_under, kept) in [
+            ("a token since replaced", generation, false),
+            ("the current token", generation + 1, true),
+        ] {
+            let mut service = AvatarService::disabled();
+            service.generation.store(generation + 1, Ordering::SeqCst);
+            service
+                .done_tx
+                .send(Done {
+                    key: key.to_owned(),
+                    loaded: Loaded::Missing,
+                    generation: answered_under,
+                })
+                .expect("send");
+            service.poll(&ctx);
+            assert_eq!(service.entries.contains_key(key), kept, "{case:?}");
+        }
     }
 }
