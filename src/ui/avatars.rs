@@ -102,11 +102,7 @@ pub struct AvatarService {
 impl AvatarService {
     /// `cache_dir` is the per-user cache folder; `None` keeps avatars in memory only.
     pub fn new(cache_dir: Option<PathBuf>, enabled: bool) -> Self {
-        Self::with_transport(
-            Arc::new(UreqTransport::default()),
-            cache_dir.map(|dir| DiskCache { dir }),
-            enabled,
-        )
+        Self::with_transport(Arc::new(UreqTransport::default()), cache_dir, enabled)
     }
 
     /// Never fetches and draws initials only. For tests and when avatars are off.
@@ -114,15 +110,16 @@ impl AvatarService {
         Self::with_transport(Arc::new(Offline), None, false)
     }
 
-    fn with_transport(
+    /// [`Self::new`] with the transport given.
+    pub(crate) fn with_transport(
         transport: Arc<dyn Transport>,
-        cache: Option<DiskCache>,
+        cache_dir: Option<PathBuf>,
         enabled: bool,
     ) -> Self {
         let (done_tx, done_rx) = mpsc::channel();
         Self {
             enabled: Arc::new(AtomicBool::new(enabled)),
-            cache,
+            cache: cache_dir.map(|dir| DiskCache { dir }),
             resolver: Arc::new(Mutex::new(AvatarResolver::new(transport))),
             status: Arc::new(Mutex::new(ApiStatus::default())),
             generation: Arc::new(AtomicU64::new(0)),
@@ -974,9 +971,7 @@ mod tests {
             let ctx = Context::default();
             let mut service = AvatarService::with_transport(
                 Arc::clone(&net) as Arc<dyn Transport>,
-                Some(DiskCache {
-                    dir: dir.path().to_path_buf(),
-                }),
+                Some(dir.path().to_path_buf()),
                 true,
             );
             let people: Vec<Person> = row

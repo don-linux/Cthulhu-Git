@@ -485,6 +485,8 @@ impl CthulhuApp {
                 change(&mut current);
                 let written = current.save_to(&path);
                 self.settings = current;
+                // Another window may have turned avatars off in the file.
+                self.avatars.set_enabled(self.settings.author_avatars);
                 if let Err(error) = written {
                     self.note_error(&error.to_string());
                 }
@@ -1142,8 +1144,13 @@ mod selection_tests {
 mod settings_load_tests {
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
 
+    use cthulhu_git::git::Person;
+    use cthulhu_git::github::{HttpError, HttpResponse, Transport};
     use cthulhu_git::settings::Settings;
+    use eframe::egui;
     use tempfile::TempDir;
 
     use super::avatars::{AvatarService, Offline};
@@ -1239,6 +1246,16 @@ mod settings_load_tests {
         assert_eq!(app.error, message);
     }
 
+    /// Reports every URL asked for, and refuses it.
+    struct Asked(Mutex<mpsc::Sender<String>>);
+
+    impl Transport for Asked {
+        fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
+            let _ = self.0.lock().unwrap().send(url.to_owned());
+            Err(HttpError::NotAllowed)
+        }
+    }
+
     #[test]
     fn a_save_keeps_what_another_window_wrote() {
         let dir = TempDir::new().expect("temp dir");
@@ -1249,6 +1266,9 @@ mod settings_load_tests {
         };
         initial.save_to(&path).expect("seed");
         let mut app = app_for_save(initial, Some(path.clone()), true, None);
+        let (sender, asked) = mpsc::channel();
+        app.avatars =
+            AvatarService::with_transport(Arc::new(Asked(Mutex::new(sender))), None, true);
 
         let mut other = Settings::load_from(&path).expect("other reads");
         other.author_avatars = false;
@@ -1261,6 +1281,14 @@ mod settings_load_tests {
         assert!(!saved.author_avatars);
         assert_eq!(saved.last_repository.as_deref(), Some(dir.path()));
         assert!(!app.settings.author_avatars);
+        let ada = Person::new("Ada", "ada@miskatonic.test");
+        app.avatars
+            .texture(&egui::Context::default(), &ada, None, None);
+        assert_eq!(
+            asked.recv_timeout(Duration::from_millis(500)).ok(),
+            None,
+            "avatars are still fetched after the other window turned them off"
+        );
     }
 
     #[test]
