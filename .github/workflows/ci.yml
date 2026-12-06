@@ -45,7 +45,23 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/tools/actionlint" -color
           zizmor --persona auditor .github/workflows
+      # zizmor flags a cache in release.yml (it runs on tags) but not in
+      # build.yml, which release.yml calls and which has no trigger of its own.
+      - name: No compiler cache in the publishing path
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if grep -nE 'rust-cache|actions/cache' .github/workflows/release.yml .github/workflows/build.yml; then
+            echo "::error::release.yml and build.yml must not restore a cache; build.yml says why"
+            exit 1
+          fi
       - run: rustup toolchain install
+      # Dependencies only (the workspace crates are not cached). Caches made
+      # by a pull request are only readable from that pull request, and never
+      # from a tag: release.yml and build.yml do not use one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
       - name: Tool versions
         shell: bash
         run: |
@@ -79,6 +95,12 @@ jobs:
         run: |
           set -Eeuo pipefail
           rustup toolchain install
+      # Dependencies only (the workspace crates are not cached). Caches made
+      # by a pull request are only readable from that pull request, and never
+      # from a tag: release.yml and build.yml do not use one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
       - name: Tool versions
         shell: bash
         run: |
