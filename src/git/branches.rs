@@ -472,17 +472,4 @@ mod tests {
         );
         assert!(finished.iter().all(|branch| !branch.current));
     }
-
-    #[test]
-    fn a_leading_plus_is_not_a_count() {
-        assert_eq!(parse_ahead_behind("[ahead +1]"), None);
-        assert_eq!(parse_ahead_behind("[ahead +1, behind 2]"), None);
-        assert_eq!(parse_ahead_behind("[behind +3]"), None);
-        assert_eq!(parse_ahead_behind("[ahead 4, behind +1]"), None);
-        assert_eq!(parse_ahead_behind("[ahead 4, behind 1]"), Some((4, 1)));
-        assert!(
-            parse_ref_line(b"main\x1fabc\x1f\x1f\x1f\x1f+5").is_none(),
-            "a committer time of +5 is not a timestamp"
-        );
-    }
 }

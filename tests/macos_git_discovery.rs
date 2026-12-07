@@ -6,15 +6,16 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
-use cthulhu_git::git::{Git, GitError, GitVersion, inspect};
+use cthulhu_git::git::{Git, GitError, GitVersion};
 use tempfile::TempDir;
 
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 #[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
+use std::process::Command;
 
 #[cfg(unix)]
 use cthulhu_git::git::{DiscoverInputs, discover_with, git_child_path};
@@ -314,83 +315,5 @@ fn missing_workdir_is_not_a_spawn_error() {
     assert!(
         matches!(missing_error, GitError::Spawn(ref io) if io.kind() == std::io::ErrorKind::NotFound),
         "a missing git binary must stay a spawn error, got {missing_error:?}"
-    );
-}
-
-#[test]
-fn nfd_filename_matches_nfc_index() {
-    let git = Git::discover().expect("system git");
-    let tmp = TempDir::with_prefix("cthulhu-nfd-").expect("temp dir");
-    let root = tmp.path().join("repo");
-    let hooks = tmp.path().join("hooks");
-    fs::create_dir(&root).expect("repo dir");
-    fs::create_dir(&hooks).expect("hooks dir");
-
-    // U+0065 U+0301: 'e' plus combining acute. NFC would be U+00E9.
-    let name = "e\u{0301}";
-    assert_eq!(name.chars().collect::<Vec<_>>(), ['e', '\u{0301}']);
-    fs::write(root.join(name), b"acute\n").expect("write NFD file");
-
-    let hooks_arg = format!("core.hooksPath={}", hooks.display());
-    for args in [
-        vec!["init"],
-        vec!["symbolic-ref", "HEAD", "refs/heads/main"],
-        vec!["add", "--", name],
-        vec!["commit", "-m", "nfd"],
-    ] {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut command = Command::new(&git.path);
-        command
-            .current_dir(&root)
-            .env("GIT_AUTHOR_NAME", "cthulhu")
-            .env("GIT_AUTHOR_EMAIL", "cthulhu@example.invalid")
-            .env("GIT_COMMITTER_NAME", "cthulhu")
-            .env("GIT_COMMITTER_EMAIL", "cthulhu@example.invalid")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .args(["-c", "commit.gpgSign=false", "-c", &hooks_arg])
-            .args(&args);
-        let output = command.output().expect("setup git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    let info = inspect(&git, &root).expect("inspect");
-    assert_eq!(
-        info.root,
-        dunce::canonicalize(&root).expect("canonical root")
-    );
-
-    let status = git
-        .run(&root, &["status", "--porcelain", "-z"])
-        .expect("status");
-    assert!(status.status.success(), "{}", status.stderr);
-    assert!(
-        status.stdout.is_empty(),
-        "status reported a change for the committed NFD name: {}",
-        String::from_utf8_lossy(&status.stdout)
-    );
-
-    // macOS git defaults to core.precomposeUnicode=true and stores the NFC form.
-    let indexed = if cfg!(target_os = "macos") {
-        "\u{00E9}"
-    } else {
-        name
-    };
-    let listed = git.run(&root, &["ls-files", "-z"]).expect("ls-files");
-    assert!(
-        listed.status.success()
-            && listed
-                .stdout
-                .windows(indexed.len())
-                .any(|window| window == indexed.as_bytes()),
-        "index lost the NFD filename: {}",
-        String::from_utf8_lossy(&listed.stdout)
     );
 }

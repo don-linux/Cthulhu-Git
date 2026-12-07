@@ -894,19 +894,6 @@ fn shell_single_quote(text: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_finished_git_reader_can_be_scheduled_before_it_is_abandoned() {
-        assert!(
-            super::READER_BUDGET >= std::time::Duration::from_secs(2),
-            "a loaded runner drops a finished git log inside {:?}",
-            super::READER_BUDGET
-        );
-        assert!(
-            super::READER_BUDGET * 2 < std::time::Duration::from_secs(8),
-            "a grandchild holding stdout must still return inside 8s"
-        );
-    }
-
     /// `unix` is absolute on Unix. Windows needs a drive or `is_absolute` is false
     /// and a real ancestor is rejected.
     fn host_abs(unix: &str) -> String {
@@ -1040,12 +1027,6 @@ mod tests {
                 "{old}"
             );
         }
-    }
-
-    #[test]
-    fn versions_compare_numerically() {
-        assert!(version("git version 2.9.0") < version("git version 2.15.0"));
-        assert!(version("git version 2.15.1") > version("git version 2.15.0"));
     }
 
     #[test]

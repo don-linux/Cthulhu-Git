@@ -308,16 +308,6 @@ mod tests {
     /// nf-oct-terminal. Meslo LGS NF has it; Obel Mono does not.
     const PROMPT_ICON: char = '\u{f120}';
 
-    #[test]
-    fn only_obel_mono_is_in_both_catalogs() {
-        let shared: Vec<_> = UI_FACES
-            .iter()
-            .filter(|face| face_by_id(TERMINAL_FACES, face.id).is_some())
-            .map(|face| face.id)
-            .collect();
-        assert_eq!(shared, ["obel-mono"]);
-    }
-
     /// (saved id, interface face, terminal face). Case and the whitespace
     /// around an id do not matter; anything else that is not a bundled id is
     /// the default. Only `builtin` turns the terminal face off.

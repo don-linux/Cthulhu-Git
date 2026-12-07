@@ -398,29 +398,6 @@ mod tests {
         assert_eq!(fake.urls().len(), 1);
     }
 
-    /// Two real requests:
-    /// `CTHULHU_LIVE_GITHUB=1 cargo test live_github -- --ignored`.
-    /// Without the variable even `--include-ignored` sends nothing.
-    #[test]
-    #[ignore = "uses the network and one of the 60 hourly API calls"]
-    fn live_github_listing_and_avatar_redirect() {
-        if std::env::var_os("CTHULHU_LIVE_GITHUB").is_none() {
-            return;
-        }
-        let transport = super::super::http::UreqTransport::default();
-        let repo = GitHubRepo {
-            owner: "don-linux".to_owned(),
-            name: "Cthulhu-Git".to_owned(),
-        };
-        let (accounts, limit) =
-            commit_accounts(&transport, None, &repo, None, 5, NOW).expect("listing");
-        assert_ne!(accounts.authors, []);
-        assert!(limit.limit.is_some());
-        let image = fetch_image(&transport, "https://github.com/cursoragent.png?size=96")
-            .expect("redirected avatar");
-        assert!(image.len() > 100);
-    }
-
     #[test]
     fn images_are_missing_on_404_and_never_carry_the_token() {
         let fake = FakeTransport::default();

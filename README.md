@@ -238,8 +238,8 @@ the first time a commit's card opens. An unborn branch skips the calls.
 
 **GitHub and avatars** (`src/github/`). No GUI code: every request goes through
 a `Transport`. Tests pass a fake one, and under `cfg!(test)` the window uses
-`AvatarService::disabled()`, so `cargo test` does not touch the network. The
-ignored `live_github` test does, and only with `CTHULHU_LIVE_GITHUB=1`. `remote.rs` picks the GitHub remote, `avatar_url.rs` derives URLs
+`AvatarService::disabled()`, so `cargo test` does not touch the network.
+`remote.rs` picks the GitHub remote, `avatar_url.rs` derives URLs
 that need no API call, `client.rs` reads the REST API, `resolver.rs` decides
 which URLs to try for a person, and `token.rs` keeps the optional token.
 

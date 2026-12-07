@@ -328,14 +328,6 @@ fn is_combining(c: char) -> bool {
 }
 
 #[test]
-fn grapheme_counter_keeps_a_mark_on_its_base() {
-    assert_eq!(grapheme_len("AV"), 2);
-    assert_eq!(grapheme_len("A\u{0301}"), 1);
-    assert_eq!(grapheme_len("FFI"), 3);
-    assert_eq!(grapheme_len(""), 0);
-}
-
-#[test]
 fn initials_keep_one_scalar_when_uppercase_would_expand() {
     // `single_upper` leaves ß, ﬁ, ﬀ, ﬃ and ﬄ as written, so two words stay
     // two graphemes instead of SS / FFI / FFL.

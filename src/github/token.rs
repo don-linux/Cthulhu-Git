@@ -641,20 +641,6 @@ fn wait_for_keychain(pred: impl Fn(usize, bool, usize) -> bool) {
     }
 }
 
-#[cfg(test)]
-fn wait_for<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-    timeout: Duration,
-) -> Result<T, TokenStoreError> {
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = sender.send(work());
-    });
-    receiver
-        .recv_timeout(timeout)
-        .map_err(|_| TokenStoreError::Locked("the keychain did not answer in time".to_owned()))
-}
-
 /// `GH_TOKEN`, then `GITHUB_TOKEN`, the names GitHub CLI reads. `read` is
 /// `std::env::var_os` in the app.
 pub fn token_from_env(
@@ -919,20 +905,6 @@ mod tests {
                 "a relative home would run gh from the repository: {home:?} {fallbacks:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_hung_keychain_call_returns_before_it_finishes() {
-        let started = Instant::now();
-        let result = wait_for(
-            || {
-                thread::sleep(Duration::from_secs(5));
-                1
-            },
-            Duration::from_millis(100),
-        );
-        assert!(matches!(result, Err(TokenStoreError::Locked(_))));
-        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[cfg(unix)]

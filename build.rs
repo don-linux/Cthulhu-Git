@@ -19,9 +19,6 @@ use std::process::Command;
 
 use resvg::{tiny_skia, usvg};
 
-#[path = "build_revision.rs"]
-mod build_revision;
-
 const ICON_SVG: &str = "assets/icon.svg";
 
 /// Host program name. The build script runs on the host, even when the
@@ -238,8 +235,9 @@ fn embed_source_revision() {
         "cargo:rustc-env=CTHULHU_GIT_COMMIT_DATE={}",
         date.map_or_else(|| "unknown".to_owned(), |value| sanitize_date(&value))
     );
-    if let Some(warning) = build_revision::checkout_revision_warning(in_checkout, found) {
-        println!("cargo::warning={warning}");
+    // A release would otherwise say "unknown" in About with no signal during the build.
+    if in_checkout && !found {
+        println!("cargo::warning=git log failed in this checkout; About shows an unknown commit");
     }
 }
 

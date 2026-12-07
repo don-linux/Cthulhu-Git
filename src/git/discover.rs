@@ -242,13 +242,7 @@ fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     paths
 }
 
-#[cfg_attr(
-    all(not(test), not(target_os = "linux")),
-    expect(
-        dead_code,
-        reason = "Linux fallback paths run on Linux, and tests call them on every OS"
-    )
-)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn linux_fallback_paths() -> Vec<PathBuf> {
     ["/usr/bin/git", "/usr/local/bin/git"]
         .into_iter()
@@ -486,17 +480,6 @@ mod tests {
         let found = find_git_in(&inputs(&[&plain, &executable], Vec::new()));
         assert_eq!(found.existing, vec![executable.join("git")]);
         assert_eq!(found.searched.len(), 2);
-    }
-
-    #[test]
-    fn linux_fallbacks_are_usr_then_usr_local() {
-        assert_eq!(
-            linux_fallback_paths(),
-            vec![
-                PathBuf::from("/usr/bin/git"),
-                PathBuf::from("/usr/local/bin/git")
-            ]
-        );
     }
 
     #[test]

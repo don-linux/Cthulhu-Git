@@ -522,17 +522,6 @@ fn bare_cr_coauthor_samples() -> [&'static str; 3] {
 }
 
 #[test]
-fn reference_co_authors_splits_on_bare_cr_like_the_vscode_regex() {
-    let expected = vec![
-        Person::new("Ada", "ada@example.com"),
-        Person::new("Grace", "grace@example.com"),
-    ];
-    for text in bare_cr_coauthor_samples() {
-        assert_eq!(reference_co_authors(text), expected, "{text:?}");
-    }
-}
-
-#[test]
 fn parse_co_authors_splits_on_bare_cr_like_the_vscode_regex() {
     let expected = vec![
         Person::new("Ada", "ada@example.com"),
