@@ -2,11 +2,6 @@
 //!
 //! Nothing in this module spawns git. Each property runs 64 cases. Inputs are
 //! capped (byte strings at `0..4096`) so the suite stays a fast fuzz harness.
-//!
-//! A few properties characterize current behavior that the report calls out as
-//! a bug. Those cases are also pinned by concrete tests further down; the
-//! properties themselves stay true for a UTF-8-safe fix where that is called
-//! out, and they do not panic.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -494,20 +489,14 @@ fn short_oid_ascii_len_is_min_twelve() {
     }
 }
 
-/// Candidate bug G1. `str::get` refuses to split a multibyte character, and the
-/// fallback returns the whole string instead of a shorter prefix.
+/// A cut at 12 bytes inside a character keeps the characters before it.
 #[test]
-fn short_oid_mid_character_returns_the_entire_string() {
+fn short_oid_never_splits_a_character() {
     let oid = format!("{}é", "a".repeat(11));
-    assert_eq!(oid.len(), 13);
     assert!(!oid.is_char_boundary(SHORT_OID_LEN));
-    assert_eq!(short_oid(&oid), oid);
-    assert_eq!(short_oid(&oid).len(), 13);
-
-    let mut long = oid;
-    long.push_str(&"z".repeat(100));
-    assert_eq!(short_oid(&long), long);
-    assert_eq!(short_oid(&long).len(), 113);
+    for text in [oid.clone(), format!("{oid}{}", "z".repeat(100))] {
+        assert_eq!(short_oid(&text), "a".repeat(11), "{text:?}");
+    }
 }
 
 #[test]

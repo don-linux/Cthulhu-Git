@@ -839,7 +839,7 @@ fn spec_start(spec: &str) -> Option<u32> {
 }
 
 pub fn short_oid(oid: &str) -> &str {
-    oid.get(..SHORT_OID_LEN).unwrap_or(oid)
+    &oid[..oid.floor_char_boundary(SHORT_OID_LEN)]
 }
 
 #[cfg(test)]
