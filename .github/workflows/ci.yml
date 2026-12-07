@@ -65,6 +65,18 @@ jobs:
             echo "::error::fixtures: use init + symbolic-ref HEAD, and checkout instead of switch"
             exit 1
           fi
+      # A wall-clock bound fails on a loaded runner and passes on a fast one
+      # with the same code. The two token.rs timeout tests keep theirs until
+      # they stop reading the clock; no other test may add one.
+      - name: No wall-clock asserts in tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          known='^src/github/token\.rs:[0-9]+: +assert!\(started\.elapsed\(\) < Duration::from_secs\([23]\)\);$'
+          if grep -rnE 'assert.*elapsed\(\)' src tests | grep -vE "$known"; then
+            echo "::error::assert what the code did, not how long it took"
+            exit 1
+          fi
       - run: rustup toolchain install
       # Dependencies only (the workspace crates are not cached). Caches made
       # by a pull request are only readable from that pull request, and never
