@@ -446,22 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn forget_draft_wipes_the_typed_token() {
-        let ctx = Context::default();
-        let mut auth = GitHubAuth {
-            draft: TOKEN.to_owned(),
-            ..offline()
-        };
-        let capacity = auth.draft.capacity();
-        auth.forget_draft(&ctx);
-        assert_eq!(auth.draft, "");
-        assert!(
-            auth.draft.capacity() >= capacity,
-            "the allocation was freed with the token still in it"
-        );
-    }
-
-    #[test]
     fn a_failed_delete_does_not_clear_the_keychain_flag() {
         let ctx = Context::default();
         let (sender, receiver) = mpsc::channel();

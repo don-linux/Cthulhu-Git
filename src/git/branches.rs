@@ -434,11 +434,13 @@ mod tests {
 
     #[test]
     fn current_branch_is_first_and_unborn_is_inserted() {
+        // The current branch sorts after the other by name, so only the
+        // current-first rule can put it on top.
         let rows = vec![sample("feature", 2), sample("main", 1)];
-        let finished = finish(rows, &Head::Branch("feature".to_owned()));
-        assert_eq!(finished[0].name, "feature");
+        let finished = finish(rows, &Head::Branch("main".to_owned()));
+        assert_eq!(finished[0].name, "main");
         assert!(finished[0].current);
-        assert_eq!(finished[1].name, "main");
+        assert_eq!(finished[1].name, "feature");
         assert!(!finished[1].current);
 
         let unborn = finish(Vec::new(), &Head::Unborn("main".to_owned()));

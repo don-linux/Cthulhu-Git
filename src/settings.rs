@@ -926,12 +926,26 @@ mod tests {
         assert_eq!(settings, Settings::default());
     }
 
+    /// Only the path is built, never read: moving it would lose everyone's settings.
     #[test]
-    fn default_path_is_an_absolute_settings_file() {
-        if let Some(path) = Settings::default_path() {
-            assert!(path.is_absolute(), "{}", path.display());
-            assert_eq!(path.file_name(), Some(FILE_NAME.as_ref()));
-            assert!(path.to_string_lossy().contains("cthulhu-git"));
-        }
+    fn default_path_is_the_settings_file_the_readme_names() {
+        let path = Settings::default_path().expect("a home folder");
+        let tail: &[&str] = if cfg!(target_os = "macos") {
+            &[
+                "Library",
+                "Application Support",
+                "io.github.don-linux.cthulhu-git",
+            ]
+        } else if cfg!(windows) {
+            &["don-linux", "cthulhu-git", "config"]
+        } else {
+            &["cthulhu-git"]
+        };
+        let tail: PathBuf = tail.iter().chain([&FILE_NAME]).collect();
+        assert!(
+            path.is_absolute() && path.ends_with(&tail),
+            "{}",
+            path.display()
+        );
     }
 }

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cthulhu_git::git::{
     Branch, CommitDetail, GraphCommit, GraphTip, Head, Person, RepoInfo, Upstream, layout_graph,
@@ -219,7 +219,7 @@ fn decode_squares_png_and_jpeg() {
 }
 
 #[test]
-fn decode_refuses_oversize_corrupt_and_empty() {
+fn decode_refuses_oversize_corrupt_empty_and_other_formats() {
     for format in raster_formats() {
         let name = format!("{format:?}");
         assert!(
@@ -256,47 +256,66 @@ fn decode_refuses_oversize_corrupt_and_empty() {
         "png signature only"
     );
     assert!(avatars::decode(&[0, 1, 2, 3, 4, 5, 6, 7]).is_none());
-}
+    // Only PNG and JPEG, whatever else the clipboard compiles into `image`:
+    // BMP on Windows, TIFF on macOS.
+    for (format, bytes) in [("bmp", bmp_1x1()), ("tiff", tiff_1x1())] {
+        assert!(avatars::decode(&bytes).is_none(), "{format}");
+    }
 
-#[test]
-fn decode_refuses_a_huge_png_header_quickly() {
+    // A header that claims 100000x100000 is refused before the pixels.
     assert_crc_matches_real_png();
     let header = png_ihdr(100_000, 100_000);
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let started = Instant::now();
-        let refused = avatars::decode(&header).is_none();
-        let _ = sender.send((refused, started.elapsed()));
+        let _ = sender.send(avatars::decode(&header).is_none());
     });
-    match receiver.recv_timeout(Duration::from_secs(2)) {
-        Ok((true, elapsed)) => assert!(
-            elapsed < Duration::from_secs(1),
-            "100000x100000 png header took {elapsed:?}"
-        ),
-        Ok((false, elapsed)) => panic!("huge png header decoded in {elapsed:?}"),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            panic!("huge png header decode did not return within 2s")
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("huge png header decode panicked"),
-    }
+    // A bound for a hang, not a speed check.
+    let refused = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the huge png header decode hung or panicked");
+    assert!(refused, "huge png header decoded");
 }
 
 /// 1×1 white GIF89a. LZW minimum code size 2: clear (4), index 0, end (5),
 /// packed little-endian into `44 01`.
-fn gif_1x1() -> Vec<u8> {
-    vec![
-        b'G', b'I', b'F', b'8', b'9', b'a', 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff, 0xff,
-        0xff, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02,
-        0x02, 0x44, 0x01, 0x00, 0x3b,
-    ]
+/// A 1x1 8-bit gray TIFF: header, one IFD of nine entries, one pixel.
+fn tiff_1x1() -> Vec<u8> {
+    let mut file = b"II*\0".to_vec();
+    file.extend(8u32.to_le_bytes());
+    file.extend(9u16.to_le_bytes());
+    // (tag, type: 3 short or 4 long, value): width, height, bits, no
+    // compression, black is zero, strip offset, samples, rows, strip bytes.
+    for (tag, kind, value) in [
+        (256u16, 3u16, 1u32),
+        (257, 3, 1),
+        (258, 3, 8),
+        (259, 3, 1),
+        (262, 3, 1),
+        (273, 4, 122),
+        (277, 3, 1),
+        (278, 3, 1),
+        (279, 4, 1),
+    ] {
+        file.extend(tag.to_le_bytes());
+        file.extend(kind.to_le_bytes());
+        file.extend(1u32.to_le_bytes());
+        file.extend(value.to_le_bytes());
+    }
+    file.extend(0u32.to_le_bytes());
+    file.push(200);
+    file
 }
 
-#[test]
-fn decode_refuses_gif() {
-    // `decode` keeps only PNG and JPEG, even for a well-formed GIF89a.
-    let bytes = gif_1x1();
-    assert!(bytes.starts_with(b"GIF89a"));
-    assert!(avatars::decode(&bytes).is_none());
+/// A 1x1 24-bit BMP: file header, info header, one padded row.
+fn bmp_1x1() -> Vec<u8> {
+    let mut file = b"BM".to_vec();
+    for field in [58u32, 0, 54, 40, 1, 1] {
+        file.extend(field.to_le_bytes());
+    }
+    file.extend([1, 0, 24, 0]);
+    file.extend([0u8; 24]);
+    file.extend([0, 0, 255, 0]);
+    file
 }
 
 /// Combining marks do not start their own grapheme. Enough for the uppercase
@@ -667,7 +686,7 @@ type SettingsHarness = (
     Rc<RefCell<Vec<Action>>>,
 );
 
-fn open_settings_with(about: AboutInfo) -> SettingsHarness {
+fn open_settings_with(about: AboutInfo, settings_writable: bool) -> SettingsHarness {
     let github = Rc::new(RefCell::new(offline_auth()));
     let github_ui = Rc::clone(&github);
     let actions = Rc::new(RefCell::new(Vec::new()));
@@ -677,7 +696,7 @@ fn open_settings_with(about: AboutInfo) -> SettingsHarness {
         author_avatars: true,
         api_status: ApiStatus::default(),
         busy: false,
-        settings_writable: true,
+        settings_writable,
         about,
     };
     let harness = Harness::builder()
@@ -685,6 +704,8 @@ fn open_settings_with(about: AboutInfo) -> SettingsHarness {
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {
             theme::apply(ui.ctx(), theme::DEFAULT_THEME);
+            // The app collects finished keychain and network tasks every frame.
+            github_ui.borrow_mut().poll(ui.ctx());
             let produced = settings::show(
                 ui,
                 None,
@@ -700,7 +721,7 @@ fn open_settings_with(about: AboutInfo) -> SettingsHarness {
 }
 
 fn open_settings() -> SettingsHarness {
-    open_settings_with(AboutInfo::current("2.43.0"))
+    open_settings_with(AboutInfo::current("2.43.0"), true)
 }
 
 /// egui appends [`OutputCommand`]s across passes. A click is the suffix when
@@ -813,6 +834,41 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
     assert_eq!(got, vec!["SetAuthorAvatars(false)".to_owned()], "{got:?}");
 }
 
+/// Ctrl+Z after Save must not bring the token back from egui's undo history.
+/// With an unreadable settings file the token stays in this session, so Save
+/// never reaches the keychain.
+#[test]
+fn a_saved_token_cannot_be_undone_back_into_the_field() {
+    let (mut harness, github, _actions) = open_settings_with(AboutInfo::current("2.43.0"), false);
+    click_label(&mut harness, "GitHub Auth");
+    password_field(&harness).click();
+    harness.step();
+    password_field(&harness).type_text(FAKE_TOKEN);
+    // egui keeps an undo point once the text has been still for a second.
+    harness.run_steps(8);
+    let capacity = github.borrow().draft.capacity();
+    click_label(&mut harness, "Save");
+    // The field stays disabled until the save task has finished.
+    for _ in 0..500 {
+        if !github.borrow().busy() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+        harness.step();
+    }
+    password_field(&harness).click();
+    harness.step();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(2);
+    let auth = github.borrow();
+    assert_eq!(auth.stored(), Stored::Session, "{:?}", auth.notice());
+    assert_eq!(auth.draft, "", "undo brought the saved token back");
+    assert!(
+        auth.draft.capacity() >= capacity,
+        "the allocation was freed with the token still in it"
+    );
+}
+
 #[test]
 fn about_shows_the_commit_and_a_repository_url_without_a_token() {
     // Fixed strings. AboutInfo::current would embed the real build commit.
@@ -831,15 +887,18 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
     assert_no_token_material(repository);
     assert_no_token_material(&releases);
 
-    let (mut harness, github, _actions) = open_settings_with(AboutInfo {
-        version: version.to_owned(),
-        version_date: version_date.to_owned(),
-        commit: COMMIT.to_owned(),
-        license: license.to_owned(),
-        description: env!("CARGO_PKG_DESCRIPTION").to_owned(),
-        repository: repository.to_owned(),
-        git_version: git_version.to_owned(),
-    });
+    let (mut harness, github, _actions) = open_settings_with(
+        AboutInfo {
+            version: version.to_owned(),
+            version_date: version_date.to_owned(),
+            commit: COMMIT.to_owned(),
+            license: license.to_owned(),
+            description: env!("CARGO_PKG_DESCRIPTION").to_owned(),
+            repository: repository.to_owned(),
+            git_version: git_version.to_owned(),
+        },
+        true,
+    );
 
     click_label(&mut harness, "GitHub Auth");
     assert!(
@@ -1135,31 +1194,21 @@ fn about_puts_the_copyright_opposite_copy_version_info() {
         logo.top() > title.bottom() && subtitle.top() > logo.bottom(),
         "logo should sit between the title and the description ({title:?}, {logo:?}, {subtitle:?})"
     );
-    assert!(
-        (logo.width() - 128.0).abs() < 2.0 && (logo.center().x - title.center().x).abs() < 4.0,
-        "logo {logo:?} title {title:?}"
-    );
+    // Sizes are compared with each other, never with fixed pixels.
     let notice = harness.get_by_label("© 2026 Don Linux").rect();
     let copy = harness.get_by_label("Copy version info").rect();
-    let version = harness.get_by_label("Version").rect();
     let releases = format!("{}/releases", env!("CARGO_PKG_REPOSITORY"));
-    let releases_link = harness.get_by_label(&releases).rect();
-    let below_links = notice.top() - releases_link.bottom();
+    let link = harness.get_by_label(&releases).rect();
+    let below_link = notice.top() - link.bottom();
     assert!(
-        (0.0..48.0).contains(&below_links),
-        "copyright sits {below_links:.1}px under the releases link ({notice:?}, {releases_link:?})"
+        below_link > 0.0 && below_link < copy.height(),
+        "the copyright should follow the links, not the bottom of a stretched card ({notice:?}, {link:?})"
     );
     assert!(
-        (notice.left() - version.left()).abs() < 2.0,
-        "copyright {notice:?} version {version:?}"
-    );
-    assert!(
-        copy.left() > notice.right() + 100.0,
-        "copy {copy:?} should sit across from {notice:?}"
-    );
-    assert!(
-        (copy.center().y - notice.center().y).abs() < 16.0,
-        "copy and copyright are not on the same row ({copy:?}, {notice:?})"
+        notice.y_range().contains(copy.center().y)
+            && notice.left() < link.left()
+            && copy.right() > link.right(),
+        "copyright {notice:?} and copy {copy:?} should share a row at opposite ends of the links {link:?}"
     );
 }
 

@@ -2170,8 +2170,6 @@ fn clamp_fraction(fraction: f32, usable: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::time::Instant;
 
     #[cfg(unix)]
     use alacritty_terminal::index::Line;
@@ -2417,6 +2415,7 @@ mod tests {
             ])
             .env("SHELL", "./sh")
             .env("CTHULHU_TERMINAL_RELATIVE_SHELL_DIR", dir.path())
+            .current_dir(dir.path())
             .output()
             .expect("spawn child test");
 
@@ -2431,7 +2430,8 @@ mod tests {
     }
 
     /// Re-exec target for [`relative_shell_does_not_execute_a_planted_binary`].
-    /// `SHELL=./sh` is set on this process only.
+    /// `SHELL=./sh` and the planted folder as working directory are set on this
+    /// process only, as when the app is started from inside the repository.
     #[cfg(unix)]
     #[test]
     #[ignore = "helper run by relative_shell_does_not_execute_a_planted_binary"]
@@ -2448,11 +2448,21 @@ mod tests {
             Err(error) => panic!("{error}"),
         };
         let closed = thread::spawn(move || closer.run());
-        thread::sleep(Duration::from_millis(400));
+        // The planted script leaves the marker and prints nothing; the shell
+        // that should start prints a prompt. Stop at whichever comes first.
+        let mut screen = String::new();
+        for _ in 0..500 {
+            screen = screen_text(&session);
+            if marker.exists() || !screen.trim().is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         assert!(
             !marker.exists(),
             "relative SHELL executed the planted binary"
         );
+        assert!(!screen.trim().is_empty(), "no shell printed a prompt");
         drop(session);
         let _ = closed.join();
     }
@@ -2605,7 +2615,7 @@ wait();
 END
 "#;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn screen_text(session: &ShellSession) -> String {
         let term = session.term.lock();
         let mut text = String::new();
@@ -3018,13 +3028,17 @@ END
             thread::sleep(Duration::from_millis(20));
         }
         assert!(saw_exit, "shell did not exit");
-        let pid = std::process::id();
+        let before = session.size;
         let mut bigger = metrics.clone();
         bigger.cols = 100;
         bigger.rows = 40;
         session.resize(&bigger, 2.0);
-        session.resize(&bigger, 1.0);
-        assert_eq!(std::process::id(), pid);
+        // A resize reaches TIOCSWINSZ, and alacritty exits the process when
+        // that fails on a hung-up pty.
+        assert!(
+            same_window_size(session.size, before),
+            "an exited shell was resized"
+        );
         drop(session);
         let _ = closed.join();
     }
@@ -3394,18 +3408,19 @@ END
     /// that is not blank.
     #[cfg(unix)]
     fn sent_until(harness: &Harness<'_, Strip>, end: &str) -> String {
-        let started = Instant::now();
-        loop {
-            let text: String = {
+        let mut text = String::new();
+        // A bound for a hung shell, not a speed check: 500 looks 10 ms apart.
+        for _ in 0..500 {
+            text = {
                 let term = harness.state().session().term.lock();
                 term.grid().display_iter().map(|cell| cell.c).collect()
             };
             if let Some(at) = text.find(end) {
                 return text[..at].trim_start().to_owned();
             }
-            assert!(started.elapsed() < Duration::from_secs(5), "{text}");
             std::thread::sleep(Duration::from_millis(10));
         }
+        panic!("{end:?} never reached the screen:\n{text}");
     }
 
     /// The bytes `act` sends, as `cat -v` shows them, after the screen and
@@ -3950,6 +3965,15 @@ END
             let found = (hit.row, hit.col, hit.point, hit.side);
             assert_eq!(found, (row, col, point, side), "{x},{y}");
         }
+        // Painting agrees: the middle of a painted cell hits that cell, and a
+        // wide character covers two from the same corner.
+        for (col, row) in [(0, 0), (3, 2), (79, 23)] {
+            let cell = cell_rect(rect.min, &metrics, col, row, false);
+            let hit = hit_at(rect, cell.center(), &metrics, 0);
+            let wide = cell_rect(rect.min, &metrics, col, row, true);
+            let found = (hit.col, hit.row, wide.min, wide.width());
+            assert_eq!(found, (col, row, cell.min, 2.0 * cell.width()));
+        }
     }
 
     /// Colors the program did not set are this widget's. Programs such as vim
@@ -4063,22 +4087,6 @@ END
                 }
             }
             assert_eq!((painted.as_slice(), lines), (texts, rects), "{case}");
-        }
-    }
-
-    /// (column, row, wide, cell) for 8x16 cells from (100, 50). A wide
-    /// character takes two columns.
-    #[test]
-    fn cells_are_laid_out_from_the_origin() {
-        let metrics = grid_metrics(80, 24, 8.0, 16.0);
-        for (col, row, wide, [left, top, right]) in [
-            (0, 0, false, [100.0, 50.0, 108.0]),
-            (3, 2, false, [124.0, 82.0, 132.0]),
-            (3, 2, true, [124.0, 82.0, 140.0]),
-        ] {
-            let cell = cell_rect(Pos2::new(100.0, 50.0), &metrics, col, row, wide);
-            let expected = Rect::from_x_y_ranges(left..=right, top..=top + 16.0);
-            assert_eq!(cell, expected, "{col},{row} wide {wide}");
         }
     }
 }

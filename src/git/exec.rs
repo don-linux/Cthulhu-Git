@@ -348,24 +348,16 @@ fn macos_gui_path_dirs(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Sets [`git_child_path`] on `command`, or leaves an inherited PATH that is
-/// already that. When nothing usable is left PATH is removed: an empty PATH
-/// would search the working directory.
+/// Sets [`git_child_path`] on `command`. When nothing usable is left PATH is
+/// removed: execvp treats an empty PATH as "search the working directory",
+/// which is the repository.
 fn apply_child_path(command: &mut Command, parent_path: Option<&OsStr>, extras: &[PathBuf]) {
     let path = git_child_path(parent_path.unwrap_or_default(), extras);
-    // An inherited empty PATH compares equal to the filtered result, and it is
-    // the one value that must still be removed: execvp treats it as "search
-    // the working directory", which is the repository.
-    if path.is_empty() {
-        if parent_path.is_some() {
-            command.env_remove("PATH");
-        }
-        return;
+    if !path.is_empty() {
+        command.env("PATH", path);
+    } else if parent_path.is_some() {
+        command.env_remove("PATH");
     }
-    if parent_path == Some(path.as_os_str()) {
-        return;
-    }
-    command.env("PATH", path);
 }
 
 /// The single place where git processes are built, so every invocation
@@ -1195,7 +1187,10 @@ mod tests {
         let error = GitError::BadOverride(PathBuf::from("/nope"));
         assert_eq!(
             error.to_string(),
-            "CTHULHU_GIT is set to /nope, which is not an executable file."
+            format!(
+                "{} is set to /nope, which is not an executable file.",
+                crate::git::OVERRIDE_VAR
+            )
         );
     }
 
@@ -1255,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_child_path_sets_only_a_path_that_changes() {
+    fn the_child_path_keeps_only_absolute_entries_and_is_never_empty() {
         let usr = abs("/usr/bin");
         let brew = [PathBuf::from(abs("/brew/bin"))];
         let clean = joined(std::slice::from_ref(&usr));
@@ -1265,17 +1260,17 @@ mod tests {
         let empty = OsString::new();
         // Unix refuses `:` in a PATH entry. Windows quotes `;` and refuses `"`.
         let unjoinable = OsString::from(if cfg!(windows) { r#"C:\a"b"# } else { "/a:b" });
-        // `None`: inherited. `Some(None)`: removed. `Some(Some(path))`: set.
+        // The PATH the child sees: the parent's, unless the command sets or removes it.
         for (parent, extras, expected) in [
-            (Some(&clean), &[][..], None),
+            (Some(&clean), &[][..], Some(clean.clone())),
             (None, &[][..], None),
-            (Some(&dirty), &[][..], Some(Some(clean.clone()))),
-            (Some(&only_relative), &[][..], Some(None)),
-            (Some(&empty), &[][..], Some(None)),
-            (Some(&clean), &brew[..], Some(Some(with_brew))),
-            (None, &brew[..], Some(Some(joined(&[abs("/brew/bin")])))),
+            (Some(&dirty), &[][..], Some(clean.clone())),
+            (Some(&only_relative), &[][..], None),
+            (Some(&empty), &[][..], None),
+            (Some(&clean), &brew[..], Some(with_brew)),
+            (None, &brew[..], Some(joined(&[abs("/brew/bin")]))),
             // A PATH that cannot be joined is removed, never kept unfiltered.
-            (Some(&clean), &[PathBuf::from(&unjoinable)][..], Some(None)),
+            (Some(&clean), &[PathBuf::from(&unjoinable)][..], None),
         ] {
             #[expect(
                 clippy::disallowed_methods,
@@ -1283,11 +1278,11 @@ mod tests {
             )]
             let mut command = Command::new("git");
             apply_child_path(&mut command, parent.map(OsString::as_os_str), extras);
-            let path = command
-                .get_envs()
-                .find(|(key, _)| *key == "PATH")
-                .map(|(_, value)| value.map(OsStr::to_os_string));
-            assert_eq!(path, expected, "{parent:?} + {extras:?}");
+            let seen = match command.get_envs().find(|(key, _)| *key == "PATH") {
+                Some((_, value)) => value.map(OsStr::to_os_string),
+                None => parent.cloned(),
+            };
+            assert_eq!(seen, expected, "{parent:?} + {extras:?}");
         }
     }
 

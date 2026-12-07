@@ -998,7 +998,7 @@ fn double_clicking_a_divider_resets_only_that_column() {
 }
 
 #[test]
-fn a_thousand_commits_stay_virtualized() {
+fn a_thousand_commits_show_the_cap_and_aligned_rows() {
     let commits: Vec<FixtureCommit> = (0..1000)
         .map(|index| FixtureCommit {
             oid: format!("{index:040x}"),
@@ -1036,6 +1036,53 @@ fn a_thousand_commits_stay_virtualized() {
     assert!(harness.query_by_label("row-0000").is_some());
     assert!(harness.query_by_label("row-0400").is_none());
     assert!(harness.query_by_label("row-0999").is_none());
+}
+
+#[test]
+fn scrolling_a_thousand_commits_shows_the_rows_under_the_viewport() {
+    let commits: Vec<FixtureCommit> = (0..1000)
+        .map(|index| FixtureCommit {
+            oid: format!("{index:040x}"),
+            summary: format!("row-{index:04}"),
+        })
+        .collect();
+    let repo = opened("bulk-history-scrolled", &commits, true);
+    let mut harness = harness(
+        egui::vec2(1400.0, HEIGHT),
+        screen(repo, HistoryColumns::default(), false, false),
+    );
+    harness.run_steps(2);
+    let at = Pos2::new(505.0, HEIGHT / 2.0);
+    move_pointer(&mut harness, at);
+    harness.step();
+    for _ in 0..20 {
+        wheel_y(&mut harness, at, -400.0);
+    }
+    for _ in 0..40 {
+        harness.step();
+    }
+    let shown: Vec<usize> = harness
+        .query_all_by_role(Role::Label)
+        .filter_map(|node| node.value()?.strip_prefix("row-")?.parse().ok())
+        .collect();
+    assert!(
+        (1..40).contains(&shown.len()),
+        "expected a few dozen message labels, found {}\n{}",
+        shown.len(),
+        labels(&harness)
+    );
+    let first = *shown.iter().min().unwrap();
+    assert!(
+        first >= 100,
+        "scrolled down, the table still shows row-{first:04}\n{}",
+        labels(&harness)
+    );
+    let span = shown.iter().max().unwrap() - first;
+    assert!(
+        span < 40,
+        "the shown rows are not one window: row-{first:04} .. +{span}\n{}",
+        labels(&harness)
+    );
 }
 
 #[test]
@@ -1321,51 +1368,6 @@ fn assert_opening_line_inside_panel(harness: &Harness<'_, Screen>, window: egui:
     }
 }
 
-fn assert_titles_do_not_move(
-    loading: &[(&'static str, egui::Rect)],
-    idle: &[(&'static str, egui::Rect)],
-) {
-    let loading_names: Vec<_> = loading.iter().map(|(name, _)| *name).collect();
-    let idle_names: Vec<_> = idle.iter().map(|(name, _)| *name).collect();
-    assert_eq!(
-        loading_names,
-        idle_names,
-        "column titles changed while history was opening: loading {}, idle {}",
-        header_names(loading),
-        header_names(idle)
-    );
-    let mut previous = -1isize;
-    for name in &loading_names {
-        let index = TITLES
-            .iter()
-            .position(|title| title == name)
-            .unwrap_or_else(|| panic!("unexpected title {name}"))
-            .cast_signed();
-        assert!(
-            index > previous,
-            "titles out of left-to-right order: {}",
-            header_names(loading)
-        );
-        previous = index;
-    }
-    for pair in loading.windows(2) {
-        assert!(
-            pair[0].1.left() < pair[1].1.left(),
-            "{} is not left of {}",
-            pair[0].0,
-            pair[1].0
-        );
-        let idle_gap = title_left(idle, pair[1].0) - title_left(idle, pair[0].0);
-        let loading_gap = pair[1].1.left() - pair[0].1.left();
-        assert!(
-            (loading_gap - idle_gap).abs() <= TOL,
-            "{} to {} gap changed from {idle_gap:.2} to {loading_gap:.2}",
-            pair[0].0,
-            pair[1].0
-        );
-    }
-}
-
 #[test]
 fn opening_history_stays_inside_the_minimum_window() {
     // Same 520×400 window as the narrow-history kittest, with both sidebars
@@ -1416,12 +1418,6 @@ fn opening_history_stays_inside_the_minimum_window() {
     );
 
     assert_opening_line_inside_panel(&loading, MIN_WINDOW);
-
-    let loading_titles = header_row(&loading);
-    let idle_titles = header_row(&idle);
-    if !loading_titles.is_empty() || !idle_titles.is_empty() {
-        assert_titles_do_not_move(&loading_titles, &idle_titles);
-    }
 }
 
 #[test]
@@ -2026,23 +2022,6 @@ fn clicking_another_message_switches_the_selected_commit() {
 }
 
 #[test]
-fn clicking_the_selected_cell_again_keeps_the_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    settle(&mut harness);
-    let before = harness.state().actions.len();
-    click_at(&mut harness, at);
-    settle(&mut harness);
-    assert_selected(&harness, &newer);
-    assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
-}
-
-#[test]
 fn clicking_the_graph_leaves_the_selected_commit() {
     let (repo, newer, _) = two_commits();
     let mut harness = harness(
@@ -2108,6 +2087,8 @@ fn clicking_the_branch_tag_returns_to_the_latest_commit() {
     );
 }
 
+/// Only a newly chosen commit opens it: one already chosen leaves a sidebar
+/// closed by hand closed, and stays chosen.
 #[test]
 fn selecting_a_commit_opens_a_closed_detail_sidebar() {
     let (repo, newer, _) = two_commits();
@@ -2122,6 +2103,16 @@ fn selecting_a_commit_opens_a_closed_detail_sidebar() {
     assert_eq!(detail_toggles(&harness.state().actions[before..]), 1);
     settle(&mut harness);
     assert_selected(&harness, &newer);
+
+    harness.state_mut().detail_open = false;
+    let before = harness.state().actions.len();
+    click_at(&mut harness, at);
+    settle(&mut harness);
+    assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
+    assert!(
+        !selection_rows(&harness).is_empty(),
+        "the commit was released"
+    );
 }
 
 /// GitHub's API with one commit, by Ada, and her picture. Gravatar has

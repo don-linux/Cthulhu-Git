@@ -182,6 +182,9 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
     local.git(&["commit", "-m", "local"]);
     local.git(&["config", "pull.rebase", "true"]);
     local.git(&["config", "branch.main.rebase", "true"]);
+    // Without an identity a pull that merged or rebased would stop before writing anything, and pass.
+    local.git(&["config", "user.name", "cthulhu"]);
+    local.git(&["config", "user.email", "cthulhu@example.invalid"]);
 
     let head = local.git(&["rev-parse", "HEAD"]);
     let error = pull_ff_only(&local.git, &local.root).expect_err("divergent pull");
@@ -419,7 +422,8 @@ fn branches_report_commit_counts_and_ahead_behind() {
 fn graph_and_latest_commit_read_co_author_trailers() {
     let fixture = Fixture::with_commit();
     fixture.commit(
-        "Seal the vault\n\nThe body mentions Co-authored-by: inline, which is not a trailer.\n\n\
+        "Seal the vault\n\nCo-authored-by: Body Mention <body@miskatonic.test>\n\
+         opens a body paragraph, which is not the trailer block.\n\n\
          Co-authored-by: Ada Voss <ada@miskatonic.test>\n\
          Co-authored-by: cthulhu <old-address@example.invalid>\n\
          Co-authored-by: Ada Voss <ADA@miskatonic.test>",
@@ -501,7 +505,12 @@ fn commit_hover_reads_the_message_dates_and_short_stat() {
     let empty = commit_hover(&fixture.git, &info.root, &empty_oid).expect("empty commit");
     assert_eq!(empty.stats, None);
 
-    assert!(commit_hover(&fixture.git, &info.root, "--output=/tmp/x").is_err());
+    // An option-shaped hash must never reach git: `--output` writes a file.
+    let written = info.root.join("written");
+    let option = format!("--output={}", written.display());
+    assert!(commit_hover(&fixture.git, &info.root, &option).is_err());
+    assert!(file_diff(&fixture.git, &info.root, &option, "README.md", None).is_err());
+    assert!(!written.exists(), "git show ran with {option}");
 }
 
 #[test]

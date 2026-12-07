@@ -10,7 +10,7 @@ use std::process::ExitStatus;
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
 
-use super::exec::{GitError, GitVersion, MIN_GIT_VERSION, classify_failure};
+use super::exec::{GitError, GitVersion, classify_failure};
 use super::log::{SHORT_OID_LEN, short_oid};
 use crate::settings::{FILE_NAME, HistoryColumns, MAX_RECENT_REPOSITORIES, Settings};
 
@@ -68,19 +68,6 @@ fn arb_stderr() -> impl Strategy<Value = String> {
             "fatal: not a git repository (or any of the parent directories): .git".to_owned(),
         ),
     ]
-}
-
-fn version_meets_floor(version: &GitVersion) -> bool {
-    if version.numbers() < (2, 15, 0) {
-        return false;
-    }
-    let rest = version
-        .raw
-        .trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.');
-    let rest = rest.to_ascii_lowercase();
-    !["-rc", "-alpha", "-beta", "-pre"]
-        .iter()
-        .any(|marker| rest.starts_with(marker))
 }
 
 fn line_is_not_a_repository(stderr: &str) -> bool {
@@ -147,18 +134,26 @@ proptest! {
     #![proptest_config(proptest_config())]
 
     #[test]
-    fn git_version_parse_never_panics_and_matches_numeric_prefix(input in arb_version_input()) {
-        assert_eq!(MIN_GIT_VERSION, (2, 15, 0));
+    fn git_version_parse_never_panics_and_matches_numeric_prefix(
+        input in arb_version_input(),
+        numbers in (0u32..4, 0u32..60, 0u32..10),
+        suffix in prop::sample::select(&[
+            "", ".windows.1", " (Apple Git-154)", "-rc0", "-RC2", "-alpha", "-beta2", "-pre1",
+        ][..]),
+    ) {
         if let Some(parsed) = GitVersion::parse(&input) {
             assert_eq!(parsed.numbers(), (parsed.major, parsed.minor, parsed.patch));
             assert_ne!(parsed.raw, "");
             assert_eq!(parsed.raw.trim(), parsed.raw);
             assert_eq!(parsed.to_string(), parsed.raw);
-            assert_eq!(parsed.is_supported(), version_meets_floor(&parsed));
-            if input.contains("-rc") || input.contains("-alpha") {
-                assert!(!parsed.is_supported(), "{input:?}");
-            }
         }
+        // Versions around the floor, with the suffixes real builds print.
+        let (major, minor, patch) = numbers;
+        let line = format!("git version {major}.{minor}.{patch}{suffix}");
+        let parsed = GitVersion::parse(&line).expect("version");
+        assert_eq!(parsed.numbers(), numbers, "{line:?}");
+        let prerelease = suffix.starts_with('-');
+        assert_eq!(parsed.is_supported(), numbers >= (2, 15, 0) && !prerelease, "{line:?}");
     }
 
     #[test]

@@ -395,6 +395,18 @@ fn diverged_pull_setup(configure: impl Fn(&Path, &Path, &Git)) -> DivergedPullSe
         ],
     );
 
+    // Without an identity a pull that merged or rebased would stop before writing anything, and pass.
+    for (key, value) in [
+        ("user.name", "cthulhu"),
+        ("user.email", "cthulhu@example.invalid"),
+    ] {
+        repo_git(
+            &origin.git,
+            local_tmp.path(),
+            &local_root,
+            &["config", "--local", key, value],
+        );
+    }
     configure(local_tmp.path(), &local_root, &origin.git);
 
     let head_before = repo_git(

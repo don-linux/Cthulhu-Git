@@ -366,6 +366,7 @@ mod tests {
         }
     }
 
+    // The only test that sees `--no-rebase` in CI: it changes git 2.15–2.33, and CI runs a newer git.
     #[test]
     fn pull_is_fast_forward_only() {
         assert_eq!(PULL_FF_ONLY_ARGS, ["pull", "--ff-only", "--no-rebase"]);

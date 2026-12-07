@@ -914,10 +914,9 @@ mod tests {
 
     #[test]
     fn a_long_message_is_cut_on_a_character_and_a_long_diff_says_so() {
-        let long = format!("á{}", "b".repeat(MAX_MESSAGE_BYTES));
-        let cut = cut_message(long);
-        assert!(cut.ends_with('…'));
-        assert!(cut.len() <= MAX_MESSAGE_BYTES + '…'.len_utf8());
+        // The two bytes of «á» straddle the limit, so the cut falls before it.
+        let kept = "b".repeat(MAX_MESSAGE_BYTES - 1);
+        assert_eq!(cut_message(format!("{kept}ábbb")), format!("{kept}…"));
         assert_eq!(cut_message("short".to_owned()), "short");
 
         let mut text = String::from("diff --git a/f b/f\n");
@@ -1086,22 +1085,19 @@ mod tests {
     }
 
     #[test]
-    fn folding_thousands_of_author_aliases_stays_fast() {
+    fn folding_a_million_author_aliases_keeps_every_email() {
+        // A fold that compared each alias with every earlier one would not
+        // finish inside the CI job; this one is a single pass.
+        const N: usize = 1_000_000;
         let mut author = Person::new("A", "a@x.test");
         let recorded = author.clone();
-        let co_authors: Vec<_> = (0..8_000)
+        let co_authors: Vec<_> = (0..N)
             .map(|n| Person::new("A", format!("a{n}@x.test")))
             .collect();
-        let started = std::time::Instant::now();
         let kept = fold_with_recorded(&mut author, &recorded, co_authors);
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < std::time::Duration::from_secs(2),
-            "folding 8000 aliases took {elapsed:?}"
-        );
         assert_eq!(kept.len(), 0);
-        assert_eq!(author.aliases.len(), 8_000);
-        assert_eq!(author.emails().len(), 8_001);
+        assert_eq!(author.aliases.len(), N);
+        assert_eq!(author.emails().len(), N + 1);
     }
 
     fn hover_record(message: &[u8], numstat: &[u8]) -> Vec<u8> {

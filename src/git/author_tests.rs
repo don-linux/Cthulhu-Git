@@ -646,8 +646,29 @@ proptest! {
     #![proptest_config(proptest_config())]
 
     #[test]
-    fn parse_graph_log_never_panics(bytes in arb_bytes()) {
-        let _ = parse_graph_log(&bytes);
+    fn parse_graph_log_never_panics(
+        bytes in arb_bytes(),
+        commit in arb_commit(),
+        cut in any::<prop::sample::Index>(),
+        at in any::<prop::sample::Index>(),
+        byte in any::<u8>(),
+    ) {
+        // Random bytes stop at the first field. A real record cut short or
+        // with one byte changed reaches the identity, summary and trailer code.
+        let trailers = render_trailers(&commit.trailers, commit.upper_key, commit.tab, commit.crlf);
+        let record = graph_record(
+            &commit.oid,
+            &commit.parents.join(" "),
+            &commit.name,
+            &commit.email,
+            &commit.subject,
+            &trailers,
+        );
+        let mut changed = record.clone();
+        changed[at.index(record.len())] = byte;
+        for input in [&bytes[..], &record[..cut.index(record.len() + 1)], &changed[..]] {
+            let _ = parse_graph_log(input);
+        }
     }
 
     #[test]
@@ -729,8 +750,25 @@ proptest! {
     #[test]
     fn fold_co_authors_keeps_author_identity(
         author in arb_person(),
-        co_authors in prop::collection::vec(arb_person(), 0..=6),
+        others in prop::collection::vec((0..3u8, arb_person()), 0..=6),
     ) {
+        // Some co-authors take the author's name or address in another case
+        // and with spaces around it, so the alias and drop branches both run.
+        // When two co-authors share an address the first one decides, which
+        // this property does not model, so a repeated address is left out.
+        let mut seen = HashSet::new();
+        let co_authors: Vec<Person> = others
+            .into_iter()
+            .map(|(kind, person)| match kind {
+                0 => person,
+                1 => Person::new(format!(" {} ", author.name.to_uppercase()), person.email),
+                _ => Person::new(person.name, format!(" {} ", author.email.to_uppercase())),
+            })
+            .filter(|person| {
+                let key = norm_email(&person.email);
+                key == norm_email(&author.email) || seen.insert(key)
+            })
+            .collect();
         let mut folded = author.clone();
         let kept = fold_co_authors(&mut folded, co_authors.clone());
         assert_eq!(folded.name, author.name);

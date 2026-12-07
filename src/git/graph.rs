@@ -868,7 +868,6 @@ mod tests {
         let asked = oids_to_follow(&tips);
         assert_eq!(asked.len(), MAX_TIPS);
         assert_eq!(asked[0], "f".repeat(40));
-        assert_eq!(tips.len().saturating_sub(MAX_TIPS), 1);
     }
     const OID_C: &str = "8b137891791fe96927ad78e64b0aad7bded08eec";
 
@@ -1539,44 +1538,28 @@ mod tests {
 
     #[test]
     fn unchecking_a_branch_does_not_recolor_the_ones_still_shown() {
-        let shown = [
-            choice("feature", OID_A, true, Some(1), true),
-            choice("main", OID_B, false, Some(50), true),
-            choice("topic", OID_C, false, Some(40), true),
-        ];
-        let hidden = [
-            choice("feature", OID_A, true, Some(1), true),
-            choice("main", OID_B, false, Some(50), true),
-            choice("topic", OID_C, false, Some(40), false),
-        ];
-        let before = graph_tips(&shown, None);
-        let after = graph_tips(&hidden, None);
-        assert_eq!(
-            before
-                .iter()
-                .find(|tip| tip.name == "feature")
-                .unwrap()
-                .color,
-            after
-                .iter()
-                .find(|tip| tip.name == "feature")
-                .unwrap()
-                .color
-        );
-        assert_eq!(
-            after
-                .iter()
-                .find(|tip| tip.name == "feature")
-                .unwrap()
-                .color,
-            1
-        );
-        assert!(
-            after
-                .iter()
-                .any(|tip| tip.name == "main" && tip.principal && tip.color == 0)
-        );
-        assert!(after.iter().all(|tip| tip.name != "topic"));
+        // (name, color, principal) of each tip shown with one row unchecked.
+        let tips = |unchecked: &str| -> Vec<(String, usize, bool)> {
+            let branches = ["feature", "main", "topic"].map(|name| {
+                let (oid, when) = match name {
+                    "feature" => (OID_A, 1),
+                    "main" => (OID_B, 50),
+                    _ => (OID_C, 40),
+                };
+                choice(name, oid, name == "feature", Some(when), name != unchecked)
+            });
+            graph_tips(&branches, None)
+                .into_iter()
+                .map(|tip| (tip.name, tip.color, tip.principal))
+                .collect()
+        };
+        let row = |name: &str, color, principal| (name.to_owned(), color, principal);
+        let feature = row("feature", 1, false);
+        let main = row("main", 0, true);
+        let topic = row("topic", 3, false);
+        assert_eq!(tips(""), [feature.clone(), main.clone(), topic.clone()]);
+        assert_eq!(tips("feature"), [main.clone(), topic]);
+        assert_eq!(tips("topic"), [feature, main]);
     }
 
     #[test]
@@ -1599,6 +1582,16 @@ mod tests {
             choice("trunk", OID_B, false, Some(1), true),
         ];
         assert_eq!(principal_name(&graph_tips(&trunk, None)), "trunk");
+
+        // With more than one checked, the order of the names decides, not the dates.
+        let all_three = [
+            choice("feature", OID_A, false, Some(90), true),
+            choice("trunk", OID_B, false, Some(3), true),
+            choice("master", OID_C, false, Some(2), true),
+            choice("main", OID_A, false, Some(1), true),
+        ];
+        assert_eq!(principal_name(&graph_tips(&all_three, None)), "main");
+        assert_eq!(principal_name(&graph_tips(&all_three[..3], None)), "master");
     }
 
     #[test]
