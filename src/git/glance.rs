@@ -168,41 +168,38 @@ fn count(text: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// (`git log -1` output, the date and subject the hover shows, or `None`).
     #[test]
-    fn commit_glance_keeps_a_separator_inside_the_subject() {
-        let mut stdout = b"2026-11-10 01:23\x1fAwaken\x1fthe sleeper".to_vec();
-        stdout.push(b'\n');
-        assert_eq!(
-            parse_commit_glance(&stdout),
-            Some(CommitGlance {
-                when: "2026-11-10 01:23".to_owned(),
-                subject: "Awaken\u{1f}the sleeper".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn commit_glance_allows_an_empty_subject() {
-        assert_eq!(
-            parse_commit_glance(b"2026-11-10 01:23\x1f\n"),
-            Some(CommitGlance {
-                when: "2026-11-10 01:23".to_owned(),
-                subject: String::new(),
-            })
-        );
-    }
-
-    #[test]
-    fn commit_glance_rejects_a_missing_separator_or_date() {
-        assert_eq!(parse_commit_glance(b"2026-11-10 01:23\n"), None);
-        assert_eq!(parse_commit_glance(b"\x1fAwaken\n"), None);
-        assert_eq!(parse_commit_glance(b"yesterday\x1fAwaken\n"), None);
-        assert_eq!(
-            parse_commit_glance(b"3170843-11-07 03:46\x1fFar\n").map(|glance| glance.when),
-            Some("3170843-11-07 03:46".to_owned())
-        );
-        assert_eq!(parse_commit_glance(b"999-12-31 18:00\x1fA\n"), None);
-        assert_eq!(parse_commit_glance(b""), None);
+    fn commit_glance_reads_the_date_and_the_whole_subject() {
+        type Shown = Option<(&'static str, &'static str)>;
+        let cases: [(&[u8], Shown); 8] = [
+            (
+                b"2026-11-10 01:23\x1fAwaken\x1fthe sleeper\n",
+                Some(("2026-11-10 01:23", "Awaken\u{1f}the sleeper")),
+            ),
+            (b"2026-11-10 01:23\x1f\n", Some(("2026-11-10 01:23", ""))),
+            (
+                b"3170843-11-07 03:46\x1fFar\n",
+                Some(("3170843-11-07 03:46", "Far")),
+            ),
+            (b"2026-11-10 01:23\n", None),
+            (b"\x1fAwaken\n", None),
+            (b"yesterday\x1fAwaken\n", None),
+            (b"999-12-31 18:00\x1fA\n", None),
+            (b"", None),
+        ];
+        for (stdout, expected) in cases {
+            let expected = expected.map(|(when, subject)| CommitGlance {
+                when: when.to_owned(),
+                subject: subject.to_owned(),
+            });
+            assert_eq!(
+                parse_commit_glance(stdout),
+                expected,
+                "{:?}",
+                String::from_utf8_lossy(stdout)
+            );
+        }
     }
 
     #[test]

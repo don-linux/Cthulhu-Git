@@ -2183,127 +2183,106 @@ mod tests {
     #[cfg(unix)]
     use egui_kittest::kittest::Queryable;
 
+    /// (host, `SHELL`, the passwd shell, names to unset, the program and its
+    /// arguments, or `None` for the Windows shell). A relative shell would
+    /// resolve against the repository the terminal opens in, so it never runs.
     #[test]
-    fn shell_argv_follows_shell_login_and_unset() {
-        let bash =
-            shell_argv(HostOs::Linux, Some(OsStr::new("/bin/bash")), None, &[]).expect("bash");
-        assert_eq!(bash.program, "/bin/bash");
-        assert_eq!(bash.args, Vec::<String>::new());
-
-        let login =
-            shell_argv(HostOs::Macos, Some(OsStr::new("/bin/bash")), None, &[]).expect("login");
-        assert_eq!(login.program, "/bin/bash");
-        assert_eq!(login.args, ["-l"]);
-
-        let scrubbed = shell_argv(
-            HostOs::Macos,
-            Some(OsStr::new("/bin/bash")),
-            None,
-            &["GIT_DIR", "GH_TOKEN"],
-        )
-        .expect("scrubbed");
-        assert_eq!(scrubbed.program, "/usr/bin/env");
-        assert_eq!(
-            scrubbed.args,
-            ["-u", "GIT_DIR", "-u", "GH_TOKEN", "--", "/bin/bash", "-l"]
+    fn shell_argv_runs_an_absolute_shell_and_unsets_only_safe_names() {
+        use HostOs::{Linux, Macos, Windows};
+        type Expected = Option<(&'static str, &'static [&'static str])>;
+        type Case = (
+            HostOs,
+            Option<&'static str>,
+            Option<&'static str>,
+            &'static [&'static str],
+            Expected,
         );
-
-        let passwd =
-            shell_argv(HostOs::Linux, None, Some("/bin/bash"), &["GIT_EXEC_PATH"]).expect("passwd");
-        assert_eq!(passwd.program, "/usr/bin/env");
-        assert_eq!(passwd.args, ["-u", "GIT_EXEC_PATH", "--", "/bin/bash"]);
-
-        let fallback =
-            shell_argv(HostOs::Linux, Some(OsStr::new("")), None, &[]).expect("fallback");
-        assert_eq!(fallback.program, "/bin/sh");
-
-        let windows = shell_argv(
-            HostOs::Windows,
-            Some(OsStr::new("/bin/bash")),
-            None,
-            &["GIT_DIR"],
-        );
-        assert_windows_shell(windows);
-    }
-
-    #[test]
-    fn shell_argv_skips_an_unsafe_unset_name() {
-        let argv = shell_argv(
-            HostOs::Linux,
-            Some(OsStr::new("/bin/sh")),
-            None,
-            &["GIT_DIR;touch /tmp/x", "GH_TOKEN"],
-        )
-        .expect("argv");
-        assert_eq!(argv.args, ["-u", "GH_TOKEN", "--", "/bin/sh"]);
-    }
-
-    #[test]
-    fn shell_argv_rejects_a_relative_shell() {
-        for relative in ["./sh", "bash", "bin/zsh", "../sh"] {
-            let argv =
-                shell_argv(HostOs::Linux, Some(OsStr::new(relative)), None, &[]).expect("relative");
-            assert_eq!(argv.program, "/bin/sh", "{relative}");
-            assert!(argv.args.iter().all(|arg| arg != relative), "{relative}");
-
-            let wrapped = shell_argv(
-                HostOs::Linux,
-                Some(OsStr::new(relative)),
+        let env_sh: &[&str] = &["-u", "GIT_DIR", "--", "/bin/sh"];
+        let mut cases: Vec<Case> = vec![
+            (
+                Linux,
+                Some("/bin/bash"),
+                None,
+                &[],
+                Some(("/bin/bash", &[])),
+            ),
+            (
+                Macos,
+                Some("/bin/bash"),
+                None,
+                &[],
+                Some(("/bin/bash", &["-l"])),
+            ),
+            (
+                Macos,
+                Some("/bin/bash"),
+                None,
+                &["GIT_DIR", "GH_TOKEN"],
+                Some((
+                    "/usr/bin/env",
+                    &["-u", "GIT_DIR", "-u", "GH_TOKEN", "--", "/bin/bash", "-l"],
+                )),
+            ),
+            (
+                Linux,
+                None,
+                Some("/bin/bash"),
+                &["GIT_EXEC_PATH"],
+                Some(("/usr/bin/env", &["-u", "GIT_EXEC_PATH", "--", "/bin/bash"])),
+            ),
+            (Linux, Some(""), None, &[], Some(("/bin/sh", &[]))),
+            (
+                Linux,
+                Some("/bin/sh"),
+                None,
+                &["GIT_DIR;touch /tmp/x", "GH_TOKEN"],
+                Some(("/usr/bin/env", &["-u", "GH_TOKEN", "--", "/bin/sh"])),
+            ),
+            (
+                Linux,
+                Some("/bin/bash"),
                 None,
                 &["GIT_DIR"],
-            )
-            .expect("wrapped");
-            assert_eq!(wrapped.program, "/usr/bin/env", "{relative}");
-            let rendered = format!("{} {}", wrapped.program, wrapped.args.join(" "));
-            assert!(
-                !rendered.contains(relative),
-                "{relative} leaked into {rendered}"
-            );
-            assert_eq!(
-                wrapped.args,
-                ["-u", "GIT_DIR", "--", "/bin/sh"],
-                "{relative}"
-            );
+                Some(("/usr/bin/env", &["-u", "GIT_DIR", "--", "/bin/bash"])),
+            ),
+            (
+                Linux,
+                Some("./sh"),
+                Some("/bin/bash"),
+                &[],
+                Some(("/bin/bash", &[])),
+            ),
+            (
+                Linux,
+                Some("bash"),
+                Some("bin/zsh"),
+                &[],
+                Some(("/bin/sh", &[])),
+            ),
+            (Windows, Some("/bin/bash"), None, &["GIT_DIR"], None),
+            (Windows, Some("./sh"), None, &["GIT_DIR"], None),
+        ];
+        for relative in ["./sh", "bash", "bin/zsh", "../sh"] {
+            cases.push((Linux, Some(relative), None, &[], Some(("/bin/sh", &[]))));
+            cases.push((
+                Linux,
+                Some(relative),
+                None,
+                &["GIT_DIR"],
+                Some(("/usr/bin/env", env_sh)),
+            ));
         }
-
-        let bash =
-            shell_argv(HostOs::Linux, Some(OsStr::new("/bin/bash")), None, &[]).expect("bash");
-        assert_eq!(bash.program, "/bin/bash");
-        let wrapped_bash = shell_argv(
-            HostOs::Linux,
-            Some(OsStr::new("/bin/bash")),
-            None,
-            &["GIT_DIR"],
-        )
-        .expect("wrapped bash");
-        assert_eq!(wrapped_bash.program, "/usr/bin/env");
-        assert_eq!(wrapped_bash.args, ["-u", "GIT_DIR", "--", "/bin/bash"]);
-
-        let passwd = shell_argv(
-            HostOs::Linux,
-            Some(OsStr::new("./sh")),
-            Some("/bin/bash"),
-            &[],
-        )
-        .expect("passwd");
-        assert_eq!(passwd.program, "/bin/bash");
-
-        let relative_passwd = shell_argv(
-            HostOs::Linux,
-            Some(OsStr::new("bash")),
-            Some("bin/zsh"),
-            &[],
-        )
-        .expect("relative passwd");
-        assert_eq!(relative_passwd.program, "/bin/sh");
-
-        let windows = shell_argv(
-            HostOs::Windows,
-            Some(OsStr::new("./sh")),
-            None,
-            &["GIT_DIR"],
-        );
-        assert_windows_shell(windows);
+        for (host, shell, passwd, unset, expected) in cases {
+            let case = format!("{host:?} SHELL={shell:?} passwd={passwd:?} unset={unset:?}");
+            let argv = shell_argv(host, shell.map(OsStr::new), passwd, unset);
+            let Some((program, args)) = expected else {
+                assert_windows_shell(argv);
+                continue;
+            };
+            let argv = argv.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(argv.program, program, "{case}");
+            assert_eq!(argv.args, args, "{case}");
+        }
     }
 
     fn assert_windows_shell(argv: Result<ShellArgv, String>) {
@@ -3243,44 +3222,20 @@ END
     }
 
     #[test]
-    fn prompt_span_keeps_a_one_line_prompt() {
-        assert_eq!(prompt_on_screen(40, 16, b"$ "), 0..1);
-    }
-
-    #[test]
-    fn prompt_span_skips_the_blank_line_above_a_two_line_prompt() {
-        let bytes = b"\r\n~/repo on main\r\n> ";
-        assert_eq!(prompt_on_screen(40, 16, bytes), 1..3);
-    }
-
-    #[test]
-    fn prompt_span_counts_a_colored_space() {
-        let bytes = b"\x1b[41m \x1b[0m\r\n>";
-        assert_eq!(prompt_on_screen(40, 16, bytes), 0..2);
-    }
-
-    #[test]
-    fn prompt_span_counts_an_inverse_space() {
-        let bytes = b"\x1b[7m \x1b[0m\r\n>";
-        assert_eq!(prompt_on_screen(40, 16, bytes), 0..2);
-    }
-
-    #[test]
-    fn prompt_span_keeps_the_rows_nearest_the_cursor() {
-        let mut bytes = Vec::new();
-        for row in 0..10 {
-            if row > 0 {
-                bytes.extend_from_slice(b"\r\n");
-            }
-            bytes.push(b'x');
+    fn prompt_span_finds_the_prompt_rows() {
+        let ten_rows = ["x"; 10].join("\r\n");
+        // (case, columns, bytes the shell printed, rows of the prompt)
+        let cases: [(&str, usize, &[u8], Range<usize>); 6] = [
+            ("one line", 40, b"$ ", 0..1),
+            ("two-line prompt", 40, b"\r\n~/repo on main\r\n> ", 1..3),
+            ("a colored space", 40, b"\x1b[41m \x1b[0m\r\n>", 0..2),
+            ("an inverse space", 40, b"\x1b[7m \x1b[0m\r\n>", 0..2),
+            ("the rows nearest the cursor", 8, ten_rows.as_bytes(), 2..10),
+            ("blank line above", 40, b"hello\r\n\r\n$ ", 2..3),
+        ];
+        for (case, columns, bytes, rows) in cases {
+            assert_eq!(prompt_on_screen(columns, 16, bytes), rows, "{case:?}");
         }
-        assert_eq!(prompt_on_screen(8, 16, &bytes), 2..10);
-    }
-
-    #[test]
-    fn prompt_span_stops_at_a_blank_line_above_the_prompt() {
-        let bytes = b"hello\r\n\r\n$ ";
-        assert_eq!(prompt_on_screen(40, 16, bytes), 2..3);
     }
 
     /// The strip of a [`live_strip`] harness, with where it is drawn and how

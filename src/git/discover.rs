@@ -482,66 +482,40 @@ mod tests {
         assert_eq!(found.searched.len(), 2);
     }
 
+    /// (case, the developer git that exists, what follows Homebrew,
+    /// `/usr/local` and MacPorts).
     #[test]
-    fn macos_fallbacks_skip_the_xcode_stub_without_a_developer_git() {
-        let paths = macos_fallback_paths(|_| false);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-            ]
-        );
-        assert!(!paths.iter().any(|path| path == Path::new(MACOS_SHIM_GIT)));
-    }
-
-    #[test]
-    fn macos_fallbacks_keep_homebrew_ahead_of_the_stub_when_clt_exists() {
-        let clt = Path::new(MACOS_CLT_GIT);
-        let paths = macos_fallback_paths(|path| path == clt);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-                PathBuf::from(MACOS_CLT_GIT),
-                PathBuf::from(MACOS_SHIM_GIT),
-            ]
-        );
-    }
-
-    #[test]
-    fn macos_fallbacks_trust_an_xcode_selected_under_another_name() {
-        let selected = Path::new(MACOS_SELECTED_GIT);
-        let paths = macos_fallback_paths(|path| path == selected);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-                PathBuf::from(MACOS_SELECTED_GIT),
-                PathBuf::from(MACOS_SHIM_GIT),
-            ]
-        );
-    }
-
-    #[test]
-    fn macos_fallbacks_include_xcode_git_only_when_that_file_exists() {
-        let xcode = Path::new(MACOS_XCODE_GIT);
-        let paths = macos_fallback_paths(|path| path == xcode);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-                PathBuf::from(MACOS_XCODE_GIT),
-                PathBuf::from(MACOS_SHIM_GIT),
-            ]
-        );
+    fn macos_fallbacks_put_the_xcode_stub_last_and_only_behind_a_developer_git() {
+        let cases: [(&str, Option<&str>, &[&str]); 4] = [
+            ("none", None, &[]),
+            (
+                "command line tools",
+                Some(MACOS_CLT_GIT),
+                &[MACOS_CLT_GIT, MACOS_SHIM_GIT],
+            ),
+            (
+                "xcode-select under another name",
+                Some(MACOS_SELECTED_GIT),
+                &[MACOS_SELECTED_GIT, MACOS_SHIM_GIT],
+            ),
+            (
+                "Xcode.app",
+                Some(MACOS_XCODE_GIT),
+                &[MACOS_XCODE_GIT, MACOS_SHIM_GIT],
+            ),
+        ];
+        for (case, present, tail) in cases {
+            let paths = macos_fallback_paths(|path| {
+                present.is_some_and(|present| path == Path::new(present))
+            });
+            let expected: Vec<PathBuf> =
+                [MACOS_HOMEBREW_GIT, MACOS_USR_LOCAL_GIT, MACOS_MACPORTS_GIT]
+                    .iter()
+                    .chain(tail)
+                    .map(PathBuf::from)
+                    .collect();
+            assert_eq!(paths, expected, "{case:?}");
+        }
     }
 
     #[test]

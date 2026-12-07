@@ -387,9 +387,11 @@ mod tests {
         }
     }
 
+    /// The branch follows `--`. Git 2.15 has no `switch` and its `checkout`
+    /// would read a leading dash as an option, so there the name is refused.
     #[test]
-    fn checkout_args_prefix_the_branch_after_end_of_options() {
-        let modern = (2, 23, 0);
+    fn checkout_args_end_the_options_before_the_branch() {
+        let (new, old) = ((2, 23, 0), (2, 15, 0));
         for name in [
             "main",
             "feature/necronomicon",
@@ -397,17 +399,13 @@ mod tests {
             "--upload-pack=evil",
             "--force",
         ] {
-            assert_switch_args(modern, name, &["switch", "--no-guess", "--", name]);
+            assert_switch_args(new, name, &["switch", "--no-guess", "--", name]);
+            if name.starts_with('-') {
+                assert!(switch_request(old, name).is_none(), "{name}");
+            } else {
+                assert_switch_args(old, name, &["checkout", name, "--"]);
+            }
         }
-    }
-
-    #[test]
-    fn checkout_args_on_git_2_15_use_checkout_and_refuse_a_leading_dash() {
-        let old = (2, 15, 0);
-        assert_switch_args(old, "main", &["checkout", "main", "--"]);
-        assert_switch_args(old, "feature/foo", &["checkout", "feature/foo", "--"]);
-        assert!(switch_request(old, "-switch").is_none());
-        assert!(switch_request(old, "--upload-pack=evil").is_none());
     }
 
     #[test]
