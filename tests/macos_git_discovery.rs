@@ -333,7 +333,8 @@ fn nfd_filename_matches_nfc_index() {
 
     let hooks_arg = format!("core.hooksPath={}", hooks.display());
     for args in [
-        vec!["init", "-b", "main"],
+        vec!["init"],
+        vec!["symbolic-ref", "HEAD", "refs/heads/main"],
         vec!["add", "--", name],
         vec!["commit", "-m", "nfd"],
     ] {

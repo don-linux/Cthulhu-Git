@@ -508,7 +508,8 @@ impl Fixture {
 
     fn init() -> Self {
         let fixture = Self::new();
-        fixture.git(&["init", "-b", "main"]);
+        fixture.git(&["init"]);
+        fixture.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
         // Product git strips GIT_CONFIG_GLOBAL and reads HOME. Pin the values
         // a hostile gitconfig would otherwise apply during checkout.
         fixture.git(&["config", "--local", "core.autocrlf", "false"]);
@@ -534,7 +535,7 @@ impl Fixture {
 
     fn on_branch(name: &str) -> Self {
         let fixture = Self::with_tracked_commit();
-        fixture.git(&["switch", "-c", name]);
+        fixture.git(&["checkout", "-b", name]);
         fixture
     }
 

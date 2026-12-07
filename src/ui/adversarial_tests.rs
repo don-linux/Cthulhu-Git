@@ -268,7 +268,8 @@ impl GitRepo {
         let tmp = temp_dir("cthulhu-adv-ui-repo-");
         let root = tmp.path().join(name);
         fs::create_dir(&root).expect("repo dir");
-        run_git(&root, &["init", "-b", "main"]);
+        run_git(&root, &["init"]);
+        run_git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         Self { _tmp: tmp, root }
     }
 

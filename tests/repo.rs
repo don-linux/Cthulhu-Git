@@ -32,7 +32,8 @@ impl Fixture {
 
     fn init() -> Self {
         let fixture = Self::new();
-        fixture.git(&["init", "-b", "main"]);
+        fixture.git(&["init"]);
+        fixture.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
         fixture
     }
 
@@ -214,7 +215,7 @@ fn branch_repository_reports_name_root_and_branch() {
 #[test]
 fn branch_names_with_slashes_are_kept() {
     let fixture = Fixture::with_commit();
-    fixture.git(&["switch", "-c", "feature/necronomicon"]);
+    fixture.git(&["checkout", "-b", "feature/necronomicon"]);
     assert_eq!(
         fixture.inspect().head,
         Head::Branch("feature/necronomicon".to_owned())
@@ -359,7 +360,7 @@ fn unborn_repository_lists_its_branch_and_has_no_commit_detail() {
 fn branches_report_commit_counts_and_ahead_behind() {
     let fixture = Fixture::with_commit();
     fixture.git(&["branch", "feature"]);
-    fixture.git(&["switch", "feature"]);
+    fixture.git(&["checkout", "feature"]);
     fixture.commit("Second\n\nThe body is not part of the summary.");
     fixture.git(&["branch", "--set-upstream-to=main"]);
 
@@ -631,9 +632,9 @@ fn tips_of(listed: &[cthulhu_git::git::Branch]) -> Vec<GraphTip> {
 fn graph_shows_where_a_branch_leaves_main() {
     let fixture = Fixture::init();
     fixture.commit_at("Awaken", "2020-01-01T00:00:00");
-    fixture.git(&["switch", "-c", "feature"]);
+    fixture.git(&["checkout", "-b", "feature"]);
     fixture.commit_at("Feature", "2020-01-02T00:00:00");
-    fixture.git(&["switch", "main"]);
+    fixture.git(&["checkout", "main"]);
     fixture.commit_at("On main", "2020-01-03T00:00:00");
 
     let info = fixture.inspect();
@@ -691,9 +692,9 @@ fn a_newer_feature_joins_main_instead_of_taking_its_lane() {
     fixture.commit_at("Base", "2020-01-01T00:00:00");
     fixture.git(&["branch", "feature"]);
     fixture.commit_at("On main", "2020-01-02T00:00:00");
-    fixture.git(&["switch", "feature"]);
+    fixture.git(&["checkout", "feature"]);
     fixture.commit_at("On feature", "2020-01-03T00:00:00");
-    fixture.git(&["switch", "main"]);
+    fixture.git(&["checkout", "main"]);
 
     let info = fixture.inspect();
     let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
@@ -794,9 +795,9 @@ const CHILD_TARGET_VAR: &str = "CTHULHU_TEST_INSPECT_TARGET";
 #[test]
 fn inherited_git_dir_does_not_redirect_inspection() {
     let target = Fixture::with_commit();
-    target.git(&["switch", "-c", "feature/necronomicon"]);
+    target.git(&["checkout", "-b", "feature/necronomicon"]);
     let decoy = Fixture::with_commit();
-    decoy.git(&["switch", "-c", "decoy"]);
+    decoy.git(&["checkout", "-b", "decoy"]);
 
     #[expect(
         clippy::disallowed_methods,

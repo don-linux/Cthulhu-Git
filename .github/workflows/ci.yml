@@ -55,6 +55,16 @@ jobs:
             echo "::error::release.yml and build.yml must not restore a cache; build.yml says why"
             exit 1
           fi
+      # The product declares git 2.15. `git init -b` needs 2.28 and `git switch`
+      # 2.23, so a fixture that uses them cannot run on the declared minimum.
+      - name: Fixtures keep the declared git minimum
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if grep -rnE '"init"[^]]*"(-b|--initial-branch[^"]*)"|\.git\(&\["switch"' tests src; then
+            echo "::error::fixtures: use init + symbolic-ref HEAD, and checkout instead of switch"
+            exit 1
+          fi
       - run: rustup toolchain install
       # Dependencies only (the workspace crates are not cached). Caches made
       # by a pull request are only readable from that pull request, and never

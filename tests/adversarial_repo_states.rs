@@ -32,7 +32,8 @@ impl Repo {
         fs::create_dir(&root).expect("repo dir");
         let repo = Self { tmp, root, git };
         let cwd = repo.root.clone();
-        repo.run(&cwd, &["init", "-b", "main"]);
+        repo.run(&cwd, &["init"]);
+        repo.run(&cwd, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         repo.localize(&cwd);
         repo
     }
@@ -44,7 +45,8 @@ impl Repo {
         fs::create_dir(&root).expect("repo dir");
         let repo = Self { tmp, root, git };
         let cwd = repo.root.clone();
-        repo.run(&cwd, &["init", "--object-format=sha256", "-b", "main"]);
+        repo.run(&cwd, &["init", "--object-format=sha256"]);
+        repo.run(&cwd, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         repo.localize(&cwd);
         repo
     }
@@ -56,8 +58,9 @@ impl Repo {
         let repo = Self { tmp, root, git };
         let cwd = repo.tmp.path().to_path_buf();
         let spec = repo.root.to_str().expect("utf8 bare path").to_owned();
-        repo.run(&cwd, &["init", "--bare", "-b", "main", &spec]);
+        repo.run(&cwd, &["init", "--bare", &spec]);
         let bare = repo.root.clone();
+        repo.run(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         repo.localize(&bare);
         repo
     }
@@ -421,7 +424,8 @@ fn submodule_reports_submodule_root() {
 
     let origin = super_repo.tmp.path().join("origin");
     fs::create_dir(&origin).expect("origin dir");
-    super_repo.run(&origin, &["init", "-b", "main"]);
+    super_repo.run(&origin, &["init"]);
+    super_repo.run(&origin, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     super_repo.commit_in(&origin, "module initial");
 
     let url = file_url(&origin);
@@ -871,11 +875,11 @@ fn merge_commit_is_listed_once_newest_first() {
     repo.write("a.txt", "a\n");
     repo.add("a.txt");
     repo.commit_at("base", 1_000_000_000);
-    repo.git(&["switch", "-c", "side"]);
+    repo.git(&["checkout", "-b", "side"]);
     repo.write("b.txt", "b\n");
     repo.add("b.txt");
     repo.commit_at("side", 1_000_000_100);
-    repo.git(&["switch", "main"]);
+    repo.git(&["checkout", "main"]);
     repo.write("c.txt", "c\n");
     repo.add("c.txt");
     repo.commit_at("mainline", 1_000_000_200);
@@ -921,11 +925,11 @@ fn repo_with_diverged_a_txt() -> Repo {
     repo.add("keep.txt");
     repo.commit("base");
     repo.git(&["branch", "other"]);
-    repo.git(&["switch", "other"]);
+    repo.git(&["checkout", "other"]);
     repo.write("a.txt", "other");
     repo.add("a.txt");
     repo.commit("other tip");
-    repo.git(&["switch", "main"]);
+    repo.git(&["checkout", "main"]);
     repo
 }
 
@@ -1334,7 +1338,8 @@ fn checkout_does_not_wipe_superproject_or_submodule() {
 
     let origin = super_repo.tmp.path().join("origin");
     fs::create_dir(&origin).expect("origin dir");
-    super_repo.run(&origin, &["init", "-b", "main"]);
+    super_repo.run(&origin, &["init"]);
+    super_repo.run(&origin, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     fs::write(origin.join("mod.txt"), "from-module\n").expect("mod.txt");
     super_repo.git_at(&origin, &["add", "--", "mod.txt"]);
     super_repo.commit_in(&origin, "module initial");
@@ -1358,13 +1363,13 @@ fn checkout_does_not_wipe_superproject_or_submodule() {
     super_repo.commit("readme on main");
     let gitlink = super_repo.git(&["rev-parse", "HEAD:module"]);
 
-    super_repo.git(&["switch", "-c", "other"]);
+    super_repo.git(&["checkout", "-b", "other"]);
     let other_readme = "other-readme";
     super_repo.write("README", other_readme);
     super_repo.add("README");
     super_repo.commit("readme on other");
     assert_eq!(super_repo.git(&["rev-parse", "HEAD:module"]), gitlink);
-    super_repo.git(&["switch", "main"]);
+    super_repo.git(&["checkout", "main"]);
     assert_eq!(
         fs::read_to_string(super_repo.root.join("README")).expect("README"),
         "main-readme"

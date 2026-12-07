@@ -216,7 +216,13 @@ fn child_hover_and_file_diff_do_not_run_textconv() {
     let git = cthulhu_git::git::Git::discover().expect("system git");
     let git_bin = git.path.clone();
 
-    fixture_git(&git_bin, scratch.path(), &root, &["init", "-b", "main"]);
+    fixture_git(&git_bin, scratch.path(), &root, &["init"]);
+    fixture_git(
+        &git_bin,
+        scratch.path(),
+        &root,
+        &["symbolic-ref", "HEAD", "refs/heads/main"],
+    );
 
     let marker = scratch.path().join("textconv-marker");
     let script = scratch.path().join("pwn.sh");

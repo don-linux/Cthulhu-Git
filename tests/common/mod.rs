@@ -116,12 +116,20 @@ pub fn isolate(command: &mut Command, scratch: &Path) {
         .arg(hooks_arg);
 }
 
-/// `git init -b main` through [`isolate`], then a local `core.autocrlf=false`
-/// so later commands that do not pass `-c` still stay on LF.
+/// `git init` on `main` through [`isolate`], then a local `core.autocrlf=false`
+/// so later commands that do not pass `-c` still stay on LF. `symbolic-ref`
+/// names the branch because `init -b` needs git 2.28 and the client supports
+/// 2.15.
 pub fn init_repo(git: &Path, scratch: &Path) -> PathBuf {
     let root = scratch.join("repo");
     fs::create_dir_all(&root).unwrap_or_else(|error| panic!("repo dir: {error}"));
-    run_isolated(git, scratch, &root, &["init", "-b", "main"]);
+    run_isolated(git, scratch, &root, &["init"]);
+    run_isolated(
+        git,
+        scratch,
+        &root,
+        &["symbolic-ref", "HEAD", "refs/heads/main"],
+    );
     run_isolated(
         git,
         scratch,
