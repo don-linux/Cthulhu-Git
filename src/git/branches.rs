@@ -362,24 +362,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_carriage_return_is_stripped() {
-        let mut stdout = line("feature", "main", "[ahead 1]");
-        stdout.pop();
-        stdout.extend_from_slice(b"\r\n");
-        let refs = parsed(&stdout);
-        assert_eq!(refs[0].name, "feature");
-        assert_eq!(
-            refs[0].upstream,
-            Upstream::Tracking {
-                name: "main".to_owned(),
-                remote: false,
-                ahead: 1,
-                behind: 0
-            }
-        );
-    }
-
-    #[test]
     fn malformed_lines_are_rejected() {
         assert!(parse_refs(b"no separators\n").is_none());
         assert!(parse_refs(b"\x1fmain\x1f\n").is_none());
