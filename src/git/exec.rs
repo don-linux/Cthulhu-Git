@@ -103,6 +103,11 @@ pub enum GitError {
     NotADirectory(PathBuf),
     #[error("{path} is not inside a Git repository.", path = display_path(.0))]
     NotARepository(PathBuf),
+    #[error(
+        "{path} holds Git's own files, not a working folder. Pick the folder that contains .git.",
+        path = display_path(.0)
+    )]
+    InsideGitDir(PathBuf),
     #[error("{}", format_unsafe(.0))]
     UnsafeRepository(PathBuf),
     #[error("Could not run git: {0}")]

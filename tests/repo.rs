@@ -248,12 +248,44 @@ fn subdirectory_resolves_the_parent_root() {
     assert_eq!(info.name, "cthulhu-demo");
 }
 
+/// A folder with no work tree says which folder to pick instead.
 #[test]
-fn plain_directory_is_not_a_repository() {
-    let fixture = Fixture::new();
-    let error = fixture.inspect_at(&fixture.root).expect_err("not a repo");
-    assert!(matches!(error, GitError::NotARepository(_)), "{error:?}");
-    assert!(error.to_string().contains("is not inside a Git repository"));
+fn a_folder_without_a_work_tree_is_not_opened() {
+    let plain = Fixture::new();
+    let repo = Fixture::with_commit();
+    let separate = Fixture::new();
+    let gitdir = separate.tmp.path().join("separate.git");
+    let gitdir = gitdir.to_str().expect("utf-8 temp path");
+    separate.git(&["init", "--separate-git-dir", gitdir]);
+    // (folder, git's own files, words of the message)
+    let cases = [
+        (plain.root.clone(), false, "is not inside a Git repository"),
+        (
+            repo.root.join(".git"),
+            true,
+            "Pick the folder that contains .git",
+        ),
+        (
+            repo.root.join(".git/refs"),
+            true,
+            "Pick the folder that contains .git",
+        ),
+        (
+            PathBuf::from(gitdir),
+            true,
+            "Pick the folder that contains .git",
+        ),
+    ];
+    for case @ (folder, inside_git_dir, words) in &cases {
+        let error = repo.inspect_at(folder).expect_err("opened");
+        let kind_ok = if *inside_git_dir {
+            matches!(error, GitError::InsideGitDir(_))
+        } else {
+            matches!(error, GitError::NotARepository(_))
+        };
+        assert!(kind_ok, "{case:?}: {error:?}");
+        assert!(error.to_string().contains(words), "{case:?}: {error}");
+    }
 }
 
 /// A deleted recent repository is the common missing path.

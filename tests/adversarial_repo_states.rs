@@ -488,30 +488,6 @@ fn bare_init_is_not_reported_as_not_a_repository() {
     );
 }
 
-#[test]
-fn dot_git_directory_resolves_to_parent_or_clear_error() {
-    let repo = Repo::with_commit();
-    let dot_git = repo.root.join(".git");
-    assert!(dot_git.is_dir());
-
-    match inspect(&repo.git, &dot_git) {
-        Ok(info) => {
-            assert_eq!(info.root, repo.canonical());
-            assert_eq!(info.head, Head::Branch("main".to_owned()));
-            assert_eq!(info.name, "cthulhu-demo");
-        }
-        Err(error) => {
-            let message = error.to_string().to_lowercase();
-            assert!(
-                message.contains("work tree")
-                    || message.contains("not inside a git repository")
-                    || message.contains("not a directory"),
-                "expected the parent repository or a clear error, got {error}"
-            );
-        }
-    }
-}
-
 fn missing_gitdir() -> &'static str {
     // Git for Windows rewrites a POSIX absolute path, so the gitfile has to
     // name a drive path or the assertion is about that rewrite.

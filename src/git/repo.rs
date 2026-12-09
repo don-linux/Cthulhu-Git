@@ -55,19 +55,28 @@ fn require_directory(path: &Path) -> Result<PathBuf, GitError> {
 }
 
 fn repository_root(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
-    let bare = git.run(dir, &["rev-parse", "--is-bare-repository"])?;
-    if !bare.status.success() {
+    let args = ["rev-parse", "--is-bare-repository", "--is-inside-git-dir"];
+    let kind = git.run(dir, &args)?;
+    if !kind.status.success() {
         return Err(super::exec::classify_failure(
             dir,
-            &["rev-parse", "--is-bare-repository"],
-            bare.status,
-            &bare.stderr,
+            &args,
+            kind.status,
+            &kind.stderr,
         ));
     }
 
-    if stdout_text(&bare.stdout) == "true" {
+    let kind = stdout_text(&kind.stdout);
+    let mut answers = kind.lines();
+    if answers.next() == Some("true") {
         let git_dir = git.require_ok(dir, &["rev-parse", "--absolute-git-dir"])?;
         return git_path(git_dir.stdout);
+    }
+    // `.git`, a folder inside it, or a `--separate-git-dir` gitdir has no
+    // work tree. Opening the parent would be wrong for a separate gitdir or
+    // a linked worktree, so the user picks the folder.
+    if answers.next() == Some("true") {
+        return Err(GitError::InsideGitDir(dir.to_path_buf()));
     }
 
     show_toplevel(git, dir)
