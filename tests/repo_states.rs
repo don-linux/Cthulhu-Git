@@ -1,4 +1,4 @@
-//! Adversarial repository states for `inspect`, `history`, `branch_graph`, and `switch_branch`.
+//! Unusual repository states for `inspect`, `history`, `branch_graph`, and `switch_branch`.
 //!
 //! Fixtures shell out to the system git. Author identity is set on those
 //! commands only, so the test process environment stays untouched.
@@ -27,7 +27,7 @@ struct Repo {
 impl Repo {
     fn init_named(name: impl AsRef<OsStr>) -> Self {
         let git = common::hermetic_git();
-        let tmp = TempDir::with_prefix("cthulhu-adv-").expect("temp dir");
+        let tmp = TempDir::with_prefix("cthulhu-repo-states-").expect("temp dir");
         let root = tmp.path().join(name.as_ref());
         fs::create_dir(&root).expect("repo dir");
         let repo = Self { tmp, root, git };
@@ -40,7 +40,7 @@ impl Repo {
 
     fn init_sha256() -> Self {
         let git = common::hermetic_git();
-        let tmp = TempDir::with_prefix("cthulhu-adv-").expect("temp dir");
+        let tmp = TempDir::with_prefix("cthulhu-repo-states-").expect("temp dir");
         let root = tmp.path().join("sha256-demo");
         fs::create_dir(&root).expect("repo dir");
         let repo = Self { tmp, root, git };
@@ -53,7 +53,7 @@ impl Repo {
 
     fn init_bare() -> Self {
         let git = common::hermetic_git();
-        let tmp = TempDir::with_prefix("cthulhu-adv-").expect("temp dir");
+        let tmp = TempDir::with_prefix("cthulhu-repo-states-").expect("temp dir");
         let root = tmp.path().join("empty.git");
         let repo = Self { tmp, root, git };
         let cwd = repo.tmp.path().to_path_buf();
@@ -287,7 +287,7 @@ fn assert_subject_preserved(summary: &str) {
 }
 
 #[test]
-fn nul_byte_in_commit_subject_stays_in_history() {
+fn a_nul_in_a_subject_keeps_the_history_open() {
     // "nul" is a reserved device name on Windows, so the directory cannot be called that.
     let repo = Repo::init_named("nul-subject");
     repo.commit("normal parent");
@@ -318,22 +318,18 @@ fn nul_byte_in_commit_subject_stays_in_history() {
 }
 
 #[test]
-fn carriage_return_subject_is_preserved() {
-    assert_subject_preserved("line with CR\r inside");
+fn history_keeps_hostile_subjects() {
+    for summary in [
+        "line with CR\r inside",
+        "before \u{202E} after",
+        "\u{1}\u{7}\u{1b}\u{7f} controls",
+    ] {
+        assert_subject_preserved(summary);
+    }
 }
 
 #[test]
-fn bidi_override_subject_is_preserved() {
-    assert_subject_preserved("before \u{202E} after");
-}
-
-#[test]
-fn ascii_control_subject_is_preserved() {
-    assert_subject_preserved("\u{1}\u{7}\u{1b}\u{7f} controls");
-}
-
-#[test]
-fn one_mebibyte_subject_is_cut_and_history_still_opens() {
+fn a_huge_subject_is_cut_and_the_history_opens() {
     let summary = "A".repeat(1024 * 1024);
     let repo = Repo::init_named("subjects");
     let mut message = summary.into_bytes();
@@ -351,7 +347,7 @@ fn one_mebibyte_subject_is_cut_and_history_still_opens() {
 }
 
 #[test]
-fn sha256_branch_and_history_use_full_oids() {
+fn a_sha256_repository_shows_full_oids() {
     let repo = Repo::init_sha256();
     assert_eq!(repo.git(&["rev-parse", "--show-object-format"]), "sha256");
     repo.commit("hashed");
@@ -376,7 +372,7 @@ fn sha256_branch_and_history_use_full_oids() {
 }
 
 #[test]
-fn linked_worktree_reports_its_own_root() {
+fn a_linked_worktree_opens_at_its_own_root() {
     let repo = Repo::with_commit();
     let linked = repo.tmp.path().join("linked");
     let linked_arg = linked.to_str().expect("utf8").to_owned();
@@ -391,7 +387,7 @@ fn linked_worktree_reports_its_own_root() {
 }
 
 #[test]
-fn submodule_reports_submodule_root() {
+fn a_submodule_opens_at_its_own_root() {
     let super_repo = Repo::init_named("super");
     super_repo.commit("super initial");
 
@@ -490,7 +486,7 @@ fn file_url(path: &Path) -> String {
 }
 
 #[test]
-fn broken_gitfile_is_a_typed_error() {
+fn a_broken_gitfile_is_not_a_repository() {
     let repo = Repo::init_named("gitfile-host");
     let broken = repo.tmp.path().join("broken-gitfile");
     fs::create_dir(&broken).expect("dir");
@@ -524,7 +520,7 @@ fn a_corrupt_head_is_not_a_repository() {
 }
 
 #[test]
-fn shallow_clone_returns_only_the_tip() {
+fn a_shallow_clone_shows_only_its_commits() {
     // `--depth` is ignored for local-path clones; `file://` makes a real shallow clone.
     let repo = Repo::init_named("full");
     repo.commit("first");
@@ -558,7 +554,7 @@ fn shallow_clone_returns_only_the_tip() {
 }
 
 #[test]
-fn packed_refs_without_loose_ref_still_opens() {
+fn packed_refs_open_like_loose_refs() {
     let repo = Repo::with_commit();
     let oid = repo.git(&["rev-parse", "HEAD"]);
     repo.git(&["pack-refs", "--all"]);
@@ -603,20 +599,15 @@ fn assert_directory_name_kept(name: &OsStr) {
 
 #[cfg(unix)]
 #[test]
-fn directory_ending_in_newline_keeps_canonical_root() {
+fn a_folder_name_ending_in_cr_or_lf_keeps_its_root() {
     use std::os::unix::ffi::OsStrExt;
-    assert_directory_name_kept(OsStr::from_bytes(b"endnl\n"));
-}
-
-#[cfg(unix)]
-#[test]
-fn directory_ending_in_carriage_return_keeps_canonical_root() {
-    use std::os::unix::ffi::OsStrExt;
-    assert_directory_name_kept(OsStr::from_bytes(b"endcr\r"));
+    for name in [&b"endnl\n"[..], b"endcr\r"] {
+        assert_directory_name_kept(OsStr::from_bytes(name));
+    }
 }
 
 #[test]
-fn directory_with_quote_and_space_keeps_name_and_root() {
+fn a_folder_with_a_quote_and_a_space_opens() {
     let repo = Repo::init_named("quote's repo");
     repo.commit("kept");
     let info = repo.info();
@@ -628,7 +619,7 @@ fn directory_with_quote_and_space_keeps_name_and_root() {
 // APFS rejects a directory name that is not valid UTF-8. Linux accepts the byte.
 #[cfg(target_os = "linux")]
 #[test]
-fn non_utf8_directory_name_inspects() {
+fn a_non_utf8_folder_name_opens() {
     use std::os::unix::ffi::OsStrExt;
 
     let repo = Repo::init_named(OsStr::from_bytes(b"rlyeh_\xff_deep"));
@@ -691,7 +682,7 @@ fn an_unreadable_git_folder_is_not_a_repository() {
 }
 
 #[test]
-fn merge_commit_is_listed_once_newest_first() {
+fn a_merge_is_listed_once_in_date_order() {
     let repo = Repo::init_named("merge");
     repo.write("a.txt", "a\n");
     repo.add("a.txt");
@@ -823,7 +814,7 @@ fn switch_ok(repo: &Repo, name: &str) -> String {
 }
 
 #[test]
-fn checkout_nested_branch_attaches_symbolic_head() {
+fn switch_attaches_head_and_lists_the_branch_first() {
     let repo = Repo::with_commit();
     repo.git(&["branch", "feature/foo"]);
     switch_ok(&repo, "feature/foo");
@@ -840,7 +831,7 @@ fn checkout_nested_branch_attaches_symbolic_head() {
 /// new local branch from a remote one of that name. Only a local branch is
 /// switched to.
 #[test]
-fn old_git_switches_only_to_a_local_branch() {
+fn old_git_switch_refuses_a_remote_only_branch() {
     let repo = Repo::with_commit();
     repo.git(&["branch", "feature/foo"]);
     repo.git(&["update-ref", "refs/remotes/origin/remote-only", "HEAD"]);
@@ -868,7 +859,7 @@ fn old_git_switches_only_to_a_local_branch() {
 }
 
 #[test]
-fn checkout_refuses_overlapping_dirty_file() {
+fn switch_refuses_to_overwrite_a_dirty_file() {
     let repo = repo_with_diverged_a_txt();
     repo.write("a.txt", "dirty");
 
@@ -893,7 +884,7 @@ fn checkout_refuses_overlapping_dirty_file() {
 }
 
 #[test]
-fn checkout_keeps_uncommitted_edit_when_paths_differ_elsewhere() {
+fn switch_carries_an_unrelated_edit() {
     let repo = repo_with_diverged_a_txt();
     let other_tip = repo.git(&["rev-parse", "refs/heads/other"]);
     repo.write("keep.txt", "edited");
@@ -918,7 +909,7 @@ fn checkout_keeps_uncommitted_edit_when_paths_differ_elsewhere() {
 }
 
 #[test]
-fn checkout_refuses_branch_checked_out_in_linked_worktree() {
+fn switch_refuses_a_branch_open_in_another_worktree() {
     let repo = Repo::with_commit();
     repo.git(&["branch", "topic"]);
     let linked = repo.tmp.path().join("linked");
@@ -942,7 +933,7 @@ fn checkout_refuses_branch_checked_out_in_linked_worktree() {
 }
 
 #[test]
-fn checkout_of_dash_switch_attaches_head() {
+fn switch_to_a_dash_named_branch_attaches_head() {
     // `git branch -- -switch` is rejected. `refs/heads/-switch` is still a real branch.
     let repo = Repo::with_commit();
     repo.git(&["update-ref", "refs/heads/-switch", "HEAD"]);
@@ -959,7 +950,7 @@ fn checkout_of_dash_switch_attaches_head() {
 /// The detached tip still verifies, so `inspect` returns the repository.
 /// The parent object is gone, and that failure belongs to the history calls.
 #[test]
-fn detached_head_opens_when_the_history_walk_fails() {
+fn a_detached_head_opens_when_its_history_is_broken() {
     let repo = Repo::init_named("detached-missing-parent");
     repo.commit("parent");
     repo.commit("child");
