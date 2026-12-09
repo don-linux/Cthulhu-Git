@@ -651,6 +651,8 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use egui_kittest::kittest::Queryable;
+
     use super::*;
 
     #[test]
@@ -670,33 +672,56 @@ mod tests {
 
     #[test]
     fn issue_references_follow_the_vs_code_rule() {
-        assert_eq!(
-            issue_segments("Fix #12 and GH-7, see octo/repo#3."),
-            [
-                Segment::Text("Fix "),
-                Segment::Issue {
-                    label: "#12",
-                    owner: None,
-                    repo: None,
-                    number: 12,
-                },
-                Segment::Text(" and "),
-                Segment::Issue {
-                    label: "GH-7",
-                    owner: None,
-                    repo: None,
-                    number: 7,
-                },
-                Segment::Text(", see "),
-                Segment::Issue {
-                    label: "octo/repo#3",
-                    owner: Some("octo"),
-                    repo: Some("repo"),
-                    number: 3,
-                },
-                Segment::Text("."),
-            ]
-        );
+        let issue = |label, owner, repo, number| Segment::Issue {
+            label,
+            owner,
+            repo,
+            number,
+        };
+        // (text, its segments). Every row has text around or between its
+        // references, so an empty `Text` would show as an extra segment.
+        let rows = [
+            (
+                "Fix #12 and GH-7, see octo/repo#3.",
+                vec![
+                    Segment::Text("Fix "),
+                    issue("#12", None, None, 12),
+                    Segment::Text(" and "),
+                    issue("GH-7", None, None, 7),
+                    Segment::Text(", see "),
+                    issue("octo/repo#3", Some("octo"), Some("repo"), 3),
+                    Segment::Text("."),
+                ],
+            ),
+            (
+                "#99999999999999999999999",
+                vec![Segment::Text("#99999999999999999999999")],
+            ),
+            (
+                "ünïcode #5 ✓",
+                vec![
+                    Segment::Text("ünïcode "),
+                    issue("#5", None, None, 5),
+                    Segment::Text(" ✓"),
+                ],
+            ),
+            // An empty repository name is no repository.
+            (
+                "a/#4",
+                vec![Segment::Text("a/"), issue("#4", None, None, 4)],
+            ),
+            (
+                "#4 #5",
+                vec![
+                    issue("#4", None, None, 4),
+                    Segment::Text(" "),
+                    issue("#5", None, None, 5),
+                ],
+            ),
+        ];
+        for (text, segments) in rows {
+            assert_eq!(issue_segments(text), segments, "{text:?}");
+        }
         for plain in ["#0", "#012", "#12abc", "issue #", "C#", "##", ""] {
             assert!(
                 issue_segments(plain)
@@ -705,23 +730,37 @@ mod tests {
                 "{plain}"
             );
         }
-        assert_eq!(
-            issue_segments("#99999999999999999999999"),
-            [Segment::Text("#99999999999999999999999")]
-        );
-        assert_eq!(
-            issue_segments("ünïcode #5 ✓"),
-            [
-                Segment::Text("ünïcode "),
-                Segment::Issue {
-                    label: "#5",
-                    owner: None,
-                    repo: None,
-                    number: 5,
-                },
-                Segment::Text(" ✓"),
-            ]
-        );
+    }
+
+    /// `owner/repo#3` opens that repository's issue, and `#4` this one's.
+    #[test]
+    fn issue_links_open_the_repository_they_name() {
+        let github = GitHubRepo {
+            owner: "ada".to_owned(),
+            name: "notes".to_owned(),
+        };
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let mut harness = egui_kittest::Harness::builder().build_ui(|ui| {
+            message_with_links(ui, "see octo/repo#3 and #4", Some(&github), &palette);
+        });
+        for (label, url) in [
+            ("octo/repo#3", "https://github.com/octo/repo/issues/3"),
+            ("#4", "https://github.com/ada/notes/issues/4"),
+        ] {
+            harness.get_by_label(label).click();
+            harness.step();
+            let opened: Vec<_> = harness
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::output::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(opened, [url], "{label}");
+        }
     }
 
     #[test]

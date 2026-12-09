@@ -2622,10 +2622,17 @@ fn view_changes_shows_tags_and_a_colored_diff() {
         .into_iter()
         .find(|rect| (rect.left() - author_title.left()).abs() < 80.0)
         .expect("history author");
+    let sidebar_branches = label_rects(&harness, "main").len();
     hover_until(&mut harness, row_author.center(), "Co-author");
     assert!(
         label_rects(&harness, "v1,0").len() >= 2,
         "the tag should be on the sidebar and the card\n{}",
+        labels(&harness)
+    );
+    assert_eq!(
+        label_rects(&harness, "main").len(),
+        sidebar_branches + 1,
+        "the card should name the commit's branch\n{}",
         labels(&harness)
     );
     // The author card can cover the sidebar. Leave it before clicking.

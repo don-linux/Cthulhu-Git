@@ -596,6 +596,11 @@ mod tests {
             insertions: Some(1),
             deletions: Some(1),
         };
+        let counted = |path: &str, insertions, deletions| CommitFile {
+            insertions: Some(insertions),
+            deletions: Some(deletions),
+            ..file(path, None)
+        };
         // (file, its row)
         let rows = [
             (
@@ -611,6 +616,9 @@ mod tests {
                 "new.md (was old.md)  docs/",
             ),
             (file("README.md", Some("README")), "README.md (was README)"),
+            // A zero count is not shown.
+            (counted("added.txt", 3, 0), "added.txt"),
+            (counted("removed.txt", 0, 2), "removed.txt"),
         ];
         let oid = "c".repeat(40);
         let lines = (1..=200)
@@ -659,10 +667,47 @@ mod tests {
                 harness.query_by_label("line 200").is_none(),
                 "{size:?}: the diff grew to its last line instead of scrolling"
             );
+            for (count, shown) in [("+3", true), ("-2", true), ("+0", false), ("-0", false)] {
+                assert_eq!(
+                    harness.query_by_label(count).is_some(),
+                    shown,
+                    "{size:?}: {count}"
+                );
+            }
             harness.get_by_label(rows[1].1).click();
             harness.run();
             harness.get_by_label("guide/setup.md (was docs/install.md)");
         }
+    }
+
+    /// The gutter is as wide as the largest line number, old or new. A side
+    /// without a number stays blank, so the signs line up.
+    #[test]
+    fn the_gutter_fits_the_largest_line_number() {
+        let line = |kind, old, new| DiffLine {
+            kind,
+            old,
+            new,
+            text: "x".to_owned(),
+        };
+        // (case, line, digits)
+        for (case, numbered, digits) in [
+            ("added 99", line(DiffKind::Added, None, Some(99)), 2),
+            ("added 100", line(DiffKind::Added, None, Some(100)), 3),
+            ("removed 100", line(DiffKind::Removed, Some(100), None), 3),
+            ("a hunk", line(DiffKind::Hunk, None, None), 1),
+        ] {
+            let diff = FileDiff {
+                notice: None,
+                columns: 1,
+                lines: vec![numbered, line(DiffKind::Context, Some(1), Some(1))],
+            };
+            assert_eq!(gutter_digits(&diff), digits, "{case}");
+        }
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let added = line(DiffKind::Added, None, Some(7));
+        let job = line_job(&added, &palette, FontId::monospace(12.0), 3);
+        assert_eq!(job.text, "      7 +x");
     }
 
     #[test]
