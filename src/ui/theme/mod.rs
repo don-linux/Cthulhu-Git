@@ -168,11 +168,12 @@ impl Palette {
         self.graph[index % GRAPH_LANE_COUNT]
     }
 
-    /// Faded lane color drawn behind a branch name. The checked-out branch is a
-    /// little stronger so it reads as the one you are on.
+    /// Faded lane color drawn behind a branch name, over `background`. The
+    /// checked-out branch is a shade stronger: any more and the lane-colored
+    /// name on it falls below 4.5:1 for some lanes.
     pub fn graph_chip(self, index: usize, current: bool) -> Color32 {
         let color = self.graph_color(index);
-        let alpha = if current { 88 } else { 48 };
+        let alpha = if current { 52 } else { 48 };
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
     }
 

@@ -962,18 +962,24 @@ fn author_cell(
     let mut text_left = center_x(shown - 1) + AVATAR / 2.0 + 6.0;
     let hidden = people.len() - shown;
     if hidden > 0 {
+        // The muted color is too faint on the selection fill.
+        let color = if cx.selected.as_deref() == Some(row.oid.as_str()) {
+            cx.palette.text
+        } else {
+            cx.palette.text_muted
+        };
         let more = elided(
             ui,
             &format!("+{hidden}"),
             cx.text_font.clone(),
-            cx.palette.text_muted,
+            color,
             f32::INFINITY,
         );
         let width = more.size().x;
         painter.galley(
             Pos2::new(text_left, center_y - more.size().y / 2.0),
             more,
-            cx.palette.text_muted,
+            color,
         );
         text_left += width + 6.0;
     }
@@ -1563,6 +1569,9 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         let painter = ui
             .painter()
             .with_clip_rect(chip.rect.intersect(ui.clip_rect()));
+        // Over the window background, not the row's fill: the name keeps its
+        // contrast on a selected or hovered row.
+        painter.rect_filled(chip.rect, 4.0, palette.background);
         painter.rect_filled(
             chip.rect,
             4.0,
