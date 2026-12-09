@@ -180,13 +180,8 @@ fn missing_workdir_is_not_a_spawn_error() {
     let program = tmp
         .path()
         .join(if cfg!(windows) { "git.exe" } else { "git" });
-    fs::write(&program, b"#!/bin/sh\nexit 0\n").expect("program");
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&program).expect("metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&program, permissions).expect("chmod");
-    }
+    // Never run: the missing folder is refused before the spawn.
+    fs::write(&program, b"").expect("program");
     let gone = tmp.path().join("gone");
     fs::create_dir(&gone).expect("workdir");
     fs::remove_dir(&gone).expect("delete workdir");
