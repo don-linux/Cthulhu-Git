@@ -155,7 +155,8 @@ struct Opening {
 /// One home-screen scan. Dropping it disconnects the worker, which stops
 /// after the git command it is already in.
 struct GlanceScan {
-    receiver: Receiver<GlanceMsg>,
+    /// One `Err` instead of any glance when git could not be run.
+    receiver: Receiver<Result<GlanceMsg, String>>,
 }
 
 struct GlanceMsg {
@@ -199,6 +200,9 @@ pub struct CthulhuApp {
     /// Paths the current or previous home scan was started with, in order.
     glance_paths: Vec<PathBuf>,
     glance_scan: Option<GlanceScan>,
+    /// Why the Home scan could not run git. Home says it once; the cards
+    /// then show no facts rather than each one "Can't read".
+    glance_git_error: Option<String>,
     /// The previous frame was Home. Returning to it scans again.
     was_home: bool,
 }
@@ -258,6 +262,7 @@ impl CthulhuApp {
             glances: HashMap::new(),
             glance_paths: Vec::new(),
             glance_scan: None,
+            glance_git_error: None,
             was_home: false,
         };
         if let Some(path) = startup {
@@ -318,6 +323,7 @@ impl CthulhuApp {
     fn start_glance(&mut self, ctx: &egui::Context) {
         let paths = self.settings.recent_repositories.clone();
         self.glances.clear();
+        self.glance_git_error = None;
         self.glance_paths.clone_from(&paths);
         // Drop the previous receiver before the new thread starts, so the old
         // worker notices and does not keep reading after the list changed.
@@ -351,8 +357,12 @@ impl CthulhuApp {
             self.glance_scan = None;
         }
         for msg in incoming {
-            if self.glance_paths.iter().any(|path| path == &msg.path) {
-                self.glances.insert(msg.path, msg.glance);
+            match msg {
+                Ok(msg) if self.glance_paths.contains(&msg.path) => {
+                    self.glances.insert(msg.path, msg.glance);
+                }
+                Ok(_) => {}
+                Err(message) => self.glance_git_error = Some(message),
             }
         }
     }
@@ -656,6 +666,7 @@ impl eframe::App for CthulhuApp {
                         busy: self.opening.is_some() || self.picker.is_some(),
                         opening: self.opening.as_ref().map(|opening| opening.path.as_path()),
                         error: self.error.as_deref(),
+                        no_git: self.glance_git_error.as_deref(),
                     },
                 )
                 .into_iter()
@@ -768,17 +779,25 @@ struct Refreshed {
     clippy::needless_pass_by_value,
     reason = "the worker thread owns the sender and the egui context until the scan ends"
 )]
-fn scan_glances(paths: Vec<PathBuf>, sender: Sender<GlanceMsg>, ctx: egui::Context) {
-    let git = Git::discover().ok();
+fn scan_glances(
+    paths: Vec<PathBuf>,
+    sender: Sender<Result<GlanceMsg, String>>,
+    ctx: egui::Context,
+) {
+    let git = match Git::discover() {
+        Ok(git) => git,
+        Err(error) => {
+            let _ = sender.send(Err(error.to_string()));
+            ctx.request_repaint();
+            return;
+        }
+    };
     for path in paths {
-        let glance = match &git {
-            Some(git) => match git::glance(git, &path) {
-                Ok(ready) => home::Glance::Ready(ready),
-                Err(_) => home::Glance::Unreadable,
-            },
-            None => home::Glance::Unreadable,
+        let glance = match git::glance(&git, &path) {
+            Ok(ready) => home::Glance::Ready(ready),
+            Err(_) => home::Glance::Unreadable,
         };
-        if sender.send(GlanceMsg { path, glance }).is_err() {
+        if sender.send(Ok(GlanceMsg { path, glance })).is_err() {
             break;
         }
         ctx.request_repaint();
@@ -1289,6 +1308,7 @@ mod settings_load_tests {
             glances: std::collections::HashMap::new(),
             glance_paths: Vec::new(),
             glance_scan: None,
+            glance_git_error: None,
             was_home: false,
         }
     }

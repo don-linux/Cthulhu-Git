@@ -1082,10 +1082,11 @@ fn child_not_a_repo() {
     println!("CHILD_OK not_a_repo");
 }
 
-/// About says why git could not be read, and asks again on the next visit.
+/// A git that cannot run is named once on Home, not on every card, and
+/// About says why, asking again on the next visit.
 #[cfg(unix)]
 #[test]
-fn adversarial_about_says_why_git_was_not_read() {
+fn adversarial_a_broken_git_is_named_once_on_home_and_in_about() {
     let tmp = temp_dir("cthulhu-adv-ui-bad-git-");
     let not_git = tmp.path().join("git");
     fs::write(&not_git, "not a program\n").expect("write");
@@ -1099,13 +1100,39 @@ fn adversarial_about_says_why_git_was_not_read() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "child of adversarial_about_says_why_git_was_not_read; isolated config"]
+#[ignore = "child of adversarial_a_broken_git_is_named_once_on_home_and_in_about; isolated config"]
 fn child_about_git_failure() {
     if !spawned() {
         return;
     }
+    let (_tmp, recent) = plain_dir("recent-rlyeh");
+    let seeded = Settings {
+        recent_repositories: vec![recent.clone(), recent.join("second")],
+        ..Settings::default()
+    };
+    seeded.save_to(&settings_path()).expect("seed settings");
     let mut harness = app_harness(None);
     settle_open(&mut harness);
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        if harness.state().glance_scan.is_none() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    harness.step();
+    assert_eq!(
+        count_text(&harness, "which is not an executable file"),
+        1,
+        "{}",
+        visible_text(&harness)
+    );
+    assert_eq!(
+        count_text(&harness, "Can't read this repository"),
+        0,
+        "{}",
+        visible_text(&harness)
+    );
     for visit in 0..2 {
         click_labeled(&harness, "Settings");
         harness.step();
@@ -1389,6 +1416,7 @@ fn adversarial_long_recent_name_stays_in_layout() {
                 busy: false,
                 opening: None,
                 error: None,
+                no_git: None,
             },
         );
     });
@@ -1418,6 +1446,7 @@ fn the_home_screen_shows_the_version_browses_and_opens_settings() {
                     busy: *busy_ui.borrow(),
                     opening: None,
                     error: None,
+                    no_git: None,
                 },
             );
             *actions_ui.borrow_mut() = produced;
@@ -1565,6 +1594,7 @@ fn a_card_shows_the_branch_the_commit_and_the_upstream() {
                     busy: false,
                     opening: None,
                     error: None,
+                    no_git: None,
                 },
             );
         });
@@ -1624,6 +1654,7 @@ fn card_rects(recent: &[PathBuf]) -> Vec<egui::Rect> {
                     busy: false,
                     opening: None,
                     error: None,
+                    no_git: None,
                 },
             );
         });

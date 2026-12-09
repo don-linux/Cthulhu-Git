@@ -50,11 +50,15 @@ pub struct HomeState<'a> {
     pub busy: bool,
     pub opening: Option<&'a Path>,
     pub error: Option<&'a str>,
+    /// Why git could not be run. Said once here; the cards show no facts.
+    pub no_git: Option<&'a str>,
 }
 
 enum Facts<'a> {
     Pending,
     Unreadable,
+    /// Git could not be run, which Home says once above the cards.
+    Unknown,
     Ready(&'a RepoGlance),
 }
 
@@ -182,9 +186,9 @@ fn brand_block(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>) 
         ui.add_space(6.0);
         status_line(ui, state);
     });
-    if let Some(error) = state.error {
+    for message in [state.no_git, state.error].into_iter().flatten() {
         ui.add_space(8.0);
-        widgets::error_banner(ui, error);
+        widgets::error_banner(ui, message);
     }
 }
 
@@ -221,7 +225,11 @@ fn recent_cards(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>)
         |ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(CARD_GAP);
             for path in state.recent {
-                let facts = facts(state.glances, path);
+                let facts = if state.no_git.is_some() {
+                    Facts::Unknown
+                } else {
+                    facts(state.glances, path)
+                };
                 if recent_card(ui, path, &facts, !state.busy).clicked() {
                     *action = Some(Action::Open(path.clone()));
                 }
@@ -325,8 +333,13 @@ fn card_body(ui: &mut Ui, path: &Path, facts: &Facts<'_>, hovered: bool) {
             card_line(ui, RichText::new(PENDING).color(palette.text_muted));
             card_line(ui, muted_small(PENDING, palette.text_muted));
         }
-        Facts::Unreadable => {
-            card_line(ui, RichText::new(UNREADABLE).color(palette.error));
+        Facts::Unreadable | Facts::Unknown => {
+            let first = if matches!(facts, Facts::Unreadable) {
+                UNREADABLE
+            } else {
+                " "
+            };
+            card_line(ui, RichText::new(first).color(palette.error));
             card_line(ui, muted_small(" ", palette.text_muted));
             card_line(ui, RichText::new(" "));
             card_line(ui, muted_small(" ", palette.text_muted));
