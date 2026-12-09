@@ -2675,10 +2675,11 @@ END
     #[cfg(target_os = "linux")]
     fn wait_for_shell_output(session: &ShellSession) {
         let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(2) {
-            if screen_text(session).chars().any(|ch| !ch.is_whitespace()) {
-                return;
-            }
+        while !screen_text(session).chars().any(|ch| !ch.is_whitespace()) {
+            assert!(
+                started.elapsed() <= Duration::from_secs(2),
+                "the shell printed nothing in two seconds"
+            );
             thread::sleep(Duration::from_millis(20));
         }
     }
