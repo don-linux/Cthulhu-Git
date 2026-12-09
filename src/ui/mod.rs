@@ -58,6 +58,9 @@ pub struct OpenedRepo {
     /// Last selection asked of git. After a failure it stays, so the next
     /// frame does not ask again until the checkboxes change.
     pub graph_requested: Vec<GraphTip>,
+    /// Why the last history load failed, until one succeeds. A success
+    /// clears the banner only while it still says this.
+    pub history_failure: Option<String>,
     /// Full hash when HEAD is detached. That commit stays in the graph.
     pub detached_oid: Option<String>,
     pub branches: Vec<ListedBranch>,
@@ -368,10 +371,9 @@ impl CthulhuApp {
 
     /// Chrome runs on a worker thread: blocking the UI thread would freeze the
     /// window. The history graph is a second worker, started once this open
-    /// has installed the repository.
+    /// has installed the repository. Until then the repository on screen, if
+    /// any, keeps its own load: the open may fail.
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
-        self.graph_generation = self.graph_generation.wrapping_add(1);
-        self.graph_load = None;
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         let worker_path = path.clone();
@@ -401,7 +403,9 @@ impl CthulhuApp {
         }
     }
 
-    /// Installs the repository, or Home when opening failed.
+    /// Installs the repository. A failed open shows its error on the screen
+    /// it was started from: Home at launch, or the repository still open, so
+    /// a folder that is not a repository does not cost the user that one.
     ///
     /// The history graph is not part of this result. A later log failure stays
     /// on the repository screen and keeps `last_repository`.
@@ -421,6 +425,7 @@ impl CthulhuApp {
                     graph: HistoryGraph::default(),
                     graph_selection: Vec::new(),
                     graph_requested: Vec::new(),
+                    history_failure: None,
                     detached_oid: refreshed.detached_oid,
                     branches: refreshed
                         .branches
@@ -449,7 +454,6 @@ impl CthulhuApp {
                         }
                     });
                 }
-                self.screen = Screen::Home;
                 false
             }
         }
@@ -1060,7 +1064,7 @@ impl CthulhuApp {
             return;
         }
 
-        let mut clear_error = false;
+        let mut stale = None;
         let mut failure = None;
         if let Screen::Repo(repo) = &mut self.screen
             && repo.view_id == load.view_id
@@ -1071,15 +1075,17 @@ impl CthulhuApp {
                     repo.graph = graph;
                     repo.graph_selection.clone_from(&load.selection);
                     repo.graph_requested = load.selection;
-                    clear_error = true;
+                    stale = repo.history_failure.take();
                 }
                 Err(message) => {
                     repo.graph_requested = load.selection;
+                    repo.history_failure = Some(message.clone());
                     failure = Some(message);
                 }
             }
         }
-        if clear_error {
+        // Another message, such as a failed open or fetch, is not the graph's to clear.
+        if stale.is_some() && self.error == stale {
             self.error = None;
         }
         if let Some(message) = failure {

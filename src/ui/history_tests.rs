@@ -159,6 +159,7 @@ fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> OpenedRepo 
         graph,
         graph_selection: tips.clone(),
         graph_requested: tips,
+        history_failure: None,
         detached_oid: None,
         branches: vec![ListedBranch {
             branch: Branch {

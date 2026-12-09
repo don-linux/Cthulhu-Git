@@ -464,6 +464,7 @@ fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> OpenedRepo 
         graph,
         graph_selection: tips.clone(),
         graph_requested: tips,
+        history_failure: None,
         detached_oid: None,
         branches: vec![ListedBranch {
             branch: Branch {
@@ -1048,6 +1049,21 @@ fn child_not_a_repo() {
         message.contains("not inside a Git repository"),
         "error={message}"
     );
+    assert_text(&harness, "not inside a Git repository");
+
+    // The same folder picked while a repository is open keeps that one on
+    // screen, with the error over it.
+    let repo = GitRepo::init("rlyeh-kept");
+    repo.empty_commit("Awaken");
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open(&ctx, repo.root.clone());
+    settle_open(&mut harness);
+    assert_repo(&harness, "rlyeh-kept");
+    let (_tmp, path) = plain_dir("not-a-repo-either");
+    harness.state_mut().open(&ctx, path);
+    settle_open(&mut harness);
+    harness.step();
+    assert_repo(&harness, "rlyeh-kept");
     assert_text(&harness, "not inside a Git repository");
     println!("CHILD_OK not_a_repo");
 }
@@ -3279,9 +3295,11 @@ fn second_open_supersedes_inflight_graph() {
     println!("CHILD_OK second_open_supersedes");
 }
 
+/// A failed open and a new selection both leave the history log in flight
+/// alone, and the graph that loads afterwards keeps the open's banner.
 #[cfg(unix)]
 #[test]
-fn adversarial_a_new_selection_waits_for_the_history_in_flight() {
+fn adversarial_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
     let fake = FakeGit::install();
     let output = reexec_with_fake(&child_name("child_new_selection_waits"), &fake);
     assert_child_ok(&output, "CHILD_OK new_selection_waits");
@@ -3289,7 +3307,7 @@ fn adversarial_a_new_selection_waits_for_the_history_in_flight() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "child of adversarial_a_new_selection_waits_for_the_history_in_flight; isolated config"]
+#[ignore = "child of adversarial_the_history_in_flight_outlives_a_failed_open_and_a_new_selection; isolated config"]
 fn child_new_selection_waits() {
     if !spawned() {
         return;
@@ -3302,6 +3320,14 @@ fn child_new_selection_waits() {
     let mut harness = app_harness(Some(root.clone()));
     settle_open(&mut harness);
     assert_opening_history(&harness, "selection-repo", "row-selection");
+
+    // A folder that fails to open keeps this repository and its log.
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open(&ctx, root.join("missing"));
+    settle_open(&mut harness);
+    assert_opening_history(&harness, "selection-repo", "row-selection");
+    let failed_open = harness.state().error.clone();
+    assert!(failed_open.is_some(), "the failed open said nothing");
 
     // Checking a second branch while the first log runs waits for it.
     {
@@ -3349,6 +3375,11 @@ fn child_new_selection_waits() {
         .map(|tip| tip.name.as_str())
         .collect();
     assert_eq!(names, ["main", "feature"], "the last selection was lost");
+    assert_eq!(
+        harness.state().error,
+        failed_open,
+        "the history that loaded cleared the failed open's banner"
+    );
     wait_for_history_logs(&link);
     assert_eq!(history_hits(&link).len(), 2, "{:?}", history_hits(&link));
     println!("CHILD_OK new_selection_waits");

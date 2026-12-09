@@ -1144,6 +1144,7 @@ fn hover_repo() -> OpenedRepo {
         graph,
         graph_selection: tips.clone(),
         graph_requested: tips,
+        history_failure: None,
         detached_oid: None,
         branches: vec![ListedBranch {
             branch: Branch {
