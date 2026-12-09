@@ -386,7 +386,8 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
             return;
         };
         let heading = match &file.previous {
-            Some(old) => format!("{old} → {}", file.path),
+            // Same words as the file list. The bundled fonts have no arrow.
+            Some(old) => format!("{} (was {old})", file.path),
             None => file.path.clone(),
         };
         ui.add(
@@ -631,7 +632,7 @@ mod tests {
                 Changes::new(oid.clone(), rows.iter().map(|row| row.0.clone()).collect());
             let mut diffs = DiffCache::default();
             diffs.store_ready(&oid, &rows[0].0.path, diff.clone());
-            let harness = egui_kittest::Harness::builder()
+            let mut harness = egui_kittest::Harness::builder()
                 .with_size(size)
                 .build_ui(|ui| {
                     let _ = show(
@@ -658,6 +659,9 @@ mod tests {
                 harness.query_by_label("line 200").is_none(),
                 "{size:?}: the diff grew to its last line instead of scrolling"
             );
+            harness.get_by_label(rows[1].1).click();
+            harness.run();
+            harness.get_by_label("guide/setup.md (was docs/install.md)");
         }
     }
 

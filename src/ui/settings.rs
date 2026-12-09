@@ -766,8 +766,9 @@ fn github_page(
         section_title(ui, palette, "Possible later with this token");
         for (feature, permission) in POSSIBLE_LATER {
             ui.horizontal_wrapped(|ui| {
+                // Aspekta, one of the interface fonts, has no bullet.
                 ui.label(
-                    RichText::new(format!("• {feature}"))
+                    RichText::new(format!("– {feature}"))
                         .size(BODY_SIZE)
                         .color(palette.text),
                 );

@@ -679,7 +679,7 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
     }
     let bullets = harness
         .query_all_by(|node: &egui_kittest::kittest::AccessKitNode<'_>| {
-            node.role() == Role::Label && node.value().is_some_and(|text| text.starts_with("• "))
+            node.role() == Role::Label && node.value().is_some_and(|text| text.starts_with("– "))
         })
         .count();
     assert_eq!(bullets, 5, "possible-later items\n{}", label_dump(&harness));
