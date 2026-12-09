@@ -1060,6 +1060,12 @@ impl CthulhuApp {
             }
             Err(message) => Some(message),
         };
+        // What a hover or a diff failed on, such as an object not fetched
+        // yet, may be fixed now.
+        if outcome.command.is_ok() {
+            repo.hover.forget_failures();
+            repo.diffs.forget_failures();
+        }
         let message = match outcome.command {
             Err(message) => Some(message),
             Ok(warning) => warning.or(read_error),

@@ -2565,6 +2565,26 @@ fn child_reload() {
     harness.step();
     assert!(harness.ctx.memory(|memory| memory.has_focus(focus)));
     harness.state_mut().error = Some("an earlier failure".to_owned());
+    // A hover read that failed, such as one for an object not fetched yet.
+    let unknown = "f".repeat(40);
+    let hover_failed = |harness: &Harness<'_, CthulhuApp>| match &harness.state().screen {
+        Screen::Repo(opened) => matches!(
+            opened.hover.cached(&unknown),
+            Some(super::hover::CachedCommit::Failed(_))
+        ),
+        Screen::Home => false,
+    };
+    if let Screen::Repo(opened) = &mut harness.state_mut().screen {
+        opened.hover.request(&unknown);
+    }
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        if hover_failed(&harness) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(hover_failed(&harness), "the unknown commit did not fail");
 
     // What `git switch other`, typed in the terminal, leaves behind. Leaving
     // the terminal reads the repository again, without disabling the bar.
@@ -2596,6 +2616,10 @@ fn child_reload() {
         harness.state().error.as_deref(),
         Some("an earlier failure"),
         "a reload the user did not ask for changed the banner"
+    );
+    assert!(
+        matches!(&harness.state().screen, Screen::Repo(opened) if opened.hover.cached(&unknown).is_none()),
+        "the failed hover read is still kept after a reload that worked"
     );
 
     // A command takes the place of a running reload, and not the other way.

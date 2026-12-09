@@ -7,6 +7,7 @@
 use super::task::{Stopped, Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git};
 use eframe::egui::{
@@ -15,6 +16,7 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat},
 };
 
+use super::hover::RETRY_FAILED;
 use super::theme::Palette;
 use super::widgets;
 
@@ -26,7 +28,9 @@ const MAX_ENTRIES: usize = 256;
 enum State {
     Loading,
     Ready(Box<FileDiff>),
-    Failed(String),
+    /// The message, and when the read failed: it is asked again after
+    /// [`RETRY_FAILED`], or after a sync that worked.
+    Failed(String, Instant),
 }
 
 enum CachedPatch<'a> {
@@ -63,7 +67,7 @@ impl DiffCache {
             if let Some(result) = result {
                 let state = match result {
                     Ok(diff) => State::Ready(Box::new(diff)),
-                    Err(message) => State::Failed(message),
+                    Err(message) => State::Failed(message, Instant::now()),
                 };
                 let key = (inflight.oid.clone(), inflight.path.clone());
                 self.inflight = None;
@@ -94,7 +98,9 @@ impl DiffCache {
     /// the file on screen every frame, so that patch is not the one dropped.
     pub fn request(&mut self, oid: &str, path: &str, previous: Option<&str>) {
         let key = (oid.to_owned(), path.to_owned());
-        if self.entries.contains_key(&key) {
+        if self.entries.get(&key).is_some_and(
+            |state| !matches!(state, State::Failed(_, at) if at.elapsed() >= RETRY_FAILED),
+        ) {
             self.touch(&key);
             return;
         }
@@ -106,6 +112,13 @@ impl DiffCache {
             return;
         }
         self.wanted = Some((oid.to_owned(), path.to_owned(), previous.map(str::to_owned)));
+    }
+
+    /// Drops every failed read, the same as the hover cache does.
+    pub fn forget_failures(&mut self) {
+        self.entries
+            .retain(|_, state| !matches!(state, State::Failed(..)));
+        self.order.retain(|key| self.entries.contains_key(key));
     }
 
     fn touch(&mut self, key: &(String, String)) {
@@ -145,7 +158,7 @@ impl DiffCache {
             .map(|state| match state {
                 State::Loading => CachedPatch::Pending,
                 State::Ready(diff) => CachedPatch::Ready(diff),
-                State::Failed(message) => CachedPatch::Failed(message),
+                State::Failed(message, _) => CachedPatch::Failed(message),
             })
     }
 
@@ -508,6 +521,34 @@ mod tests {
 
     /// Same hole as the hover cache: a loading patch was stored without an
     /// order entry, so the cap never dropped a finished read.
+    /// Same rows as the hover cache's.
+    #[test]
+    fn a_failed_patch_is_asked_again_after_a_good_sync_or_a_while() {
+        let now = Instant::now();
+        let long_ago = now
+            .checked_sub(RETRY_FAILED + Duration::from_secs(1))
+            .expect("the clock is past the retry delay");
+        let failed = |at| State::Failed(String::new(), at);
+        // (stored state, a good sync first, asked again)
+        let cases = [
+            (failed(now), false, false),
+            (failed(long_ago), false, true),
+            (failed(now), true, true),
+            (State::Loading, true, false),
+        ];
+        for (index, (state, synced, asked)) in cases.into_iter().enumerate() {
+            let mut cache = DiffCache::default();
+            let key = ("a".repeat(40), "README.md".to_owned());
+            cache.insert(key.clone(), state);
+            if synced {
+                cache.forget_failures();
+            }
+            cache.request(&key.0, &key.1, None);
+            assert_eq!(cache.wanted.is_some(), asked, "case {index}");
+            assert_eq!(cache.order.len(), cache.entries.len(), "case {index}");
+        }
+    }
+
     #[test]
     fn the_cache_forgets_the_patch_asked_for_longest_ago() {
         let ctx = egui::Context::default();

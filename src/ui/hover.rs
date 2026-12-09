@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::task::{Stopped, Task};
 
@@ -26,11 +26,16 @@ const AUTHOR_AVATAR: f32 = 40.0;
 const CO_AUTHOR_AVATAR: f32 = 22.0;
 /// Hovered commits whose details are kept, so the cache cannot grow without bound.
 const MAX_ENTRIES: usize = 256;
+/// A failed read is asked again once this has passed: the cause, such as a
+/// git that was busy or an object not fetched yet, may be gone.
+pub(super) const RETRY_FAILED: Duration = Duration::from_secs(5);
 
 enum State {
     Loading,
     Ready(Box<CommitHover>),
-    Failed(String),
+    /// The message, and when the read failed: it is asked again after
+    /// [`RETRY_FAILED`], or after a sync that worked.
+    Failed(String, Instant),
 }
 
 /// What [`HoverCache::cached`] found for one commit.
@@ -64,7 +69,7 @@ impl HoverCache {
             if let Some(result) = result {
                 let state = match result {
                     Ok(hover) => State::Ready(Box::new(hover)),
-                    Err(message) => State::Failed(message),
+                    Err(message) => State::Failed(message, Instant::now()),
                 };
                 let oid = oid.clone();
                 self.inflight = None;
@@ -95,7 +100,9 @@ impl HoverCache {
     /// and the sidebar ask for the commit on screen every frame, so that one
     /// is not the entry the cap drops.
     pub(super) fn request(&mut self, oid: &str) {
-        if self.entries.contains_key(oid) {
+        if self.entries.get(oid).is_some_and(
+            |state| !matches!(state, State::Failed(_, at) if at.elapsed() >= RETRY_FAILED),
+        ) {
             self.touch(oid);
             return;
         }
@@ -107,6 +114,14 @@ impl HoverCache {
             return;
         }
         self.wanted = Some(oid.to_owned());
+    }
+
+    /// Drops every failed read, so the next request asks git again. A sync
+    /// that worked may have fixed what they failed on.
+    pub(super) fn forget_failures(&mut self) {
+        self.entries
+            .retain(|_, state| !matches!(state, State::Failed(..)));
+        self.order.retain(|key| self.entries.contains_key(key));
     }
 
     fn touch(&mut self, oid: &str) {
@@ -136,7 +151,7 @@ impl HoverCache {
         self.entries.get(oid).map(|state| match state {
             State::Loading => CachedCommit::Pending,
             State::Ready(hover) => CachedCommit::Ready(hover),
-            State::Failed(message) => CachedCommit::Failed(message),
+            State::Failed(message, _) => CachedCommit::Failed(message),
         })
     }
 
@@ -231,7 +246,7 @@ fn card(
                             .color(palette.text_muted),
                     );
                 }
-                (None, Some(State::Failed(message))) => {
+                (None, Some(State::Failed(message, _))) => {
                     ui.label(RichText::new(message).color(palette.error));
                 }
                 _ => {
@@ -760,7 +775,10 @@ mod tests {
     fn the_cache_forgets_the_oldest_commits() {
         let mut cache = HoverCache::default();
         for index in 0..MAX_ENTRIES + 10 {
-            cache.insert(format!("{index:040x}"), State::Failed(String::new()));
+            cache.insert(
+                format!("{index:040x}"),
+                State::Failed(String::new(), Instant::now()),
+            );
         }
         assert_eq!(cache.entries.len(), MAX_ENTRIES);
         assert!(!cache.entries.contains_key(&format!("{:040x}", 0)));
@@ -769,6 +787,35 @@ mod tests {
                 .entries
                 .contains_key(&format!("{:040x}", MAX_ENTRIES + 9))
         );
+    }
+
+    /// A failed read is asked again after a sync that worked, or once
+    /// [`RETRY_FAILED`] has passed. Nothing else is dropped.
+    #[test]
+    fn a_failed_read_is_asked_again_after_a_good_sync_or_a_while() {
+        let now = Instant::now();
+        let long_ago = now
+            .checked_sub(RETRY_FAILED + Duration::from_secs(1))
+            .expect("the clock is past the retry delay");
+        let failed = |at| State::Failed(String::new(), at);
+        // (stored state, a good sync first, asked again)
+        let cases = [
+            (failed(now), false, false),
+            (failed(long_ago), false, true),
+            (failed(now), true, true),
+            (State::Loading, true, false),
+        ];
+        for (index, (state, synced, asked)) in cases.into_iter().enumerate() {
+            let mut cache = HoverCache::default();
+            let oid = "a".repeat(40);
+            cache.insert(oid.clone(), state);
+            if synced {
+                cache.forget_failures();
+            }
+            cache.request(&oid);
+            assert_eq!(cache.wanted.is_some(), asked, "case {index}");
+            assert_eq!(cache.order.len(), cache.entries.len(), "case {index}");
+        }
     }
 
     #[test]
