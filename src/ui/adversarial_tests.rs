@@ -1768,18 +1768,43 @@ fn label_rect<State>(harness: &Harness<'_, State>, exact: &str) -> egui::Rect {
 }
 
 #[test]
-fn adversarial_min_window_long_name_and_bidi_summary() {
+fn a_long_name_and_a_bidi_summary_stay_inside_the_minimum_window() {
     let name = "N".repeat(400);
     let summary = "port \u{202E}starboard\u{202C} side";
     let mut repo = opened(&name, &[commit(summary)], false);
     let harness = ui_harness(|ui| {
         let _ = show_repo(ui, &mut repo, true, true, false);
     });
-    assert_text(&harness, &name);
-    assert_text(&harness, "\u{202E}");
-    assert_text(&harness, "starboard");
-    assert_text(&harness, "Latest commit");
-    assert_text(&harness, "main");
+    let top = top_bar_buttons(&harness);
+    let (first, last) = (top[0], top[top.len() - 1]);
+    let shown = label_rect(&harness, &name);
+    assert!(
+        shown.left() >= first.right()
+            && shown.right() <= last.left()
+            && shown.top() >= first.top() - 1.0
+            && shown.bottom() <= first.bottom() + 1.0,
+        "the name at {shown:?} leaves the bar between {first:?} and {last:?}"
+    );
+    // The history scrolls sideways under its clip, and the sidebar scrolls
+    // down, so the sidebar's summary must keep both sides in the window.
+    let sidebar = harness.get_by_label("Latest commit").rect();
+    let summaries: Vec<_> = harness
+        .query_all_by_role(Role::Label)
+        .filter(|node| node.value().as_deref() == Some(summary))
+        .map(|node| node.rect())
+        .filter(|rect| (rect.left() - sidebar.left()).abs() <= 1.0)
+        .collect();
+    assert!(
+        !summaries.is_empty(),
+        "no summary under the sidebar at {sidebar:?}\n{}",
+        visible_text(&harness)
+    );
+    for rect in summaries {
+        assert!(
+            rect.left() >= 0.0 && rect.right() <= WINDOW_SIZE.x,
+            "the summary at {rect:?} leaves the window"
+        );
+    }
 }
 
 /// The detail sidebar asks `git show` for the latest commit. A seeded hover
