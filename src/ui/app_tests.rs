@@ -559,14 +559,33 @@ fn child_going_home_keeps_the_last_repository() {
     );
     drop(harness);
 
-    // A launch that fails forgets it only once the folder is gone: git
-    // failing on a folder that is still there is no reason to.
+    // A launch that fails forgets it only once the folder, or the repository
+    // in it, is gone: git failing on a repository that is still there,
+    // broken or unreadable, is no reason to.
+    let git_dir = repo.root.join(".git");
     let missing_commit = "1111111111111111111111111111111111111111\n";
-    fs::write(repo.root.join(".git/refs/heads/main"), missing_commit).expect("break main");
-    for (case, forgotten) in [("git fails", false), ("folder gone", true)] {
-        if forgotten {
-            fs::remove_dir_all(&repo.root).expect("remove repo");
+    harness::strip_acls(&git_dir);
+    for (case, forgotten) in [
+        ("git fails", false),
+        ("broken HEAD", false),
+        ("unreadable .git", false),
+        (".git gone", true),
+        ("folder gone", true),
+    ] {
+        match case {
+            "git fails" => fs::write(git_dir.join("refs/heads/main"), missing_commit),
+            "broken HEAD" => fs::write(git_dir.join("HEAD"), "this is not a ref\n"),
+            "unreadable .git" => fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o000)),
+            ".git gone" => fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o755))
+                .and_then(|()| fs::remove_dir_all(&git_dir)),
+            _ => fs::remove_dir_all(&repo.root),
         }
+        .expect(case);
+        let mut seeded = Settings::load_from(&settings_path()).expect("settings");
+        seeded.last_repository = Some(canonical.clone());
+        seeded
+            .save_to(&settings_path())
+            .expect("seed last repository");
         let mut harness = app_harness(None);
         settle_open(&mut harness);
         assert_home(&harness);

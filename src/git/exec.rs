@@ -104,6 +104,11 @@ pub enum GitError {
     #[error("{path} is not inside a Git repository.", path = display_path(.0))]
     NotARepository(PathBuf),
     #[error(
+        "{path} cannot be read (permission denied), so Git does not see a repository there.",
+        path = display_path(.0)
+    )]
+    UnreadableGitDir(PathBuf),
+    #[error(
         "{path} holds Git's own files, not a working folder. Pick the folder that contains .git.",
         path = display_path(.0)
     )]

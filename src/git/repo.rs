@@ -1,5 +1,5 @@
-use std::fmt;
 use std::path::{Path, PathBuf};
+use std::{fmt, fs, io};
 
 use super::exec::{Git, GitError};
 use super::log::short_oid;
@@ -58,12 +58,13 @@ fn repository_root(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
     let args = ["rev-parse", "--is-bare-repository", "--is-inside-git-dir"];
     let kind = git.run(dir, &args)?;
     if !kind.status.success() {
-        return Err(super::exec::classify_failure(
-            dir,
-            &args,
-            kind.status,
-            &kind.stderr,
-        ));
+        let error = super::exec::classify_failure(dir, &args, kind.status, &kind.stderr);
+        if matches!(error, GitError::NotARepository(_))
+            && let Some(entry) = unreadable_git_entry(dir)
+        {
+            return Err(GitError::UnreadableGitDir(entry));
+        }
+        return Err(error);
     }
 
     let kind = stdout_text(&kind.stdout);
@@ -80,6 +81,33 @@ fn repository_root(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
     }
 
     show_toplevel(git, dir)
+}
+
+/// Git skips a `.git` it cannot read and keeps walking up, so its message only
+/// says "not a git repository". The first `.git` at or above `dir` tells
+/// whether a permission was the reason.
+fn unreadable_git_entry(dir: &Path) -> Option<PathBuf> {
+    let entry = dir
+        .ancestors()
+        .map(|folder| folder.join(".git"))
+        .find(|entry| entry.symlink_metadata().is_ok())?;
+    let read = if entry.is_dir() {
+        fs::read_dir(&entry).map(drop)
+    } else {
+        fs::File::open(&entry).map(drop)
+    };
+    match read {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Some(entry),
+        _ => None,
+    }
+}
+
+/// Whether `root`, a folder that opened before, still holds a repository: a
+/// `.git` entry, or the `HEAD` and `objects` of a bare one. Unreadable or
+/// broken, it is still the user's repository; only a missing one is gone.
+pub fn still_holds_a_repository(root: &Path) -> bool {
+    root.join(".git").symlink_metadata().is_ok()
+        || (root.join("HEAD").is_file() && root.join("objects").is_dir())
 }
 
 fn show_toplevel(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {

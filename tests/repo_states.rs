@@ -666,19 +666,29 @@ impl Drop for ModeRestore {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_git_folder_is_not_a_repository() {
+fn an_unreadable_git_folder_is_named_with_its_permission_error() {
     let repo = Repo::init_named("noperm");
+    let sub = repo.root.join("sub");
+    fs::create_dir(&sub).expect("subfolder");
     let git_dir = repo.root.join(".git");
     let _restore = ModeRestore::lock_down(&git_dir);
     // Filesystem grants access despite mode 000.
     if File::open(&git_dir).is_ok() {
         return;
     }
-    let error = inspect(&repo.git, &repo.root).expect_err("unreadable .git");
-    assert!(
-        matches!(&error, GitError::NotARepository(path) if path == &repo.canonical()),
-        "{error:?}"
-    );
+    // Git itself says only "not a git repository", from the root or below it.
+    let expected = repo.canonical().join(".git");
+    for picked in [&repo.root, &sub] {
+        let error = inspect(&repo.git, picked).expect_err("unreadable .git");
+        assert!(
+            matches!(&error, GitError::UnreadableGitDir(path) if path == &expected),
+            "{picked:?}: {error:?}"
+        );
+        assert!(
+            error.to_string().contains("permission denied"),
+            "{picked:?}: {error}"
+        );
+    }
 }
 
 #[test]

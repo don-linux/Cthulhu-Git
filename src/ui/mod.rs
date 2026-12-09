@@ -487,13 +487,15 @@ impl CthulhuApp {
             }
             Err(error) => {
                 self.error = Some(error.to_string());
-                // Only a folder that is gone, or no longer a repository, is
-                // forgotten. Git missing, slow or failing on it says nothing
-                // about the folder, and the next launch should try it again.
-                let gone = matches!(
-                    error,
-                    GitError::NotADirectory(_) | GitError::NotARepository(_)
-                );
+                // Only a folder that is gone, or no longer holds a repository,
+                // is forgotten. Git missing, slow or failing on it says nothing
+                // about the folder, and neither does a `.git` it cannot read or
+                // use: the next launch should try it again.
+                let gone = match error {
+                    GitError::NotADirectory(_) => true,
+                    GitError::NotARepository(_) => !git::still_holds_a_repository(path),
+                    _ => false,
+                };
                 if gone && self.settings.last_repository.as_deref() == Some(path) {
                     self.update_settings(|settings| {
                         if settings.last_repository.as_deref() == Some(path) {
