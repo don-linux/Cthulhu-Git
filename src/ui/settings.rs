@@ -70,9 +70,10 @@ pub struct SettingsView {
     pub busy: bool,
     /// A sync running against the repository underneath.
     pub syncing: Option<SyncKind>,
-    /// The settings file was read. When it was not, a token cannot be flagged
-    /// for the next launch.
-    pub settings_writable: bool,
+    /// Why the settings file was not read at startup. Every page says it,
+    /// since nothing changed here is saved, and a token cannot be flagged for
+    /// the next launch.
+    pub settings_unread: Option<String>,
     pub about: AboutInfo,
 }
 
@@ -198,37 +199,43 @@ pub fn show(
             .id_salt("settings-page")
             .auto_shrink(false)
             .show(ui, |ui| {
-                page_column(ui, |ui| match page {
-                    Page::Appearance => {
-                        appearance_page(ui, &palette, ui_font, &mut actions);
+                page_column(ui, |ui| {
+                    if let Some(unread) = &view_state.settings_unread {
+                        ui.add_space(PAGE_TOP);
+                        widgets::error_banner(ui, unread);
                     }
-                    Page::Terminal => {
-                        terminal_page(ui, &palette, terminal_font, &mut actions);
-                        if let Some(cwd) = cwd {
-                            section(ui, |ui| {
-                                centered_text(
-                                    ui,
-                                    RichText::new("Terminal Live Preview")
-                                        .size(SUBTITLE_SIZE)
-                                        .color(palette.text_muted),
-                                );
-                                shell_preview(ui, &palette, preview, cwd);
-                            });
+                    match page {
+                        Page::Appearance => {
+                            appearance_page(ui, &palette, ui_font, &mut actions);
                         }
+                        Page::Terminal => {
+                            terminal_page(ui, &palette, terminal_font, &mut actions);
+                            if let Some(cwd) = cwd {
+                                section(ui, |ui| {
+                                    centered_text(
+                                        ui,
+                                        RichText::new("Terminal Live Preview")
+                                            .size(SUBTITLE_SIZE)
+                                            .color(palette.text_muted),
+                                    );
+                                    shell_preview(ui, &palette, preview, cwd);
+                                });
+                            }
+                        }
+                        Page::History => {
+                            history_page(ui, &palette, view_state.author_avatars, &mut actions);
+                        }
+                        Page::GitHubAuth => {
+                            github_page(
+                                ui,
+                                &palette,
+                                github,
+                                &view_state.api_status,
+                                view_state.settings_unread.is_none(),
+                            );
+                        }
+                        Page::About => about_page(ui, &palette, &view_state.about),
                     }
-                    Page::History => {
-                        history_page(ui, &palette, view_state.author_avatars, &mut actions);
-                    }
-                    Page::GitHubAuth => {
-                        github_page(
-                            ui,
-                            &palette,
-                            github,
-                            &view_state.api_status,
-                            view_state.settings_writable,
-                        );
-                    }
-                    Page::About => about_page(ui, &palette, &view_state.about),
                 });
             });
     });

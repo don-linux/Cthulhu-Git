@@ -168,10 +168,11 @@ pub struct CthulhuApp {
     settings: Settings,
     /// `None` when the OS reports no home folder; settings are then not saved.
     settings_path: Option<PathBuf>,
-    /// `save_settings` writes the file only when this is true. A missing file
-    /// still counts as loaded. A read or parse error does not, so the next
-    /// action cannot replace the user's file with defaults.
-    loaded_ok: bool,
+    /// Why the settings file was not read at startup. A missing file still
+    /// counts as read. While this is set nothing is written, so the next
+    /// action cannot replace the user's file with defaults, and Home and
+    /// Settings say so on a line that nothing clears.
+    settings_unread: Option<String>,
     screen: Screen,
     opening: Option<Opening>,
     picker: Option<FolderPicker>,
@@ -216,7 +217,7 @@ fn avatar_cache_dir() -> Option<PathBuf> {
 impl CthulhuApp {
     pub fn new(ctx: &egui::Context, command_line: Option<PathBuf>) -> Self {
         let settings_path = Settings::default_path();
-        let (settings, loaded_ok, error) =
+        let (settings, settings_unread) =
             loaded_settings(settings_path.as_deref().map(Settings::load_from));
         theme::apply(ctx, theme::resolve(settings.theme.as_deref()));
         let mut fonts = fonts::FontService::default();
@@ -243,11 +244,11 @@ impl CthulhuApp {
         let mut app = Self {
             settings,
             settings_path,
-            loaded_ok,
+            settings_unread,
             screen: Screen::Home,
             opening: None,
             picker: None,
-            error,
+            error: None,
             opened_count: 0,
             settings_open: false,
             fonts,
@@ -523,10 +524,10 @@ impl CthulhuApp {
     /// Another window may have saved since this one read the file. Writing
     /// this window's own copy would bring back what the other one changed.
     /// A file that cannot be read is not written. A failed load at startup
-    /// (`loaded_ok` false) never writes. A failed save keeps the app running;
+    /// (`settings_unread`) never writes. A failed save keeps the app running;
     /// the message joins any current error.
     fn update_settings(&mut self, change: impl FnOnce(&mut Settings)) {
-        if !should_persist(self.loaded_ok) {
+        if self.settings_unread.is_some() {
             change(&mut self.settings);
             return;
         }
@@ -568,25 +569,17 @@ impl CthulhuApp {
     }
 }
 
-/// Whether `save_settings` may replace the file at the real settings path.
-fn should_persist(loaded_ok: bool) -> bool {
-    loaded_ok
-}
-
-/// Settings kept after startup, and whether a later save may write them.
+/// Settings kept after startup, and why a later save may not write them.
 ///
 /// `None` is "no home folder". `Err` is a file that could not be read or
-/// parsed: the window shows the error and keeps the defaults in memory, and
-/// [`should_persist`] stays false so the file is left as it is.
-fn loaded_settings(
-    loaded: Option<Result<Settings, SettingsError>>,
-) -> (Settings, bool, Option<String>) {
+/// parsed: the window says why and keeps the defaults in memory, and the
+/// file is left as it is.
+fn loaded_settings(loaded: Option<Result<Settings, SettingsError>>) -> (Settings, Option<String>) {
     match loaded {
-        Some(Ok(settings)) => (settings, true, None),
-        Some(Err(error)) => (Settings::default(), false, Some(error.to_string())),
+        Some(Ok(settings)) => (settings, None),
+        Some(Err(error)) => (Settings::default(), Some(error.to_string())),
         None => (
             Settings::default(),
-            false,
             Some("No home folder was found, so settings will not be saved.".to_owned()),
         ),
     }
@@ -644,7 +637,7 @@ impl eframe::App for CthulhuApp {
                 api_status: self.avatars.api_status(),
                 busy: self.opening.is_some() || self.picker.is_some(),
                 syncing,
-                settings_writable: self.loaded_ok,
+                settings_unread: self.settings_unread.clone(),
                 about: settings::AboutInfo::current(git_label),
             };
             settings::show(
@@ -667,6 +660,7 @@ impl eframe::App for CthulhuApp {
                         opening: self.opening.as_ref().map(|opening| opening.path.as_path()),
                         error: self.error.as_deref(),
                         no_git: self.glance_git_error.as_deref(),
+                        settings_unread: self.settings_unread.as_deref(),
                     },
                 )
                 .into_iter()
@@ -1278,22 +1272,21 @@ mod settings_load_tests {
 
     use super::avatars::{AvatarService, Offline};
     use super::github_auth::GitHubAuth;
-    use super::{CthulhuApp, Screen, loaded_settings, should_persist};
+    use super::{CthulhuApp, Screen, loaded_settings};
 
     fn app_for_save(
         settings: Settings,
         settings_path: Option<PathBuf>,
-        loaded_ok: bool,
-        error: Option<String>,
+        settings_unread: Option<String>,
     ) -> CthulhuApp {
         CthulhuApp {
             settings,
             settings_path,
-            loaded_ok,
+            settings_unread,
             screen: Screen::Home,
             opening: None,
             picker: None,
-            error,
+            error: None,
             opened_count: 0,
             settings_open: false,
             fonts: super::fonts::FontService::default(),
@@ -1357,17 +1350,15 @@ mod settings_load_tests {
         let load_path = blocked_load_path(&path, dir.path());
         let guard = Unreadable::block(&path);
         let loaded = Settings::load_from(&load_path);
-        let (settings, loaded_ok, message) = loaded_settings(Some(loaded));
-        assert!(!loaded_ok);
-        assert!(message.is_some());
-        assert!(!should_persist(loaded_ok));
+        let (settings, unread) = loaded_settings(Some(loaded));
+        assert!(unread.is_some());
 
-        let mut app = app_for_save(settings, Some(path.clone()), loaded_ok, message.clone());
+        let mut app = app_for_save(settings, Some(path.clone()), unread);
         app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
         drop(guard);
 
         assert_eq!(fs::read(&path).expect("read"), original);
-        assert_eq!(app.error, message);
+        assert_eq!(app.error, None, "a save was tried");
     }
 
     /// Reports every URL asked for, and refuses it.
@@ -1389,7 +1380,7 @@ mod settings_load_tests {
             ..Settings::default()
         };
         initial.save_to(&path).expect("seed");
-        let mut app = app_for_save(initial, Some(path.clone()), true, None);
+        let mut app = app_for_save(initial, Some(path.clone()), None);
         let (sender, asked) = mpsc::channel();
         app.avatars =
             AvatarService::with_transport(Arc::new(Asked(Mutex::new(sender))), None, true);
@@ -1416,25 +1407,20 @@ mod settings_load_tests {
     }
 
     #[test]
-    fn load_failure_sets_loaded_ok_false() {
+    fn a_failed_load_says_why_settings_will_not_be_saved() {
         let dir = TempDir::new().expect("temp dir");
         let missing = dir.path().join("missing.json");
-        let (_, loaded_ok, message) = loaded_settings(Some(Settings::load_from(&missing)));
-        assert!(loaded_ok);
-        assert!(message.is_none());
-        assert!(should_persist(loaded_ok));
+        let (_, unread) = loaded_settings(Some(Settings::load_from(&missing)));
+        assert!(unread.is_none());
 
         let blocked = dir.path().join("not-a-file");
         fs::create_dir(&blocked).expect("dir");
-        let (settings, loaded_ok, message) = loaded_settings(Some(Settings::load_from(&blocked)));
+        let (settings, unread) = loaded_settings(Some(Settings::load_from(&blocked)));
         assert_eq!(settings, Settings::default());
-        assert!(!loaded_ok);
-        assert!(message.is_some());
-        assert!(!should_persist(false));
+        assert!(unread.is_some());
 
-        let (_, loaded_ok, message) = loaded_settings(None);
-        assert!(!loaded_ok);
-        assert!(message.is_some());
+        let (_, unread) = loaded_settings(None);
+        assert!(unread.is_some());
     }
 
     /// On Unix the settings file itself is unreadable. Elsewhere a directory

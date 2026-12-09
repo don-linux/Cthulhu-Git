@@ -599,7 +599,7 @@ fn open_settings_with(about: AboutInfo, settings_writable: bool) -> SettingsHarn
         api_status: ApiStatus::default(),
         busy: false,
         syncing: None,
-        settings_writable,
+        settings_unread: (!settings_writable).then(|| "The settings could not be read.".to_owned()),
         about,
     };
     let harness = Harness::builder()
@@ -984,7 +984,7 @@ fn open_font_settings(
         api_status: ApiStatus::default(),
         busy: false,
         syncing: None,
-        settings_writable: true,
+        settings_unread: None,
         about: AboutInfo::current("2.43.0"),
     };
     let mut harness = Harness::builder()

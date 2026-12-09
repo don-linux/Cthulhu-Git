@@ -6,8 +6,9 @@ Map of the settings logic. Update this file when you change it.
 
 ```text
 startup   Settings::default_path() -> Settings::load_from(path)
-          missing file -> defaults; unreadable/invalid -> defaults + error banner,
-          and nothing is saved that session, so the file is left as it is
+          missing file -> defaults; unreadable/invalid -> defaults, and nothing is saved
+          that session, so the file is left as it is; Home and every Settings page
+          say why on a line nothing clears (CthulhuApp::settings_unread)
 decide    command-line folder > settings.last_repository > home screen
 change    CthulhuApp::update_settings(change): load_from(path) -> change -> save_to(path) -> adopt
           the change lands on the file as it is now, so what another window saved is kept;

@@ -52,6 +52,8 @@ pub struct HomeState<'a> {
     pub error: Option<&'a str>,
     /// Why git could not be run. Said once here; the cards show no facts.
     pub no_git: Option<&'a str>,
+    /// Why the settings were not read at startup, so nothing is saved.
+    pub settings_unread: Option<&'a str>,
 }
 
 enum Facts<'a> {
@@ -186,7 +188,10 @@ fn brand_block(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>) 
         ui.add_space(6.0);
         status_line(ui, state);
     });
-    for message in [state.no_git, state.error].into_iter().flatten() {
+    for message in [state.settings_unread, state.no_git, state.error]
+        .into_iter()
+        .flatten()
+    {
         ui.add_space(8.0);
         widgets::error_banner(ui, message);
     }

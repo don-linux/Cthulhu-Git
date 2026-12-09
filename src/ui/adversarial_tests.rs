@@ -624,7 +624,7 @@ fn drive_settings(
                 api_status: ApiStatus::default(),
                 busy: *busy_ui.borrow(),
                 syncing: *syncing_ui.borrow(),
-                settings_writable: true,
+                settings_unread: None,
                 about: about_info(),
             };
             let produced = settings::show(ui, None, None, &mut preview, None, &view, &mut github);
@@ -1347,13 +1347,27 @@ fn child_corrupt_settings() {
 
     assert_only_settings_file(b"{");
     assert_home(&harness);
-    assert_text(&harness, "is invalid");
-    assert_text(&harness, "using the defaults");
-    let message = harness.state().error.clone().unwrap_or_default();
-    assert!(
-        message.contains("is invalid") && message.contains("using the defaults"),
-        "error={message}"
-    );
+    // Home, Settings, and Home again through the button that clears errors:
+    // the line stays, since nothing is saved for as long as the window runs.
+    for (screen, click) in [
+        ("Home", "Settings"),
+        ("Settings", "Open another repository"),
+        ("Home again", ""),
+    ] {
+        assert_text(&harness, "is invalid");
+        assert_text(&harness, "using the defaults");
+        assert_eq!(
+            count_text(&harness, "is invalid"),
+            1,
+            "{screen}\n{}",
+            visible_text(&harness)
+        );
+        if !click.is_empty() {
+            harness.get_by_label(click).click();
+            harness.run_steps(3);
+        }
+    }
+    assert_home(&harness);
     println!("CHILD_OK corrupt_settings");
 }
 
@@ -1417,6 +1431,7 @@ fn adversarial_long_recent_name_stays_in_layout() {
                 opening: None,
                 error: None,
                 no_git: None,
+                settings_unread: None,
             },
         );
     });
@@ -1447,6 +1462,7 @@ fn the_home_screen_shows_the_version_browses_and_opens_settings() {
                     opening: None,
                     error: None,
                     no_git: None,
+                    settings_unread: None,
                 },
             );
             *actions_ui.borrow_mut() = produced;
@@ -1595,6 +1611,7 @@ fn a_card_shows_the_branch_the_commit_and_the_upstream() {
                     opening: None,
                     error: None,
                     no_git: None,
+                    settings_unread: None,
                 },
             );
         });
@@ -1655,6 +1672,7 @@ fn card_rects(recent: &[PathBuf]) -> Vec<egui::Rect> {
                     opening: None,
                     error: None,
                     no_git: None,
+                    settings_unread: None,
                 },
             );
         });
