@@ -997,6 +997,17 @@ fn card(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui)) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use egui_kittest::kittest::NodeT;
+
+    use crate::ui::SyncKind;
+    use crate::ui::test_support::{
+        WINDOW_SIZE, assert_exact, button_covering, button_dump, describe_actions, drive_settings,
+        hover_tooltip, top_bar_buttons,
+    };
+
     use super::{connected_login, fonts, pause_minutes, stale_font, stale_terminal};
 
     #[test]
@@ -1036,5 +1047,88 @@ mod tests {
         let terminal = stale_terminal(Some("\u{202E}Fira Code")).expect("warning");
         assert_eq!(terminal, "Fira Code");
         assert!(!terminal.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn the_settings_folder_button_sits_right_of_home_and_browses() {
+        let busy = Rc::new(RefCell::new(false));
+        let syncing = Rc::new(RefCell::new(None));
+        let (mut harness, actions) = drive_settings(&busy, &syncing);
+        let row = top_bar_buttons(&harness);
+        assert!(
+            row.len() >= 3,
+            "settings top row has {} buttons\n{}",
+            row.len(),
+            button_dump(&harness)
+        );
+        assert_eq!(hover_tooltip(&mut harness, row[0]), "Back");
+        assert_eq!(
+            hover_tooltip(&mut harness, row[1]),
+            "Open another repository"
+        );
+        assert_eq!(hover_tooltip(&mut harness, row[2]), "Open a folder");
+        let row = top_bar_buttons(&harness);
+        assert!(
+            row[1].right() <= row[2].left() + 1.0,
+            "folder is not immediately right of home: {:?} then {:?}",
+            row[1],
+            row[2]
+        );
+        assert!(row[2].width() > 1.0, "folder width {:.2}", row[2].width());
+        assert!(
+            row[2].right() <= WINDOW_SIZE.x + 1.0,
+            "folder right {:.2}",
+            row[2].right()
+        );
+        button_covering(&harness, row[2]).click();
+        harness.step();
+        assert_exact(&actions.borrow(), &["Browse"]);
+
+        *busy.borrow_mut() = true;
+        harness.step();
+        let row = top_bar_buttons(&harness);
+        assert_eq!(
+            hover_tooltip(&mut harness, row[2]),
+            "A folder is already being opened."
+        );
+        {
+            let row = top_bar_buttons(&harness);
+            let folder = button_covering(&harness, row[2]);
+            assert!(folder.accesskit_node().is_disabled());
+            folder.click();
+        }
+        harness.step();
+        assert!(
+            actions.borrow().is_empty(),
+            "busy settings folder click emitted {}",
+            describe_actions(&actions.borrow())
+        );
+        let row = top_bar_buttons(&harness);
+        assert!(
+            button_covering(&harness, row[2])
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        // A sync on the repository underneath keeps Home and the folder from
+        // leaving it.
+        *busy.borrow_mut() = false;
+        *syncing.borrow_mut() = Some(SyncKind::Pull);
+        harness.step();
+        let row = top_bar_buttons(&harness);
+        for index in [1, 2] {
+            assert_eq!(
+                hover_tooltip(&mut harness, row[index]),
+                "Wait for the pull to finish.",
+                "settings button {index}"
+            );
+            button_covering(&harness, row[index]).click();
+            harness.step();
+            assert!(
+                actions.borrow().is_empty(),
+                "settings button {index} left the repository during a pull: {}",
+                describe_actions(&actions.borrow())
+            );
+        }
     }
 }

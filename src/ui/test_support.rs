@@ -1,0 +1,502 @@
+//! Fixtures shared by the UI tests: a repository opened without git, the
+//! screens driven in-process with [`Harness::new_ui`](egui_kittest::Harness::new_ui),
+//! and queries over what they draw and name.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use cthulhu_git::git::{
+    Branch, CommitDetail, GraphCommit, GraphTip, Head, Person, RepoInfo, Upstream, layout_graph,
+};
+use cthulhu_git::github::ApiStatus;
+use cthulhu_git::settings::HistoryColumns;
+use eframe::egui::{self, accesskit::Role};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use tempfile::TempDir;
+
+use super::avatars::AvatarService;
+use super::hover::HoverCache;
+use super::repo_view;
+use super::settings::{self, AboutInfo, SettingsView};
+use super::terminal::Terminal;
+use super::theme;
+use super::{Action, ListedBranch, OpenedRepo, SyncKind};
+
+pub(super) const WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
+
+pub(super) const PIXELS_PER_POINT: f32 = 2.0;
+
+/// `true` when creating a temp directory failed because the quota is exhausted.
+pub(super) fn is_quota(error: &std::io::Error) -> bool {
+    error.kind() == ErrorKind::QuotaExceeded
+        || error.raw_os_error() == Some(122)
+        || error.to_string().to_ascii_lowercase().contains("quota")
+}
+
+pub(super) fn quota_temp_root() -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
+        PathBuf::from,
+    );
+    target.join("cthulhu-ui-tmp")
+}
+
+/// A temp directory. A `QuotaExceeded` from the default temp location retries
+/// under `target/cthulhu-ui-tmp`, unique per call. This does not change
+/// the process environment.
+pub(super) fn temp_dir(prefix: &str) -> TempDir {
+    match TempDir::with_prefix(prefix) {
+        Ok(dir) => dir,
+        Err(error) if is_quota(&error) => {
+            let root = quota_temp_root();
+            fs::create_dir_all(&root).unwrap_or_else(|create| {
+                panic!(
+                    "quota fallback {}: {create} (original: {error})",
+                    root.display()
+                )
+            });
+            TempDir::with_prefix_in(prefix, &root).unwrap_or_else(|again| {
+                panic!(
+                    "temp dir under {}: {again} (original quota: {error})",
+                    root.display()
+                )
+            })
+        }
+        Err(error) => panic!("temp dir: {error}"),
+    }
+}
+
+pub(super) fn ui_harness<'a>(show: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a, ()> {
+    Harness::builder()
+        .with_size(WINDOW_SIZE)
+        .with_pixels_per_point(PIXELS_PER_POINT)
+        .build_ui(show)
+}
+
+pub(super) fn count_text<State>(harness: &Harness<'_, State>, needle: &str) -> usize {
+    harness.query_all_by_label_contains(needle).count()
+}
+
+pub(super) fn assert_text<State>(harness: &Harness<'_, State>, needle: &str) {
+    assert!(
+        count_text(harness, needle) >= 1,
+        "layout is missing {needle:?}\n{}",
+        visible_text(harness)
+    );
+}
+
+pub(super) fn visible_text<State>(harness: &Harness<'_, State>) -> String {
+    harness
+        .query_all_by_role(Role::Label)
+        .filter_map(|node| node.value())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Buttons outside the window are left out: a scrolled menu keeps its
+/// clipped rows below the bottom bar.
+pub(super) fn bar_buttons<State>(harness: &Harness<'_, State>, top: bool) -> Vec<egui::Rect> {
+    let window = harness.ctx.content_rect();
+    let buttons: Vec<_> = harness
+        .query_all_by_role(Role::Button)
+        .map(|button| button.rect())
+        .filter(|rect| window.contains(rect.center()))
+        .collect();
+    let edge = buttons.iter().map(|rect| rect.center().y).fold(
+        if top { f32::MAX } else { f32::MIN },
+        if top { f32::min } else { f32::max },
+    );
+    let mut row: Vec<_> = buttons
+        .into_iter()
+        .filter(|rect| (rect.center().y - edge).abs() < 8.0)
+        .collect();
+    row.sort_by(|left, right| left.left().total_cmp(&right.left()));
+    row
+}
+
+pub(super) fn top_bar_buttons<State>(harness: &Harness<'_, State>) -> Vec<egui::Rect> {
+    bar_buttons(harness, true)
+}
+
+pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> OpenedRepo {
+    let commit_count = commits.len() as u64;
+    let latest = commits.first().map(|commit| CommitDetail {
+        oid: commit.oid.clone(),
+        author: Person::new("cthulhu", "cthulhu@example.invalid"),
+        co_authors: Vec::new(),
+        authored_at: "2026-01-01 00:00".to_owned(),
+        message: commit.summary.clone(),
+    });
+    let mut graph = linear_graph(commits);
+    graph.truncated = truncated;
+    let tips = graph_tips(commits);
+    OpenedRepo {
+        info: RepoInfo {
+            root: PathBuf::from("/repos").join(name),
+            name: name.to_owned(),
+            head: Head::Branch("main".to_owned()),
+        },
+        graph,
+        graph_selection: tips.clone(),
+        graph_requested: tips,
+        history_failure: None,
+        detached_oid: None,
+        branches: vec![ListedBranch {
+            branch: Branch {
+                name: "main".to_owned(),
+                oid: commits.first().map(|commit| commit.oid.clone()),
+                committer_time: Some(1_700_000_000),
+                commit_count,
+                upstream: Upstream::None,
+                current: true,
+            },
+            checked: true,
+        }],
+        latest,
+        view_id: egui::Id::unique(("fixture-repo", name.len(), truncated)),
+        terminal: None,
+        github: None,
+        hover: HoverCache::default(),
+        diffs: super::changes::DiffCache::default(),
+        changes: None,
+    }
+}
+
+/// The repository screen with avatars off, so nothing reaches the network.
+pub(super) fn show_repo(
+    ui: &mut egui::Ui,
+    repo: &mut OpenedRepo,
+    branches_open: bool,
+    detail_open: bool,
+    terminal_open: bool,
+) -> Vec<super::Action> {
+    repo_view::show(
+        ui,
+        repo,
+        &repo_view::ViewState {
+            error: None,
+            branches_open,
+            detail_open,
+            terminal_open,
+            syncing: None,
+            columns: HistoryColumns::default(),
+            history_loading: false,
+            busy: false,
+        },
+        &mut AvatarService::disabled(),
+    )
+}
+
+pub(super) fn listed_branch(name: &str, current: bool) -> ListedBranch {
+    ListedBranch {
+        branch: Branch {
+            name: name.to_owned(),
+            oid: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+            committer_time: Some(1_700_000_000),
+            commit_count: 1,
+            upstream: Upstream::None,
+            current,
+        },
+        checked: current,
+    }
+}
+
+pub(super) fn repo_at(name: &str, head: Head, branches: Vec<ListedBranch>) -> OpenedRepo {
+    let mut repo = opened(name, &[commit("one")], false);
+    repo.info.head = head;
+    repo.branches = branches;
+    repo
+}
+
+pub(super) type ActionLog = Rc<RefCell<Vec<Action>>>;
+
+pub(super) fn about_info() -> AboutInfo {
+    AboutInfo {
+        version: "0.0.0-test".to_owned(),
+        version_date: "2026-01-01".to_owned(),
+        commit: "test".to_owned(),
+        license: "MIT".to_owned(),
+        description: "Settings test harness".to_owned(),
+        repository: "https://example.invalid/cthulhu-git".to_owned(),
+        git_version: "git version 2.43.0".to_owned(),
+    }
+}
+
+pub(super) fn drive_settings(
+    busy: &Rc<RefCell<bool>>,
+    syncing: &Rc<RefCell<Option<SyncKind>>>,
+) -> (Harness<'static, ()>, ActionLog) {
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let actions_ui = Rc::clone(&actions);
+    let busy_ui = Rc::clone(busy);
+    let syncing_ui = Rc::clone(syncing);
+    let mut preview: Option<Terminal> = None;
+    let mut github = super::github_auth::tests::offline();
+    let harness = Harness::builder()
+        .with_size(WINDOW_SIZE)
+        .with_pixels_per_point(PIXELS_PER_POINT)
+        .build_ui(move |ui| {
+            theme::apply(ui.ctx(), theme::DEFAULT_THEME);
+            let view = SettingsView {
+                author_avatars: true,
+                api_status: ApiStatus::default(),
+                busy: *busy_ui.borrow(),
+                syncing: *syncing_ui.borrow(),
+                settings_unread: None,
+                about: about_info(),
+            };
+            let produced = settings::show(ui, None, None, &mut preview, None, &view, &mut github);
+            *actions_ui.borrow_mut() = produced;
+        });
+    (harness, actions)
+}
+
+pub(super) fn button_label(node: &egui_kittest::Node<'_>) -> String {
+    node.accesskit_node().label().unwrap_or_default()
+}
+
+pub(super) fn buttons_labeled<'a, State>(
+    harness: &'a Harness<'_, State>,
+    name: &str,
+) -> Vec<egui_kittest::Node<'a>> {
+    harness
+        .query_all_by_role(Role::Button)
+        .filter(|node| button_label(node) == name)
+        .collect()
+}
+
+pub(super) fn button_covering<'a, State>(
+    harness: &'a Harness<'_, State>,
+    rect: egui::Rect,
+) -> egui_kittest::Node<'a> {
+    harness
+        .query_all_by_role(Role::Button)
+        .find(|node| node.rect().contains(rect.center()))
+        .unwrap_or_else(|| panic!("no button contains {rect:?}\n{}", button_dump(harness)))
+}
+
+pub(super) fn button_dump<State>(harness: &Harness<'_, State>) -> String {
+    harness
+        .query_all_by_role(Role::Button)
+        .map(|node| {
+            format!(
+                "{:?} disabled={} label={:?}",
+                node.rect(),
+                node.accesskit_node().is_disabled(),
+                button_label(&node)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(super) fn label_values<State>(harness: &Harness<'_, State>) -> BTreeSet<String> {
+    harness
+        .query_all_by_role(Role::Label)
+        .filter_map(|node| node.value())
+        .collect()
+}
+
+/// How far a tip may sit from the control. The popup is the gap plus the
+/// frame, not a label on the other side of the window.
+pub(super) const TOOLTIP_REACH: f32 = 32.0;
+
+/// Hover `rect` and wait out egui's tooltip delay. Default `step_dt` is 0.25s.
+///
+/// The detail sidebar asks git for the latest commit and may paint that failure
+/// while the pointer is still waiting on the button. Any new label counts only
+/// when it sits against `rect`, so that sidebar text is not the tip.
+pub(super) fn hover_tooltip<State>(harness: &mut Harness<'_, State>, rect: egui::Rect) -> String {
+    let (button_id, button_rect) = {
+        let button = button_covering(harness, rect);
+        (button.accesskit_node().locate().0, button.rect())
+    };
+    let before = label_values(harness);
+    harness.hover_at(button_rect.center());
+    let mut tips = Vec::new();
+    for _ in 0..12 {
+        harness.step();
+        tips = tooltip_for_button(harness, button_id, &before, button_rect);
+        if !tips.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        tips.len(),
+        1,
+        "tooltip for button {button_id:?} at {button_rect:?} was {tips:?}\n{}",
+        visible_text(harness)
+    );
+    tips.remove(0)
+}
+
+/// The popup label for `button_id`, not a label painted inside that button
+/// and not the first new label anywhere in the window.
+///
+/// egui 0.37 parents the popup under the button in the accesskit tree, so
+/// ancestry alone cannot tell the tip from the button's own name. A label
+/// whose center sits inside the button is the control; one outside is the tip.
+pub(super) fn tooltip_for_button<State>(
+    harness: &Harness<'_, State>,
+    button_id: egui::accesskit::NodeId,
+    before: &BTreeSet<String>,
+    rect: egui::Rect,
+) -> Vec<String> {
+    let reach = rect.expand(TOOLTIP_REACH);
+    harness
+        .query_all_by_role(Role::Label)
+        .filter_map(|node| {
+            let text = node.value()?;
+            if before.contains(&text) || !reach.intersects(node.rect()) {
+                return None;
+            }
+            if rect.contains(node.rect().center())
+                || node_is_under(&node, button_id) && rect.intersects(node.rect())
+            {
+                return None;
+            }
+            Some(text)
+        })
+        .collect()
+}
+
+pub(super) fn node_is_under(
+    node: &egui_kittest::Node<'_>,
+    ancestor: egui::accesskit::NodeId,
+) -> bool {
+    let mut current = Some(*node);
+    while let Some(node) = current {
+        if node.accesskit_node().locate().0 == ancestor {
+            return true;
+        }
+        current = node.parent();
+    }
+    false
+}
+
+pub(super) fn describe_action(action: &Action) -> String {
+    match action {
+        Action::Browse => "Browse".to_owned(),
+        Action::Open(path) => format!("Open({})", path.display()),
+        Action::ForgetRecent(path) => format!("ForgetRecent({})", path.display()),
+        Action::Home => "Home".to_owned(),
+        Action::OpenSettings => "OpenSettings".to_owned(),
+        Action::CloseSettings => "CloseSettings".to_owned(),
+        Action::ToggleBranchesSidebar => "ToggleBranchesSidebar".to_owned(),
+        Action::ToggleDetailSidebar => "ToggleDetailSidebar".to_owned(),
+        Action::ToggleTerminal => "ToggleTerminal".to_owned(),
+        Action::SetUiFont(name) => format!("SetUiFont({name:?})"),
+        Action::SetTerminalFont(name) => format!("SetTerminalFont({name:?})"),
+        Action::Fetch(branch) => format!("Fetch({branch})"),
+        Action::Pull => "Pull".to_owned(),
+        Action::Checkout(name) => format!("Checkout({name})"),
+        Action::Reload => "Reload".to_owned(),
+        Action::SetHistoryColumns(_) => "SetHistoryColumns".to_owned(),
+        Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
+    }
+}
+
+pub(super) fn describe_actions(actions: &[Action]) -> String {
+    if actions.is_empty() {
+        return "[]".to_owned();
+    }
+    actions
+        .iter()
+        .map(describe_action)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(super) fn assert_exact(actions: &[Action], expected: &[&str]) {
+    let got: Vec<String> = actions.iter().map(describe_action).collect();
+    let expected: Vec<String> = expected.iter().copied().map(str::to_owned).collect();
+    assert_eq!(got, expected, "actions");
+}
+
+/// One lane, each commit the parent of the one above it, `main` on the newest.
+pub(super) fn linear_graph(commits: &[FixtureCommit]) -> cthulhu_git::git::HistoryGraph {
+    let inputs: Vec<GraphCommit> = commits
+        .iter()
+        .enumerate()
+        .map(|(index, commit)| GraphCommit {
+            oid: commit.oid.clone(),
+            summary: commit.summary.clone(),
+            parents: commits
+                .get(index + 1)
+                .map_or_default(|parent| vec![parent.oid.clone()]),
+            author: Person::new("cthulhu", "cthulhu@example.invalid"),
+            co_authors: Vec::new(),
+        })
+        .collect();
+    layout_graph(&inputs, &graph_tips(commits))
+}
+
+pub(super) fn graph_tips(commits: &[FixtureCommit]) -> Vec<GraphTip> {
+    commits
+        .first()
+        .map(|commit| GraphTip {
+            name: "main".to_owned(),
+            oid: commit.oid.clone(),
+            color: 0,
+            principal: true,
+            current: true,
+        })
+        .into_iter()
+        .collect()
+}
+
+/// A commit the history fixtures name. The window paints [`GraphCommit`].
+pub(super) struct FixtureCommit {
+    pub(super) oid: String,
+    pub(super) summary: String,
+}
+
+pub(super) fn commit(summary: &str) -> FixtureCommit {
+    FixtureCommit {
+        oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        summary: summary.to_owned(),
+    }
+}
+
+pub(super) fn click_labeled<State>(harness: &Harness<'_, State>, label: &str) {
+    let buttons = buttons_labeled(harness, label);
+    assert_eq!(
+        buttons.len(),
+        1,
+        "expected one {label:?} button\n{}",
+        button_dump(harness)
+    );
+    buttons[0].click();
+}
+
+pub(super) fn label_rect<State>(harness: &Harness<'_, State>, exact: &str) -> egui::Rect {
+    harness
+        .query_all_by_role(Role::Label)
+        .find(|node| node.value().as_deref() == Some(exact))
+        .unwrap_or_else(|| panic!("missing label {exact:?}\n{}", visible_text(harness)))
+        .rect()
+}
+
+/// The detail sidebar asks `git show` for the latest commit. A seeded hover
+/// answers that without spawning git against a missing directory.
+pub(super) fn seed_latest_hover(repo: &mut OpenedRepo) {
+    let Some(latest) = repo.latest.clone() else {
+        return;
+    };
+    repo.hover.store_ready(cthulhu_git::git::CommitHover {
+        oid: latest.oid,
+        author: latest.author,
+        co_authors: latest.co_authors,
+        authored_unix: 1_700_000_000,
+        authored_at: latest.authored_at,
+        message: latest.message,
+        files: Vec::new(),
+        stats: None,
+        tags: Vec::new(),
+    });
+}

@@ -8,7 +8,7 @@
 //! bundled faces in `docs/FONTS.md`.
 
 #[cfg(test)]
-mod adversarial_tests;
+mod app_tests;
 mod avatars;
 mod changes;
 mod folder_picker;
@@ -23,9 +23,13 @@ mod icons;
 #[cfg(test)]
 mod network_tests;
 mod repo_view;
+#[cfg(test)]
+mod repo_view_tests;
 mod settings;
 mod task;
 mod terminal;
+#[cfg(test)]
+mod test_support;
 pub mod theme;
 mod widgets;
 
