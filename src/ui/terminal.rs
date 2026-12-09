@@ -2889,6 +2889,45 @@ END
         assert!(windows_taskkill_path(Some(r"C:\Windows"), |_| false).is_err());
     }
 
+    /// `taskkill /T` stops the whole tree. The pipe that ping inherited from
+    /// cmd.exe reaches end of file only once every process holding it is gone.
+    #[cfg(windows)]
+    #[test]
+    fn kill_process_tree_stops_the_grandchild() {
+        use std::io::{BufRead, BufReader};
+        let comspec = std::env::var_os("ComSpec").expect("ComSpec names cmd.exe");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
+        let mut child = std::process::Command::new(comspec)
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn cmd.exe");
+        let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+        // ping prints a blank line first; its next line means it is running.
+        assert!(
+            lines
+                .by_ref()
+                .map_while(Result::ok)
+                .any(|line| !line.trim().is_empty()),
+            "ping printed nothing"
+        );
+        let (sender, closed) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(lines.count());
+        });
+
+        kill_process_tree(child.id()).expect("taskkill");
+        assert!(
+            closed.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "ping outlived taskkill /T: its stdout is still open"
+        );
+        let _ = child.wait();
+    }
+
     #[test]
     fn dock_launch_shell_gets_utf8_locale() {
         let env = shell_env_from(false, None, None, None);
