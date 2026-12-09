@@ -18,7 +18,7 @@ use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{OnceLock, mpsc};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -228,20 +228,6 @@ case "$mode" in
 esac
 "#;
 
-fn shared_script() -> &'static Path {
-    static SCRIPT_PATH: OnceLock<PathBuf> = OnceLock::new();
-    SCRIPT_PATH.get_or_init(|| {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cthulhu-adv-a-fake-git.sh");
-        fs::write(&path, FAKE_GIT_SCRIPT).expect("write shared fake git");
-        let mut permissions = fs::metadata(&path)
-            .expect("fake git metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&path, permissions).expect("chmod fake git");
-        path
-    })
-}
-
 fn sidecar(link: &Path, suffix: &str) -> PathBuf {
     let mut name = link.file_name().expect("fake git name").to_os_string();
     name.push(suffix);
@@ -251,7 +237,11 @@ fn sidecar(link: &Path, suffix: &str) -> PathBuf {
 fn link_fake(dir: &Path, name: &str) -> PathBuf {
     fs::create_dir_all(dir).expect("fake git dir");
     let path = dir.join(name);
-    symlink(shared_script(), &path).expect("symlink fake git");
+    symlink(
+        common::shared_script("cthulhu-adv-a-fake-git.sh", FAKE_GIT_SCRIPT),
+        &path,
+    )
+    .expect("symlink fake git");
     path
 }
 

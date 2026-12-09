@@ -2,15 +2,16 @@
 //!
 //! Every fake is a symlink to one shared shell script that prints the version
 //! stored next to the link. Writing a fresh executable per test would race with
-//! other test threads forking (`ETXTBSY`), so the script is written only once,
-//! before any fake is spawned.
+//! other tests forking (`ETXTBSY`), so `common::shared_script` publishes it once.
 #![cfg(unix)]
+
+#[path = "common/mod.rs"]
+mod common;
 
 use std::env;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use cthulhu_git::git::{DiscoverInputs, GitError, discover_with};
 use tempfile::TempDir;
@@ -21,22 +22,12 @@ version=$(cat "$0.version")
 echo "git version $version"
 "#;
 
-fn shared_script() -> &'static Path {
-    static SCRIPT_PATH: OnceLock<PathBuf> = OnceLock::new();
-    SCRIPT_PATH.get_or_init(|| {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cthulhu-fake-git.sh");
-        fs::write(&path, SCRIPT).expect("write fake git script");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
-        path
-    })
-}
-
 /// Creates `dir/name` answering `git version <version>`; `"broken"` exits 1.
 fn fake(dir: &Path, name: &str, version: &str) -> PathBuf {
     fs::create_dir_all(dir).expect("fake dir");
     let path = dir.join(name);
     fs::write(dir.join(format!("{name}.version")), version).expect("version file");
-    symlink(shared_script(), &path).expect("symlink");
+    symlink(common::shared_script("cthulhu-fake-git.sh", SCRIPT), &path).expect("symlink");
     path
 }
 
