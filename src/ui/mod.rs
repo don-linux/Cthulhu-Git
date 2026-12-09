@@ -1388,6 +1388,11 @@ mod settings_load_tests {
 
         assert_eq!(fs::read(&path).expect("read"), original);
         assert_eq!(app.error, None, "a save was tried");
+        assert_eq!(
+            app.settings.theme.as_deref(),
+            Some("ink"),
+            "the change must still apply to this session"
+        );
 
         // A file that fails later is named once, however many saves fail.
         let folder = dir.path().join("folder");
