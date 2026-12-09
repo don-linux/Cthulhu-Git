@@ -166,6 +166,9 @@ fn stderr_suffix(stderr: &str) -> String {
     }
 }
 
+/// Characters of an unrecognized `git --version` answer kept in its error.
+const VERSION_ECHO_CHARS: usize = 80;
+
 pub(crate) fn rejected(command: &str, stderr: impl Into<String>) -> GitError {
     GitError::Rejected {
         command: command.to_owned(),
@@ -192,9 +195,16 @@ impl Git {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let version = GitVersion::parse(&stdout).ok_or_else(|| {
+            // Settings shows this message: the start of what the program
+            // said is enough to recognize it, and the rest may be megabytes.
+            let first = stdout.lines().next().unwrap_or_default().trim();
+            let mut shown: String = first.chars().take(VERSION_ECHO_CHARS).collect();
+            if shown.len() < first.len() {
+                shown.push('…');
+            }
             rejected(
                 "git --version",
-                format!("unrecognized version output: {}", stdout.trim()),
+                format!("unrecognized version output: {shown}"),
             )
         })?;
 

@@ -1082,6 +1082,56 @@ fn child_not_a_repo() {
     println!("CHILD_OK not_a_repo");
 }
 
+/// About says why git could not be read, and asks again on the next visit.
+#[cfg(unix)]
+#[test]
+fn adversarial_about_says_why_git_was_not_read() {
+    let tmp = temp_dir("cthulhu-adv-ui-bad-git-");
+    let not_git = tmp.path().join("git");
+    fs::write(&not_git, "not a program\n").expect("write");
+    let output = reexec_env(
+        &child_name("child_about_git_failure"),
+        &[("CTHULHU_GIT", not_git.as_os_str())],
+        false,
+    );
+    assert_child_ok(&output, "CHILD_OK about_git_failure");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "child of adversarial_about_says_why_git_was_not_read; isolated config"]
+fn child_about_git_failure() {
+    if !spawned() {
+        return;
+    }
+    let mut harness = app_harness(None);
+    settle_open(&mut harness);
+    for visit in 0..2 {
+        click_labeled(&harness, "Settings");
+        harness.step();
+        // The next frame asks git again.
+        assert!(
+            harness.state().git_version.is_none(),
+            "visit {visit}: the failure was kept"
+        );
+        for _ in 0..OPEN_ATTEMPTS {
+            harness.step();
+            if harness.state().git_version.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        harness.get_by_label("About").click();
+        harness.step();
+        harness.step();
+        assert_text(&harness, "which is not an executable file");
+        click_labeled(&harness, "Back");
+        harness.step();
+        harness.step();
+    }
+    println!("CHILD_OK about_git_failure");
+}
+
 #[cfg(unix)]
 #[test]
 fn adversarial_missing_cli_path_shows_directory_error() {

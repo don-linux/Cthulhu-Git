@@ -468,6 +468,36 @@ mod tests {
         }
     }
 
+    /// Settings shows a probe failure: an unrecognized answer is cut to the
+    /// start of its first line.
+    #[cfg(unix)]
+    #[test]
+    fn an_unrecognized_version_answer_is_cut_to_its_first_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let long = "x".repeat(200);
+        let kept = "x".repeat(80 - "not a git ".len());
+        // (what the program prints, how the message ends)
+        let cases = [
+            (format!("not a git {long}"), format!("not a git {kept}…")),
+            ("not a git\nsecond line".to_owned(), "not a git".to_owned()),
+        ];
+        for case @ (printed, shown) in &cases {
+            let dir = TempDir::with_prefix("cthulhu-odd-git-").expect("temp dir");
+            let program = dir.path().join("git");
+            let script = format!("#!/bin/sh\nprintf '%s\\n' '{printed}'\n");
+            std::fs::write(&program, script).expect("write");
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            let mut inputs = inputs(&[], Vec::new());
+            inputs.override_path = Some(program.into_os_string());
+            let message = discover_with(&inputs).expect_err("odd git").to_string();
+            assert!(
+                message.ends_with(&format!("unrecognized version output: {shown}")),
+                "{case:?}: {message}"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn file_without_execute_bit_is_not_a_candidate() {

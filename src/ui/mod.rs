@@ -188,9 +188,11 @@ pub struct CthulhuApp {
     sync_job: Option<SyncJob>,
     avatars: AvatarService,
     github: GitHubAuth,
-    /// `git --version` for the About page. `None` until Settings has asked.
-    git_version: Option<String>,
-    git_probe: Option<Receiver<String>>,
+    /// `git --version` for the About page, or why it could not be read.
+    /// `None` until Settings has asked. A failure is asked again the next
+    /// time Settings opens: the user may have fixed git meanwhile.
+    git_version: Option<Result<String, String>>,
+    git_probe: Option<Receiver<Result<String, String>>>,
     /// Branch and latest commit for the recent list. Missing means the scan
     /// has not reported that path yet.
     glances: HashMap<PathBuf, home::Glance>,
@@ -273,11 +275,10 @@ impl CthulhuApp {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let text = match Git::discover() {
-                Ok(git) => git.version.to_string(),
-                Err(_) => "Not found".to_owned(),
-            };
-            let _ = sender.send(text);
+            let answer = Git::discover()
+                .map(|git| git.version.to_string())
+                .map_err(|error| error.to_string());
+            let _ = sender.send(answer);
             ctx.request_repaint();
         });
         self.git_probe = Some(receiver);
@@ -287,12 +288,14 @@ impl CthulhuApp {
         let Some(probe) = &self.git_probe else {
             return;
         };
-        let text = match probe.try_recv() {
-            Ok(text) => text,
+        let answer = match probe.try_recv() {
+            Ok(answer) => answer,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => "Not found".to_owned(),
+            Err(TryRecvError::Disconnected) => {
+                Err("The Git check stopped unexpectedly.".to_owned())
+            }
         };
-        self.git_version = Some(text);
+        self.git_version = Some(answer);
         self.git_probe = None;
     }
 
@@ -621,14 +624,11 @@ impl eframe::App for CthulhuApp {
                 Screen::Home => None,
             };
             terminal::service(ui.ctx(), &mut self.font_preview);
-            let git_label = self
-                .git_version
-                .as_deref()
-                .unwrap_or(if self.git_probe.is_some() {
-                    "Checking…"
-                } else {
-                    "Not found"
-                });
+            // Settings asked above, so no answer yet means it is on its way.
+            let git_label = match &self.git_version {
+                Some(Ok(answer) | Err(answer)) => answer.as_str(),
+                None => "Checking…",
+            };
             let view = settings::SettingsView {
                 author_avatars: self.settings.author_avatars,
                 api_status: self.avatars.api_status(),
@@ -698,6 +698,9 @@ impl eframe::App for CthulhuApp {
                 }
                 Action::OpenSettings => {
                     self.settings_open = true;
+                    if matches!(self.git_version, Some(Err(_))) {
+                        self.git_version = None;
+                    }
                 }
                 Action::CloseSettings => self.close_settings(),
                 Action::ToggleBranchesSidebar => {
