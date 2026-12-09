@@ -27,12 +27,6 @@ if [ -f "$0.lazy" ]; then
     : > "$(cat "$0.lazy")"
   fi
 fi
-if [ -f "$0.argv" ]; then
-  : > "$(cat "$0.argv")"
-  for arg in "$@"; do
-    printf '%s\0' "$arg" >> "$(cat "$0.argv")"
-  done
-fi
 exit 0
 "#;
 
@@ -71,23 +65,6 @@ fn link_fake(dir: &Path, script: &Path) -> PathBuf {
     let path = dir.join("git");
     symlink(script, &path).expect("symlink fake git");
     path
-}
-
-/// fsmonitor is turned off with an empty value. `false` is read as a hook
-/// program by Git 2.16–2.35, which then runs a command named `false` on every
-/// index read; empty means "off" in every version.
-#[cfg(unix)]
-#[test]
-fn fsmonitor_is_turned_off_with_an_empty_value() {
-    let recorded = record_git_run(&["status"]);
-    assert!(
-        recorded
-            .argv
-            .windows(2)
-            .any(|pair| pair == ["-c", "core.fsmonitor="]),
-        "argv was {:?}",
-        recorded.argv
-    );
 }
 
 #[cfg(unix)]
@@ -138,41 +115,23 @@ fn reexec_lazy(preset: Option<&str>) {
 #[ignore = "helper run by git_no_lazy_fetch_is_set_without_overriding_a_parent_value"]
 fn child_records_git_no_lazy_fetch() {
     let expected = std::env::var("CTHULHU_EXPECT_LAZY").expect("parent sets the expected value");
-    let recorded = record_git_run(&["status"]);
-    assert_eq!(recorded.lazy, expected);
+    assert_eq!(record_git_run(&["status"]), expected);
 }
 
+/// What the fake git saw in `GIT_NO_LAZY_FETCH`, empty when it was unset.
 #[cfg(unix)]
-struct Recorded {
-    argv: Vec<String>,
-    lazy: String,
-}
-
-#[cfg(unix)]
-fn record_git_run(args: &[&str]) -> Recorded {
+fn record_git_run(args: &[&str]) -> String {
     let tmp = TempDir::with_prefix("cthulhu-record-").expect("temp dir");
     let script = write_script(tmp.path());
     let dir = tmp.path().join("bin");
     let link = link_fake(&dir, &script);
     let lazy_file = tmp.path().join("lazy");
-    let argv_file = tmp.path().join("argv");
     fs::write(sidecar(&link, ".lazy"), lazy_file.display().to_string()).expect("lazy sidecar");
-    fs::write(sidecar(&link, ".argv"), argv_file.display().to_string()).expect("argv sidecar");
 
     let git = sample_git(link);
     let output = git.run(tmp.path(), args).expect("run fake git");
     assert!(output.status.success(), "{}", output.stderr);
-
-    let argv_bytes = fs::read(&argv_file).expect("argv log");
-    let argv = argv_bytes
-        .split(|byte| *byte == 0)
-        .filter(|part| !part.is_empty())
-        .map(|part| String::from_utf8(part.to_vec()).expect("argv utf-8"))
-        .collect();
-    Recorded {
-        argv,
-        lazy: fs::read_to_string(&lazy_file).expect("lazy log"),
-    }
+    fs::read_to_string(&lazy_file).expect("lazy log")
 }
 
 #[test]

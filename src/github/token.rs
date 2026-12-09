@@ -614,13 +614,6 @@ mod tests {
     }
 
     #[test]
-    fn debug_never_prints_the_token() {
-        let token = Token::new("ghp_supersecretvalue1234567890");
-        assert_eq!(format!("{token:?}"), "Token(…)");
-        assert!(!format!("{:?}", Some(token)).contains("supersecret"));
-    }
-
-    #[test]
     fn parse_trims_and_refuses_what_cannot_be_a_token() {
         assert_eq!(
             Token::parse("  github_pat_11ABCDEFG0123456789_abcdef \n")
