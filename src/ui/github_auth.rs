@@ -452,34 +452,52 @@ mod tests {
         }
     }
 
+    /// Only a delete that worked clears `github_token_in_keyring`: a failed
+    /// one leaves the secret in the keychain for the next launch.
     #[test]
-    fn a_failed_delete_does_not_clear_the_keychain_flag() {
+    fn a_delete_clears_the_keychain_flag_only_when_it_worked() {
         let ctx = Context::default();
-        let (sender, receiver) = mpsc::channel();
-        sender
-            .send(Outcome::Removed(Err(TokenStoreError::Locked(
-                "locked".to_owned(),
-            ))))
-            .expect("send");
-        let mut auth = GitHubAuth {
-            token: Some(Token::new(TOKEN)),
-            stored: Stored::Keychain,
-            task: Some(receiver),
-            ..offline()
-        };
-        let changes = auth.poll(&ctx);
-        assert!(
-            changes
-                .iter()
-                .any(|change| matches!(change, Change::Token(None)))
-        );
-        assert!(
-            !changes
-                .iter()
-                .any(|change| matches!(change, Change::InKeychain(false))),
-            "a failed delete must leave github_token_in_keyring set, got {changes:?}"
-        );
-        assert!(matches!(auth.notice, Some(Notice::Error(_))));
+        let locked = TokenStoreError::Locked("locked".to_owned());
+        // (case, keychain answer, where the token is left, notice)
+        let rows = [
+            (
+                "deleted",
+                Ok(()),
+                Stored::None,
+                Notice::Info("The token was removed.".to_owned()),
+            ),
+            (
+                "locked",
+                Err(locked.clone()),
+                Stored::Keychain,
+                Notice::Error(format!(
+                    "The token is no longer used, but the keychain could not delete it. {locked}"
+                )),
+            ),
+        ];
+        for (case, result, stored, notice) in rows {
+            let (sender, receiver) = mpsc::channel();
+            sender.send(Outcome::Removed(result)).expect("send");
+            let mut auth = GitHubAuth {
+                token: Some(Token::new(TOKEN)),
+                stored: Stored::Keychain,
+                task: Some(receiver),
+                ..offline()
+            };
+            let changes = auth.poll(&ctx);
+            assert!(!auth.has_token(), "{case:?}");
+            assert!(
+                changes.contains(&Change::Token(None)),
+                "{case:?}: {changes:?}"
+            );
+            assert_eq!(
+                changes.contains(&Change::InKeychain(false)),
+                stored == Stored::None,
+                "{case:?}: {changes:?}"
+            );
+            assert_eq!(auth.stored(), stored, "{case:?}");
+            assert_eq!(auth.notice(), Some(&notice), "{case:?}");
+        }
     }
 
     /// A save that timed out is not kept either: the keychain worker puts the

@@ -212,3 +212,35 @@ pub(super) fn show_clipboard_toast(ctx: &Context) {
                 });
         });
 }
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::{CLIPBOARD_TOAST_SECS, copy_commit_hash, show_clipboard_toast};
+
+    /// The notice stays up for `CLIPBOARD_TOAST_SECS`, then goes.
+    #[test]
+    fn the_copied_notice_stays_its_seconds_then_goes() {
+        const OID: &str = "0123456789abcdef0123456789abcdef01234567";
+        const STEP: f32 = 0.25;
+        let mut harness = Harness::builder()
+            .with_step_dt(STEP)
+            .build_ui(|ui| show_clipboard_toast(ui.ctx()));
+        copy_commit_hash(&harness.ctx, OID);
+        let notice = format!("Copied {}", cthulhu_git::git::short_oid(OID));
+        let last = (CLIPBOARD_TOAST_SECS / f64::from(STEP)).round() as u32;
+        // egui lays a new area out unseen on its first frame.
+        harness.step();
+        for frame in 2..=last {
+            harness.step();
+            assert_eq!(
+                harness.query_by_label(&notice).is_some(),
+                frame < last,
+                "{:.2} s after the copy",
+                f64::from(frame) * f64::from(STEP)
+            );
+        }
+    }
+}

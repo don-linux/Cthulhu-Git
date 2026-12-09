@@ -372,14 +372,18 @@ impl CthulhuApp {
 
     fn poll_github(&mut self, ctx: &egui::Context) {
         for change in self.github.poll(ctx) {
-            match change {
-                github_auth::Change::Token(token) => self.avatars.set_token(token),
-                github_auth::Change::InKeychain(stored) => {
-                    if self.settings.github_token_in_keyring != stored {
-                        self.update_settings(|settings| {
-                            settings.github_token_in_keyring = stored;
-                        });
-                    }
+            self.apply_github_change(change);
+        }
+    }
+
+    fn apply_github_change(&mut self, change: github_auth::Change) {
+        match change {
+            github_auth::Change::Token(token) => self.avatars.set_token(token),
+            github_auth::Change::InKeychain(stored) => {
+                if self.settings.github_token_in_keyring != stored {
+                    self.update_settings(|settings| {
+                        settings.github_token_in_keyring = stored;
+                    });
                 }
             }
         }
@@ -567,6 +571,17 @@ impl CthulhuApp {
         });
     }
 
+    /// One folder dialog at a time, and none while a repository opens. A
+    /// refused click leaves the error on screen. `open_dialog` gets the
+    /// folder the dialog starts in.
+    fn browse(&mut self, open_dialog: impl FnOnce(Option<&Path>) -> FolderPicker) {
+        if self.picker.is_some() || self.opening.is_some() {
+            return;
+        }
+        self.error = None;
+        self.picker = Some(open_dialog(self.browse_start()));
+    }
+
     /// The folder dialog starts next to the most recent repository.
     fn browse_start(&self) -> Option<&Path> {
         self.settings
@@ -693,11 +708,7 @@ impl eframe::App for CthulhuApp {
         for action in actions {
             match action {
                 Action::Browse => {
-                    if self.picker.is_none() && self.opening.is_none() {
-                        self.error = None;
-                        self.picker =
-                            Some(FolderPicker::open(ui.ctx(), frame, self.browse_start()));
-                    }
+                    self.browse(|start| FolderPicker::open(ui.ctx(), frame, start));
                 }
                 Action::Open(path) => {
                     self.error = None;
@@ -1287,8 +1298,8 @@ mod settings_load_tests {
     use tempfile::TempDir;
 
     use super::avatars::{AvatarService, Offline};
-    use super::github_auth::GitHubAuth;
-    use super::{CthulhuApp, Screen, loaded_settings};
+    use super::github_auth::{Change, GitHubAuth};
+    use super::{CthulhuApp, FolderPicker, OpenResult, Opening, Screen, loaded_settings};
 
     fn app_for_save(
         settings: Settings,
@@ -1430,6 +1441,104 @@ mod settings_load_tests {
             None,
             "avatars are still fetched after the other window turned them off"
         );
+    }
+
+    /// The flag is what sends the next launch to the keychain: a removed
+    /// token clears it in the file, and a saved one sets it.
+    #[test]
+    fn the_keychain_flag_follows_the_token_into_the_settings_file() {
+        for (case, before, change) in [("removed", true, false), ("saved", false, true)] {
+            let dir = TempDir::new().expect("temp dir");
+            let path = dir.path().join("settings.json");
+            let initial = Settings {
+                github_token_in_keyring: before,
+                ..Settings::default()
+            };
+            initial.save_to(&path).expect("seed");
+            let mut app = app_for_save(initial, Some(path.clone()), None);
+            app.apply_github_change(Change::InKeychain(change));
+            let saved = Settings::load_from(&path).expect("reload");
+            assert_eq!(saved.github_token_in_keyring, change, "{case:?}");
+        }
+    }
+
+    /// Settings asks `git --version` once. Neither an answer nor a question
+    /// still on its way is asked again. A failure waits for Settings to open
+    /// again (`Action::OpenSettings`).
+    #[test]
+    fn settings_asks_git_for_its_version_once() {
+        let ctx = egui::Context::default();
+        // (case, answer in, question on its way, asks git)
+        for (case, answer, waiting, asks) in [
+            ("first visit", None, false, true),
+            (
+                "answered",
+                Some(Ok("git version 2.43.0".to_owned())),
+                false,
+                false,
+            ),
+            ("failed", Some(Err("no git".to_owned())), false, false),
+            ("asking", None, true, false),
+        ] {
+            let mut app = app_for_save(Settings::default(), None, None);
+            app.git_version = answer;
+            let (sender, receiver) = mpsc::channel();
+            if waiting {
+                app.git_probe = Some(receiver);
+            }
+            app.ensure_git_version(&ctx);
+            // A new question drops the receiver of the one on its way.
+            let asked =
+                app.git_probe.is_some() && (!waiting || sender.send(Ok(String::new())).is_err());
+            assert_eq!(asked, asks, "{case:?}");
+        }
+    }
+
+    /// The folder dialog starts beside the most recent repository. A click
+    /// while a dialog is open or a repository is opening opens nothing and
+    /// leaves the error on screen.
+    #[test]
+    fn browse_opens_one_dialog_beside_the_last_repository() {
+        /// `None`: no dialog. `Some(start)`: a dialog that starts in `start`.
+        type Dialog<'a> = Option<Option<&'a Path>>;
+        let ctx = egui::Context::default();
+        let recent = [PathBuf::from("/a/b/repo"), PathBuf::from("/c/d/other")];
+        // (case, recent repositories, dialog open, repository opening, the dialog)
+        let rows: [(&str, &[PathBuf], bool, bool, Dialog<'_>); 4] = [
+            ("idle", &recent, false, false, Some(Some(Path::new("/a/b")))),
+            ("no recent repository", &[], false, false, Some(None)),
+            ("a dialog is open", &recent, true, false, None),
+            ("a repository is opening", &recent, false, true, None),
+        ];
+        for (case, recent, dialog, opening, start) in rows {
+            let settings = Settings {
+                recent_repositories: recent.to_vec(),
+                ..Settings::default()
+            };
+            let mut app = app_for_save(settings, None, None);
+            app.error = Some("The last folder was not a repository.".to_owned());
+            if dialog {
+                app.picker = Some(FolderPicker::wait(&ctx, std::future::ready(None)));
+            }
+            if opening {
+                app.opening = Some(Opening {
+                    path: recent[0].clone(),
+                    receiver: mpsc::channel::<OpenResult>().1,
+                });
+            }
+            let mut asked = None;
+            app.browse(|from| {
+                asked = Some(from.map(Path::to_path_buf));
+                FolderPicker::wait(&ctx, std::future::ready(None))
+            });
+            assert_eq!(
+                asked,
+                start.map(|from| from.map(Path::to_path_buf)),
+                "{case:?}: dialog opened, and where"
+            );
+            assert_eq!(app.error.is_none(), start.is_some(), "{case:?}: the error");
+            assert_eq!(app.picker.is_some(), start.is_some() || dialog, "{case:?}");
+        }
     }
 
     #[test]

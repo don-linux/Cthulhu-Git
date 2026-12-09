@@ -23,8 +23,14 @@ impl FolderPicker {
         if let Some(start) = start.filter(|start| start.is_dir()) {
             dialog = dialog.set_directory(start);
         }
-        let choice = dialog.pick_folder();
+        Self::wait(ctx, dialog.pick_folder())
+    }
 
+    /// Waits for the dialog's answer on a worker thread, and repaints when it comes.
+    pub fn wait(
+        ctx: &egui::Context,
+        choice: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
