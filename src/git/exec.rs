@@ -1190,7 +1190,10 @@ mod tests {
             "GIT_CONFIG_COUNT",
             "GIT_CONFIG_KEY_0",
             "GIT_CONFIG_PARAMETERS",
+            "GIT_GRAFT_FILE",
             "GIT_TRACE",
+            "GIT_TRACE2",
+            "GIT_TRACE2_EVENT",
         ] {
             assert!(inherited_git_var_is_cleared(cleared), "{cleared}");
         }
