@@ -553,8 +553,13 @@ impl CthulhuApp {
         }
     }
 
+    /// Adds `message` to the banner, unless it already says it: every
+    /// change retries the save, and the same failure would pile up.
     fn note_error(&mut self, message: &str) {
         self.error = Some(match self.error.take() {
+            Some(previous) if format!("\n{previous}\n").contains(&format!("\n{message}\n")) => {
+                previous
+            }
             Some(previous) => format!("{previous}\n{message}"),
             None => message.to_owned(),
         });
@@ -1359,6 +1364,16 @@ mod settings_load_tests {
 
         assert_eq!(fs::read(&path).expect("read"), original);
         assert_eq!(app.error, None, "a save was tried");
+
+        // A file that fails later is named once, however many saves fail.
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).expect("dir");
+        let mut app = app_for_save(Settings::default(), Some(folder), None);
+        for _ in 0..2 {
+            app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
+        }
+        let error = app.error.unwrap_or_default();
+        assert_eq!(error.lines().count(), 1, "{error}");
     }
 
     /// Reports every URL asked for, and refuses it.
