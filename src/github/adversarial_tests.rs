@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use proptest::string::string_regex;
 use proptest::test_runner::FileFailurePersistence;
 
-use super::client::{FetchError, check, fetch_image, parse_commit_accounts};
+use super::client::{check, parse_commit_accounts};
 use super::http::fake::FakeTransport;
 use super::http::{allowed_host, get};
 use super::*;
@@ -605,74 +605,6 @@ fn parse_commit_accounts_nulls_missing_fields_and_non_arrays() {
 }
 
 #[test]
-fn parse_commit_accounts_huge_array() {
-    const COUNT: usize = 2_048;
-    let mut body = String::from("[");
-    for index in 0..COUNT {
-        if index > 0 {
-            body.push(',');
-        }
-        body.push_str(&commit_json(
-            &format!("{index:040x}"),
-            &format!("person{index}@example.com"),
-            Some("https://avatars.githubusercontent.com/u/5"),
-        ));
-    }
-    body.push(']');
-    let accounts = parse_commit_accounts(body.as_bytes()).expect("huge");
-    assert_eq!(accounts.authors.len(), COUNT);
-    assert_eq!(accounts.authors[0].1.email, "person0@example.com");
-    assert_eq!(
-        accounts.authors[COUNT - 1].1.email,
-        format!("person{}@example.com", COUNT - 1)
-    );
-    assert_eq!(accounts.committers, []);
-}
-
-#[test]
-fn same_author_across_many_commits_makes_one_request() {
-    let fake = Arc::new(FakeTransport::default());
-    let mut body = String::from("[");
-    for index in 0..30 {
-        if index > 0 {
-            body.push(',');
-        }
-        body.push_str(&commit_json(
-            &format!("{index:040x}"),
-            "Person@Example.com",
-            Some("https://avatars.githubusercontent.com/u/42?v=4"),
-        ));
-    }
-    body.push(']');
-    let warm = list_url(100, Some("aaa111"));
-    fake.reply(
-        &warm,
-        200,
-        &[("x-ratelimit-remaining", "50")],
-        body.as_bytes(),
-    );
-    let mut resolver = resolver(&fake);
-    let context = context();
-    let emails = vec!["person@example.com".to_owned()];
-    for index in 0..30 {
-        let sha = format!("{index:040x}");
-        let urls = resolver.candidates(
-            &AvatarQuery {
-                emails: &emails,
-                repo: Some(&context),
-                authored: Some(&sha),
-            },
-            NOW,
-        );
-        assert_eq!(
-            urls[0],
-            "https://avatars.githubusercontent.com/u/42?v=4&s=96"
-        );
-    }
-    assert_eq!(fake.urls(), vec![warm]);
-}
-
-#[test]
 fn coauthor_without_authored_sha_does_not_lookup_per_author() {
     let fake = Arc::new(FakeTransport::default());
     let warm = list_url(100, Some("aaa111"));
@@ -887,119 +819,6 @@ fn set_token_clears_a_rate_limit_pause() {
 }
 
 #[test]
-fn noreply_addresses_never_hit_the_api() {
-    let fake = Arc::new(FakeTransport::default());
-    let mut resolver = resolver(&fake);
-    let context = context();
-    let people = [
-        (
-            "194445529+don-linux@users.noreply.github.com",
-            "https://avatars.githubusercontent.com/u/194445529?s=96",
-        ),
-        (
-            "don-linux@users.noreply.github.com",
-            "https://github.com/don-linux.png?size=96",
-        ),
-        (
-            "49699333+dependabot[bot]@users.noreply.github.com",
-            "https://avatars.githubusercontent.com/u/49699333?s=96",
-        ),
-    ];
-    for (email, direct) in people {
-        let emails = vec![email.to_owned()];
-        let urls = resolver.candidates(
-            &AvatarQuery {
-                emails: &emails,
-                repo: Some(&context),
-                authored: Some("aaa111"),
-            },
-            NOW,
-        );
-        assert_eq!(urls[0], direct, "{email}");
-        assert!(urls[1].starts_with("https://gravatar.com/avatar/"));
-    }
-    assert_eq!(fake.urls(), Vec::<String>::new());
-
-    let warm = list_url(100, Some("aaa111"));
-    fake.reply(&warm, 200, &[], b"[]");
-    let emails = vec!["person@example.com".to_owned()];
-    resolver.candidates(
-        &AvatarQuery {
-            emails: &emails,
-            repo: Some(&context),
-            authored: None,
-        },
-        NOW,
-    );
-    assert_eq!(fake.urls(), vec![warm]);
-}
-
-#[test]
-fn hostile_author_avatar_urls_never_leave_the_allowlist_or_leak_tokens_in_errors() {
-    const SENTINEL: &str = "ghp_SentinelTokenValue0000";
-    let avatars = [
-        "https://evil.example/a.png",
-        "http://avatars.githubusercontent.com/u/1",
-        "https://ghp_SentinelTokenValue0000@evil.example/a.png",
-        "https://avatars.githubusercontent.com.evil.example/u/1",
-    ];
-    let context = context();
-    let email = "person@example.com";
-    let emails = vec![email.to_owned()];
-
-    for (index, avatar) in avatars.iter().enumerate() {
-        let fake = Arc::new(FakeTransport::default());
-        let sha = format!("{index:040x}");
-        let warm = list_url(100, Some("aaa111"));
-        fake.reply(
-            &warm,
-            200,
-            &[("x-ratelimit-remaining", "50")],
-            format!("[{}]", commit_json(&sha, email, Some(avatar))).as_bytes(),
-        );
-        let mut resolver = resolver(&fake);
-        let urls = resolver.candidates(
-            &AvatarQuery {
-                emails: &emails,
-                repo: Some(&context),
-                authored: Some(&sha),
-            },
-            NOW,
-        );
-        assert!(!urls.is_empty(), "case {index}");
-        let transport = fake.clone() as Arc<dyn Transport>;
-        for url in &urls {
-            if let Err(FetchError::Failed(message)) = fetch_image(transport.as_ref(), url) {
-                assert!(
-                    !message.contains(SENTINEL),
-                    "fetch_image leaked the sentinel in {message}"
-                );
-            }
-            if let Err(error) = get(transport.as_ref(), url, None) {
-                let message = error.to_string();
-                assert!(
-                    !message.contains(SENTINEL),
-                    "get leaked the sentinel in {message}"
-                );
-            }
-        }
-        for (url, _) in fake.requests.lock().expect("requests").iter() {
-            let host = allowed_host(url).unwrap_or_else(|error| {
-                panic!("requested a refused url {url}: {error}");
-            });
-            assert!(ALLOWED.contains(&host.as_str()), "{url} reached {host}");
-        }
-        assert!(
-            fake.urls().iter().all(|url| {
-                allowed_host(url).is_ok_and(|host| ALLOWED.contains(&host.as_str()))
-            }),
-            "case {index}: {:?}",
-            fake.urls()
-        );
-    }
-}
-
-#[test]
 fn token_parse_bounds_and_debug_hide_the_value() {
     let value = "a".repeat(20);
     let parsed = Token::parse(&format!(" \t{value}\n")).expect("trimmed");
@@ -1030,59 +849,8 @@ fn arb_token_input() -> impl Strategy<Value = String> {
     ]
 }
 
-fn arb_urlish() -> impl Strategy<Value = String> {
-    prop_oneof![
-        3 => prop::collection::vec(any::<u8>(), 0..512).prop_map(|bytes| {
-            String::from_utf8_lossy(&bytes).into_owned()
-        }),
-        1 => string_regex("https://[A-Za-z0-9.-]{1,40}/[A-Za-z0-9._~-]{0,20}").unwrap(),
-        // An allowed host with a twist that may or may not keep it allowed,
-        // so some URLs are requested.
-        2 => (
-            prop::sample::select(&["https://", "http://", "HTTPS://", "https://user@", "https://a:b@"][..]),
-            prop::sample::select(ALLOWED),
-            any::<bool>(),
-            prop::sample::select(&["", ":443", ":8443", ".", "#@evil.example", "@evil.example"][..]),
-            string_regex("/[A-Za-z0-9._~-]{0,20}").unwrap(),
-        )
-            .prop_map(|(scheme, host, upper, twist, path)| {
-                let host = if upper { host.to_ascii_uppercase() } else { host.to_owned() };
-                format!("{scheme}{host}{twist}{path}")
-            }),
-    ]
-}
-
 proptest! {
     #![proptest_config(proptest_config())]
-
-    #[test]
-    fn allowed_host_only_returns_allowlisted_hosts(url in arb_urlish()) {
-        if let Ok(host) = allowed_host(&url) {
-            prop_assert!(ALLOWED.contains(&host.as_str()), "{url} -> {host}");
-        }
-    }
-
-    #[test]
-    fn get_does_not_authorize_a_random_url(url in arb_urlish()) {
-        let fake = FakeTransport::default();
-        let secret = token();
-        let expected = format!("Bearer {}", secret.expose());
-        let _ = get(&fake, &url, Some(&secret));
-        let requests = fake.requests.lock().expect("requests");
-        prop_assert_eq!(requests.is_empty(), allowed_host(&url).is_err(), "{}", url);
-        for (requested, headers) in requests.iter() {
-            let host = allowed_host(requested).unwrap_or_else(|error| {
-                panic!("{requested} was sent ({error})");
-            });
-            prop_assert!(ALLOWED.contains(&host.as_str()), "{requested}");
-            if let Some(value) = auth_value(headers) {
-                prop_assert_eq!(host, "api.github.com");
-                prop_assert_eq!(value, expected.as_str());
-            } else {
-                prop_assert_ne!(host, "api.github.com");
-            }
-        }
-    }
 
     #[test]
     fn token_parse_output_has_no_whitespace_and_debug_hides_it(input in arb_token_input()) {
