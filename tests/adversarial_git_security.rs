@@ -622,25 +622,32 @@ fn repo_hooks_path_is_not_executed() {
     );
 }
 
+/// A replace ref in the repository shows another commit in place of HEAD.
+/// The history must show the real commits.
 #[test]
-fn inherited_git_replace_ref_base_does_not_hide_commits() {
+fn history_ignores_replace_refs_in_the_repository() {
     let fixture = Fixture::with_two_commits();
     let expected = fixture.real_history();
     let head = fixture.git(&["rev-parse", "HEAD"]);
     let tree = fixture.git(&["rev-parse", &format!("{head}^{{tree}}")]);
     let evil = fixture.git(&["commit-tree", &tree, "-m", "EVIL-REPLACE"]);
-    let namespace = fixture.root.join(".git/refs/hidden");
-    fs::create_dir_all(&namespace).expect("replace namespace");
-    fs::write(namespace.join(&head), format!("{evil}\n")).expect("replace ref");
-    let extra = [("GIT_REPLACE_REF_BASE", "refs/hidden/".to_owned())];
+    fixture.git(&["replace", &head, &evil]);
 
-    assert_child_opens(&ChildCheck {
-        target: &fixture.root,
-        branch: "main",
-        history: &expected,
-        required_var: "GIT_REPLACE_REF_BASE",
-        extra_env: &extra,
-    });
+    let info = inspect(&fixture.git, &fixture.root).expect("inspect");
+    let history = commits_from_head(&fixture.git, &info.root, &info.head, 10).expect("history");
+    let got = history
+        .rows
+        .iter()
+        .map(|commit| format!("{} {}", commit.oid, commit.summary))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(got, expected, "history did not match the real commits");
+    // Control: git's own log follows the replace ref.
+    assert_eq!(
+        fixture.git(&["log", "--format=%s"]),
+        "EVIL-REPLACE",
+        "control: git log did not use the replace ref"
+    );
 }
 
 #[test]
