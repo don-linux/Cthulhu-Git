@@ -112,7 +112,9 @@ pub fn show(
                             "Switch branch",
                         ),
                     };
-                let (terminal_tint, terminal_hover) = if terminal_open {
+                // The strip lives in the detail sidebar: hiding that hides it too.
+                let terminal_shown = terminal_open && detail_open;
+                let (terminal_tint, terminal_hover) = if terminal_shown {
                     (palette.accent, "Hide terminal")
                 } else {
                     (palette.text_muted, "Show terminal")
@@ -170,8 +172,8 @@ pub fn show(
                     })
                     .inner;
                 if terminal_toggle.clicked() {
-                    terminal_open = !terminal_open;
-                    // The strip lives in the right sidebar, so showing it opens that too.
+                    terminal_open = !terminal_shown;
+                    // Showing the strip opens the sidebar it lives in.
                     if terminal_open {
                         detail_open = true;
                     }

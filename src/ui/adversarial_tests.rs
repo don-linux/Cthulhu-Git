@@ -1953,6 +1953,31 @@ fn the_folder_button_browses_once_and_ignores_a_second_click_while_busy() {
     );
 }
 
+/// The strip lives in the detail sidebar. With that hidden, the terminal
+/// button offers to show it, and one click does.
+#[test]
+fn the_terminal_button_shows_the_terminal_in_one_click() {
+    // (detail open, terminal open, hover, actions from one click)
+    let cases = [
+        (false, true, "Show terminal", &["ToggleDetailSidebar"][..]),
+        (false, false, "Show terminal", &["ToggleTerminal"][..]),
+        (true, false, "Show terminal", &["ToggleTerminal"][..]),
+    ];
+    for case @ (detail_open, terminal_open, hover, expected) in cases {
+        let mut drive = closed_repo(opened("terminal-toggle", &[commit("one")], false));
+        drive.detail_open = detail_open;
+        drive.terminal_open = terminal_open;
+        let (mut harness, _drive, actions) = drive_repo(drive);
+        let row = bottom_bar_buttons(&harness);
+        assert_eq!(row.len(), 7, "{case:?}\n{}", button_dump(&harness));
+        assert_eq!(hover_tooltip(&mut harness, row[6]), hover, "{case:?}");
+        button_covering(&harness, row[6]).click();
+        harness.step();
+        let got: Vec<String> = actions.borrow().iter().map(describe_action).collect();
+        assert_eq!(got, expected, "{case:?}");
+    }
+}
+
 #[test]
 fn the_settings_folder_button_sits_right_of_home_and_browses() {
     let busy = Rc::new(RefCell::new(false));
