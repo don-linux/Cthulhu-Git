@@ -11,7 +11,7 @@ use cthulhu_git::git::{
     CommitFile, CommitStats, DiffKind, Divergence, Git, GitError, GraphCandidate, GraphTip, Head,
     HistoryGraph, Person, Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches,
     commit_hover, file_diff, glance, graph_tips, head_commit_oid, inspect, latest_commit,
-    pull_ff_only, remotes,
+    pull_ff_only, remotes, switch_branch,
 };
 use tempfile::TempDir;
 
@@ -51,7 +51,8 @@ impl Fixture {
         fs::write(path, contents).expect("write");
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    /// `git args` in this repository, isolated from the user's config.
+    fn command(&self, args: &[&str]) -> Command {
         #[expect(
             clippy::disallowed_methods,
             reason = "this program is not git; repository commands are built in git::exec"
@@ -63,7 +64,11 @@ impl Fixture {
             .env_remove("GIT_WORK_TREE");
         without_user_git_config(&mut command, self.tmp.path());
         command.args(args);
-        let output = command.output().expect("run git");
+        command
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = self.command(args).output().expect("run git");
         assert!(
             output.status.success(),
             "git {args:?} failed: {}",
@@ -73,6 +78,32 @@ impl Fixture {
             .expect("utf8")
             .trim()
             .to_owned()
+    }
+
+    /// A clone of this repository, with `main` tracking it.
+    fn clone_local(&self) -> Self {
+        let tmp = TempDir::with_prefix("cthulhu-pull-").expect("temp dir");
+        let root = tmp.path().join("local");
+        let origin = self.root.to_str().expect("utf8 origin");
+        let local = root.to_str().expect("utf8 local");
+        let cloned = self
+            .command(&["clone", "--", origin, local])
+            .output()
+            .expect("clone");
+        assert!(
+            cloned.status.success(),
+            "clone failed: {}",
+            String::from_utf8_lossy(&cloned.stderr)
+        );
+        let local = Self {
+            tmp,
+            root,
+            git: self.git.clone(),
+        };
+        // Without an identity a pull that merged or rebased would stop before writing anything, and pass.
+        local.git(&["config", "user.name", "cthulhu"]);
+        local.git(&["config", "user.email", "cthulhu@example.invalid"]);
+        local
     }
 
     fn canonical_root(&self) -> PathBuf {
@@ -147,33 +178,7 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
     origin.git(&["add", "README.md"]);
     origin.git(&["commit", "-m", "base"]);
 
-    let local_tmp = TempDir::with_prefix("cthulhu-pull-").expect("temp dir");
-    let local_root = local_tmp.path().join("local");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this program is not git; repository commands are built in git::exec"
-    )]
-    let mut clone = Command::new(&origin.git.path);
-    clone.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
-    without_user_git_config(&mut clone, origin.tmp.path());
-    clone.args([
-        "clone",
-        "--",
-        origin.root.to_str().expect("utf8 origin"),
-        local_root.to_str().expect("utf8 local"),
-    ]);
-    let cloned = clone.output().expect("clone");
-    assert!(
-        cloned.status.success(),
-        "clone failed: {}",
-        String::from_utf8_lossy(&cloned.stderr)
-    );
-
-    let local = Fixture {
-        tmp: local_tmp,
-        root: local_root,
-        git: origin.git.clone(),
-    };
+    let local = origin.clone_local();
     origin.write("README.md", "origin moved\n");
     origin.git(&["add", "README.md"]);
     origin.git(&["commit", "-m", "origin"]);
@@ -182,9 +187,6 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
     local.git(&["commit", "-m", "local"]);
     local.git(&["config", "pull.rebase", "true"]);
     local.git(&["config", "branch.main.rebase", "true"]);
-    // Without an identity a pull that merged or rebased would stop before writing anything, and pass.
-    local.git(&["config", "user.name", "cthulhu"]);
-    local.git(&["config", "user.email", "cthulhu@example.invalid"]);
 
     let head = local.git(&["rev-parse", "HEAD"]);
     let error = pull_ff_only(&local.git, &local.root).expect_err("divergent pull");
@@ -197,6 +199,50 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
     assert!(!git_dir.join("rebase-merge").exists());
     assert!(!git_dir.join("rebase-apply").exists());
     assert!(!git_dir.join("MERGE_HEAD").exists());
+}
+
+/// A merge with an unresolved conflict, or a rebase stopped on one, still
+/// opens and reads its history. Pull and switch fail with git's own error
+/// and leave HEAD where it was.
+#[test]
+fn a_half_finished_merge_or_rebase_opens_and_does_not_move() {
+    // (the command that stops halfway, what it leaves in .git)
+    let cases = [
+        (["merge", "other"], "MERGE_HEAD"),
+        (["rebase", "other"], "rebase-merge"),
+    ];
+    for case @ (stop, marker) in cases {
+        let local = Fixture::with_commit().clone_local();
+        local.git(&["checkout", "-b", "other"]);
+        local.write("README.md", "other\n");
+        local.git(&["commit", "-am", "other"]);
+        local.git(&["checkout", "main"]);
+        local.write("README.md", "main\n");
+        local.git(&["commit", "-am", "main"]);
+        let stopped = local.command(&stop).output().expect("run git");
+        assert!(!stopped.status.success(), "{case:?}: git did not stop");
+        assert!(local.root.join(".git").join(marker).exists(), "{case:?}");
+        let head = local.git(&["rev-parse", "HEAD"]);
+
+        let info = local.inspect();
+        branches(&local.git, &info.root, &info.head).expect("branches");
+        latest_commit(&local.git, &info.root, &info.head).expect("latest commit");
+        assert!(!local.history(10).rows.is_empty(), "{case:?}: no history");
+        for (command, result) in [
+            (
+                "switch",
+                switch_branch(&local.git, &local.root, "other").map(drop),
+            ),
+            ("pull", pull_ff_only(&local.git, &local.root)),
+        ] {
+            assert!(
+                matches!(&result, Err(GitError::Command { stderr, .. }) if !stderr.is_empty()),
+                "{case:?} {command}: {result:?}"
+            );
+        }
+        assert_eq!(local.git(&["rev-parse", "HEAD"]), head, "{case:?}");
+        assert!(local.root.join(".git").join(marker).exists(), "{case:?}");
+    }
 }
 
 #[test]
