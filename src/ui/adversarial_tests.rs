@@ -1771,82 +1771,12 @@ fn click_labeled<State>(harness: &Harness<'_, State>, label: &str) {
     buttons[0].click();
 }
 
-const HISTORY_TITLES: [&str; 5] = ["Branch", "Graph", "Commit Hash", "Commit Message", "Author"];
-
 fn label_rect<State>(harness: &Harness<'_, State>, exact: &str) -> egui::Rect {
     harness
         .query_all_by_role(Role::Label)
         .find(|node| node.value().as_deref() == Some(exact))
         .unwrap_or_else(|| panic!("missing label {exact:?}\n{}", visible_text(harness)))
         .rect()
-}
-
-#[test]
-fn history_titles_start_where_their_columns_start() {
-    let summary = "lantern inventory";
-    let mut repo = opened("labels", &[commit(summary)], false);
-    let harness = Harness::builder()
-        .with_size(egui::Vec2::new(1600.0, 500.0))
-        .with_pixels_per_point(PIXELS_PER_POINT)
-        .build_ui(|ui| {
-            theme::apply(ui.ctx(), theme::DEFAULT_THEME);
-            let _ = show_repo(ui, &mut repo, false, false, false);
-        });
-
-    let titles: Vec<egui::Rect> = HISTORY_TITLES
-        .iter()
-        .map(|title| label_rect(&harness, title))
-        .collect();
-    for pair in titles.windows(2) {
-        assert!(
-            pair[0].left() < pair[1].left(),
-            "titles should read {HISTORY_TITLES:?}: {titles:?}"
-        );
-    }
-
-    let summary_rect = label_rect(&harness, summary);
-    let chip = harness
-        .query_all_by_label_contains("main")
-        .map(|node| node.rect())
-        .find(|rect| (rect.center().y - summary_rect.center().y).abs() < 8.0)
-        .expect("branch chip on the commit row");
-    let hash = label_rect(&harness, "0123456789ab");
-    let author = label_rect(&harness, "cthulhu");
-    for (title, column) in [
-        ("Branch", chip),
-        ("Commit Hash", hash),
-        ("Commit Message", summary_rect),
-        ("Author", author),
-    ] {
-        let title_rect = label_rect(&harness, title);
-        assert!(
-            (title_rect.left() - column.left()).abs() <= 1.0,
-            "{title} title starts at {} but its column's content at {}",
-            title_rect.left(),
-            column.left()
-        );
-        assert!(
-            title_rect.bottom() <= column.top() + 1.0,
-            "{title} title should sit above its rows"
-        );
-    }
-    assert!(
-        chip.right() + 24.0 < hash.left(),
-        "the graph sits between the branch label and the hash (chip right {}, hash left {})",
-        chip.right(),
-        hash.left()
-    );
-}
-
-#[test]
-fn a_narrow_history_keeps_its_titles_in_order() {
-    let mut repo = opened("narrow", &[commit("ritual")], false);
-    let harness = ui_harness(|ui| {
-        theme::apply(ui.ctx(), theme::DEFAULT_THEME);
-        let _ = show_repo(ui, &mut repo, true, true, false);
-    });
-    assert_text(&harness, "Branch");
-    assert_text(&harness, "ritual");
 }
 
 #[test]

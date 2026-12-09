@@ -783,7 +783,13 @@ fn assert_scrolled_together(before: &[Edge], after: &[Edge], expect_movement: bo
 #[test]
 fn titles_line_up_with_their_cells_at_several_widths() {
     let summary = "field notes from the estuary";
-    for width in [2600.0, 1400.0, 900.0] {
+    for size in [
+        egui::vec2(2600.0, HEIGHT),
+        egui::vec2(1400.0, HEIGHT),
+        egui::vec2(900.0, HEIGHT),
+        MIN_WINDOW,
+    ] {
+        let width = size.x;
         for branches_open in [false, true] {
             for detail_open in [false, true] {
                 let repo = one_commit(summary);
@@ -795,10 +801,10 @@ fn titles_line_up_with_their_cells_at_several_widths() {
                     branch: &branch,
                 };
                 let harness = harness(
-                    egui::vec2(width, HEIGHT),
+                    size,
                     screen(repo, HistoryColumns::default(), branches_open, detail_open),
                 );
-                let case = format!("width {width}, branches {branches_open}, detail {detail_open}");
+                let case = format!("size {size:?}, branches {branches_open}, detail {detail_open}");
                 let _ = aligned_edges(
                     &harness,
                     &case,
