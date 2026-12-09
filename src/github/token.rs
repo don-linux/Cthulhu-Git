@@ -602,6 +602,10 @@ fn gh_output_buffer() -> Zeroizing<Vec<u8>> {
 mod tests {
     use std::sync::Condvar;
 
+    use proptest::prelude::*;
+    use proptest::string::string_regex;
+    use proptest::test_runner::FileFailurePersistence;
+
     use super::*;
 
     #[test]
@@ -634,6 +638,17 @@ mod tests {
             assert!(Token::parse(refused).is_none(), "{refused:?}");
         }
         assert!(Token::parse(&"a".repeat(256)).is_none());
+        let value = "a".repeat(20);
+        let parsed = Token::parse(&format!(" \t{value}\n")).expect("trimmed");
+        assert_eq!(parsed.expose(), value);
+        assert!(!parsed.expose().chars().any(char::is_whitespace));
+        assert_eq!(format!("{parsed:?}"), "Token(…)");
+        assert!(!format!("{parsed:?}").contains(&value));
+        assert!(!format!("{:?}", Some(parsed)).contains(&value));
+        assert!(Token::parse(&"a".repeat(19)).is_none());
+        assert!(Token::parse(&"a".repeat(255)).is_some());
+        assert!(Token::parse(&"a".repeat(256)).is_none());
+        assert!(Token::parse("ghp_token with a space inside").is_none());
     }
 
     #[test]
@@ -982,5 +997,51 @@ mod tests {
             "two calls reached the keychain at once, log={:?}",
             shelf.log
         );
+    }
+
+    fn arb_token_input() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => prop::collection::vec(any::<char>(), 0..=80).prop_map(|chars| chars.into_iter().collect()),
+            2 => (string_regex("[A-Za-z0-9_-]{20,80}").unwrap(), any::<bool>()).prop_map(
+                |(token, pad)| {
+                    if pad {
+                        format!(" \t{token}\r\n")
+                    } else {
+                        token
+                    }
+                }
+            ),
+            1 => string_regex("[A-Za-z0-9_-]{10,30} [A-Za-z0-9_-]{10,30}").unwrap(),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 64,
+            failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn parse_accepts_only_the_token_alphabet(input in arb_token_input()) {
+            let trimmed = input.trim();
+            let plausible = (20..=255).contains(&trimmed.len())
+                && trimmed
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+            match Token::parse(&input) {
+                Some(parsed) => {
+                    prop_assert!(plausible, "{trimmed:?}");
+                    prop_assert_eq!(parsed.expose(), trimmed);
+                    prop_assert!(parsed.expose().chars().all(|ch| !ch.is_whitespace()));
+                    let debug = format!("{parsed:?}");
+                    let wrapped = format!("Some({parsed:?})");
+                    prop_assert_eq!(&debug, "Token(…)");
+                    prop_assert!(!debug.contains(parsed.expose()));
+                    prop_assert!(!wrapped.contains(trimmed));
+                }
+                None => prop_assert!(!plausible, "{trimmed:?}"),
+            }
+        }
     }
 }

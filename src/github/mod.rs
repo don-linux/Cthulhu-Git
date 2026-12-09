@@ -5,8 +5,6 @@
 //! to GitHub and Gravatar hosts, and the optional token only to
 //! `api.github.com`.
 
-#[cfg(test)]
-mod adversarial_tests;
 mod avatar_url;
 mod client;
 mod http;
