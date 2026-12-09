@@ -656,14 +656,10 @@ pub fn token_from_env(
 }
 
 /// Asks GitHub CLI for its github.com token (`gh auth token`). Only absolute
-/// `PATH` entries and the usual install folders are searched.
-pub fn gh_cli_token() -> Result<Token, String> {
-    let path_var = std::env::var_os("PATH");
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    let gh = find_gh(path_var.as_deref(), home.as_deref())
-        .ok_or_else(|| "GitHub CLI (gh) was not found.".to_owned())?;
+/// `PATH` entries and the usual install folders are searched. `env` is
+/// `std::env::var_os` in the app.
+pub fn gh_cli_token(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Token, String> {
+    let gh = find_gh(env).ok_or_else(|| "GitHub CLI (gh) was not found.".to_owned())?;
     let output = run_with_timeout(
         #[expect(
             clippy::disallowed_methods,
@@ -691,9 +687,9 @@ fn gh_name() -> &'static str {
     if cfg!(windows) { "gh.exe" } else { "gh" }
 }
 
-fn gh_fallbacks(home: Option<&Path>) -> Vec<PathBuf> {
+fn gh_fallbacks(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
     let mut paths = if cfg!(windows) {
-        std::env::var_os("ProgramFiles")
+        env("ProgramFiles")
             .map_or_default(|dir| vec![PathBuf::from(dir).join("GitHub CLI").join("gh.exe")])
     } else {
         ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
@@ -701,8 +697,13 @@ fn gh_fallbacks(home: Option<&Path>) -> Vec<PathBuf> {
             .map(PathBuf::from)
             .collect()
     };
-    if let Some(home) = home {
-        paths.push(home.join(".local").join("bin").join(gh_name()));
+    if let Some(home) = env("HOME").or_else(|| env("USERPROFILE")) {
+        paths.push(
+            PathBuf::from(home)
+                .join(".local")
+                .join("bin")
+                .join(gh_name()),
+        );
     }
     // A relative home or ProgramFiles would resolve against the current
     // directory, where a repository could plant its own gh.
@@ -714,13 +715,14 @@ fn gh_fallbacks(home: Option<&Path>) -> Vec<PathBuf> {
 /// repository could plant its own `gh`; they are skipped. A file without the
 /// execute bit is skipped too, so an earlier non-executable does not hide
 /// `/usr/bin/gh`.
-pub(crate) fn find_gh(path_var: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+fn find_gh(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let path_var = env("PATH");
     path_var
-        .into_iter()
+        .iter()
         .flat_map(std::env::split_paths)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(gh_name()))
-        .chain(gh_fallbacks(home))
+        .chain(gh_fallbacks(env))
         .find(|path| is_executable_file(path))
 }
 
@@ -871,7 +873,9 @@ mod tests {
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let path = std::env::join_paths([PathBuf::from("relative/bin"), dir.path().to_path_buf()])
             .expect("join");
-        assert_eq!(find_gh(Some(&path), None), Some(gh.clone()));
+        let only_path =
+            |path: std::ffi::OsString| move |name: &str| (name == "PATH").then(|| path.clone());
+        assert_eq!(find_gh(only_path(path)), Some(gh.clone()));
 
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o644)).expect("chmod");
         let later = dir.path().join("later");
@@ -885,7 +889,7 @@ mod tests {
             later,
         ])
         .expect("join");
-        assert_eq!(find_gh(Some(&path), None), Some(next));
+        assert_eq!(find_gh(only_path(path)), Some(next));
 
         let home = tempfile::TempDir::new().expect("home");
         let local = home.path().join(".local").join("bin").join("gh");
@@ -893,13 +897,13 @@ mod tests {
         std::fs::write(&local, "#!/bin/sh\n").expect("write");
         std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         assert!(
-            gh_fallbacks(Some(home.path()))
+            gh_fallbacks(|name| (name == "HOME").then(|| home.path().into()))
                 .iter()
                 .any(|path| path == &local),
             "the user-local gh install must be on the fallback list"
         );
-        for home in [Path::new("rel"), Path::new("")] {
-            let fallbacks = gh_fallbacks(Some(home));
+        for home in ["rel", ""] {
+            let fallbacks = gh_fallbacks(|name| (name == "HOME").then(|| home.into()));
             assert!(
                 fallbacks.iter().all(|path| path.is_absolute()),
                 "a relative home would run gh from the repository: {home:?} {fallbacks:?}"

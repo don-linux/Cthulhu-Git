@@ -589,8 +589,14 @@ type SettingsHarness = (
     Rc<RefCell<Vec<Action>>>,
 );
 
-fn open_settings_with(about: AboutInfo, settings_writable: bool) -> SettingsHarness {
-    let github = Rc::new(RefCell::new(offline_auth()));
+/// `cwd` is the open repository, where the Terminal page starts its preview shell.
+fn open_settings_with(
+    about: AboutInfo,
+    settings_writable: bool,
+    github: GitHubAuth,
+    cwd: Option<PathBuf>,
+) -> SettingsHarness {
+    let github = Rc::new(RefCell::new(github));
     let github_ui = Rc::clone(&github);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let actions_ui = Rc::clone(&actions);
@@ -615,7 +621,7 @@ fn open_settings_with(about: AboutInfo, settings_writable: bool) -> SettingsHarn
                 None,
                 None,
                 &mut preview,
-                None,
+                cwd.as_deref(),
                 &view,
                 &mut github_ui.borrow_mut(),
             );
@@ -625,7 +631,7 @@ fn open_settings_with(about: AboutInfo, settings_writable: bool) -> SettingsHarn
 }
 
 fn open_settings() -> SettingsHarness {
-    open_settings_with(AboutInfo::current("2.43.0"), true)
+    open_settings_with(AboutInfo::current("2.43.0"), true, offline_auth(), None)
 }
 
 /// egui appends [`OutputCommand`]s across passes. A click is the suffix when
@@ -658,13 +664,17 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
     assert_eq!(FAKE_TOKEN.len() - 4, 36);
 
     let (mut harness, github, actions) = open_settings();
-    // Save, Verify, Remove, Import and Use GH_TOKEN all leave the process.
-    // This test only types into the masked field.
+    // Save and Remove would reach the system keychain. This test only types
+    // into the masked field.
     click_label(&mut harness, "GitHub Auth");
     assert!(
         harness.query_by_label_contains("Paste it here").is_some(),
         "GitHub Auth did not open\n{}",
         label_dump(&harness)
+    );
+    assert!(
+        harness.query_by_label("Use GH_TOKEN").is_none(),
+        "Use GH_TOKEN without GH_TOKEN or GITHUB_TOKEN"
     );
 
     // The readable name is the requirement. egui exposes this hyperlink as a
@@ -743,7 +753,8 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
 /// never reaches the keychain.
 #[test]
 fn a_saved_token_cannot_be_undone_back_into_the_field() {
-    let (mut harness, github, _actions) = open_settings_with(AboutInfo::current("2.43.0"), false);
+    let (mut harness, github, _actions) =
+        open_settings_with(AboutInfo::current("2.43.0"), false, offline_auth(), None);
     click_label(&mut harness, "GitHub Auth");
     password_field(&harness).click();
     harness.step();
@@ -770,6 +781,156 @@ fn a_saved_token_cannot_be_undone_back_into_the_field() {
     assert!(
         auth.draft.capacity() >= capacity,
         "the allocation was freed with the token still in it"
+    );
+}
+
+const GITHUB_BUTTONS: [&str; 5] = [
+    "Save",
+    "Import from GitHub CLI",
+    "Use GH_TOKEN",
+    "Verify",
+    "Remove token",
+];
+
+/// Whether each of [`GITHUB_BUTTONS`] is enabled.
+fn github_buttons(harness: &Harness<'_, ()>) -> [bool; 5] {
+    GITHUB_BUTTONS.map(|label| !harness.get_by_label(label).accesskit_node().is_disabled())
+}
+
+/// Waits for the keychain or GitHub CLI task, stepping the frames that collect it.
+fn finish_github_task(harness: &mut Harness<'_, ()>, github: &RefCell<GitHubAuth>) {
+    for _ in 0..500 {
+        if !github.borrow().busy() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+        harness.step();
+    }
+    panic!("the GitHub task did not finish");
+}
+
+/// Import runs the first `gh` on the `PATH` it is given, and the `Use GH_TOKEN`
+/// button reads the environment it is given, never the process's. While a task runs no
+/// button starts another, and leaving the field does not save. The settings
+/// file is unreadable, so Save keeps the token for this session and never
+/// reaches the keychain.
+#[cfg(unix)]
+#[test]
+fn the_github_buttons_follow_the_field_the_token_and_the_running_task() {
+    use std::os::unix::fs::PermissionsExt;
+    type Step = fn(&mut Harness<'static, ()>, &RefCell<GitHubAuth>);
+    const FROM_ENV: &str = "ghp_fromtheenvironmentvalueXXXXXXXXXXXXX";
+    const FROM_GH: &str = "ghp_fromgithubclivalueXXXXXXXXXXXXXXXXXX";
+    let bin = tempfile::TempDir::new().expect("bin");
+    // gh answers once the test opens the gate, so the import is still running
+    // while the buttons are read.
+    let gate = bin.path().join("gate");
+    let gh = bin.path().join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nprintf {FROM_GH}\n",
+            gate.display()
+        ),
+    )
+    .expect("gh");
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = bin.path().as_os_str().to_owned();
+    let auth = GitHubAuth::new(
+        std::sync::Arc::new(avatars::Offline),
+        move |name| match name {
+            "PATH" => Some(path.clone()),
+            "GH_TOKEN" => Some(FROM_ENV.into()),
+            _ => None,
+        },
+    );
+    let (mut harness, github, _actions) =
+        open_settings_with(AboutInfo::current("2.43.0"), false, auth, None);
+    click_label(&mut harness, "GitHub Auth");
+    // (case, what the user does, a token in use, GITHUB_BUTTONS enabled)
+    let steps: [(&str, Step, bool, [bool; 5]); 5] = [
+        (
+            "empty field",
+            |_, _| {},
+            false,
+            [false, true, true, false, false],
+        ),
+        (
+            "filled from GH_TOKEN",
+            |harness, _| {
+                click_label(harness, "Use GH_TOKEN");
+                // The page reads the field and the task before the buttons
+                // that change them, so it shows the change a frame later.
+                harness.step();
+            },
+            false,
+            [true, true, true, false, false],
+        ),
+        (
+            "left the field with Tab",
+            |harness, _| {
+                password_field(harness).click();
+                harness.step();
+                harness.key_press(egui::Key::Tab);
+                harness.run_steps(2);
+            },
+            false,
+            [true, true, true, false, false],
+        ),
+        (
+            "saved with Enter",
+            |harness, github| {
+                password_field(harness).click();
+                harness.step();
+                harness.key_press(egui::Key::Enter);
+                harness.step();
+                finish_github_task(harness, github);
+            },
+            true,
+            [false, true, true, true, true],
+        ),
+        (
+            "importing",
+            |harness, _| {
+                click_label(harness, "Import from GitHub CLI");
+                harness.step();
+            },
+            true,
+            [false; 5],
+        ),
+    ];
+    for (case, step, has_token, enabled) in steps {
+        step(&mut harness, &github);
+        assert_eq!(
+            github.borrow().has_token(),
+            has_token,
+            "{case:?}: {:?}",
+            github.borrow().notice()
+        );
+        assert_eq!(
+            github_buttons(&harness),
+            enabled,
+            "{case:?}: {GITHUB_BUTTONS:?}"
+        );
+    }
+    assert!(
+        github.borrow().draft.is_empty(),
+        "Save left the token in the field"
+    );
+    std::fs::write(&gate, "").expect("gate");
+    finish_github_task(&mut harness, &github);
+    let auth = github.borrow();
+    // Compared without printing: a draft from the real gh would be a real token.
+    assert!(
+        auth.draft == FROM_GH,
+        "Import did not run the gh on the given PATH: {:?}",
+        auth.notice()
+    );
+    assert_eq!(
+        auth.notice(),
+        Some(&super::github_auth::Notice::Info(
+            "Filled from GitHub CLI. Press Save to keep it.".to_owned()
+        ))
     );
 }
 
@@ -802,6 +963,8 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
             git_version: git_version.to_owned(),
         },
         true,
+        offline_auth(),
+        None,
     );
 
     click_label(&mut harness, "GitHub Auth");
@@ -919,7 +1082,13 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
 
 #[test]
 fn appearance_and_terminal_offer_different_bundled_faces() {
-    let (mut harness, _github, actions) = open_settings();
+    let repo = tempfile::TempDir::new().expect("repo");
+    let (mut harness, _github, actions) = open_settings_with(
+        AboutInfo::current("2.43.0"),
+        true,
+        offline_auth(),
+        Some(repo.path().to_owned()),
+    );
     for name in [
         "Ubuntu",
         "Ubuntu Mono",
@@ -946,6 +1115,11 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
     );
 
     click_label(&mut harness, "Terminal");
+    // The shell takes longer to start than the frame that asked for it.
+    assert!(
+        !painted_fonts(&harness, "Starting shell…").is_empty(),
+        "no shell preview with a repository open"
+    );
     for name in ["Built-in", "Obel Mono", "Meslo LGS NF", "Departure Mono"] {
         harness.get_by_label(name);
     }

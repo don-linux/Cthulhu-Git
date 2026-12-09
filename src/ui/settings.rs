@@ -614,6 +614,12 @@ fn connected_login(login: Option<&str>, token_rejected: bool) -> Option<&str> {
     login.filter(|_| !token_rejected)
 }
 
+/// Whole minutes until the API is asked again, rounded up so the notice
+/// never says 0 while the pause lasts. `None` once it is over.
+fn pause_minutes(until: u64, now: u64) -> Option<u64> {
+    (until > now).then(|| (until - now).div_ceil(60))
+}
+
 fn github_page(
     ui: &mut Ui,
     palette: &Palette,
@@ -719,20 +725,17 @@ fn github_page(
                 palette.warning,
             );
         }
-        if let Some(until) = api.paused_until {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs());
-            if until > now {
-                let minutes = (until - now).div_ceil(60);
-                colored(
-                    ui,
-                    &format!(
-                        "GitHub's rate limit was reached. The API is asked again in {minutes} min."
-                    ),
-                    palette.warning,
-                );
-            }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        if let Some(minutes) = api.paused_until.and_then(|until| pause_minutes(until, now)) {
+            colored(
+                ui,
+                &format!(
+                    "GitHub's rate limit was reached. The API is asked again in {minutes} min."
+                ),
+                palette.warning,
+            );
         }
         match github.notice() {
             Some(Notice::Info(text)) => help(ui, palette, text),
@@ -994,13 +997,26 @@ fn card(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui)) {
 
 #[cfg(test)]
 mod tests {
-    use super::{connected_login, fonts, stale_font, stale_terminal};
+    use super::{connected_login, fonts, pause_minutes, stale_font, stale_terminal};
 
     #[test]
     fn a_rejected_token_is_no_longer_connected() {
         assert_eq!(connected_login(Some("cthulhu"), false), Some("cthulhu"));
         assert_eq!(connected_login(Some("cthulhu"), true), None);
         assert_eq!(connected_login(None, false), None);
+    }
+
+    #[test]
+    fn the_rate_limit_notice_rounds_the_pause_up_and_ends_with_it() {
+        const NOW: u64 = 1_800_000_000;
+        for (case, until, minutes) in [
+            ("90 s left", NOW + 90, Some(2)),
+            ("5 min left", NOW + 300, Some(5)),
+            ("ended a minute ago", NOW - 60, None),
+            ("ends now", NOW, None),
+        ] {
+            assert_eq!(pause_minutes(until, NOW), minutes, "{case:?}");
+        }
     }
 
     #[test]

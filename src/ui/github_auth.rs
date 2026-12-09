@@ -66,13 +66,19 @@ pub struct GitHubAuth {
     task: Option<Receiver<Outcome>>,
     /// Verify goes through it.
     transport: Arc<dyn Transport>,
-    /// Reads `GH_TOKEN` and `GITHUB_TOKEN`.
-    env: fn(&str) -> Option<OsString>,
+    env: Arc<Env>,
 }
+
+/// Reads `GH_TOKEN` and `GITHUB_TOKEN`, and the variables that say where
+/// Import looks for `gh`. Import reads them on its worker thread.
+type Env = dyn Fn(&str) -> Option<OsString> + Send + Sync;
 
 impl GitHubAuth {
     /// The app passes `UreqTransport` and a call to `std::env::var_os`.
-    pub fn new(transport: Arc<dyn Transport>, env: fn(&str) -> Option<OsString>) -> Self {
+    pub fn new(
+        transport: Arc<dyn Transport>,
+        env: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             token: None,
             stored: Stored::None,
@@ -82,7 +88,7 @@ impl GitHubAuth {
             rate: None,
             task: None,
             transport,
-            env,
+            env: Arc::new(env),
         }
     }
 
@@ -181,18 +187,19 @@ impl GitHubAuth {
 
     pub fn import_gh(&mut self, ctx: &Context) {
         self.notice = Some(Notice::Info("Asking GitHub CLI…".to_owned()));
-        self.run(ctx, || Outcome::Imported(github::gh_cli_token()));
+        let env = Arc::clone(&self.env);
+        self.run(ctx, move || Outcome::Imported(github::gh_cli_token(&*env)));
     }
 
     /// Whether `GH_TOKEN` or `GITHUB_TOKEN` holds a token, for the button.
     pub fn has_env_token(&self) -> bool {
-        github::token_from_env(self.env).is_some()
+        github::token_from_env(&*self.env).is_some()
     }
 
     /// Fills the field from `GH_TOKEN` or `GITHUB_TOKEN`. Saving stays the
     /// user's choice.
     pub fn use_env(&mut self) {
-        if let Some((name, token)) = github::token_from_env(self.env) {
+        if let Some((name, token)) = github::token_from_env(&*self.env) {
             token.expose().clone_into(&mut self.draft);
             self.notice = Some(Notice::Info(format!(
                 "Filled from {name}. Press Save to keep it."
