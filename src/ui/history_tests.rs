@@ -2396,7 +2396,7 @@ fn double_clicking_the_message_does_not_copy_the_hash() {
 }
 
 #[test]
-fn clicking_the_sidebar_hash_copies_it() {
+fn the_sidebar_hash_copies_and_its_github_mark_opens_the_commit() {
     let (mut repo, newer, _) = two_commits();
     repo.github = Some(GitHubRepo {
         owner: "ada".to_owned(),
@@ -2423,6 +2423,30 @@ fn clicking_the_sidebar_hash_copies_it() {
     settle(&mut harness);
     harness.get_by_label(&copied_notice(&newer));
     assert_selected(&harness, &newer);
+
+    // A plain click on the mark opens the commit where a link click would.
+    let mark = harness
+        .get_by_role_and_label(Role::Link, "GitHub")
+        .rect()
+        .center();
+    click_at(&mut harness, mark);
+    let opened: Vec<_> = harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            OutputCommand::OpenUrl(open) => Some((open.url.clone(), open.new_tab)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        [(
+            format!("https://github.com/ada/notes/commit/{newer}"),
+            false
+        )]
+    );
 }
 
 /// Rest on `at` until `label` is shown, then one more frame so a card with a

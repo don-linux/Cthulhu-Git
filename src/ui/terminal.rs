@@ -2193,6 +2193,50 @@ mod tests {
     #[cfg(unix)]
     use egui_kittest::kittest::Queryable;
 
+    /// Each side keeps its minimum while there is room for both, and below
+    /// that they share the column.
+    #[test]
+    fn the_terminal_split_keeps_both_sides_usable() {
+        // (case, stored fraction, usable height, terminal fraction)
+        for (case, fraction, usable, expected) in [
+            ("detail at its minimum", 0.9, 600.0, 0.8),
+            ("terminal at its minimum", 0.1, 600.0, 80.0 / 600.0),
+            ("no room", 0.7, 0.0, INITIAL_FRACTION),
+            ("both minimums past half", 0.1, 100.0, 0.5),
+            ("detail minimum past half", 0.95, 200.0, 0.5),
+        ] {
+            let got = clamp_fraction(fraction, usable);
+            assert!((got - expected).abs() < 1.0e-3, "{case}: {got}");
+        }
+
+        // (case, available height, drag, detail, terminal). The rows run in
+        // order on one stored fraction.
+        let steps = [
+            ("opened", 606.0, None, 360.0, 240.0),
+            ("shorter than the splitter", 3.0, None, 0.0, 0.0),
+            ("dragged up", 606.0, Some(-60.0), 300.0, 300.0),
+            ("dragged down", 606.0, Some(120.0), 420.0, 180.0),
+        ];
+        let mut done = false;
+        let _harness = egui_kittest::Harness::builder().build_ui(move |ui| {
+            if std::mem::replace(&mut done, true) {
+                return;
+            }
+            let view = ui.scope_id().with("split");
+            for (case, available, drag, detail, terminal) in steps {
+                if let Some(drag) = drag {
+                    drag_split(ui, view, available, drag);
+                }
+                let got = split_height(ui, view, available);
+                let want = (detail, SPLITTER_HEIGHT, terminal);
+                assert!(
+                    (got.0 - want.0).abs() < 1.0e-3 && (got.2 - want.2).abs() < 1.0e-3,
+                    "{case}: {got:?}, want {want:?}"
+                );
+            }
+        });
+    }
+
     /// (host, `SHELL`, the passwd shell, names to unset, the program and its
     /// arguments, or `None` for the Windows shell). A relative shell would
     /// resolve against the repository the terminal opens in, so it never runs.
