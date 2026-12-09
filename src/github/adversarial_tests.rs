@@ -1036,6 +1036,19 @@ fn arb_urlish() -> impl Strategy<Value = String> {
             String::from_utf8_lossy(&bytes).into_owned()
         }),
         1 => string_regex("https://[A-Za-z0-9.-]{1,40}/[A-Za-z0-9._~-]{0,20}").unwrap(),
+        // An allowed host with a twist that may or may not keep it allowed,
+        // so some URLs are requested.
+        2 => (
+            prop::sample::select(&["https://", "http://", "HTTPS://", "https://user@", "https://a:b@"][..]),
+            prop::sample::select(ALLOWED),
+            any::<bool>(),
+            prop::sample::select(&["", ":443", ":8443", ".", "#@evil.example", "@evil.example"][..]),
+            string_regex("/[A-Za-z0-9._~-]{0,20}").unwrap(),
+        )
+            .prop_map(|(scheme, host, upper, twist, path)| {
+                let host = if upper { host.to_ascii_uppercase() } else { host.to_owned() };
+                format!("{scheme}{host}{twist}{path}")
+            }),
     ]
 }
 
@@ -1056,6 +1069,7 @@ proptest! {
         let expected = format!("Bearer {}", secret.expose());
         let _ = get(&fake, &url, Some(&secret));
         let requests = fake.requests.lock().expect("requests");
+        prop_assert_eq!(requests.is_empty(), allowed_host(&url).is_err(), "{}", url);
         for (requested, headers) in requests.iter() {
             let host = allowed_host(requested).unwrap_or_else(|error| {
                 panic!("{requested} was sent ({error})");

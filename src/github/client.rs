@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn images_are_missing_on_404_and_never_carry_the_token() {
+    fn images_are_missing_on_404_and_a_foreign_host_is_never_asked() {
         let fake = FakeTransport::default();
         fake.reply("https://gravatar.com/avatar/abc?s=96&d=404", 404, &[], b"");
         assert_eq!(
@@ -410,7 +410,11 @@ mod tests {
             fetch_image(&fake, "https://evil.example/a.png"),
             Err(FetchError::Missing)
         );
-        assert!(fake.urls().iter().all(|url| !url.contains("evil")));
+        assert_eq!(
+            fake.urls(),
+            ["https://gravatar.com/avatar/abc?s=96&d=404"],
+            "the foreign host must be refused before the transport"
+        );
     }
 
     #[test]
