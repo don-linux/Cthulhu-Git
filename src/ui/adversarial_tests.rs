@@ -2263,6 +2263,76 @@ fn nothing_leaves_or_switches_the_repository_while_fetch_pull_or_checkout_runs()
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn adversarial_a_switch_shows_where_head_landed_and_what_git_said() {
+    let output = reexec(&child_name("child_switch_outcome"));
+    assert_child_ok(&output, "CHILD_OK switch_outcome");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "child of adversarial_a_switch_shows_where_head_landed_and_what_git_said; isolated config"]
+fn child_switch_outcome() {
+    if !spawned() {
+        return;
+    }
+    // A post-checkout hook that fails, as git-lfs does when its binary is
+    // missing: git exits 1 after HEAD has moved. A detached HEAD with a commit
+    // of its own: git exits 0 and warns that the commit is left behind.
+    for (case, target, banner) in [
+        ("hook", "other", "lfs hook failed"),
+        ("stray", "main", "you are leaving 1 commit behind"),
+    ] {
+        let repo = GitRepo::init(&format!("switch-{case}"));
+        repo.empty_commit("Awaken");
+        run_git(&repo.root, &["branch", "other"]);
+        if case == "hook" {
+            let hook = repo.root.join(".git/hooks/post-checkout");
+            fs::write(&hook, "#!/bin/sh\necho 'lfs hook failed' >&2\nexit 1\n").expect("hook");
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod hook");
+        } else {
+            run_git(&repo.root, &["checkout", "--detach", "HEAD"]);
+            repo.empty_commit("stray");
+        }
+
+        let mut harness = app_harness(Some(repo.root.clone()));
+        settle_open(&mut harness);
+        let ctx = harness.ctx.clone();
+        harness
+            .state_mut()
+            .start_sync(&ctx, super::SyncCommand::Checkout(target.to_owned()));
+        for _ in 0..OPEN_ATTEMPTS {
+            if harness.state().sync_job.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+            harness.step();
+        }
+        harness.step();
+
+        let Screen::Repo(opened) = &harness.state().screen else {
+            panic!("{case}: left the repository screen");
+        };
+        assert_eq!(
+            opened.info.head,
+            Head::Branch(target.to_owned()),
+            "{case}: the bar does not show where HEAD is"
+        );
+        assert!(
+            opened
+                .branches
+                .iter()
+                .any(|listed| listed.branch.name == target && listed.checked),
+            "{case}: the branch HEAD landed on is not in the graph"
+        );
+        let message = harness.state().error.clone().unwrap_or_default();
+        assert!(message.contains(banner), "{case}: error={message}");
+        assert_text(&harness, banner);
+    }
+    println!("CHILD_OK switch_outcome");
+}
+
 #[test]
 fn adversarial_thousand_commits_are_virtualized() {
     let commits: Vec<_> = (0..1000)

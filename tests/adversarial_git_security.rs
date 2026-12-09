@@ -2366,7 +2366,7 @@ fn checkout_rejects_dotdot_newline_space_and_ref_escape_before_git_runs() {
             matches!(result, Err(GitError::Rejected { .. })),
             "{name:?} must be rejected before git runs, got {}",
             match &result {
-                Ok(()) => "Ok(())".to_owned(),
+                Ok(_) => "Ok".to_owned(),
                 Err(error) => brief_error(error),
             }
         );

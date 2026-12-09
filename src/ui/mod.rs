@@ -797,23 +797,52 @@ enum SyncCommand {
 struct SyncJob {
     view_id: egui::Id,
     kind: SyncKind,
-    receiver: Receiver<Result<Refreshed, String>>,
+    receiver: Receiver<SyncOutcome>,
 }
 
-fn run_sync(root: &Path, command: &SyncCommand) -> Result<Refreshed, String> {
-    let git = Git::discover().map_err(|error| error.to_string())?;
-    match &command {
-        SyncCommand::Fetch(branch) => {
-            git::fetch(&git, root, branch).map_err(|error| error.to_string())?;
+/// The command's own result and the repository as it is afterwards.
+///
+/// A failed command can still have changed the repository: a pull fetches
+/// before it refuses, and a failing `post-checkout` hook runs after HEAD has
+/// moved. So the repository is read again either way.
+struct SyncOutcome {
+    /// `Ok` carries what git warned about while succeeding.
+    command: Result<Option<String>, String>,
+    refreshed: Result<Refreshed, String>,
+}
+
+fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
+    let git = match Git::discover() {
+        Ok(git) => git,
+        Err(error) => {
+            let message = error.to_string();
+            return SyncOutcome {
+                command: Err(message.clone()),
+                refreshed: Err(message),
+            };
         }
-        SyncCommand::Pull => {
-            git::pull_ff_only(&git, root).map_err(|error| error.to_string())?;
-        }
+    };
+    let result = match &command {
+        SyncCommand::Fetch(branch) => git::fetch(&git, root, branch).map(|()| None),
+        SyncCommand::Pull => git::pull_ff_only(&git, root).map(|()| None),
         SyncCommand::Checkout(name) => {
-            git::switch_branch(&git, root, name).map_err(|error| error.to_string())?;
+            git::switch_branch(&git, root, name).map(|stderr| left_behind(&stderr))
         }
+    };
+    SyncOutcome {
+        command: result.map_err(|error| error.to_string()),
+        refreshed: reload_repo(&git, root),
     }
-    reload_repo(&git, root)
+}
+
+/// Git's whole report when a switch left commits that no branch reaches.
+/// Those commits drop out of the graph, and the hash in this text is the only
+/// way back to them short of the reflog.
+fn left_behind(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .any(|line| line.starts_with("Warning: you are leaving "))
+        .then(|| stderr.trim_end().to_owned())
 }
 
 /// The branch that is checked the first time a repository opens.
@@ -924,17 +953,25 @@ impl CthulhuApp {
         });
     }
 
-    /// Applies a finished fetch or pull. A result for a repository that is no
-    /// longer on screen is dropped, including when the user went Home.
+    /// Applies a finished sync. A result for a repository that is no longer
+    /// on screen is dropped.
+    ///
+    /// The repository read afterwards is applied even when the command failed.
+    /// The banner shows the command's error first, then a warning git gave
+    /// while succeeding, then a failed read.
     fn poll_sync(&mut self) {
         let Some(job) = &self.sync_job else {
             return;
         };
-        let result = match job.receiver.try_recv() {
-            Ok(result) => result,
+        let outcome = match job.receiver.try_recv() {
+            Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
-                Err("The Git command stopped unexpectedly. Try again.".to_owned())
+                let message = "The Git command stopped unexpectedly. Try again.".to_owned();
+                SyncOutcome {
+                    command: Err(message.clone()),
+                    refreshed: Err(message),
+                }
             }
         };
         let Some(job) = self.sync_job.take() else {
@@ -946,21 +983,27 @@ impl CthulhuApp {
         if repo.view_id != job.view_id {
             return;
         }
-        match result {
+        let read_error = match outcome.refreshed {
             Ok(refreshed) => {
-                let switched = job.kind == SyncKind::Checkout;
+                let head_before = repo.info.head.clone();
                 apply_refresh(repo, refreshed);
-                if switched {
+                // A switch that moved HEAD shows the branch it landed on,
+                // whatever the command itself reported.
+                if job.kind == SyncKind::Checkout && repo.info.head != head_before {
                     for listed in &mut repo.branches {
                         if listed.branch.current {
                             listed.checked = true;
                         }
                     }
                 }
-                self.error = None;
+                None
             }
-            Err(message) => self.error = Some(message),
-        }
+            Err(message) => Some(message),
+        };
+        self.error = match outcome.command {
+            Err(message) => Some(message),
+            Ok(warning) => warning.or(read_error),
+        };
     }
 
     fn poll_graph(&mut self) {

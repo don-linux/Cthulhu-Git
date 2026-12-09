@@ -1054,9 +1054,10 @@ fn assert_checkout_files_stay_in_source(paths: &[String], filename: &str) {
     );
 }
 
-fn switch_ok(repo: &Repo, name: &str) {
+/// Git's stderr from the switch.
+fn switch_ok(repo: &Repo, name: &str) -> String {
     switch_branch(&repo.git, &repo.root, name)
-        .unwrap_or_else(|error| panic!("switch to {name} must succeed, got {error}"));
+        .unwrap_or_else(|error| panic!("switch to {name} must succeed, got {error}"))
 }
 
 #[test]
@@ -1232,13 +1233,26 @@ fn checkout_from_detached_head_attaches_main() {
         detached.head
     );
 
-    switch_ok(&repo, "main");
+    let said = switch_ok(&repo, "main");
     assert_switched_to(&repo, "main");
     assert_eq!(repo.info().head, Head::Branch("main".to_owned()));
     assert!(
         latest_commit(&repo.git, &repo.root, &repo.info().head)
             .expect("latest commit")
             .is_some()
+    );
+    assert!(!said.contains("leaving"), "nothing was left behind: {said}");
+
+    // A commit made on the detached HEAD is reachable from no branch once
+    // HEAD moves. Git still succeeds, and its stderr is the only trace.
+    repo.git(&["checkout", "--detach", "HEAD"]);
+    repo.commit("stray");
+    let stray = repo.git(&["rev-parse", "--short", "HEAD"]);
+    let said = switch_ok(&repo, "main");
+    assert_switched_to(&repo, "main");
+    assert!(
+        said.contains("you are leaving 1 commit behind") && said.contains(&stray),
+        "the switch did not say {stray} was left behind: {said}"
     );
 }
 

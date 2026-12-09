@@ -211,13 +211,15 @@ pub fn switch_request(version: (u32, u32, u32), name: &str) -> Option<SwitchRequ
     })
 }
 
-/// Checks out a local branch and leaves `HEAD` attached to it.
+/// Checks out a local branch and leaves `HEAD` attached to it. Returns git's
+/// stderr: a switch away from a detached `HEAD` with commits of its own
+/// succeeds and warns there that they are left behind.
 ///
 /// No `--force`. A dirty file that would be overwritten, or a branch checked
 /// out in another worktree, is an error and the repository stays as it was.
 /// Checkout rewrites the work tree, so it gets the same three minutes as
 /// fetch and pull. The 60s local limit kills a slow checkout halfway.
-pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError> {
+pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<String, GitError> {
     let Some(request) = switch_request(git.version.numbers(), name) else {
         return Err(rejected(
             "git switch",
@@ -234,8 +236,8 @@ pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError>
         }
     }
     let args = request.args();
-    git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
-    Ok(())
+    let output = git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
+    Ok(output.stderr)
 }
 
 /// `git check-ref-format` rules for `refs/heads/<name>`, except a leading `-`.
