@@ -7,9 +7,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff,
-    GraphBranch, GraphCommit, GraphRow, GraphTip, Head, HistoryGraph, Person, RepoInfo,
-    SHORT_OID_LEN, Upstream, layout_graph,
+    CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, GraphBranch,
+    GraphCommit, GraphRow, GraphTip, HistoryGraph, Person, SHORT_OID_LEN, layout_graph,
 };
 use cthulhu_git::github::{GitHubRepo, HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::HistoryColumns;
@@ -21,10 +20,10 @@ use egui_kittest::{Harness, HarnessBuilder};
 
 use super::avatars::AvatarService;
 use super::fonts::{FontService, UI_FACES};
-use super::hover::HoverCache;
 use super::repo_view::{self, ViewState};
+use super::test_support::{FixtureCommit, opened};
 use super::theme;
-use super::{Action, ListedBranch, OpenedRepo};
+use super::{Action, OpenedRepo};
 
 const PIXELS_PER_POINT: f32 = 1.0;
 const HEIGHT: f32 = 640.0;
@@ -138,66 +137,6 @@ fn short_oid(oid: &str) -> &str {
     &oid[..oid.len().min(SHORT_OID_LEN)]
 }
 
-fn tip(oid: &str) -> GraphTip {
-    GraphTip {
-        name: "main".to_owned(),
-        oid: oid.to_owned(),
-        color: 0,
-        principal: true,
-        current: true,
-    }
-}
-
-/// A commit the history fixtures name. The window paints [`GraphCommit`].
-struct FixtureCommit {
-    oid: String,
-    summary: String,
-}
-
-fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> OpenedRepo {
-    let author = person("Ada Lovelace", "ada@example.invalid");
-    let mut graph = linear_graph(commits, &author);
-    graph.truncated = truncated;
-    let oid = commits.first().map(|commit| commit.oid.clone());
-    let tips = oid.iter().map(|oid| tip(oid)).collect::<Vec<_>>();
-    OpenedRepo {
-        info: RepoInfo {
-            root: std::path::PathBuf::from("/repos").join(name),
-            name: name.to_owned(),
-            head: Head::Branch("main".to_owned()),
-        },
-        graph,
-        graph_selection: tips.clone(),
-        graph_requested: tips,
-        history_failure: None,
-        detached_oid: None,
-        branches: vec![ListedBranch {
-            branch: Branch {
-                name: "main".to_owned(),
-                oid,
-                committer_time: Some(1_700_000_000),
-                commit_count: commits.len() as u64,
-                upstream: Upstream::None,
-                current: true,
-            },
-            checked: true,
-        }],
-        latest: commits.first().map(|commit| CommitDetail {
-            oid: commit.oid.clone(),
-            author: author.clone(),
-            co_authors: Vec::new(),
-            authored_at: "2026-01-01 00:00".to_owned(),
-            message: commit.summary.clone(),
-        }),
-        view_id: egui::Id::unique(("agent-history", name)),
-        terminal: None,
-        github: None,
-        hover: HoverCache::default(),
-        diffs: super::changes::DiffCache::default(),
-        changes: None,
-    }
-}
-
 fn opened_graph(name: &str, graph: HistoryGraph) -> OpenedRepo {
     let mut repo = opened(
         name,
@@ -221,29 +160,6 @@ fn opened_graph(name: &str, graph: HistoryGraph) -> OpenedRepo {
     }
     repo.graph = graph;
     repo
-}
-
-/// One lane, each commit the parent of the one above it, `main` on the newest.
-fn linear_graph(commits: &[FixtureCommit], author: &Person) -> HistoryGraph {
-    let inputs: Vec<GraphCommit> = commits
-        .iter()
-        .enumerate()
-        .map(|(index, commit)| GraphCommit {
-            oid: commit.oid.clone(),
-            summary: commit.summary.clone(),
-            parents: commits
-                .get(index + 1)
-                .map_or_default(|parent| vec![parent.oid.clone()]),
-            author: author.clone(),
-            co_authors: Vec::new(),
-        })
-        .collect();
-    let tips = commits
-        .first()
-        .map(|commit| tip(&commit.oid))
-        .into_iter()
-        .collect::<Vec<_>>();
-    layout_graph(&inputs, &tips)
 }
 
 /// Branch list and latest commit are already known; the graph has no rows.

@@ -127,7 +127,7 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
     let commit_count = commits.len() as u64;
     let latest = commits.first().map(|commit| CommitDetail {
         oid: commit.oid.clone(),
-        author: Person::new("cthulhu", "cthulhu@example.invalid"),
+        author: Person::new("Ada Lovelace", "ada@example.invalid"),
         co_authors: Vec::new(),
         authored_at: "2026-01-01 00:00".to_owned(),
         message: commit.summary.clone(),
@@ -158,7 +158,7 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
             checked: true,
         }],
         latest,
-        view_id: egui::Id::unique(("fixture-repo", name.len(), truncated)),
+        view_id: egui::Id::unique(("fixture-repo", name, truncated)),
         terminal: None,
         github: None,
         hover: HoverCache::default(),
@@ -429,7 +429,7 @@ pub(super) fn linear_graph(commits: &[FixtureCommit]) -> cthulhu_git::git::Histo
             parents: commits
                 .get(index + 1)
                 .map_or_default(|parent| vec![parent.oid.clone()]),
-            author: Person::new("cthulhu", "cthulhu@example.invalid"),
+            author: Person::new("Ada Lovelace", "ada@example.invalid"),
             co_authors: Vec::new(),
         })
         .collect();
