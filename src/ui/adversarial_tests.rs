@@ -3249,25 +3249,22 @@ fn assert_one_history_log(link: &Path, root: &Path) {
     );
 }
 
-/// Both workers have exited. A hit is recorded when the log starts and marked
-/// done when it is about to exit, so a match means every `--max-count` log
-/// has finished and no new one began during the recheck.
+/// Steps until the app holds no history load and every `--max-count` log the
+/// fake saw has exited. Only a held load starts a log, so the hits are final.
 #[cfg(unix)]
-fn wait_for_history_logs(link: &Path) {
+fn settle_history(harness: &mut Harness<'_, CthulhuApp>, link: &Path) {
     for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
         let hits = history_hits(link);
-        let started = hits.len();
-        let finished = hits.iter().filter(|hit| hit.finished).count();
-        if started > 0 && started == finished {
-            thread::sleep(Duration::from_millis(200));
-            let again = history_hits(link);
-            if again.len() == started && again.iter().all(|hit| hit.finished) {
-                return;
-            }
+        if harness.state().graph_load.is_none()
+            && !hits.is_empty()
+            && hits.iter().all(|hit| hit.finished)
+        {
+            return;
         }
         thread::sleep(Duration::from_millis(100));
     }
-    panic!("history logs did not finish: {:?}", history_hits(link));
+    panic!("history loads did not settle: {:?}", history_hits(link));
 }
 
 #[cfg(unix)]
@@ -3464,14 +3461,7 @@ fn inflight_graph_shows_opening_history() {
     );
     assert_text(&harness, "row-lantern");
     assert_exact_label(&harness, "Commit history (1)");
-    assert_one_history_log(&link, &root);
-
-    // A follow-up log would record its hit before sleeping. A few frames
-    // later the count is still one.
-    for _ in 0..3 {
-        thread::sleep(Duration::from_millis(50));
-        harness.step();
-    }
+    settle_history(&mut harness, &link);
     assert_one_history_log(&link, &root);
     println!("CHILD_OK inflight_graph");
 }
@@ -3621,22 +3611,14 @@ fn home_during_graph_load_keeps_settings() {
     assert_eq!(settings_bytes(), before_home, "Going Home rewrote settings");
     assert_last_repository(&root);
 
-    wait_for_history_logs(&link);
-    for _ in 0..10 {
-        thread::sleep(Duration::from_millis(100));
-        harness.step();
-        assert_home(&harness);
-        assert_eq!(
-            settings_bytes(),
-            before_home,
-            "a late graph result rewrote settings"
-        );
-        assert!(
-            !matches!(harness.state().screen, Screen::Repo(_)),
-            "a late graph result restored the repository\n{}",
-            visible_text(&harness)
-        );
-    }
+    // The late log exits with no load left to read it.
+    settle_history(&mut harness, &link);
+    assert_home(&harness);
+    assert_eq!(
+        settings_bytes(),
+        before_home,
+        "a late graph result rewrote settings"
+    );
     assert_one_history_log(&link, &root);
     println!("CHILD_OK home_during_graph_load");
 }
@@ -3695,12 +3677,8 @@ fn second_open_supersedes_inflight_graph() {
     settle_named_graph(&mut harness, "beta-repo", "row-beta");
     assert_second_repo_without_first(&harness);
 
-    wait_for_history_logs(&link);
-    for _ in 0..10 {
-        thread::sleep(Duration::from_millis(100));
-        harness.step();
-        assert_second_repo_without_first(&harness);
-    }
+    settle_history(&mut harness, &link);
+    assert_second_repo_without_first(&harness);
     assert_history_contains(&link, &first);
     assert_history_contains(&link, &second);
     println!("CHILD_OK second_open_supersedes");
@@ -3834,7 +3812,7 @@ fn child_new_selection_waits() {
         failed_open,
         "the history that loaded cleared the failed open's banner"
     );
-    wait_for_history_logs(&link);
+    settle_history(&mut harness, &link);
     assert_eq!(history_hits(&link).len(), 2, "{:?}", history_hits(&link));
     println!("CHILD_OK new_selection_waits");
 }
