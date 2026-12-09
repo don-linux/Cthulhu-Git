@@ -5,9 +5,9 @@ use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -100,37 +100,160 @@ fn store_error(error: keyring::Error) -> TokenStoreError {
     }
 }
 
-/// `true` only for a `cargo test` build.
-///
-/// `keyring` 4.2 exposes `use_sample_store` only behind the `cli` feature,
-/// which also links the native stores, and `Entry::new` installs the OS
-/// store on first use. This process-local store is installed instead, before
-/// any `Entry::new`, so tests never build the macOS keychain, Windows
-/// Credential Manager, or Linux Secret Service.
-///
-/// A release build ignores `CTHULHU_KEYRING=sample`. That store lives in
-/// this process, so the page would say the token was saved in the system
-/// keychain and the next launch would find nothing.
-fn sample_store_requested() -> bool {
-    sample_store_for(cfg!(test), std::env::var_os("CTHULHU_KEYRING").as_deref())
+/// Where the token is kept. The app passes [`SystemKeychain`]; tests pass a
+/// store in memory, so no test can reach the user's keychain. Only the
+/// [`Keychain`] worker calls it.
+pub trait SecretStore: Send + 'static {
+    /// `None` when nothing is stored.
+    fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError>;
+    fn set(&mut self, secret: &str) -> Result<(), TokenStoreError>;
+    /// Removing a secret that is not there succeeds.
+    fn delete(&mut self) -> Result<(), TokenStoreError>;
 }
 
-fn sample_store_for(test_build: bool, _keyring: Option<&std::ffi::OsStr>) -> bool {
-    test_build
-}
+/// The macOS keychain, Windows Credential Manager or Linux Secret Service.
+/// Nothing touches the system store until the first request.
+pub struct SystemKeychain;
 
-fn install_sample_store() {
-    // The map is a static, so it exists before the flag. The flag is what a
-    // test observes: `load_token` must have chosen this store, not `Entry::new`.
-    SAMPLE_READY.store(true, Ordering::SeqCst);
-}
-
-fn native_entry() -> Result<keyring::Entry, TokenStoreError> {
-    #[cfg(test)]
-    {
-        NATIVE_ENTRY_BUILDS.fetch_add(1, Ordering::SeqCst);
+impl SystemKeychain {
+    fn entry() -> Result<keyring::Entry, TokenStoreError> {
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(store_error)
     }
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(store_error)
+}
+
+impl SecretStore for SystemKeychain {
+    fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError> {
+        match Self::entry()?.get_password() {
+            Ok(value) => Ok(Some(Zeroizing::new(value))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(store_error(error)),
+        }
+    }
+
+    fn set(&mut self, secret: &str) -> Result<(), TokenStoreError> {
+        Self::entry()?.set_password(secret).map_err(store_error)
+    }
+
+    fn delete(&mut self) -> Result<(), TokenStoreError> {
+        match Self::entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(store_error(error)),
+        }
+    }
+}
+
+/// Runs every call to a [`SecretStore`] on one worker thread. The calls do
+/// not accept a deadline, and a keychain may sit behind an unlock prompt, so
+/// a caller waits only so long.
+///
+/// Each request is a generation. A caller that hits its deadline marks its
+/// generation cancelled. The worker is the only thread that touches the
+/// store, so a `set` that wakes up late cannot run after a newer delete, and
+/// a cancelled save puts back whatever was stored before it.
+pub struct Keychain {
+    /// `Err` says why the worker could not start.
+    jobs: Result<Sender<Job>, String>,
+    book: Arc<Mutex<CommitBook>>,
+    next_generation: AtomicU64,
+}
+
+impl Keychain {
+    pub fn new(mut store: impl SecretStore) -> Self {
+        let (jobs, incoming) = mpsc::channel();
+        let book = Arc::new(Mutex::new(CommitBook {
+            cancelled: Vec::new(),
+            committed: Vec::new(),
+        }));
+        let worker_book = Arc::clone(&book);
+        let started = thread::Builder::new()
+            .name("keychain".to_owned())
+            .spawn(move || worker_loop(&mut store, &worker_book, &incoming));
+        Self {
+            jobs: started
+                .map(|_| jobs)
+                .map_err(|error| format!("could not start the keychain worker: {error}")),
+            book,
+            next_generation: AtomicU64::new(1),
+        }
+    }
+
+    /// Blocks on the keychain; call it off the UI thread. `None` when nothing
+    /// is stored. A stored value that is not a token is an error, not
+    /// "nothing stored", so the settings keep pointing at the keychain.
+    pub fn load(&self) -> Result<Option<Token>, TokenStoreError> {
+        match self.dispatch(Kind::Load, KEYCHAIN_LOAD_TIMEOUT)? {
+            KeychainReply::Loaded(result) => result,
+            KeychainReply::Finished(_) => Err(wrong_reply()),
+        }
+    }
+
+    pub fn save(&self, token: &Token) -> Result<(), TokenStoreError> {
+        self.finish(Kind::Save(token.clone()), KEYCHAIN_TIMEOUT)
+    }
+
+    /// Removing a token that is not there succeeds.
+    pub fn delete(&self) -> Result<(), TokenStoreError> {
+        self.finish(Kind::Delete, KEYCHAIN_TIMEOUT)
+    }
+
+    fn finish(&self, kind: Kind, timeout: Duration) -> Result<(), TokenStoreError> {
+        match self.dispatch(kind, timeout)? {
+            KeychainReply::Finished(result) => result,
+            KeychainReply::Loaded(_) => Err(wrong_reply()),
+        }
+    }
+
+    fn dispatch(&self, kind: Kind, timeout: Duration) -> Result<KeychainReply, TokenStoreError> {
+        let jobs = self
+            .jobs
+            .as_ref()
+            .map_err(|reason| TokenStoreError::Unavailable(reason.clone()))?;
+        let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
+        let (sender, receiver) = mpsc::channel();
+        let job = Job {
+            generation,
+            kind,
+            reply: sender,
+        };
+        if jobs.send(job).is_err() {
+            return Err(worker_stopped());
+        }
+        match receiver.recv_timeout(timeout) {
+            Ok(reply) => {
+                take_generation(&mut lock(&self.book).committed, generation);
+                Ok(reply)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let committed = {
+                    let mut book = lock(&self.book);
+                    if take_generation(&mut book.committed, generation) {
+                        true
+                    } else {
+                        book.cancelled.push(generation);
+                        false
+                    }
+                };
+                if committed {
+                    receiver
+                        .recv_timeout(Duration::from_secs(1))
+                        .map_err(|_| worker_stopped())
+                } else {
+                    Err(TokenStoreError::Locked(
+                        "the keychain did not answer in time".to_owned(),
+                    ))
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(worker_stopped()),
+        }
+    }
+}
+
+fn worker_stopped() -> TokenStoreError {
+    TokenStoreError::Unavailable("the keychain worker stopped".to_owned())
+}
+
+fn wrong_reply() -> TokenStoreError {
+    TokenStoreError::Failed("the keychain worker returned the wrong result".to_owned())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -139,182 +262,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Blocks on the keychain; call it off the UI thread. `None` when nothing is stored.
-/// A stored value that is not a token is an error, not "nothing stored", so
-/// the settings keep pointing at the keychain.
-pub fn load_token() -> Result<Option<Token>, TokenStoreError> {
-    match dispatch(Kind::Load, keychain_load_timeout())? {
-        KeychainReply::Loaded(result) => result,
-        KeychainReply::Finished(_) => Err(TokenStoreError::Failed(
-            "the keychain worker returned the wrong result".to_owned(),
-        )),
-    }
-}
-
-pub fn save_token(token: &Token) -> Result<(), TokenStoreError> {
-    match dispatch(Kind::Save(token.clone()), keychain_timeout())? {
-        KeychainReply::Finished(result) => result,
-        KeychainReply::Loaded(_) => Err(TokenStoreError::Failed(
-            "the keychain worker returned the wrong result".to_owned(),
-        )),
-    }
-}
-
-/// Removing a token that is not there succeeds.
-pub fn delete_token() -> Result<(), TokenStoreError> {
-    match dispatch(Kind::Delete, keychain_timeout())? {
-        KeychainReply::Finished(result) => result,
-        KeychainReply::Loaded(_) => Err(TokenStoreError::Failed(
-            "the keychain worker returned the wrong result".to_owned(),
-        )),
-    }
-}
-
-fn keychain_timeout() -> Duration {
-    #[cfg(test)]
-    {
-        if let Some(timeout) = *lock(&TIMEOUT_OVERRIDE) {
-            return timeout;
-        }
-    }
-    KEYCHAIN_TIMEOUT
-}
-
-fn keychain_load_timeout() -> Duration {
-    #[cfg(test)]
-    {
-        if let Some(timeout) = *lock(&TIMEOUT_OVERRIDE) {
-            return timeout;
-        }
-    }
-    KEYCHAIN_LOAD_TIMEOUT
-}
-
-/// One worker, one generation per call. A caller that hits the deadline marks
-/// its generation cancelled. The worker is the only thread that talks to the
-/// store, so a `set_password` that wakes up late cannot run after a newer
-/// delete, and a cancelled save puts back whatever was stored before it.
-fn dispatch(kind: Kind, timeout: Duration) -> Result<KeychainReply, TokenStoreError> {
-    if sample_store_requested() {
-        install_sample_store();
-    }
-    let generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
-    let (sender, receiver) = mpsc::channel();
-    enqueue(Job {
-        generation,
-        kind,
-        reply: sender,
-    })?;
-    match receiver.recv_timeout(timeout) {
-        Ok(reply) => {
-            {
-                let mut book = lock(&COMMIT);
-                take_generation(&mut book.committed, generation);
-            }
-            Ok(reply)
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            let committed = {
-                let mut book = lock(&COMMIT);
-                if take_generation(&mut book.committed, generation) {
-                    true
-                } else {
-                    book.cancelled.push(generation);
-                    false
-                }
-            };
-            if committed {
-                receiver.recv_timeout(Duration::from_secs(1)).map_err(|_| {
-                    TokenStoreError::Unavailable("the keychain worker stopped".to_owned())
-                })
-            } else {
-                Err(TokenStoreError::Locked(
-                    "the keychain did not answer in time".to_owned(),
-                ))
-            }
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(TokenStoreError::Unavailable(
-            "the keychain worker stopped".to_owned(),
-        )),
-    }
-}
-
-fn enqueue(job: Job) -> Result<(), TokenStoreError> {
-    {
-        let mut status = lock(&WORKER_STATUS);
-        status.queued += 1;
-        WORKER_STATUS_CV.notify_all();
-    }
-    if worker_sender()?.send(job).is_err() {
-        let mut status = lock(&WORKER_STATUS);
-        status.queued = status.queued.saturating_sub(1);
-        return Err(TokenStoreError::Unavailable(
-            "the keychain worker stopped".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn worker_sender() -> Result<&'static Sender<Job>, TokenStoreError> {
-    static SENDER: OnceLock<Sender<Job>> = OnceLock::new();
-    if let Some(sender) = SENDER.get() {
-        return Ok(sender);
-    }
-    let (sender, receiver) = mpsc::channel();
-    thread::Builder::new()
-        .name("keychain".to_owned())
-        .spawn(move || worker_loop(receiver))
-        .map_err(|error| {
-            TokenStoreError::Unavailable(format!("could not start the keychain worker: {error}"))
-        })?;
-    match SENDER.set(sender) {
-        Ok(()) => SENDER.get().ok_or_else(|| {
-            TokenStoreError::Unavailable("the keychain worker is missing".to_owned())
-        }),
-        Err(extra) => {
-            // Another thread published the sender first. Dropping this one
-            // disconnects the spare worker so it exits.
-            drop(extra);
-            SENDER.get().ok_or_else(|| {
-                TokenStoreError::Unavailable("the keychain worker is missing".to_owned())
-            })
-        }
-    }
-}
-
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the thread owns the receiver and drops it, which disconnects the channel"
-)]
-fn worker_loop(incoming: Receiver<Job>) {
+/// Ends when the [`Keychain`] is dropped, which disconnects `incoming`.
+fn worker_loop(store: &mut impl SecretStore, book: &Mutex<CommitBook>, incoming: &Receiver<Job>) {
     while let Ok(job) = incoming.recv() {
-        {
-            let mut status = lock(&WORKER_STATUS);
-            status.queued = status.queued.saturating_sub(1);
-            status.running = true;
-        }
         let Job {
             generation,
             kind,
             reply,
         } = job;
         let performed = match &kind {
-            Kind::Load => Performed::Load(perform_load()),
-            Kind::Save(token) => perform_save(generation, token),
-            Kind::Delete => Performed::Delete(delete_secret()),
+            Kind::Load => Performed::Load(perform_load(store)),
+            Kind::Save(token) => perform_save(store, book, generation, token),
+            Kind::Delete => Performed::Delete(store.delete()),
         };
-        let answer = settle(generation, performed);
-        {
-            let mut status = lock(&WORKER_STATUS);
-            status.running = false;
-            WORKER_STATUS_CV.notify_all();
-        }
+        let answer = settle(store, book, generation, performed);
         let _ = reply.send(answer);
     }
 }
 
-fn perform_load() -> Result<Option<Token>, TokenStoreError> {
-    match read_secret()? {
+fn perform_load(store: &mut impl SecretStore) -> Result<Option<Token>, TokenStoreError> {
+    match store.get()? {
         Some(value) => Token::parse(&value)
             .map(Some)
             .ok_or_else(|| TokenStoreError::Failed("the saved value is not a token".to_owned())),
@@ -322,8 +289,13 @@ fn perform_load() -> Result<Option<Token>, TokenStoreError> {
     }
 }
 
-fn perform_save(generation: u64, token: &Token) -> Performed {
-    let previous = match read_secret() {
+fn perform_save(
+    store: &mut impl SecretStore,
+    book: &Mutex<CommitBook>,
+    generation: u64,
+    token: &Token,
+) -> Performed {
+    let previous = match store.get() {
         Ok(value) => value,
         Err(error) => {
             return Performed::Save {
@@ -334,25 +306,26 @@ fn perform_save(generation: u64, token: &Token) -> Performed {
     };
     // The deadline already fired and nothing has been written. Skipping the
     // write leaves the previous secret where it was.
-    if !still_current(generation) {
+    if lock(book).cancelled.contains(&generation) {
         return Performed::Save {
             result: Err(discarded_error()),
             previous: None,
         };
     }
     Performed::Save {
-        result: write_secret(token.expose()),
+        result: store.set(token.expose()),
         previous,
     }
 }
 
-fn still_current(generation: u64) -> bool {
-    !lock(&COMMIT).cancelled.contains(&generation)
-}
-
-fn settle(generation: u64, performed: Performed) -> KeychainReply {
+fn settle(
+    store: &mut impl SecretStore,
+    book: &Mutex<CommitBook>,
+    generation: u64,
+    performed: Performed,
+) -> KeychainReply {
     let cancelled = {
-        let mut book = lock(&COMMIT);
+        let mut book = lock(book);
         if take_generation(&mut book.cancelled, generation) {
             true
         } else {
@@ -374,7 +347,7 @@ fn settle(generation: u64, performed: Performed) -> KeychainReply {
                 // prompt was up. Put the previous value back before any
                 // newer save or delete runs.
                 if result.is_ok() {
-                    revert_save(previous);
+                    revert_save(store, previous);
                 }
                 KeychainReply::Finished(Err(discarded_error()))
             } else {
@@ -399,102 +372,21 @@ fn discarded_error() -> TokenStoreError {
     clippy::needless_pass_by_value,
     reason = "the previous secret is owned here so its memory is wiped when this returns"
 )]
-fn revert_save(previous: Option<Zeroizing<String>>) {
+fn revert_save(store: &mut impl SecretStore, previous: Option<Zeroizing<String>>) {
     let reverted = match &previous {
-        Some(old) => write_secret(old),
-        None => delete_secret(),
+        Some(old) => store.set(old),
+        None => store.delete(),
     };
     // The caller has already moved on. A newer queued request still runs
     // after this and is the value that sticks.
     let _ = reverted;
 }
 
-fn read_secret() -> Result<Option<Zeroizing<String>>, TokenStoreError> {
-    if sample_store_requested() {
-        install_sample_store();
-        return Ok(sample_get());
-    }
-    match native_entry()?.get_password() {
-        Ok(value) => Ok(Some(Zeroizing::new(value))),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(store_error(error)),
-    }
-}
-
-fn write_secret(password: &str) -> Result<(), TokenStoreError> {
-    if sample_store_requested() {
-        install_sample_store();
-        #[cfg(test)]
-        wait_if_set_gate_closed();
-        sample_set(password);
-        return Ok(());
-    }
-    native_entry()?.set_password(password).map_err(store_error)
-}
-
-fn delete_secret() -> Result<(), TokenStoreError> {
-    if sample_store_requested() {
-        install_sample_store();
-        sample_delete();
-        return Ok(());
-    }
-    match native_entry()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(store_error(error)),
-    }
-}
-
-fn sample_get() -> Option<Zeroizing<String>> {
-    let store = lock(&SAMPLE);
-    store.password.clone().map(Zeroizing::new)
-}
-
-fn sample_set(password: &str) {
-    let mut store = lock(&SAMPLE);
-    if let Some(mut old) = store.password.replace(password.to_owned()) {
-        old.zeroize();
-    }
-    #[cfg(test)]
-    store.mutations.push("set");
-}
-
-fn sample_delete() {
-    let mut store = lock(&SAMPLE);
-    if let Some(mut old) = store.password.take() {
-        old.zeroize();
-    }
-    #[cfg(test)]
-    store.mutations.push("delete");
-}
-
-struct SampleStore {
-    password: Option<String>,
-    #[cfg(test)]
-    mutations: Vec<&'static str>,
-}
-
-static SAMPLE_READY: AtomicBool = AtomicBool::new(false);
-#[cfg(test)]
-static NATIVE_ENTRY_BUILDS: AtomicU64 = AtomicU64::new(0);
-static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
-
-static SAMPLE: Mutex<SampleStore> = Mutex::new(SampleStore {
-    password: None,
-    #[cfg(test)]
-    mutations: Vec::new(),
-});
-
 struct CommitBook {
-    // A handful of in-flight generations. `Vec::new` is const, so this can live
-    // in a static without a lazy initializer.
+    // A handful of in-flight generations.
     cancelled: Vec<u64>,
     committed: Vec<u64>,
 }
-
-static COMMIT: Mutex<CommitBook> = Mutex::new(CommitBook {
-    cancelled: Vec::new(),
-    committed: Vec::new(),
-});
 
 fn take_generation(values: &mut Vec<u64>, generation: u64) -> bool {
     let Some(index) = values.iter().position(|value| *value == generation) else {
@@ -503,20 +395,6 @@ fn take_generation(values: &mut Vec<u64>, generation: u64) -> bool {
     values.swap_remove(index);
     true
 }
-
-struct WorkerStatus {
-    queued: usize,
-    running: bool,
-}
-
-static WORKER_STATUS: Mutex<WorkerStatus> = Mutex::new(WorkerStatus {
-    queued: 0,
-    running: false,
-});
-static WORKER_STATUS_CV: Condvar = Condvar::new();
-
-#[cfg(test)]
-static TIMEOUT_OVERRIDE: Mutex<Option<Duration>> = Mutex::new(None);
 
 enum Kind {
     Load,
@@ -542,103 +420,6 @@ enum Performed {
 enum KeychainReply {
     Loaded(Result<Option<Token>, TokenStoreError>),
     Finished(Result<(), TokenStoreError>),
-}
-
-#[cfg(test)]
-struct SetGate {
-    closed: bool,
-    waiters: usize,
-}
-
-#[cfg(test)]
-static SET_GATE: Mutex<SetGate> = Mutex::new(SetGate {
-    closed: false,
-    waiters: 0,
-});
-#[cfg(test)]
-static SET_GATE_CV: Condvar = Condvar::new();
-
-#[cfg(test)]
-fn wait_if_set_gate_closed() {
-    let mut gate = lock(&SET_GATE);
-    if !gate.closed {
-        return;
-    }
-    gate.waiters += 1;
-    SET_GATE_CV.notify_all();
-    while gate.closed {
-        gate = SET_GATE_CV
-            .wait(gate)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-    }
-    gate.waiters -= 1;
-    SET_GATE_CV.notify_all();
-}
-
-/// Runs `work` on a side thread. The keychain calls do not accept a deadline,
-/// so a hung prompt must not pin the caller. Keychain mutations themselves go
-/// through [`dispatch`], which keeps one worker and drops stale generations.
-#[cfg(test)]
-fn close_set_gate() {
-    lock(&SET_GATE).closed = true;
-}
-
-#[cfg(test)]
-fn open_set_gate() {
-    let mut gate = lock(&SET_GATE);
-    gate.closed = false;
-    SET_GATE_CV.notify_all();
-}
-
-#[cfg(test)]
-fn set_keychain_timeout(timeout: Option<Duration>) {
-    *lock(&TIMEOUT_OVERRIDE) = timeout;
-}
-
-#[cfg(test)]
-fn clear_sample_store() {
-    let mut store = lock(&SAMPLE);
-    if let Some(mut old) = store.password.take() {
-        old.zeroize();
-    }
-    store.mutations.clear();
-}
-
-#[cfg(test)]
-fn seed_sample_store(password: &str) {
-    let mut store = lock(&SAMPLE);
-    if let Some(mut old) = store.password.replace(password.to_owned()) {
-        old.zeroize();
-    }
-    store.mutations.clear();
-}
-
-#[cfg(test)]
-fn sample_mutations() -> Vec<&'static str> {
-    lock(&SAMPLE).mutations.clone()
-}
-
-/// `queued`, `running`, and how many `set_password` calls are inside the gate.
-#[cfg(test)]
-fn wait_for_keychain(pred: impl Fn(usize, bool, usize) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut status = lock(&WORKER_STATUS);
-    loop {
-        let waiters = lock(&SET_GATE).waiters;
-        if pred(status.queued, status.running, waiters) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for the keychain worker (queued={}, running={})",
-            status.queued,
-            status.running
-        );
-        let (next, _) = WORKER_STATUS_CV
-            .wait_timeout(status, Duration::from_millis(50))
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        status = next;
-    }
 }
 
 /// `GH_TOKEN`, then `GITHUB_TOKEN`, the names GitHub CLI reads. `read` is
@@ -816,7 +597,7 @@ fn gh_output_buffer() -> Zeroizing<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::Condvar;
 
     use super::*;
 
@@ -939,131 +720,6 @@ mod tests {
         assert_eq!(out, b"ghp_abcdefghijklmnopqrstuvwxyz");
     }
 
-    struct KeychainGuard {
-        _lock: MutexGuard<'static, ()>,
-    }
-
-    fn keychain_guard() -> KeychainGuard {
-        static LOCK: Mutex<()> = Mutex::new(());
-        let guard = KeychainGuard { _lock: lock(&LOCK) };
-        open_set_gate();
-        set_keychain_timeout(None);
-        clear_sample_store();
-        guard
-    }
-
-    impl Drop for KeychainGuard {
-        fn drop(&mut self) {
-            open_set_gate();
-            set_keychain_timeout(None);
-            wait_for_keychain(|queued, running, _| queued == 0 && !running);
-        }
-    }
-
-    fn parsed_token(value: &str) -> Token {
-        Token::parse(value).expect("plausible token")
-    }
-
-    #[test]
-    fn load_token_reads_the_sample_store_without_a_keychain() {
-        let _guard = keychain_guard();
-        let loaded = load_token().expect("sample store answers");
-        assert!(
-            loaded.is_none(),
-            "an empty sample store is not-found, not a keychain error"
-        );
-        assert!(
-            SAMPLE_READY.load(Ordering::SeqCst),
-            "the sample store must be installed before any credential read"
-        );
-        assert_eq!(
-            NATIVE_ENTRY_BUILDS.load(Ordering::SeqCst),
-            0,
-            "cargo test must not construct the OS keychain entry"
-        );
-
-        let token = parsed_token("ghp_abcdefghijklmnopqrstuvwxyz");
-        save_token(&token).expect("save");
-        let stored = load_token().expect("load").expect("stored");
-        assert_eq!(stored.expose(), token.expose());
-        delete_token().expect("delete");
-        assert!(load_token().expect("load after delete").is_none());
-        assert_eq!(NATIVE_ENTRY_BUILDS.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn a_timed_out_save_discards_the_late_write() {
-        let _guard = keychain_guard();
-        let previous = parsed_token("ghp_oldtokenvalue_abcdefghij");
-        seed_sample_store(previous.expose());
-        load_token().expect("start the keychain worker");
-        close_set_gate();
-        set_keychain_timeout(Some(Duration::from_millis(500)));
-        let late = parsed_token("ghp_newtokenvalue_abcdefghij");
-        let started = Instant::now();
-        let save = thread::spawn(move || save_token(&late));
-        wait_for_keychain(|_, _, waiters| waiters >= 1);
-        let result = save.join().expect("save thread");
-        assert!(
-            matches!(result, Err(TokenStoreError::Locked(_))),
-            "a blocked set_password must surface the locked timeout, got {result:?}"
-        );
-        assert!(started.elapsed() < Duration::from_secs(2));
-        open_set_gate();
-        set_keychain_timeout(None);
-        wait_for_keychain(|queued, running, _| queued == 0 && !running);
-        let sets = sample_mutations().iter().filter(|op| **op == "set").count();
-        assert!(
-            sets >= 2,
-            "the late set_password must run and then be reverted, mutations={:?}",
-            sample_mutations()
-        );
-        let stored = load_token().expect("load");
-        assert_eq!(
-            stored.as_ref().map(Token::expose),
-            Some(previous.expose()),
-            "the generation that timed out must not keep the password it wrote late"
-        );
-    }
-
-    #[test]
-    fn a_late_save_does_not_overwrite_a_newer_delete() {
-        let _guard = keychain_guard();
-        load_token().expect("start the keychain worker");
-        close_set_gate();
-        set_keychain_timeout(Some(Duration::from_millis(500)));
-        let late = parsed_token("ghp_newtokenvalue_abcdefghij");
-        let save = thread::spawn(move || save_token(&late));
-        wait_for_keychain(|_, _, waiters| waiters >= 1);
-        let save_result = save.join().expect("save thread");
-        assert!(
-            matches!(save_result, Err(TokenStoreError::Locked(_))),
-            "got {save_result:?}"
-        );
-
-        set_keychain_timeout(Some(Duration::from_secs(3)));
-        let delete = thread::spawn(delete_token);
-        wait_for_keychain(|queued, _, waiters| queued >= 1 && waiters >= 1);
-        open_set_gate();
-        let delete_result = delete.join().expect("delete thread");
-        assert!(
-            delete_result.is_ok(),
-            "the delete queued behind the blocked save should finish, got {delete_result:?}"
-        );
-        wait_for_keychain(|queued, running, _| queued == 0 && !running);
-        assert!(
-            load_token().expect("load").is_none(),
-            "the late set_password must not resurrect the token after delete"
-        );
-        let log = sample_mutations();
-        let last_set = log.iter().rposition(|op| *op == "set");
-        let last_delete = log.iter().rposition(|op| *op == "delete");
-        assert!(
-            last_set.is_some_and(|set| last_delete.is_some_and(|delete| delete > set)),
-            "a set that lands after the delete would resurrect the secret, log={log:?}"
-        );
-    }
-
     /// gh exits while a grandchild that left its process group still holds
     /// stdout. The import gives up when its budget ends instead of waiting
     /// for that grandchild. macOS `setsid` does not leave that pipe open, so
@@ -1103,14 +759,191 @@ mod tests {
         );
     }
 
+    /// A store in memory with a log of every call, whose `set` can be held
+    /// the way an unlock prompt holds it.
+    #[derive(Clone, Default)]
+    struct Prompted(Arc<(Mutex<Shelf>, Condvar)>);
+
+    #[derive(Default)]
+    struct Shelf {
+        value: Option<String>,
+        /// `get`, `set <value>` once the write lands, and `delete`.
+        log: Vec<String>,
+        held: bool,
+        /// `set` calls waiting for the prompt.
+        waiting: usize,
+        /// Calls running now, and whether two ever ran at once.
+        inside: usize,
+        overlapped: bool,
+    }
+
+    impl Prompted {
+        fn holding(value: Option<&str>) -> Self {
+            let store = Self::default();
+            let mut shelf = store.shelf();
+            shelf.value = value.map(str::to_owned);
+            shelf.held = true;
+            drop(shelf);
+            store
+        }
+
+        fn shelf(&self) -> MutexGuard<'_, Shelf> {
+            lock(&self.0.0)
+        }
+
+        fn release(&self) {
+            self.shelf().held = false;
+            self.0.1.notify_all();
+        }
+
+        fn wait_until(&self, done: impl Fn(&Shelf) -> bool) {
+            let (shelf, _) = self
+                .0
+                .1
+                .wait_timeout_while(self.shelf(), Duration::from_secs(10), |shelf| !done(shelf))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(done(&shelf), "the keychain worker hung: {:?}", shelf.log);
+        }
+
+        fn enter(&self, call: &str) -> MutexGuard<'_, Shelf> {
+            let mut shelf = self.shelf();
+            shelf.overlapped |= shelf.inside > 0;
+            shelf.inside += 1;
+            if call == "set" {
+                shelf.waiting += 1;
+                self.0.1.notify_all();
+                while shelf.held {
+                    shelf = self
+                        .0
+                        .1
+                        .wait(shelf)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                shelf.waiting -= 1;
+            }
+            shelf
+        }
+    }
+
+    impl Shelf {
+        fn leave(&mut self, call: String) {
+            self.log.push(call);
+            self.inside -= 1;
+        }
+    }
+
+    impl SecretStore for Prompted {
+        fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError> {
+            let mut shelf = self.enter("get");
+            let value = shelf.value.clone().map(Zeroizing::new);
+            shelf.leave("get".to_owned());
+            Ok(value)
+        }
+
+        fn set(&mut self, secret: &str) -> Result<(), TokenStoreError> {
+            let mut shelf = self.enter("set");
+            shelf.value = Some(secret.to_owned());
+            shelf.leave(format!("set {secret}"));
+            Ok(())
+        }
+
+        fn delete(&mut self) -> Result<(), TokenStoreError> {
+            let mut shelf = self.enter("delete");
+            shelf.value = None;
+            shelf.leave("delete".to_owned());
+            Ok(())
+        }
+    }
+
+    const OLD: &str = "ghp_oldtokenvalue_abcdefghij";
+    const NEW: &str = "ghp_newtokenvalue_abcdefghij";
+
+    /// Starts a save that the held prompt makes miss its 500 ms deadline,
+    /// and waits until the worker is inside `set`.
+    fn late_save(store: &Prompted, keychain: &Arc<Keychain>) -> Result<(), TokenStoreError> {
+        let late = Arc::clone(keychain);
+        let save = thread::spawn(move || {
+            let token = Token::parse(NEW).expect("plausible token");
+            late.finish(Kind::Save(token), Duration::from_millis(500))
+        });
+        store.wait_until(|shelf| shelf.waiting == 1);
+        save.join().expect("save thread")
+    }
+
     #[test]
-    fn a_release_build_ignores_the_sample_keyring_variable() {
-        use std::ffi::OsStr;
+    fn a_saved_token_loads_until_it_is_deleted() {
+        let keychain = Keychain::new(Prompted::default());
+        assert_eq!(keychain.load(), Ok(None));
+        let token = Token::parse(NEW).expect("plausible token");
+        keychain.save(&token).expect("save");
+        assert_eq!(keychain.load(), Ok(Some(token)));
+        keychain.delete().expect("delete");
+        assert_eq!(keychain.load(), Ok(None));
+    }
+
+    #[test]
+    fn a_timed_out_save_discards_the_late_write() {
+        let store = Prompted::holding(Some(OLD));
+        let keychain = Arc::new(Keychain::new(store.clone()));
+        let result = late_save(&store, &keychain);
         assert!(
-            !sample_store_for(false, Some(OsStr::new("sample"))),
-            "the token would live only in this process while the page says it is in the system keychain"
+            matches!(result, Err(TokenStoreError::Locked(_))),
+            "a held set_password must surface the locked timeout, got {result:?}"
         );
-        assert!(sample_store_for(true, Some(OsStr::new("sample"))));
-        assert!(sample_store_for(true, None));
+        store.release();
+        let stored = keychain.load().expect("load");
+        assert_eq!(
+            stored.as_ref().map(Token::expose),
+            Some(OLD),
+            "the generation that timed out must not keep the password it wrote late"
+        );
+        let log = &store.shelf().log;
+        let late = log.iter().position(|call| *call == format!("set {NEW}"));
+        let back = log.iter().rposition(|call| *call == format!("set {OLD}"));
+        assert!(
+            late.is_some_and(|late| back.is_some_and(|back| back > late)),
+            "the late set must land and then be reverted, log={log:?}"
+        );
+    }
+
+    #[test]
+    fn a_late_save_does_not_overwrite_a_newer_delete() {
+        let store = Prompted::holding(None);
+        let keychain = Arc::new(Keychain::new(store.clone()));
+        let save = late_save(&store, &keychain);
+        assert!(
+            matches!(save, Err(TokenStoreError::Locked(_))),
+            "got {save:?}"
+        );
+
+        let (sender, receiver) = mpsc::channel();
+        let newer = Arc::clone(&keychain);
+        thread::spawn(move || {
+            let _ = sender.send(newer.finish(Kind::Delete, Duration::from_secs(10)));
+        });
+        // The worker is still inside the held set, so the delete waits its
+        // turn. Watching for a moment gives a delete that skips the queue
+        // the time to reach the store.
+        let early = receiver.recv_timeout(Duration::from_millis(200));
+        assert!(
+            early.is_err(),
+            "the delete answered while the save before it was still running: {early:?}"
+        );
+        store.release();
+        let deleted = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the delete hung");
+        assert_eq!(deleted, Ok(()));
+        assert_eq!(
+            keychain.load(),
+            Ok(None),
+            "the late set_password must not resurrect the token after delete"
+        );
+        let shelf = store.shelf();
+        assert!(
+            !shelf.overlapped,
+            "two calls reached the keychain at once, log={:?}",
+            shelf.log
+        );
     }
 }

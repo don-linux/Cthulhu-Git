@@ -54,7 +54,7 @@ const POSSIBLE_LATER: [&str; 5] = [
 
 /// No network and an empty environment.
 fn offline_auth() -> GitHubAuth {
-    GitHubAuth::new(std::sync::Arc::new(avatars::Offline), |_| None)
+    super::github_auth::tests::offline()
 }
 
 fn proptest_config() -> ProptestConfig {
@@ -846,6 +846,7 @@ fn the_github_buttons_follow_the_field_the_token_and_the_running_task() {
             "GH_TOKEN" => Some(FROM_ENV.into()),
             _ => None,
         },
+        super::github_auth::tests::memory_keychain(),
     );
     let (mut harness, github, _actions) =
         open_settings_with(AboutInfo::current("2.43.0"), false, auth, None);

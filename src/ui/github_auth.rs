@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::github::{
-    self, ApiError, GitHubUser, RateLimit, Token, TokenStoreError, Transport,
+    self, ApiError, GitHubUser, Keychain, RateLimit, Token, TokenStoreError, Transport,
 };
 use eframe::egui::{Context, Id, TextEdit};
 use zeroize::Zeroize;
@@ -67,6 +67,7 @@ pub struct GitHubAuth {
     /// Verify goes through it.
     transport: Arc<dyn Transport>,
     env: Arc<Env>,
+    keychain: Arc<Keychain>,
 }
 
 /// Reads `GH_TOKEN` and `GITHUB_TOKEN`, and the variables that say where
@@ -74,10 +75,12 @@ pub struct GitHubAuth {
 type Env = dyn Fn(&str) -> Option<OsString> + Send + Sync;
 
 impl GitHubAuth {
-    /// The app passes `UreqTransport` and a call to `std::env::var_os`.
+    /// The app passes `UreqTransport`, a call to `std::env::var_os` and the
+    /// system keychain.
     pub fn new(
         transport: Arc<dyn Transport>,
         env: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
+        keychain: Keychain,
     ) -> Self {
         Self {
             token: None,
@@ -89,6 +92,7 @@ impl GitHubAuth {
             task: None,
             transport,
             env: Arc::new(env),
+            keychain: Arc::new(keychain),
         }
     }
 
@@ -128,7 +132,8 @@ impl GitHubAuth {
 
     /// Reads the token saved by an earlier session.
     pub fn load(&mut self, ctx: &Context) {
-        self.run(ctx, || Outcome::Loaded(github::load_token()));
+        let keychain = Arc::clone(&self.keychain);
+        self.run(ctx, move || Outcome::Loaded(keychain.load()));
     }
 
     /// Saves the pasted token. Something that cannot be a token is refused
@@ -148,15 +153,17 @@ impl GitHubAuth {
             self.run(ctx, move || Outcome::Kept(token));
             return;
         }
+        let keychain = Arc::clone(&self.keychain);
         self.run(ctx, move || {
-            let result = github::save_token(&token);
+            let result = keychain.save(&token);
             Outcome::Saved(token, result)
         });
     }
 
     pub fn remove(&mut self, ctx: &Context) {
         self.forget_draft(ctx);
-        self.run(ctx, || Outcome::Removed(github::delete_token()));
+        let keychain = Arc::clone(&self.keychain);
+        self.run(ctx, move || Outcome::Removed(keychain.delete()));
     }
 
     /// Drops the typed text, its allocation, and the field's undo history,
@@ -326,19 +333,41 @@ impl GitHubAuth {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     use super::*;
     use crate::ui::avatars::Offline;
-    use cthulhu_git::github::{HttpError, HttpResponse};
+    use cthulhu_git::github::{HttpError, HttpResponse, SecretStore};
     use eframe::egui::Context;
+    use zeroize::Zeroizing;
 
     const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz";
 
-    fn offline() -> GitHubAuth {
-        GitHubAuth::new(Arc::new(Offline), |_| None)
+    /// The keychain of the interface tests: a value in memory, never the
+    /// user's keychain.
+    pub(crate) fn memory_keychain() -> Keychain {
+        #[derive(Default)]
+        struct Memory(Option<String>);
+        impl SecretStore for Memory {
+            fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError> {
+                Ok(self.0.clone().map(Zeroizing::new))
+            }
+            fn set(&mut self, secret: &str) -> Result<(), TokenStoreError> {
+                self.0 = Some(secret.to_owned());
+                Ok(())
+            }
+            fn delete(&mut self) -> Result<(), TokenStoreError> {
+                self.0 = None;
+                Ok(())
+            }
+        }
+        Keychain::new(Memory::default())
+    }
+
+    pub(crate) fn offline() -> GitHubAuth {
+        GitHubAuth::new(Arc::new(Offline), |_| None, memory_keychain())
     }
 
     /// Answers every request as `GET /user` for Ada, and records each URL
@@ -381,7 +410,11 @@ mod tests {
             .expect("send");
         let mut auth = GitHubAuth {
             task: Some(receiver),
-            ..GitHubAuth::new(Arc::clone(&api) as Arc<dyn Transport>, |_| None)
+            ..GitHubAuth::new(
+                Arc::clone(&api) as Arc<dyn Transport>,
+                |_| None,
+                memory_keychain(),
+            )
         };
         let changes = auth.poll(&ctx);
         assert!(changes.contains(&Change::InKeychain(true)), "{changes:?}");
@@ -438,7 +471,7 @@ mod tests {
             ),
         ];
         for (case, env, from) in rows {
-            let mut auth = GitHubAuth::new(Arc::new(Offline), env);
+            let mut auth = GitHubAuth::new(Arc::new(Offline), env, memory_keychain());
             assert_eq!(auth.has_env_token(), from.is_some(), "{case:?}");
             auth.use_env();
             assert_eq!(auth.draft, from.map_or("", |_| TOKEN), "{case:?}");

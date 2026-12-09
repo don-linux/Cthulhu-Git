@@ -236,9 +236,11 @@ impl CthulhuApp {
         } else {
             AvatarService::new(avatar_cache_dir(), settings.author_avatars)
         };
-        let mut github = GitHubAuth::new(Arc::new(gh::UreqTransport::default()), |name| {
-            std::env::var_os(name)
-        });
+        let mut github = GitHubAuth::new(
+            Arc::new(gh::UreqTransport::default()),
+            |name| std::env::var_os(name),
+            gh::Keychain::new(gh::SystemKeychain),
+        );
         // Only a user who saved a token ever reaches the keychain.
         if settings.github_token_in_keyring {
             github.load(ctx);
@@ -1297,8 +1299,8 @@ mod settings_load_tests {
     use eframe::egui;
     use tempfile::TempDir;
 
-    use super::avatars::{AvatarService, Offline};
-    use super::github_auth::{Change, GitHubAuth};
+    use super::avatars::AvatarService;
+    use super::github_auth::Change;
     use super::{CthulhuApp, FolderPicker, OpenResult, Opening, Screen, loaded_settings};
 
     fn app_for_save(
@@ -1322,7 +1324,7 @@ mod settings_load_tests {
             graph_generation: 0,
             sync_job: None,
             avatars: AvatarService::disabled(),
-            github: GitHubAuth::new(std::sync::Arc::new(Offline), |_| None),
+            github: super::github_auth::tests::offline(),
             git_version: None,
             git_probe: None,
             glances: std::collections::HashMap::new(),
