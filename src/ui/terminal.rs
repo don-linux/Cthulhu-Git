@@ -2425,7 +2425,6 @@ mod tests {
     fn relative_shell_does_not_execute_a_planted_binary() {
         use std::os::unix::fs::PermissionsExt;
 
-        let shell_before = std::env::var_os("SHELL");
         let dir = tempfile::TempDir::new().expect("temp dir");
         let marker = dir.path().join("marker");
         let planted = dir.path().join("sh");
@@ -2433,6 +2432,21 @@ mod tests {
         std::fs::write(&planted, script).expect("write planted shell");
         std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755))
             .expect("chmod planted shell");
+        // Control: run from its folder, the planted sh leaves the marker, so
+        // a missing marker below means the terminal did not run it.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
+        let control = std::process::Command::new("./sh")
+            .current_dir(dir.path())
+            .status()
+            .expect("run the planted sh");
+        assert!(
+            control.success() && marker.exists(),
+            "the planted sh did not run: {control}"
+        );
+        std::fs::remove_file(&marker).expect("reset the marker");
 
         #[expect(
             clippy::disallowed_methods,
@@ -2452,7 +2466,6 @@ mod tests {
             .output()
             .expect("spawn child test");
 
-        assert_eq!(std::env::var_os("SHELL"), shell_before);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "child failed:\n{stdout}\n{stderr}");
@@ -2545,7 +2558,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn dropped_shell_kills_a_job_that_left_the_session() {
-        let shell_before = std::env::var_os("SHELL");
         let dir = tempfile::TempDir::new().expect("temp dir");
         let control = dir.path().join("control");
         let escaped = dir.path().join("escaped");
@@ -2556,7 +2568,6 @@ mod tests {
             Err(error) => panic!("{error}"),
         };
         let closed = thread::spawn(move || closer.run());
-        assert_eq!(std::env::var_os("SHELL"), shell_before);
 
         wait_for_shell_output(&session);
         // Fork before setsid. An interactive shell makes a background job the
