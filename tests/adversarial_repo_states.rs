@@ -26,7 +26,7 @@ struct Repo {
 
 impl Repo {
     fn init_named(name: impl AsRef<OsStr>) -> Self {
-        let git = Git::discover().expect("system git");
+        let git = common::hermetic_git();
         let tmp = TempDir::with_prefix("cthulhu-adv-").expect("temp dir");
         let root = tmp.path().join(name.as_ref());
         fs::create_dir(&root).expect("repo dir");
@@ -39,7 +39,7 @@ impl Repo {
     }
 
     fn init_sha256() -> Self {
-        let git = Git::discover().expect("system git");
+        let git = common::hermetic_git();
         let tmp = TempDir::with_prefix("cthulhu-adv-").expect("temp dir");
         let root = tmp.path().join("sha256-demo");
         fs::create_dir(&root).expect("repo dir");
@@ -52,7 +52,7 @@ impl Repo {
     }
 
     fn init_bare() -> Self {
-        let git = Git::discover().expect("system git");
+        let git = common::hermetic_git();
         let tmp = TempDir::with_prefix("cthulhu-adv-").expect("temp dir");
         let root = tmp.path().join("empty.git");
         let repo = Self { tmp, root, git };
@@ -744,7 +744,7 @@ fn non_utf8_directory_name_inspects() {
 fn symlink_loop_is_not_a_directory() {
     use std::os::unix::fs::symlink;
 
-    let git = Git::discover().expect("system git");
+    let git = common::hermetic_git();
     let tmp = TempDir::with_prefix("cthulhu-adv-").expect("temp dir");
     let path = tmp.path().join("loop");
     symlink(&path, &path).expect("self symlink");

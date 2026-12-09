@@ -502,7 +502,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let git = Git::discover().expect("system git");
+        let git = common::hermetic_git();
         let tmp = TempDir::with_prefix("cthulhu-adv-a-").expect("temp dir");
         let root = tmp.path().join("hostile-repo");
         fs::create_dir(&root).expect("repo dir");
@@ -2013,7 +2013,7 @@ fn child_opens_repo_despite_hostile_environment() {
         "parent did not export {required}"
     );
 
-    let git = Git::discover().expect("system git");
+    let git = common::hermetic_git();
     let action = env::var(CHILD_ACTION).expect("action");
     if let Ok(key) = env::var(CHILD_CONFIG_KEY) {
         let expected = env::var(CHILD_CONFIG_VALUE).expect("expected config value");

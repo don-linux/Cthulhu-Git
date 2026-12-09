@@ -23,7 +23,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let git = Git::discover().expect("system git");
+        let git = common::hermetic_git();
         let tmp = TempDir::with_prefix("cthulhu-repo-").expect("temp dir");
         let root = tmp.path().join("cthulhu-demo");
         fs::create_dir(&root).expect("repo dir");
@@ -915,7 +915,7 @@ fn child_inspects_target_from_env() {
         "parent must set GIT_DIR"
     );
 
-    let git = Git::discover().expect("system git");
+    let git = common::hermetic_git();
     let info = inspect(&git, Path::new(&target)).expect("inspect target");
     assert_eq!(info.root, dunce::canonicalize(&target).expect("canonical"));
     assert_eq!(info.head, Head::Branch("feature/necronomicon".to_owned()));

@@ -296,6 +296,33 @@ pub fn shared_script(name: &str, body: &str) -> PathBuf {
     path
 }
 
+/// The system git, as the client runs it, but blind to the developer's
+/// `~/.gitconfig`: on Unix it is a shared script that empties `HOME` and
+/// `XDG_CONFIG_HOME`, then `exec`s the real git. The client keeps both on
+/// purpose (credentials, `safe.directory`), so a test that needs a user
+/// setting puts it in the repository's config. System config is untouched:
+/// a test checks that the client drops an inherited `GIT_CONFIG_SYSTEM`.
+pub fn hermetic_git() -> cthulhu_git::git::Git {
+    let git = cthulhu_git::git::Git::discover().expect("system git");
+    if cfg!(windows) {
+        return git;
+    }
+    let root = option_env!("CARGO_TARGET_TMPDIR").unwrap_or_else(|| {
+        panic!("CARGO_TARGET_TMPDIR is set when integration tests compile hermetic_git");
+    });
+    let home = Path::new(root).join("hermetic-home");
+    fs::create_dir_all(&home).unwrap_or_else(|error| panic!("hermetic home: {error}"));
+    let home = sh_quote(&home);
+    let body = format!(
+        "export HOME={home} XDG_CONFIG_HOME={home}\nexec {} \"$@\"\n",
+        sh_quote(&git.path)
+    );
+    cthulhu_git::git::Git {
+        path: shared_script("cthulhu-hermetic-git.sh", &body),
+        version: git.version,
+    }
+}
+
 /// Writes `body` to `path` with mode `0755`. The script is staged next to
 /// `path`, closed and renamed into place, as [`shared_script`] does: running
 /// a file still open for writing fails with `ETXTBSY`.
