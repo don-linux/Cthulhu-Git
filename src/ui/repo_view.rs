@@ -1017,13 +1017,21 @@ fn pick_branch(ui: &mut Ui, repo: &OpenedRepo) -> Option<String> {
     }
     ui.set_min_width(160.0);
     let mut chosen = None;
-    for listed in &repo.branches {
-        let current = listed.branch.current;
-        if ui.selectable_label(current, &listed.branch.name).clicked() && !current {
-            ui.close();
-            chosen = Some(listed.branch.name.clone());
-        }
-    }
+    // egui's menus do not scroll. This menu is the only way to switch branch,
+    // and without a scroll area the branches past the window's edge could not
+    // be picked.
+    let max_height = ui.ctx().content_rect().height() * 0.6;
+    ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            for listed in &repo.branches {
+                let current = listed.branch.current;
+                if ui.selectable_label(current, &listed.branch.name).clicked() && !current {
+                    ui.close();
+                    chosen = Some(listed.branch.name.clone());
+                }
+            }
+        });
     chosen
 }
 

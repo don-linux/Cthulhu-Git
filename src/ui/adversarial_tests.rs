@@ -392,10 +392,14 @@ fn click_extreme_button<State>(harness: &Harness<'_, State>, top: bool) {
     buttons[chosen].click();
 }
 
+/// Buttons outside the window are left out: a scrolled menu keeps its
+/// clipped rows below the bottom bar.
 fn bar_buttons<State>(harness: &Harness<'_, State>, top: bool) -> Vec<egui::Rect> {
+    let window = harness.ctx.content_rect();
     let buttons: Vec<_> = harness
         .query_all_by_role(Role::Button)
         .map(|button| button.rect())
+        .filter(|rect| window.contains(rect.center()))
         .collect();
     let edge = buttons.iter().map(|rect| rect.center().y).fold(
         if top { f32::MAX } else { f32::MIN },
@@ -638,7 +642,11 @@ fn button_label(node: &egui_kittest::Node<'_>) -> String {
 }
 
 fn bottom_row_nodes<'a, State>(harness: &'a Harness<'_, State>) -> Vec<egui_kittest::Node<'a>> {
-    let nodes: Vec<_> = harness.query_all_by_role(Role::Button).collect();
+    let window = harness.ctx.content_rect();
+    let nodes: Vec<_> = harness
+        .query_all_by_role(Role::Button)
+        .filter(|node| window.contains(node.rect().center()))
+        .collect();
     let bottom_y = nodes
         .iter()
         .map(|node| node.rect().center().y)
@@ -2289,6 +2297,31 @@ fn the_branch_menu_checks_out_another_branch_and_not_the_current_one() {
         "clicking the current row left the menu open\n{}",
         button_dump(&harness)
     );
+
+    // Sixty branches are taller than the smallest window. The menu scrolls,
+    // so the last one can still be checked out.
+    let mut many = vec![listed_branch("main", true)];
+    many.extend((1..60).map(|index| listed_branch(&format!("branch-{index:02}"), false)));
+    let (mut harness, _drive, actions) = drive_repo(closed_repo(branch_menu_repo(
+        "checkout-last",
+        Head::Branch("main".to_owned()),
+        many,
+    )));
+    open_branch_menu(&mut harness, "branch-01");
+    for _ in 0..3 {
+        if menu_row_ready(&harness, "branch-59") {
+            break;
+        }
+        off_bar(&harness, "branch-59").scroll_to_me();
+        harness.step();
+    }
+    assert!(
+        menu_row_ready(&harness, "branch-59"),
+        "the last of sixty branches cannot be reached\n{}",
+        button_dump(&harness)
+    );
+    click_off_bar(&mut harness, "branch-59");
+    assert_only_checkout(&actions.borrow(), "branch-59");
 }
 
 #[test]
