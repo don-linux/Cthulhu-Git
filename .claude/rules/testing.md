@@ -36,8 +36,9 @@ paths:
 - `unsafe` is forbidden in tests too, so `env::set_var` is unavailable. When a
   case truly needs a hostile inherited environment, re-exec the test binary
   (`--exact` with the full module path).
-- Integration fixtures live in `tests/common/mod.rs` and `tests/repo.rs`.
-  Adversarial cases live in `tests/adversarial_*.rs`.
+- Integration fixtures live in `tests/common/mod.rs` and `tests/repo.rs`, UI
+  fixtures shared by several screens in `src/ui/test_support.rs`. A suite is
+  named for what it tests, never for the technique.
 - Anything that can hang uses `recv_timeout` and a fake that sleeps briefly.
   Never assert on wall-clock speed.
 - Proptest: `prop_assert!`, default 64 cases (`.cargo/config.toml`), override
