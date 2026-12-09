@@ -1460,29 +1460,6 @@ fn child_history_sidebar_toggle() {
 }
 
 #[test]
-fn adversarial_long_recent_name_stays_in_layout() {
-    let name = "N".repeat(400);
-    let recent = vec![PathBuf::from("/repos").join(&name)];
-    let harness = ui_harness(|ui| {
-        let glances = HashMap::new();
-        let _ = home::show(
-            ui,
-            &HomeState {
-                recent: &recent,
-                glances: &glances,
-                busy: false,
-                opening: None,
-                error: None,
-                no_git: None,
-                settings_unread: None,
-            },
-        );
-    });
-    assert_text(&harness, &name);
-    assert_text(&harness, "Recent repositories");
-}
-
-#[test]
 fn the_home_screen_shows_the_version_browses_and_opens_settings() {
     let recent = Rc::new(vec![PathBuf::from("/repos/rlyeh")]);
     let recent_ui = Rc::clone(&recent);
@@ -1584,17 +1561,25 @@ fn the_home_screen_shows_the_version_browses_and_opens_settings() {
 fn recent_cards_keep_the_same_size() {
     let long = PathBuf::from("/repos").join("N".repeat(400));
     let short = PathBuf::from("/repos/rlyeh");
-    let pair = card_rects(&[long, short.clone()]);
-    let solo = card_rects(&[short]);
+    let wide = egui::Vec2::new(1200.0, 800.0);
+    let pair = card_rects(wide, &[long.clone(), short.clone()]);
+    let solo = card_rects(wide, &[short]);
+    let narrow = card_rects(WINDOW_SIZE, &[long]);
     assert_eq!(pair.len(), 2, "two recents");
     assert_eq!(solo.len(), 1, "one recent");
-    for rect in pair.iter().chain(&solo) {
+    for rect in pair.iter().chain(&solo).chain(&narrow) {
         let size = rect.size();
         assert!(
             (size.x - 300.0).abs() <= 1.0 && (size.y - 168.0).abs() <= 1.0,
             "card is {size:?}, expected 300×168"
         );
     }
+    // Narrow Home scrolls vertically, so only the sides must stay in view.
+    assert!(
+        narrow[0].left() >= 0.0 && narrow[0].right() <= WINDOW_SIZE.x,
+        "a long name at the minimum window puts its card at {:?}",
+        narrow[0]
+    );
     let size = pair[0].size();
     assert!(
         (pair[1].size() - size).length() <= 1.0 && (solo[0].size() - size).length() <= 1.0,
@@ -1610,11 +1595,14 @@ fn recent_cards_keep_the_same_size() {
         pair[1]
     );
 
-    let wrapped = card_rects(&[
-        PathBuf::from("/repos/rlyeh"),
-        PathBuf::from("/repos/innsmouth"),
-        PathBuf::from("/repos/kadath"),
-    ]);
+    let wrapped = card_rects(
+        wide,
+        &[
+            PathBuf::from("/repos/rlyeh"),
+            PathBuf::from("/repos/innsmouth"),
+            PathBuf::from("/repos/kadath"),
+        ],
+    );
     assert_eq!(wrapped.len(), 3, "three recents");
     assert!(
         (wrapped[0].min.y - wrapped[1].min.y).abs() <= 1.0,
@@ -1711,11 +1699,11 @@ fn a_card_shows_the_branch_the_commit_and_the_upstream() {
     );
 }
 
-fn card_rects(recent: &[PathBuf]) -> Vec<egui::Rect> {
+fn card_rects(window: egui::Vec2, recent: &[PathBuf]) -> Vec<egui::Rect> {
     let owned = recent.to_vec();
     let shown = owned.clone();
     let harness = Harness::builder()
-        .with_size(egui::Vec2::new(1200.0, 800.0))
+        .with_size(window)
         .with_pixels_per_point(PIXELS_PER_POINT)
         .build_ui(move |ui| {
             theme::apply(ui.ctx(), theme::DEFAULT_THEME);
