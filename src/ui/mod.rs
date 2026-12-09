@@ -374,6 +374,9 @@ impl CthulhuApp {
     /// has installed the repository. Until then the repository on screen, if
     /// any, keeps its own load: the open may fail.
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
+        // Settings has a folder button too. The repository, or why it did not
+        // open, is what the user looks for next, not the settings it covers.
+        self.close_settings();
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         let worker_path = path.clone();
@@ -382,6 +385,11 @@ impl CthulhuApp {
             ctx.request_repaint();
         });
         self.opening = Some(Opening { path, receiver });
+    }
+
+    fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.font_preview = None;
     }
 
     fn poll_opening(&mut self, ctx: &egui::Context) {
@@ -673,17 +681,13 @@ impl eframe::App for CthulhuApp {
                 }
                 Action::Home => {
                     self.error = None;
-                    self.settings_open = false;
-                    self.font_preview = None;
+                    self.close_settings();
                     self.screen = Screen::Home;
                 }
                 Action::OpenSettings => {
                     self.settings_open = true;
                 }
-                Action::CloseSettings => {
-                    self.settings_open = false;
-                    self.font_preview = None;
-                }
+                Action::CloseSettings => self.close_settings(),
                 Action::ToggleBranchesSidebar => {
                     let hidden = !self.settings.history_sidebar_hidden;
                     self.update_settings(|settings| settings.history_sidebar_hidden = hidden);

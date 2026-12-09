@@ -1029,13 +1029,13 @@ fn commit(summary: &str) -> FixtureCommit {
 // ignores HOME and XDG_CONFIG_HOME, so these tests cannot be sandboxed there.
 #[cfg(unix)]
 #[test]
-fn adversarial_not_a_repo_shows_home_error() {
+fn adversarial_not_a_repo_shows_its_error_where_it_was_picked() {
     let output = reexec(&child_name("child_not_a_repo"));
     assert_child_ok(&output, "CHILD_OK not_a_repo");
 }
 
 #[test]
-#[ignore = "child of adversarial_not_a_repo_shows_home_error; isolated config"]
+#[ignore = "child of adversarial_not_a_repo_shows_its_error_where_it_was_picked; isolated config"]
 fn child_not_a_repo() {
     if !spawned() {
         return;
@@ -1060,9 +1060,23 @@ fn child_not_a_repo() {
     settle_open(&mut harness);
     assert_repo(&harness, "rlyeh-kept");
     let (_tmp, path) = plain_dir("not-a-repo-either");
+    harness.state_mut().open(&ctx, path.clone());
+    settle_open(&mut harness);
+    harness.step();
+    assert_repo(&harness, "rlyeh-kept");
+    assert_text(&harness, "not inside a Git repository");
+
+    // Picked from Settings, the folder's error is shown, not Settings.
+    harness.state_mut().settings_open = true;
+    harness.state_mut().error = None;
+    harness.step();
     harness.state_mut().open(&ctx, path);
     settle_open(&mut harness);
     harness.step();
+    assert!(
+        !harness.state().settings_open,
+        "Settings still covers the repository"
+    );
     assert_repo(&harness, "rlyeh-kept");
     assert_text(&harness, "not inside a Git repository");
     println!("CHILD_OK not_a_repo");
