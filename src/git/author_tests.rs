@@ -445,7 +445,9 @@ fn parse_co_authors_very_long_line() {
     assert_eq!(reference_co_authors(&noise), []);
 
     // Many `<` before the closing `>`: a scan per bracket was quadratic, and
-    // so were thousands of distinct co-authors. Both stay linear.
+    // so were thousands of distinct co-authors. Both stay linear. Nothing
+    // here reads the clock: a quadratic parse would run for hours, and the
+    // CI job's 30-minute limit is what fails it.
     let brackets = format!("Co-authored-by: a {}>b>", "<".repeat(1 << 20));
     assert_eq!(parse_co_authors(&brackets), []);
     let mut many = String::new();
