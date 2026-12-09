@@ -45,8 +45,9 @@ Windows, Finder on macOS, the desktop's own dialog through the XDG Desktop
 Portal on Linux). The ten most recent repositories sit in a grid of
 fixed-size cards, newest first. A card shows the folder name, the path, the
 current branch, whether that branch is ahead of or behind its upstream, and
-the subject and time of the latest commit. Any folder inside a repository
-works; its root is what gets remembered.
+the subject and time of the latest commit. The × in a card's corner takes
+it off the list. Any folder inside a repository works; its root is what gets
+remembered.
 
 **Repository view.**
 
@@ -355,8 +356,9 @@ to write those notes and cut a release is in
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 250 ms). Fetch, pull and a switch are killed after 3 minutes. The
   window stays responsive, but that command still fails.
-- A deleted repository stays in the recent list until it is opened. The open
-  then fails and the entry is not removed.
+- A deleted repository stays in the recent list until the × on its card takes
+  it off: a disk that is not mounted is not a deleted repository. Opening it
+  fails meanwhile.
 - Shortening a string at 12 bytes keeps the whole string when that cut would
   split a character. Git object ids are ASCII hex, so real commits are not
   affected.

@@ -35,7 +35,7 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/settings.rs` | `Settings::default_path` | Per-OS location (via `directories::ProjectDirs`) |
 | `src/settings.rs` | `Settings::load_from` | Read + parse; dedupes and caps recents |
 | `src/settings.rs` | `Settings::save_to` | Atomic write |
-| `src/settings.rs` | `remember_repository`, `forget_last_repository` | Last and recent repositories |
+| `src/settings.rs` | `remember_repository`, `forget_last_repository`, `forget_recent` | Last and recent repositories. `forget_recent` is the × on a Home card; it also stops reopening that repository on launch |
 | `src/settings.rs` | `set_ui_font` | Trims the interface face id; a blank name clears it |
 | `src/settings.rs` | `set_terminal_font` | Trims the terminal face id; a blank name clears it |
 | `src/ui/settings.rs` | `show` | Settings sidebar and the Appearance, Terminal, History and GitHub Auth pages |

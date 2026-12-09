@@ -13,10 +13,10 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 
-use super::Action;
 use super::icons::{self, Icon};
 use super::theme;
 use super::widgets;
+use super::{Action, FOLDER_BUSY};
 
 /// Inner width at which the mark and the recents sit side by side. Narrower
 /// than this, the list would be too thin to read a path.
@@ -235,8 +235,8 @@ fn recent_cards(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>)
                 } else {
                     facts(state.glances, path)
                 };
-                if recent_card(ui, path, &facts, !state.busy).clicked() {
-                    *action = Some(Action::Open(path.clone()));
+                if let Some(picked) = recent_card(ui, path, &facts, !state.busy) {
+                    *action = Some(picked);
                 }
             }
         },
@@ -251,7 +251,8 @@ fn facts<'a>(glances: &'a HashMap<PathBuf, Glance>, path: &Path) -> Facts<'a> {
     }
 }
 
-fn recent_card(ui: &mut Ui, path: &Path, facts: &Facts<'_>, enabled: bool) -> egui::Response {
+/// Opening the card, or taking it off the recents with its corner button.
+fn recent_card(ui: &mut Ui, path: &Path, facts: &Facts<'_>, enabled: bool) -> Option<Action> {
     let path_text = path.display().to_string();
     let palette = theme::current(ui.ctx()).palette;
     // Reserve the card on the wrapping layout itself. A nested scope is placed
@@ -283,7 +284,33 @@ fn recent_card(ui: &mut Ui, path: &Path, facts: &Facts<'_>, enabled: bool) -> eg
         body.disable();
     }
     card_body(&mut body, path, facts, hovered);
-    response
+    // Added after the card's own sense, so a click on it is not an open. A
+    // folder that is gone stays listed until the user takes it off: an
+    // unplugged disk is not a deleted repository.
+    let side = icons::icon_button_width(ui);
+    let corner = Rect::from_min_size(
+        egui::pos2(rect.right() - side - 6.0, rect.top() + 6.0),
+        Vec2::splat(side),
+    );
+    let mut corner_ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("forget", &path_text))
+            .max_rect(corner),
+    );
+    let forget = icons::icon_button_blocked(
+        &mut corner_ui,
+        Icon::X,
+        palette.text_muted,
+        "Remove from recents",
+        (!enabled).then_some(FOLDER_BUSY),
+    );
+    if forget.clicked() {
+        Some(Action::ForgetRecent(path.to_path_buf()))
+    } else if response.clicked() {
+        Some(Action::Open(path.to_path_buf()))
+    } else {
+        None
+    }
 }
 
 fn card_inner(rect: Rect) -> Rect {
@@ -318,12 +345,16 @@ fn paint_card(ui: &Ui, rect: Rect, hovered: bool, enabled: bool, palette: &theme
 fn card_body(ui: &mut Ui, path: &Path, facts: &Facts<'_>, hovered: bool) {
     let palette = theme::current(ui.ctx()).palette;
     ui.spacing_mut().item_spacing.y = 2.0;
-    card_line(
-        ui,
-        RichText::new(display_name(path))
-            .strong()
-            .color(palette.text),
-    );
+    // The corner button sits at the end of the name's line.
+    ui.scope(|ui| {
+        ui.set_max_width(ui.available_width() - icons::icon_button_width(ui));
+        card_line(
+            ui,
+            RichText::new(display_name(path))
+                .strong()
+                .color(palette.text),
+        );
+    });
     card_line(
         ui,
         RichText::new(path.display().to_string())

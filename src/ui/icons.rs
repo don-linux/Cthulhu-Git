@@ -37,6 +37,7 @@ pub enum Icon {
     Folder,
     GitHub,
     Info,
+    X,
 }
 
 impl Icon {
@@ -58,6 +59,7 @@ impl Icon {
             Self::Folder => "folder",
             Self::GitHub => "github",
             Self::Info => "info",
+            Self::X => "x",
         }
     }
 
@@ -84,6 +86,7 @@ impl Icon {
             Self::Folder => include_bytes!(concat!(env!("OUT_DIR"), "/icons/folder.rgba")),
             Self::GitHub => include_bytes!(concat!(env!("OUT_DIR"), "/icons/github.rgba")),
             Self::Info => include_bytes!(concat!(env!("OUT_DIR"), "/icons/info.rgba")),
+            Self::X => include_bytes!(concat!(env!("OUT_DIR"), "/icons/x.rgba")),
         }
     }
 
@@ -187,6 +190,11 @@ pub fn icon_text_button(
         response = response.on_hover_cursor(CursorIcon::PointingHand);
     }
     response
+}
+
+/// Side [`icon_button`] occupies, so a neighbor can stop before it.
+pub fn icon_button_width(ui: &Ui) -> f32 {
+    icon_button_min_size(ui).x
 }
 
 /// Width [`icon_text_button`] occupies, so a neighbor can stop before it.
@@ -304,6 +312,7 @@ mod tests {
             Icon::Folder,
             Icon::GitHub,
             Icon::Info,
+            Icon::X,
         ] {
             assert_eq!(
                 icon.rgba().len(),

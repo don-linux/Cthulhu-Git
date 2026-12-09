@@ -794,6 +794,7 @@ fn describe_action(action: &Action) -> String {
     match action {
         Action::Browse => "Browse".to_owned(),
         Action::Open(path) => format!("Open({})", path.display()),
+        Action::ForgetRecent(path) => format!("ForgetRecent({})", path.display()),
         Action::Home => "Home".to_owned(),
         Action::OpenSettings => "OpenSettings".to_owned(),
         Action::CloseSettings => "CloseSettings".to_owned(),
@@ -1271,6 +1272,26 @@ fn child_home_keeps_last_repository() {
             "{case}"
         );
     }
+
+    // The folder is gone, and stays listed until the user takes it off.
+    let mut harness = app_harness(None);
+    settle_open(&mut harness);
+    harness.step();
+    assert_text(&harness, "rlyeh-valid");
+    // The card sits below the fold at the minimum window, out of a pointer's reach.
+    buttons_labeled(&harness, "Remove from recents")[0].click_accesskit();
+    harness.step();
+    harness.step();
+    assert_eq!(
+        settings_json()["recent_repositories"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        count_text(&harness, "rlyeh-valid"),
+        0,
+        "{}",
+        visible_text(&harness)
+    );
     println!("CHILD_OK home_keeps_last_repository");
 }
 
@@ -1492,12 +1513,17 @@ fn the_home_screen_shows_the_version_browses_and_opens_settings() {
     harness.step();
     assert_eq!(home_action(&actions), "Open(/repos/rlyeh)");
 
+    // The corner button takes the card off the recents, and does not open it.
+    click_labeled(&harness, "Remove from recents");
+    harness.step();
+    assert_eq!(home_action(&actions), "ForgetRecent(/repos/rlyeh)");
+
     *busy.borrow_mut() = true;
     harness.step();
-    {
-        let open = buttons_labeled(&harness, "Open repository…");
-        assert_eq!(open.len(), 1, "open button\n{}", button_dump(&harness));
-        assert!(open[0].accesskit_node().is_disabled());
+    for label in ["Open repository…", "Remove from recents"] {
+        let buttons = buttons_labeled(&harness, label);
+        assert_eq!(buttons.len(), 1, "{label}\n{}", button_dump(&harness));
+        assert!(buttons[0].accesskit_node().is_disabled(), "{label}");
     }
     {
         let settings = buttons_labeled(&harness, "Settings");

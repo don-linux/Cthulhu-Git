@@ -605,6 +605,7 @@ fn action_name(action: &Action) -> String {
     match action {
         Action::Browse => "Browse".to_owned(),
         Action::Open(path) => format!("Open({})", path.display()),
+        Action::ForgetRecent(path) => format!("ForgetRecent({})", path.display()),
         Action::Home => "Home".to_owned(),
         Action::OpenSettings => "OpenSettings".to_owned(),
         Action::CloseSettings => "CloseSettings".to_owned(),

@@ -299,6 +299,15 @@ impl Settings {
         self.last_repository = None;
     }
 
+    /// Takes `root` off the recents, and stops reopening it on launch, which
+    /// would put it back.
+    pub fn forget_recent(&mut self, root: &Path) {
+        self.recent_repositories.retain(|recent| recent != root);
+        if self.last_repository.as_deref() == Some(root) {
+            self.last_repository = None;
+        }
+    }
+
     /// Stores the interface typeface. Blank names, interior newlines, and a
     /// name that is empty after sanitizing clear it.
     pub fn set_ui_font(&mut self, name: Option<String>) {
@@ -881,13 +890,24 @@ mod tests {
         assert_eq!(loaded.recent_repositories[2], PathBuf::from("/repo-2"));
     }
 
+    /// Forgetting the last repository keeps it in the recents. Taking a
+    /// recent off also stops reopening it, which would put it back.
     #[test]
-    fn forgetting_keeps_the_recents() {
+    fn forgetting_the_last_repository_or_a_recent() {
         let mut settings = Settings::default();
         settings.remember_repository(Path::new("/a"));
         settings.forget_last_repository();
         assert_eq!(settings.last_repository, None);
         assert_eq!(settings.recent_repositories, [PathBuf::from("/a")]);
+
+        settings.remember_repository(Path::new("/b"));
+        settings.forget_recent(Path::new("/b"));
+        assert_eq!(settings.last_repository, None);
+        assert_eq!(settings.recent_repositories, [PathBuf::from("/a")]);
+        settings.remember_repository(Path::new("/b"));
+        settings.forget_recent(Path::new("/a"));
+        assert_eq!(settings.last_repository.as_deref(), Some(Path::new("/b")));
+        assert_eq!(settings.recent_repositories, [PathBuf::from("/b")]);
     }
 
     #[cfg(unix)]

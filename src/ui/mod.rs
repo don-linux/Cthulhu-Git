@@ -98,6 +98,8 @@ pub struct ListedBranch {
 pub enum Action {
     Browse,
     Open(PathBuf),
+    /// Take a repository off the Home recents.
+    ForgetRecent(PathBuf),
     Home,
     OpenSettings,
     CloseSettings,
@@ -700,6 +702,9 @@ impl eframe::App for CthulhuApp {
                 Action::Open(path) => {
                     self.error = None;
                     self.open(ui.ctx(), path);
+                }
+                Action::ForgetRecent(path) => {
+                    self.update_settings(|settings| settings.forget_recent(&path));
                 }
                 Action::Home => {
                     self.error = None;
