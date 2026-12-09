@@ -2351,44 +2351,106 @@ fn hover_until(harness: &mut Harness<'_, Screen>, at: Pos2, label: &str) {
     panic!("never showed {label}\n{}", labels(harness));
 }
 
+/// A squash merge's message, a mob's co-authors or a release's tags make the
+/// card taller than the window. Its top part scrolls, so the hash and the
+/// GitHub link below it stay where the pointer can reach them.
 #[test]
 fn clicking_the_author_card_hash_copies_it() {
-    let (mut repo, _, older) = two_commits();
-    repo.github = Some(GitHubRepo {
-        owner: "ada".to_owned(),
-        name: "notes".to_owned(),
-    });
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, false),
-    );
-    let message = harness.get_by_label("older estuary note").rect();
-    let author = header_title(&harness, "Author");
-    let at = content_rect(&harness, "Ada Lovelace", author, Some(message.center().y)).center();
-    hover_until(&mut harness, at, &older);
-    harness.get_by_label("Open on GitHub");
-    assert!(
-        harness.query_by_label("Copy").is_none(),
-        "the author card still has a copy button\n{}",
-        labels(&harness)
-    );
-    let hashes = label_rects(&harness, &older);
-    assert_eq!(
-        hashes.len(),
-        1,
-        "expected the card hash once\n{}",
-        labels(&harness)
-    );
-    click_at(&mut harness, hashes[0].center());
-    assert_eq!(
-        copied_texts(&harness),
-        vec![older.clone()],
-        "clicked {:?}\nlabels:\n{}",
-        hashes[0],
-        labels(&harness)
-    );
-    settle(&mut harness);
-    harness.get_by_label(&copied_notice(&older));
+    let long_message = (1..=60)
+        .map(|line| format!("squashed change {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mob: Vec<_> = (1..=8)
+        .map(|index| person(&format!("Mob Member {index}"), "mob@example.invalid"))
+        .collect();
+    let tags: Vec<_> = (1..=50).map(|index| format!("pkg-{index}@1.0.0")).collect();
+    // (case, the read's message, co-authors, tags, a line the wheel reaches);
+    // `None` keeps the graph's summary on a card whose read never finishes.
+    let cases = [
+        ("the graph's summary", None, Vec::new(), Vec::new(), None),
+        (
+            "a 60-line message",
+            Some(long_message),
+            Vec::new(),
+            Vec::new(),
+            Some("squashed change 60"),
+        ),
+        (
+            "8 co-authors and 50 tags",
+            Some("release".to_owned()),
+            mob,
+            tags,
+            None,
+        ),
+    ];
+    for (case, message, co_authors, tags, last_line) in cases {
+        let (mut repo, _, older) = two_commits();
+        repo.github = Some(GitHubRepo {
+            owner: "ada".to_owned(),
+            name: "notes".to_owned(),
+        });
+        if let Some(message) = message {
+            repo.hover.store_ready(CommitHover {
+                oid: older.clone(),
+                author: person("Ada Lovelace", "ada@example.invalid"),
+                co_authors,
+                authored_unix: 1_700_000_000,
+                authored_at: "2024-05-01 09:30".to_owned(),
+                message,
+                files: Vec::new(),
+                stats: None,
+                tags,
+            });
+        }
+        let mut harness = harness(
+            history_window(),
+            screen(repo, HistoryColumns::default(), false, false),
+        );
+        let message = harness.get_by_label("older estuary note").rect();
+        let author = header_title(&harness, "Author");
+        let at = content_rect(&harness, "Ada Lovelace", author, Some(message.center().y)).center();
+        hover_until(&mut harness, at, &older);
+        let window = egui::Rect::from_min_size(Pos2::ZERO, history_window());
+        if let Some(last_line) = last_line {
+            let first = harness.get_by_label("squashed change 1").rect();
+            wheel_y(&mut harness, first.center(), -4000.0);
+            for _ in 0..40 {
+                harness.step();
+            }
+            let last = harness.get_by_label(last_line).rect();
+            assert!(
+                window.contains_rect(last),
+                "{case}: the wheel over the card did not reach {last_line:?} at {last:?}"
+            );
+        }
+        let link = harness.get_by_label("Open on GitHub").rect();
+        assert!(
+            window.contains_rect(link),
+            "{case}: the GitHub link at {link:?} is out of the window"
+        );
+        assert!(
+            harness.query_by_label("Copy").is_none(),
+            "{case}: the author card still has a copy button\n{}",
+            labels(&harness)
+        );
+        let hashes = label_rects(&harness, &older);
+        assert_eq!(
+            hashes.len(),
+            1,
+            "{case}: expected the card hash once\n{}",
+            labels(&harness)
+        );
+        click_at(&mut harness, hashes[0].center());
+        assert_eq!(
+            copied_texts(&harness),
+            vec![older.clone()],
+            "{case}: clicked {:?}\nlabels:\n{}",
+            hashes[0],
+            labels(&harness)
+        );
+        settle(&mut harness);
+        harness.get_by_label(&copied_notice(&older));
+    }
 }
 
 #[test]

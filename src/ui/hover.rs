@@ -230,66 +230,74 @@ fn card(
     let author = detail.map_or(&row.author, |hover| &hover.author);
     let co_authors = detail.map_or(row.co_authors.as_slice(), |hover| &hover.co_authors);
 
-    ui.horizontal(|ui| {
-        avatar(ui, avatars, author, AUTHOR_AVATAR, context, Some(&row.oid));
-        ui.vertical(|ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(&author.name).strong().color(palette.text));
-                email_link(ui, &author.email, palette);
+    // A squash merge's message, a mob's co-authors or a release's tags can be
+    // taller than the window. That part scrolls, and the hash and the GitHub
+    // link stay below it, where the pointer can reach them.
+    let max_height = ui.ctx().content_rect().height() * 0.6;
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                avatar(ui, avatars, author, AUTHOR_AVATAR, context, Some(&row.oid));
+                ui.vertical(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new(&author.name).strong().color(palette.text));
+                        email_link(ui, &author.email, palette);
+                    });
+                    match (detail, cache.entries.get(&row.oid)) {
+                        (Some(hover), _) => {
+                            let when = relative_time(now_unix(), hover.authored_unix);
+                            ui.label(
+                                RichText::new(format!("{when} · {}", hover.authored_at))
+                                    .color(palette.text_muted),
+                            );
+                        }
+                        (None, Some(State::Failed(message, _))) => {
+                            ui.label(RichText::new(message).color(palette.error));
+                        }
+                        _ => {
+                            ui.label(RichText::new("Loading…").color(palette.text_muted));
+                        }
+                    }
+                });
             });
-            match (detail, cache.entries.get(&row.oid)) {
-                (Some(hover), _) => {
-                    let when = relative_time(now_unix(), hover.authored_unix);
+
+            for person in co_authors {
+                ui.horizontal(|ui| {
+                    ui.add_space((AUTHOR_AVATAR - CO_AUTHOR_AVATAR) / 2.0);
+                    avatar(ui, avatars, person, CO_AUTHOR_AVATAR, context, None);
+                    ui.label(RichText::new(&person.name).strong().color(palette.text));
+                    email_link(ui, &person.email, palette);
                     ui.label(
-                        RichText::new(format!("{when} · {}", hover.authored_at))
+                        RichText::new("Co-author")
+                            .italics()
                             .color(palette.text_muted),
                     );
-                }
-                (None, Some(State::Failed(message, _))) => {
-                    ui.label(RichText::new(message).color(palette.error));
-                }
-                _ => {
-                    ui.label(RichText::new("Loading…").color(palette.text_muted));
-                }
+                });
+            }
+
+            ui.separator();
+            let message = detail.map_or(row.summary.as_str(), |hover| hover.message.as_str());
+            message_with_links(ui, message, context.github, palette);
+
+            if !row.branches.is_empty() {
+                ui.separator();
+                branch_chips(ui, &row.branches, palette);
+            }
+
+            if let Some(tags) = detail.map(|hover| hover.tags.as_slice())
+                && !tags.is_empty()
+            {
+                ui.separator();
+                tag_chips(ui, tags, palette);
+            }
+
+            if let Some(stats) = detail.and_then(|hover| hover.stats) {
+                ui.separator();
+                commit_stats_line(ui, stats, palette);
             }
         });
-    });
-
-    for person in co_authors {
-        ui.horizontal(|ui| {
-            ui.add_space((AUTHOR_AVATAR - CO_AUTHOR_AVATAR) / 2.0);
-            avatar(ui, avatars, person, CO_AUTHOR_AVATAR, context, None);
-            ui.label(RichText::new(&person.name).strong().color(palette.text));
-            email_link(ui, &person.email, palette);
-            ui.label(
-                RichText::new("Co-author")
-                    .italics()
-                    .color(palette.text_muted),
-            );
-        });
-    }
-
-    ui.separator();
-    let message = detail.map_or(row.summary.as_str(), |hover| hover.message.as_str());
-    message_with_links(ui, message, context.github, palette);
-
-    if !row.branches.is_empty() {
-        ui.separator();
-        branch_chips(ui, &row.branches, palette);
-    }
-
-    if let Some(tags) = detail.map(|hover| hover.tags.as_slice())
-        && !tags.is_empty()
-    {
-        ui.separator();
-        tag_chips(ui, tags, palette);
-    }
-
-    if let Some(stats) = detail.and_then(|hover| hover.stats) {
-        ui.separator();
-        commit_stats_line(ui, stats, palette);
-    }
 
     ui.separator();
     ui.horizontal_wrapped(|ui| {
