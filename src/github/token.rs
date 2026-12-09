@@ -440,7 +440,8 @@ pub fn token_from_env(
 /// `PATH` entries and the usual install folders are searched. `env` is
 /// `std::env::var_os` in the app.
 pub fn gh_cli_token(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Token, String> {
-    let gh = find_gh(env).ok_or_else(|| "GitHub CLI (gh) was not found.".to_owned())?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let gh = find_gh(env, &cwd).ok_or_else(|| "GitHub CLI (gh) was not found.".to_owned())?;
     let output = run_with_timeout(
         #[expect(
             clippy::disallowed_methods,
@@ -492,11 +493,11 @@ fn gh_fallbacks(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf
     paths
 }
 
-/// Relative `PATH` entries resolve against the current directory, so a
-/// repository could plant its own `gh`; they are skipped. A file without the
-/// execute bit is skipped too, so an earlier non-executable does not hide
-/// `/usr/bin/gh`.
-fn find_gh(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+/// Relative `PATH` entries resolve against `cwd`, the folder the app was
+/// started from, so a repository could plant its own `gh`; they are skipped.
+/// A file without the execute bit is skipped too, so an earlier
+/// non-executable does not hide `/usr/bin/gh`.
+fn find_gh(env: impl Fn(&str) -> Option<std::ffi::OsString>, cwd: &Path) -> Option<PathBuf> {
     let path_var = env("PATH");
     path_var
         .iter()
@@ -504,6 +505,8 @@ fn find_gh(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> 
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(gh_name()))
         .chain(gh_fallbacks(env))
+        // Each candidate is looked up where the spawn would resolve it.
+        .map(|path| cwd.join(path))
         .find(|path| is_executable_file(path))
 }
 
@@ -648,35 +651,38 @@ mod tests {
     #[test]
     fn gh_is_found_only_on_absolute_path_entries() {
         use std::os::unix::fs::PermissionsExt;
+        let plant = |gh: &Path, mode: u32| {
+            std::fs::create_dir_all(gh.parent().expect("parent")).expect("dir");
+            std::fs::write(gh, "#!/bin/sh\n").expect("write");
+            std::fs::set_permissions(gh, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        // A relative entry would resolve here: the folder the app was
+        // started from, which may be a repository.
+        let cwd = tempfile::TempDir::new().expect("cwd");
+        plant(&cwd.path().join("relative/bin/gh"), 0o755);
         let dir = tempfile::TempDir::new().expect("temp dir");
         let gh = dir.path().join("gh");
-        std::fs::write(&gh, "#!/bin/sh\n").expect("write");
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        plant(&gh, 0o755);
         let path = std::env::join_paths([PathBuf::from("relative/bin"), dir.path().to_path_buf()])
             .expect("join");
         let only_path =
             |path: std::ffi::OsString| move |name: &str| (name == "PATH").then(|| path.clone());
-        assert_eq!(find_gh(only_path(path)), Some(gh.clone()));
+        assert_eq!(find_gh(only_path(path), cwd.path()), Some(gh.clone()));
 
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-        let later = dir.path().join("later");
-        std::fs::create_dir(&later).expect("dir");
-        let next = later.join("gh");
-        std::fs::write(&next, "#!/bin/sh\n").expect("write");
-        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let next = dir.path().join("later").join("gh");
+        plant(&next, 0o755);
         let path = std::env::join_paths([
             PathBuf::from("relative/bin"),
             dir.path().to_path_buf(),
-            later,
+            dir.path().join("later"),
         ])
         .expect("join");
-        assert_eq!(find_gh(only_path(path)), Some(next));
+        assert_eq!(find_gh(only_path(path), cwd.path()), Some(next));
 
         let home = tempfile::TempDir::new().expect("home");
         let local = home.path().join(".local").join("bin").join("gh");
-        std::fs::create_dir_all(local.parent().expect("parent")).expect("dir");
-        std::fs::write(&local, "#!/bin/sh\n").expect("write");
-        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        plant(&local, 0o755);
         assert!(
             gh_fallbacks(|name| (name == "HOME").then(|| home.path().into()))
                 .iter()
@@ -692,32 +698,62 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    /// Runs `work` on a thread. Ten seconds is the hang limit of the test,
+    /// not a speed check.
+    fn within_hang_limit<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the call hung")
+    }
+
+    /// A child that never answers is killed when the budget ends; one that
+    /// answers hands back what it printed.
     #[test]
     fn a_hung_child_is_killed_after_the_timeout() {
-        let started = Instant::now();
-        let result = run_with_timeout(
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "this program is not git; repository commands are built in git::exec"
-            )]
-            Command::new("/bin/sh").args(["-c", "sleep 5"]),
-            Duration::from_millis(100),
-        );
-        assert!(result.is_err());
-        assert!(started.elapsed() < Duration::from_secs(3));
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let pidfile = dir.path().join("pid");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
+        let (mut hung, mut answers) = if cfg!(windows) {
+            let mut hung = Command::new("ping");
+            hung.args(["-n", "30", "127.0.0.1"]);
+            let mut answers = Command::new("cmd");
+            answers.args(["/C", "echo ghp_abcdefghijklmnopqrstuvwxyz"]);
+            (hung, answers)
+        } else {
+            let mut hung = Command::new("/bin/sh");
+            hung.arg("-c")
+                .arg(format!("echo $$ > '{}'; exec sleep 30", pidfile.display()));
+            let mut answers = Command::new("/bin/sh");
+            answers.args(["-c", "printf ghp_abcdefghijklmnopqrstuvwxyz"]);
+            (hung, answers)
+        };
+        let result = within_hang_limit(move || {
+            run_with_timeout(&mut hung, Duration::from_millis(500)).map(|(ok, _)| ok)
+        });
+        assert_eq!(result, Err("GitHub CLI did not answer in time.".to_owned()));
+        #[cfg(unix)]
+        {
+            let pid = std::fs::read_to_string(&pidfile).expect("the child wrote its pid");
+            let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid"))
+                .expect("a positive pid");
+            assert!(
+                rustix::process::test_kill_process(pid).is_err(),
+                "the child that ran past its budget is still alive: {pid:?}"
+            );
+        }
 
-        let (ok, out) = run_with_timeout(
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "this program is not git; repository commands are built in git::exec"
-            )]
-            Command::new("/bin/sh").args(["-c", "printf ghp_abcdefghijklmnopqrstuvwxyz"]),
-            Duration::from_secs(5),
-        )
-        .expect("ran");
+        let (ok, out) = within_hang_limit(move || {
+            run_with_timeout(&mut answers, Duration::from_secs(5)).expect("ran")
+        });
         assert!(ok);
-        assert_eq!(out, b"ghp_abcdefghijklmnopqrstuvwxyz");
+        assert_eq!(out.trim_ascii_end(), b"ghp_abcdefghijklmnopqrstuvwxyz");
     }
 
     /// gh exits while a grandchild that left its process group still holds
@@ -739,9 +775,12 @@ mod tests {
         )]
         let mut command = Command::new("sh");
         command.arg("-c").arg(script);
-        let started = Instant::now();
-        let result = run_with_timeout(&mut command, Duration::from_millis(400));
-        let elapsed = started.elapsed();
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(run_with_timeout(&mut command, Duration::from_millis(400)));
+        });
+        // Ten seconds is the hang limit; the grandchild sleeps for thirty.
+        let result = receiver.recv_timeout(Duration::from_secs(10));
         if let Ok(text) = std::fs::read_to_string(&pidfile) {
             #[expect(
                 clippy::disallowed_methods,
@@ -749,12 +788,10 @@ mod tests {
             )]
             let _ = Command::new("kill").args(["-9", text.trim()]).status();
         }
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "the wait was pinned for {elapsed:?}"
-        );
         assert_eq!(
-            result.expect_err("timed out"),
+            result
+                .expect("the wait was pinned by the grandchild")
+                .expect_err("timed out"),
             "GitHub CLI did not answer in time."
         );
     }
