@@ -874,18 +874,30 @@ fn on_screen(rect: egui::Rect) -> bool {
         && rect.center().y <= WINDOW_SIZE.y + 1.0
 }
 
+/// Buttons named `name` inside an open menu. The history's branch tags are
+/// buttons named after the same branches.
+fn menu_rows<'a, State>(
+    harness: &'a Harness<'_, State>,
+    name: &str,
+) -> Vec<egui_kittest::Node<'a>> {
+    buttons_labeled(harness, name)
+        .into_iter()
+        .filter(|node| {
+            std::iter::successors(
+                node.accesskit_node().parent(),
+                kittest::AccessKitNode::parent,
+            )
+            .any(|parent| parent.role() == Role::Menu)
+        })
+        .collect()
+}
+
 /// The opening frame is a sizing pass: rows sit at the origin and are disabled.
-/// A row is ready once it is on screen, off the bottom bar, and can take a click.
+/// A row is ready once it is on screen and can take a click.
 fn menu_row_ready<State>(harness: &Harness<'_, State>, name: &str) -> bool {
-    let bottom_y = bottom_bar_buttons(harness)
-        .first()
-        .map_or(f32::MAX, |rect| rect.center().y);
-    buttons_labeled(harness, name).iter().any(|node| {
-        let rect = node.rect();
-        on_screen(rect)
-            && (rect.center().y - bottom_y).abs() > 8.0
-            && !node.accesskit_node().is_disabled()
-    })
+    menu_rows(harness, name)
+        .iter()
+        .any(|node| on_screen(node.rect()) && !node.accesskit_node().is_disabled())
 }
 
 /// The menu popup measures on the opening frame. One extra step places it.
@@ -904,15 +916,15 @@ fn open_branch_menu(harness: &mut Harness<'static, ()>, marker: &str) {
     );
 }
 
-fn click_off_bar(harness: &mut Harness<'static, ()>, name: &str) {
-    off_bar(harness, name).click();
+fn click_menu_row(harness: &mut Harness<'static, ()>, name: &str) {
+    menu_row(harness, name).click();
     harness.step();
 }
 
 /// The selected row's center ignores a pointer click that jumps in from the bar.
 /// A press near the top of the row, then one a few points lower, is taken.
 fn click_selected_row(harness: &mut Harness<'static, ()>, name: &str) {
-    let rect = off_bar(harness, name).rect();
+    let rect = menu_row(harness, name).rect();
     let x = rect.center().x;
     for y in [rect.top() + 2.0, rect.top() + 6.0] {
         let pos = egui::pos2(x, y);
@@ -930,16 +942,12 @@ fn click_selected_row(harness: &mut Harness<'static, ()>, name: &str) {
     }
 }
 
-fn off_bar<'a>(harness: &'a Harness<'_, ()>, name: &str) -> egui_kittest::Node<'a> {
-    let bottom_y = bottom_bar_buttons(harness)[0].center().y;
-    let matches: Vec<_> = buttons_labeled(harness, name)
-        .into_iter()
-        .filter(|node| (node.rect().center().y - bottom_y).abs() > 8.0)
-        .collect();
+fn menu_row<'a>(harness: &'a Harness<'_, ()>, name: &str) -> egui_kittest::Node<'a> {
+    let matches = menu_rows(harness, name);
     assert_eq!(
         matches.len(),
         1,
-        "off-bar buttons named {name:?}\n{}",
+        "menu rows named {name:?}\n{}",
         button_dump(harness)
     );
     matches.into_iter().next().expect("menu row")
@@ -2486,14 +2494,14 @@ fn the_branch_menu_checks_out_another_branch_and_not_the_current_one() {
     open_branch_menu(&mut harness, "feature");
     assert_no_checkout(&actions.borrow());
     {
-        let current = off_bar(&harness, "main");
+        let current = menu_row(&harness, "main");
         assert!(
             selected_or_disabled(&current),
             "current row toggled={:?} disabled={}",
             current.accesskit_node().toggled(),
             current.accesskit_node().is_disabled()
         );
-        click_off_bar(&mut harness, "feature");
+        click_menu_row(&mut harness, "feature");
     }
     assert_only_checkout(&actions.borrow(), "feature");
 
@@ -2531,7 +2539,7 @@ fn the_branch_menu_checks_out_another_branch_and_not_the_current_one() {
         if menu_row_ready(&harness, "branch-59") {
             break;
         }
-        off_bar(&harness, "branch-59").scroll_to_me();
+        menu_row(&harness, "branch-59").scroll_to_me();
         harness.step();
     }
     assert!(
@@ -2539,7 +2547,7 @@ fn the_branch_menu_checks_out_another_branch_and_not_the_current_one() {
         "the last of sixty branches cannot be reached\n{}",
         button_dump(&harness)
     );
-    click_off_bar(&mut harness, "branch-59");
+    click_menu_row(&mut harness, "branch-59");
     assert_only_checkout(&actions.borrow(), "branch-59");
 }
 
@@ -2553,7 +2561,7 @@ fn a_branch_named_like_an_option_is_passed_through_unchanged() {
     let (mut harness, _drive, actions) = drive_repo(closed_repo(repo));
     open_branch_menu(&mut harness, "-switch");
     assert_no_checkout(&actions.borrow());
-    click_off_bar(&mut harness, "-switch");
+    click_menu_row(&mut harness, "-switch");
     {
         let borrowed = actions.borrow();
         assert_only_checkout(&borrowed, "-switch");
@@ -2591,7 +2599,7 @@ fn detached_and_unborn_heads_still_list_other_branches() {
         "detached menu did not list feature\n{}",
         button_dump(&harness)
     );
-    click_off_bar(&mut harness, "feature");
+    click_menu_row(&mut harness, "feature");
     assert_only_checkout(&actions.borrow(), "feature");
 
     let unborn = repo_at(
@@ -2608,14 +2616,14 @@ fn detached_and_unborn_heads_still_list_other_branches() {
     open_branch_menu(&mut harness, "feature");
     assert_no_checkout(&actions.borrow());
     {
-        let current = off_bar(&harness, "new");
+        let current = menu_row(&harness, "new");
         assert!(
             selected_or_disabled(&current),
             "unborn row toggled={:?} disabled={}",
             current.accesskit_node().toggled(),
             current.accesskit_node().is_disabled()
         );
-        click_off_bar(&mut harness, "feature");
+        click_menu_row(&mut harness, "feature");
     }
     assert_only_checkout(&actions.borrow(), "feature");
 

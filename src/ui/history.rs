@@ -1596,6 +1596,8 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         }
     }
     // Painted text is invisible to accesskit unless the widget carries it.
+    // A click lights the branch's lane and another puts it out, so a screen
+    // reader hears a toggle button and whether it is pressed.
     let response = ui
         .interact(
             chip.rect,
@@ -1607,7 +1609,8 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         toggle_lit_branch(ui, view_id, &chip.name);
         clear_selected_commit(ui, view_id);
     }
-    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, chip.names.as_str()));
+    response
+        .widget_info(|| WidgetInfo::selected(egui::Role::Button, true, lit, chip.names.as_str()));
 }
 
 fn chip_fill(palette: &Palette, color: usize, current: bool, lit: bool) -> Color32 {
@@ -1798,9 +1801,10 @@ mod tests {
 
         assert_eq!(glow_alpha(0.0, 0.0), GLOW_ALPHA_PEAK);
         assert_eq!(glow_alpha(GLOW_PERIOD, GLOW_WAVELENGTH), GLOW_ALPHA_PEAK);
-        // Half a period moves the crest half a wavelength down the branch.
+        // A quarter period moves the crest a quarter wavelength down the
+        // branch. Half of each would read the same if it moved up.
         assert_eq!(
-            glow_alpha(GLOW_PERIOD / 2.0, GLOW_WAVELENGTH / 2.0),
+            glow_alpha(GLOW_PERIOD / 4.0, GLOW_WAVELENGTH / 4.0),
             GLOW_ALPHA_PEAK
         );
 
@@ -1826,8 +1830,8 @@ mod tests {
             "half a wavelength should be dark"
         );
         assert!(
-            (crest_lobe(GLOW_PERIOD / 2.0, GLOW_WAVELENGTH / 2.0) - 1.0).abs() < 1.0e-5,
-            "after half a period the spark is half a wavelength further down"
+            (crest_lobe(GLOW_PERIOD / 4.0, GLOW_WAVELENGTH / 4.0) - 1.0).abs() < 1.0e-5,
+            "after a quarter period the spark is a quarter wavelength further down"
         );
         // The same distance behind the spark is brighter than ahead of it.
         let ahead = crest_lobe(0.0, 36.0);
