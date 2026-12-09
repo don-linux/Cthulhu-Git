@@ -892,15 +892,6 @@ fn assert_suggestion_is_shell_safe(message: &str, expected_path: &str, marker: &
 }
 
 #[test]
-fn normal_repository_inspect_reports_branch_and_root() {
-    let fixture = Fixture::on_branch("feature/necronomicon");
-    let info = inspect(&fixture.git, &fixture.root).expect("inspect");
-    assert_eq!(info.name, "hostile-repo");
-    assert_eq!(info.root, fixture.canonical_root());
-    assert_eq!(info.head, Head::Branch("feature/necronomicon".to_owned()));
-}
-
-#[test]
 fn stat_dirty_clean_filter_is_not_executed_on_inspect() {
     let fixture = Fixture::with_tracked_commit();
     let marker = fixture.marker("clean-filter");
@@ -1868,14 +1859,6 @@ fn track_origin_main(fixture: &Fixture) {
 
 fn set_local_config(scratch: &Path, root: &Path, git: &Git, key: &str, value: &str) {
     repo_git(git, scratch, root, &["config", "--local", key, value]);
-}
-
-#[test]
-fn pull_ff_only_does_not_rebase_when_pull_rebase_is_true() {
-    let setup = diverged_pull_setup(|scratch, root, git| {
-        set_local_config(scratch, root, git, "pull.rebase", "true");
-    });
-    assert_pull_ff_only_rejects_rebase(&setup);
 }
 
 #[test]

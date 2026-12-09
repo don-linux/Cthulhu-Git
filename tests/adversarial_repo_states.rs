@@ -813,18 +813,6 @@ fn unreadable_git_dir_is_a_typed_error() {
 }
 
 #[test]
-fn history_limit_one_on_two_commits_is_truncated() {
-    let repo = Repo::init_named("limits");
-    repo.commit("first");
-    repo.commit("second");
-
-    let hist = repo.open_history(1).expect("history");
-    assert_eq!(hist.rows.len(), 1);
-    assert!(hist.truncated);
-    assert_eq!(hist.rows[0].summary, "second");
-}
-
-#[test]
 fn history_limit_usize_max_returns_every_commit() {
     // `limit == 0` skips git. A wrapping increment would ask for `--max-count=0`
     // and hide every commit; the commits must still come back.

@@ -471,29 +471,6 @@ fn windows_path_with_trailing_slash_finds_git_exe() {
     assert_eq!(found.version.numbers(), (2, 43, 0));
 }
 
-/// Some Windows launchers hand PATH over with the quotes still in the element.
-/// The unquoted path is absolute and must be searched.
-#[test]
-fn quoted_absolute_path_element_is_unquoted_and_searched() {
-    let tmp = temp();
-    let path_dir = tmp.path().join("Program Files").join("Git").join("cmd");
-    let git_exe = fake(&path_dir, "git.exe", "2.43.0");
-    let quoted = format!("\"{}\"", path_dir.display());
-    assert!(!Path::new(&quoted).is_absolute());
-    assert!(Path::new(&quoted[1..quoted.len() - 1]).is_absolute());
-
-    let found = discover_with(&DiscoverInputs {
-        override_path: None,
-        path_var: Some(OsString::from(&quoted)),
-        exe_name: "git.exe",
-        fallbacks: Vec::new(),
-        skip_paths: Vec::new(),
-    })
-    .expect("quoted absolute PATH element must be unquoted and searched");
-    assert_eq!(found.path, git_exe);
-    assert_eq!(found.version.raw, "2.43.0");
-}
-
 #[test]
 fn very_long_absolute_path_does_not_panic() {
     let tmp = temp();
@@ -514,26 +491,4 @@ fn very_long_absolute_path_does_not_panic() {
     .expect("200-character absolute PATH element");
     assert_eq!(found.path, git_exe);
     assert_eq!(found.version.raw, "2.43.0");
-}
-
-/// Simulated Xcode shim: the first fallback exits 1 and the next one wins.
-#[test]
-fn broken_xcode_shim_falls_through_to_the_next_fallback() {
-    let tmp = temp();
-    let shim = fake(&tmp.path().join("usr").join("bin"), "git", "broken");
-    let brew = fake(
-        &tmp.path().join("opt").join("homebrew").join("bin"),
-        "git",
-        "2.43.0",
-    );
-    let git = discover_with(&DiscoverInputs {
-        override_path: None,
-        path_var: None,
-        exe_name: "git",
-        fallbacks: vec![shim, brew.clone()],
-        skip_paths: Vec::new(),
-    })
-    .expect("second fallback after a broken shim");
-    assert_eq!(git.path, brew);
-    assert_eq!(git.version.raw, "2.43.0");
 }

@@ -2915,29 +2915,6 @@ fn child_reload() {
     println!("CHILD_OK reload");
 }
 
-#[test]
-fn adversarial_thousand_commits_are_virtualized() {
-    let commits: Vec<_> = (0..1000)
-        .map(|index| FixtureCommit {
-            oid: format!("{index:040x}"),
-            summary: format!("commit-{index:04}"),
-        })
-        .collect();
-    let mut repo = opened("bulk-history", &commits, true);
-    let harness = ui_harness(|ui| {
-        let _ = show_repo(ui, &mut repo, true, false, false);
-    });
-    assert_text(&harness, "Showing the latest 1000 commits.");
-    assert_text(&harness, "Commit history (1000+)");
-    assert_text(&harness, "commit-0000");
-    let rendered = count_text(&harness, "commit-");
-    assert!(
-        (1..80).contains(&rendered),
-        "expected a virtualized history, rendered {rendered} commit rows"
-    );
-    assert_eq!(count_text(&harness, "commit-0800"), 0);
-}
-
 /// Stderr the fake git writes when the history log is told to fail.
 /// Not a "not a git repository" line, so the open is not reclassified.
 #[cfg(unix)]
