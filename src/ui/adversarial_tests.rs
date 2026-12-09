@@ -1338,33 +1338,33 @@ fn child_missing_recent() {
     settings.save_to(&settings_path()).expect("seed settings");
     fs::remove_dir(&gone).expect("delete recent dir");
 
+    // The card is the only button named after the folder; the error names it too.
+    let cards = |harness: &Harness<'_, CthulhuApp>| {
+        harness
+            .query_all_by_role(Role::Button)
+            .filter(|node| button_label(node).contains("gone-recent-rlyeh"))
+            .count()
+    };
     let mut harness = app_harness(None);
     settle_open(&mut harness);
     assert_home(&harness);
-
-    if count_text(&harness, "gone-recent-rlyeh") > 0 {
-        let quiet_before_click = harness.state().error.is_none();
-        {
-            let row = harness
-                .query_all_by_label_contains("gone-recent-rlyeh")
-                .next()
-                .expect("recent row");
-            // At the minimum window the card sits below the fold, where a
-            // pointer click lands outside the scroll area's visible rect.
-            row.click_accesskit();
-        }
-        settle_open(&mut harness);
-        assert_home(&harness);
-        assert_text(&harness, "is not a directory");
-        if quiet_before_click {
-            let still_listed = count_text(&harness, "gone-recent-rlyeh") > 0;
-            println!(
-                "\nFINDING stale recent is listed with no error until it is clicked; still listed after the error: {still_listed}"
-            );
-        }
-    } else {
-        println!("\nFINDING stale recent was removed from the home screen before a click");
+    // An unplugged disk is not a deleted repository: the card stays, quiet,
+    // until it is opened, and stays after the error.
+    assert_eq!(cards(&harness), 1, "{}", button_dump(&harness));
+    assert_eq!(harness.state().error, None);
+    {
+        let row = harness
+            .query_all_by_role(Role::Button)
+            .find(|node| button_label(node).contains("gone-recent-rlyeh"))
+            .expect("recent card");
+        // At the minimum window the card sits below the fold, where a
+        // pointer click lands outside the scroll area's visible rect.
+        row.click_accesskit();
     }
+    settle_open(&mut harness);
+    assert_home(&harness);
+    assert_text(&harness, "is not a directory");
+    assert_eq!(cards(&harness), 1, "{}", button_dump(&harness));
     println!("CHILD_OK missing_recent");
 }
 
