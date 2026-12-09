@@ -101,7 +101,7 @@ fn a_broken_git_is_named_once_on_home_and_in_about() {
 }
 
 #[test]
-#[ignore = "helper run by a_broken_git_is_named_once_on_home_and_in_about; isolated settings folder"]
+#[ignore = "helper run by a_broken_git_is_named_once_on_home_and_in_about; a git and HOME of its own"]
 fn child_a_broken_git_is_named_once_on_home_and_in_about() {
     if !spawned() {
         return;
@@ -164,7 +164,7 @@ fn leaving_the_terminal_reads_what_it_changed() {
 }
 
 #[test]
-#[ignore = "helper run by leaving_the_terminal_reads_what_it_changed; isolated settings folder"]
+#[ignore = "helper run by leaving_the_terminal_reads_what_it_changed; a git and HOME of its own"]
 fn child_leaving_the_terminal_reads_what_it_changed() {
     if !spawned() {
         return;
@@ -820,7 +820,7 @@ fn a_loading_history_shows_opening_history_then_the_rows() {
 }
 
 #[test]
-#[ignore = "helper run by a_loading_history_shows_opening_history_then_the_rows; isolated settings folder"]
+#[ignore = "helper run by a_loading_history_shows_opening_history_then_the_rows; a git and HOME of its own"]
 fn child_a_loading_history_shows_opening_history_then_the_rows() {
     if !spawned() {
         return;
@@ -860,7 +860,7 @@ fn a_failed_history_keeps_the_repository_open() {
 }
 
 #[test]
-#[ignore = "helper run by a_failed_history_keeps_the_repository_open; isolated settings folder"]
+#[ignore = "helper run by a_failed_history_keeps_the_repository_open; a git and HOME of its own"]
 fn child_a_failed_history_keeps_the_repository_open() {
     if !spawned() {
         return;
@@ -959,7 +959,7 @@ fn going_home_while_the_history_loads_keeps_settings() {
 }
 
 #[test]
-#[ignore = "helper run by going_home_while_the_history_loads_keeps_settings; isolated settings folder"]
+#[ignore = "helper run by going_home_while_the_history_loads_keeps_settings; a git and HOME of its own"]
 fn child_going_home_while_the_history_loads_keeps_settings() {
     if !spawned() {
         return;
@@ -1008,7 +1008,7 @@ fn a_second_open_never_shows_the_first_repositorys_history() {
 }
 
 #[test]
-#[ignore = "helper run by a_second_open_never_shows_the_first_repositorys_history; isolated settings folder"]
+#[ignore = "helper run by a_second_open_never_shows_the_first_repositorys_history; a git and HOME of its own"]
 fn child_a_second_open_never_shows_the_first_repositorys_history() {
     if !spawned() {
         return;
@@ -1065,7 +1065,7 @@ fn launch_shows_the_window_while_a_slow_open_runs() {
 }
 
 #[test]
-#[ignore = "helper run by launch_shows_the_window_while_a_slow_open_runs; isolated settings folder"]
+#[ignore = "helper run by launch_shows_the_window_while_a_slow_open_runs; a git and HOME of its own"]
 fn child_launch_shows_the_window_while_a_slow_open_runs() {
     if !spawned() {
         return;
@@ -1110,7 +1110,7 @@ fn the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
 }
 
 #[test]
-#[ignore = "helper run by the_history_in_flight_outlives_a_failed_open_and_a_new_selection; isolated settings folder"]
+#[ignore = "helper run by the_history_in_flight_outlives_a_failed_open_and_a_new_selection; a git and HOME of its own"]
 fn child_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
     if !spawned() {
         return;
