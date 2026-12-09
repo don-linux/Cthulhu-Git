@@ -286,37 +286,6 @@ fn assert_subject_preserved(summary: &str) {
     assert!(!hist.truncated);
 }
 
-/// A bare repo is a repository. Opening it yields a branch/HEAD, or a typed
-/// error that says the repository is bare — not "not a git repository".
-fn assert_bare_open(result: Result<RepoInfo, GitError>, canonical: &Path, head: &Head) {
-    match result {
-        Ok(info) => {
-            assert_eq!(info.root, canonical);
-            assert_eq!(&info.head, head);
-            let expected_name = canonical
-                .file_name()
-                .expect("bare repo name")
-                .to_string_lossy();
-            assert_eq!(info.name, expected_name);
-        }
-        Err(error) => {
-            let message = error.to_string();
-            assert!(
-                !matches!(error, GitError::NotARepository(_)),
-                "bare repository must not be NotARepository: {message}"
-            );
-            assert!(
-                !message.contains("is not inside a Git repository"),
-                "bare repository must not be described as missing: {message}"
-            );
-            assert!(
-                message.to_ascii_lowercase().contains("bare"),
-                "expected a usable RepoInfo or an error that acknowledges a bare repository, got {message}"
-            );
-        }
-    }
-}
-
 #[test]
 fn nul_byte_in_commit_subject_stays_in_history() {
     // "nul" is a reserved device name on Windows, so the directory cannot be called that.
@@ -456,40 +425,40 @@ fn submodule_reports_submodule_root() {
     assert_eq!(info.head, Head::Branch("main".to_owned()));
 }
 
+/// A bare repository opens at its git folder: a clone with its branch, and
+/// a fresh `init --bare` with its unborn one.
 #[test]
-fn bare_clone_is_not_reported_as_not_a_repository() {
+fn a_bare_repository_opens_at_its_git_dir() {
     let repo = Repo::with_commit();
-    let bare = repo.tmp.path().join("demo.git");
-    let bare_arg = bare.to_str().expect("utf8").to_owned();
+    let clone = repo.tmp.path().join("demo.git");
+    let clone_arg = clone.to_str().expect("utf8").to_owned();
     let src = repo.root.to_str().expect("utf8").to_owned();
     let cwd = repo.tmp.path().to_path_buf();
-    repo.git_at(&cwd, &["clone", "--bare", &src, &bare_arg]);
-    assert_eq!(
-        repo.git_at(&bare, &["rev-parse", "--is-bare-repository"]),
-        "true"
-    );
+    repo.git_at(&cwd, &["clone", "--bare", &src, &clone_arg]);
+    let empty = Repo::init_bare();
 
-    let canonical = dunce::canonicalize(&bare).expect("canonical bare");
-    assert_bare_open(
-        inspect(&repo.git, &bare),
-        &canonical,
-        &Head::Branch("main".to_owned()),
-    );
-}
-
-#[test]
-fn bare_init_is_not_reported_as_not_a_repository() {
-    let repo = Repo::init_bare();
-    assert_eq!(
-        repo.git(&["rev-parse", "--is-bare-repository"]),
-        "true",
-        "fixture is not bare"
-    );
-    assert_bare_open(
-        inspect(&repo.git, &repo.root),
-        &repo.canonical(),
-        &Head::Unborn("main".to_owned()),
-    );
+    let cases = [
+        (&repo, clone.as_path(), Head::Branch("main".to_owned())),
+        (
+            &empty,
+            empty.root.as_path(),
+            Head::Unborn("main".to_owned()),
+        ),
+    ];
+    for (owner, bare, head) in cases {
+        let case = bare.display();
+        assert_eq!(
+            owner.git_at(bare, &["rev-parse", "--is-bare-repository"]),
+            "true",
+            "{case}"
+        );
+        let canonical = dunce::canonicalize(bare).expect("canonical bare");
+        let info = inspect(&owner.git, bare).unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(info.root, canonical, "{case}");
+        assert_eq!(info.head, head, "{case}");
+        let name = canonical.file_name().expect("bare repo name");
+        assert_eq!(info.name, name.to_string_lossy(), "{case}");
+    }
 }
 
 fn missing_gitdir() -> &'static str {
@@ -541,36 +510,17 @@ fn broken_gitfile_is_a_typed_error() {
     let _ = error.to_string();
 }
 
+/// Git does not recognize a `.git` whose `HEAD` is not a ref.
 #[test]
-fn garbage_head_is_typed_error_or_unborn() {
+fn a_corrupt_head_is_not_a_repository() {
     let repo = Repo::with_commit();
     fs::write(repo.root.join(".git/HEAD"), "this is not a ref\n").expect("write HEAD");
 
-    match inspect(&repo.git, &repo.root) {
-        Ok(info) => {
-            assert!(
-                matches!(info.head, Head::Unborn(_) | Head::Detached { .. }),
-                "garbage HEAD must not look like a normal branch, got {:?}",
-                info.head
-            );
-            let hist = repo.graph_from(&info, 5);
-            if let Err(error) = hist {
-                let _ = error.to_string();
-            }
-        }
-        Err(error) => {
-            assert!(
-                matches!(
-                    error,
-                    GitError::Command { .. }
-                        | GitError::Rejected { .. }
-                        | GitError::NotARepository(_)
-                ),
-                "typed error, got {error:?}"
-            );
-            let _ = error.to_string();
-        }
-    }
+    let error = inspect(&repo.git, &repo.root).expect_err("garbage HEAD");
+    assert!(
+        matches!(&error, GitError::NotARepository(path) if path == &repo.canonical()),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -725,7 +675,7 @@ impl Drop for ModeRestore {
 
 #[cfg(unix)]
 #[test]
-fn unreadable_git_dir_is_a_typed_error() {
+fn an_unreadable_git_folder_is_not_a_repository() {
     let repo = Repo::init_named("noperm");
     let git_dir = repo.root.join(".git");
     let _restore = ModeRestore::lock_down(&git_dir);
@@ -733,19 +683,11 @@ fn unreadable_git_dir_is_a_typed_error() {
     if File::open(&git_dir).is_ok() {
         return;
     }
-
     let error = inspect(&repo.git, &repo.root).expect_err("unreadable .git");
     assert!(
-        matches!(
-            error,
-            GitError::NotARepository(_)
-                | GitError::Command { .. }
-                | GitError::Rejected { .. }
-                | GitError::Spawn(_)
-        ),
-        "typed error, got {error:?}"
+        matches!(&error, GitError::NotARepository(path) if path == &repo.canonical()),
+        "{error:?}"
     );
-    let _ = error.to_string();
 }
 
 #[test]
