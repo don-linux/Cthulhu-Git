@@ -784,6 +784,7 @@ fn a_saved_token_cannot_be_undone_back_into_the_field() {
     );
 }
 
+#[cfg(unix)]
 const GITHUB_BUTTONS: [&str; 5] = [
     "Save",
     "Import from GitHub CLI",
@@ -792,11 +793,13 @@ const GITHUB_BUTTONS: [&str; 5] = [
     "Remove token",
 ];
 
+#[cfg(unix)]
 /// Whether each of [`GITHUB_BUTTONS`] is enabled.
 fn github_buttons(harness: &Harness<'_, ()>) -> [bool; 5] {
     GITHUB_BUTTONS.map(|label| !harness.get_by_label(label).accesskit_node().is_disabled())
 }
 
+#[cfg(unix)]
 /// Waits for the keychain or GitHub CLI task, stepping the frames that collect it.
 fn finish_github_task(harness: &mut Harness<'_, ()>, github: &RefCell<GitHubAuth>) {
     for _ in 0..500 {
