@@ -32,7 +32,7 @@ pub(super) const WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
 pub(super) const PIXELS_PER_POINT: f32 = 2.0;
 
 /// `true` when creating a temp directory failed because the quota is exhausted.
-pub(super) fn is_quota(error: &std::io::Error) -> bool {
+fn is_quota(error: &std::io::Error) -> bool {
     error.kind() == ErrorKind::QuotaExceeded
         || error.raw_os_error() == Some(122)
         || error.to_string().to_ascii_lowercase().contains("quota")
@@ -215,7 +215,7 @@ pub(super) fn repo_at(name: &str, head: Head, branches: Vec<ListedBranch>) -> Op
 
 pub(super) type ActionLog = Rc<RefCell<Vec<Action>>>;
 
-pub(super) fn about_info() -> AboutInfo {
+fn about_info() -> AboutInfo {
     AboutInfo {
         version: "0.0.0-test".to_owned(),
         version_date: "2026-01-01".to_owned(),
@@ -295,7 +295,7 @@ pub(super) fn button_dump<State>(harness: &Harness<'_, State>) -> String {
         .join("\n")
 }
 
-pub(super) fn label_values<State>(harness: &Harness<'_, State>) -> BTreeSet<String> {
+fn label_values<State>(harness: &Harness<'_, State>) -> BTreeSet<String> {
     harness
         .query_all_by_role(Role::Label)
         .filter_map(|node| node.value())
@@ -304,7 +304,7 @@ pub(super) fn label_values<State>(harness: &Harness<'_, State>) -> BTreeSet<Stri
 
 /// How far a tip may sit from the control. The popup is the gap plus the
 /// frame, not a label on the other side of the window.
-pub(super) const TOOLTIP_REACH: f32 = 32.0;
+const TOOLTIP_REACH: f32 = 32.0;
 
 /// Hover `rect` and wait out egui's tooltip delay. Default `step_dt` is 0.25s.
 ///
@@ -341,7 +341,7 @@ pub(super) fn hover_tooltip<State>(harness: &mut Harness<'_, State>, rect: egui:
 /// egui 0.37 parents the popup under the button in the accesskit tree, so
 /// ancestry alone cannot tell the tip from the button's own name. A label
 /// whose center sits inside the button is the control; one outside is the tip.
-pub(super) fn tooltip_for_button<State>(
+fn tooltip_for_button<State>(
     harness: &Harness<'_, State>,
     button_id: egui::accesskit::NodeId,
     before: &BTreeSet<String>,
@@ -365,10 +365,7 @@ pub(super) fn tooltip_for_button<State>(
         .collect()
 }
 
-pub(super) fn node_is_under(
-    node: &egui_kittest::Node<'_>,
-    ancestor: egui::accesskit::NodeId,
-) -> bool {
+fn node_is_under(node: &egui_kittest::Node<'_>, ancestor: egui::accesskit::NodeId) -> bool {
     let mut current = Some(*node);
     while let Some(node) = current {
         if node.accesskit_node().locate().0 == ancestor {
@@ -419,7 +416,7 @@ pub(super) fn assert_exact(actions: &[Action], expected: &[&str]) {
 }
 
 /// One lane, each commit the parent of the one above it, `main` on the newest.
-pub(super) fn linear_graph(commits: &[FixtureCommit]) -> cthulhu_git::git::HistoryGraph {
+fn linear_graph(commits: &[FixtureCommit]) -> cthulhu_git::git::HistoryGraph {
     let inputs: Vec<GraphCommit> = commits
         .iter()
         .enumerate()
@@ -436,7 +433,7 @@ pub(super) fn linear_graph(commits: &[FixtureCommit]) -> cthulhu_git::git::Histo
     layout_graph(&inputs, &graph_tips(commits))
 }
 
-pub(super) fn graph_tips(commits: &[FixtureCommit]) -> Vec<GraphTip> {
+fn graph_tips(commits: &[FixtureCommit]) -> Vec<GraphTip> {
     commits
         .first()
         .map(|commit| GraphTip {
