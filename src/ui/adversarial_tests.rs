@@ -3201,6 +3201,57 @@ fn graph_failure_keeps_repository() {
     );
     assert_last_repository(&root);
     assert_one_history_log(&link, &root);
+
+    // The table says the history failed, also once the banner is gone.
+    harness.state_mut().error = None;
+    harness.step();
+    assert_exact_label(&harness, "The history could not be read.");
+    assert_eq!(
+        count_text(&harness, "No commits yet."),
+        0,
+        "{}",
+        visible_text(&harness)
+    );
+
+    // A load that succeeds clears the banner of the failure before it.
+    harness.state_mut().error = Some(message);
+    write_single_case(&link, "ok", "row-failure", "detail-failure");
+    fs::write(sidecar(&link, ".feature"), "").expect("feature sidecar");
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .start_sync(&ctx, super::SyncCommand::Reload);
+    settle_sync(&mut harness);
+    if let Screen::Repo(repo) = &mut harness.state_mut().screen {
+        for listed in &mut repo.branches {
+            listed.checked = true;
+        }
+    }
+    let drawn = |harness: &Harness<'_, CthulhuApp>| match &harness.state().screen {
+        Screen::Repo(repo) => repo.graph_selection.len(),
+        Screen::Home => 0,
+    };
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        if drawn(&harness) == 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(drawn(&harness), 2, "the second history load did not land");
+    assert_eq!(
+        harness.state().error,
+        None,
+        "the old failure's banner stayed"
+    );
+    harness.step();
+    assert_text(&harness, "row-failure");
+    assert_eq!(
+        count_text(&harness, "could not be read"),
+        0,
+        "{}",
+        visible_text(&harness)
+    );
     println!("CHILD_OK graph_failure");
 }
 

@@ -247,9 +247,13 @@ pub fn show(
     avatars: &mut AvatarService,
     loading: bool,
 ) -> HistoryOutput {
-    // While this view's log is still running, an empty table is not "no commits".
+    // While this view's log is still running, or after it failed, an empty
+    // table is not "no commits". The banner says why; a later sync may clear
+    // it, and this line stays until a load succeeds.
     let empty = if loading {
         "Opening history…"
+    } else if repo.history_failure.is_some() {
+        "The history could not be read."
     } else {
         empty_history(&repo.branches, repo.detached_oid.is_some())
     };
