@@ -217,8 +217,9 @@ pub(crate) const UTF8_OUTPUT: &str = "--encoding=UTF-8";
 /// The record is not NUL-terminated. A NUL inside the message stays in
 /// `message` instead of cutting the record short.
 ///
-/// `--no-textconv` and `--no-ext-diff` are set so a repository diff driver
-/// cannot run while the commit is only being displayed.
+/// No patch is printed, so git runs no diff driver here. `--no-textconv` and
+/// `--no-ext-diff` keep a repository's driver from running if a patch is
+/// ever added: displaying a commit never runs repository code.
 pub fn latest_commit(
     git: &Git,
     root: &Path,
@@ -354,8 +355,9 @@ const HOVER_FORMAT: &str =
 /// a normal diff. A commit with one parent is unchanged. Tag lookup is a
 /// second local command; if it fails the commit is still returned.
 ///
-/// `--no-textconv` and `--no-ext-diff` keep a repo-local `diff.<driver>`
-/// from executing when the hover opens. `-M` detects renames only: with
+/// `--numstat` counts the stored contents and runs no diff driver.
+/// `--no-textconv` and `--no-ext-diff` keep a repo-local `diff.<driver>` from
+/// running if a patch is ever requested here. `-M` detects renames only: with
 /// `diff.renames=copies` a copy would be listed as a rename of its source,
 /// and its patch would show the source's changes. `--root` lists a root
 /// commit's files even when the user set `log.showRoot=false`.

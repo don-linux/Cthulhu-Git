@@ -58,6 +58,8 @@ fn commit_glance(git: &Git, root: &Path, head: &Head) -> Result<Option<CommitGla
     }
 
     // Date first, so a unit separator inside the subject stays in the subject.
+    // No patch is printed; the diff flags keep a repository's driver out if
+    // one ever is.
     let args = [
         "log",
         "-1",
