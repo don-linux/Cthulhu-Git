@@ -105,7 +105,7 @@ impl AboutInfo {
     /// One block for a bug report. The repository URL is included as stored.
     pub fn copy_text(&self) -> String {
         format!(
-            "Cthulhu-Git {version}\nVersion date: {date}\nCommit: {commit}\nLicense: {license}\nGit: {git}\n{repository}",
+            "Cthulhu Git {version}\nVersion date: {date}\nCommit: {commit}\nLicense: {license}\nGit: {git}\n{repository}",
             version = self.version,
             date = self.version_date,
             commit = self.commit,
@@ -470,7 +470,7 @@ fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
     ui.add_space(PAGE_TOP);
     centered_text(
         ui,
-        RichText::new("Cthulhu-Git")
+        RichText::new("Cthulhu Git")
             .size(TITLE_SIZE)
             .strong()
             .color(palette.text),

@@ -266,7 +266,7 @@ pub fn app_logo(ui: &mut Ui, size: f32) -> Response {
     ui.add(
         Image::new(&texture)
             .fit_to_exact_size(Vec2::splat(size))
-            .alt_text("Cthulhu-Git logo"),
+            .alt_text("Cthulhu Git logo"),
     )
 }
 

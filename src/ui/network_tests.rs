@@ -1092,8 +1092,8 @@ fn unknown_font_name_is_reported_and_does_not_pick_a_bundled_id() {
 fn about_puts_the_copyright_opposite_copy_version_info() {
     let (mut harness, _github, _actions) = open_settings();
     click_label(&mut harness, "About");
-    let title = harness.get_by_label("Cthulhu-Git").rect();
-    let logo = harness.get_by_label("Cthulhu-Git logo").rect();
+    let title = harness.get_by_label("Cthulhu Git").rect();
+    let logo = harness.get_by_label("Cthulhu Git logo").rect();
     let subtitle = harness.get_by_label(env!("CARGO_PKG_DESCRIPTION")).rect();
     assert!(
         logo.top() > title.bottom() && subtitle.top() > logo.bottom(),
