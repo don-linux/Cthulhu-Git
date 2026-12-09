@@ -227,35 +227,10 @@ fn snapshot_ppids() -> HashMap<u32, u32> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    #[test]
-    fn reap_returns_after_the_leader_has_exited() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut child = std::process::Command::new("true")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("true");
-        let pid = child.id();
-        child.wait().expect("reap true");
-
-        let raw = i32::try_from(pid).expect("pid fits in i32");
-        let parsed = rustix::process::Pid::from_raw(raw).expect("nonzero pid");
-        assert_eq!(
-            rustix::process::getpgid(Some(parsed)).expect_err("pid is gone"),
-            rustix::io::Errno::SRCH
-        );
-        // ESRCH must not skip the group signal: an exited leader can still
-        // have grandchildren. `kill_process_group` is a no-op when the group
-        // is already empty, which is this `true` process.
-        super::reap_process_tree(pid);
-    }
-
-    /// A process left in the group of a leader that has exited, and is not
-    /// reaped yet, is stopped: what `capture` does with git's helpers.
+    /// A process left in the group of a leader that has exited is stopped:
+    /// what `capture` does with git's helpers. Unreaped, the leader still owns
+    /// its pid. Reaped, the pid is free and `getpgid` answers ESRCH while the
+    /// group still has a member, which must not skip the signal.
     #[test]
     fn killing_the_group_after_the_leader_has_exited_stops_what_is_left() {
         use std::os::unix::process::CommandExt;
@@ -277,30 +252,39 @@ mod tests {
                 .spawn()
                 .expect("sleep")
         };
-        let mut leader = sleep(0);
-        let mut helper = sleep(leader.id());
-        let pid = rustix::process::Pid::from_child(&leader);
-        kill_process(pid, Signal::KILL).expect("stop the leader");
-        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-        let exited = waitid(WaitId::Pid(pid), options).expect("waitid");
-        assert!(exited.is_some(), "the leader has exited");
-
-        super::kill_group(leader.id());
-
-        let started = std::time::Instant::now();
-        let status = loop {
-            if let Some(status) = helper.try_wait().expect("try_wait") {
-                break Some(status);
+        for reaped in [false, true] {
+            let mut leader = sleep(0);
+            let mut helper = sleep(leader.id());
+            let pid = rustix::process::Pid::from_child(&leader);
+            kill_process(pid, Signal::KILL).expect("stop the leader");
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+            let exited = waitid(WaitId::Pid(pid), options).expect("waitid");
+            assert!(exited.is_some(), "reaped {reaped}: the leader has exited");
+            if reaped {
+                leader.wait().expect("reap the leader");
             }
-            if started.elapsed() > std::time::Duration::from_secs(2) {
-                let _ = helper.kill();
-                let _ = helper.wait();
-                break None;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        leader.wait().expect("reap the leader");
-        let signal = status.and_then(|status| status.signal());
-        assert_eq!(signal, Some(9), "the helper was left running: {status:?}");
+
+            super::kill_group(leader.id());
+
+            let started = std::time::Instant::now();
+            let status = loop {
+                if let Some(status) = helper.try_wait().expect("try_wait") {
+                    break Some(status);
+                }
+                if started.elapsed() > std::time::Duration::from_secs(2) {
+                    let _ = helper.kill();
+                    let _ = helper.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            leader.wait().expect("reap the leader");
+            let signal = status.and_then(|status| status.signal());
+            assert_eq!(
+                signal,
+                Some(9),
+                "reaped {reaped}: the helper was left running: {status:?}"
+            );
+        }
     }
 }
