@@ -682,7 +682,7 @@ pub fn gh_cli_token() -> Result<Token, String> {
     text.zeroize();
     bytes.zeroize();
     if !signed_in {
-        return Err("GitHub CLI is not signed in to github.com (run `gh auth login`).".to_owned());
+        return Err("GitHub CLI is not signed in to github.com (run: gh auth login).".to_owned());
     }
     token.ok_or_else(|| "GitHub CLI did not print a token.".to_owned())
 }

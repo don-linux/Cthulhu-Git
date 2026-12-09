@@ -676,7 +676,7 @@ fn github_page(
         });
         ui.horizontal(|ui| {
             if text_button(ui, "Import from GitHub CLI", !busy)
-                .on_hover_text("Runs `gh auth token` and fills the field. Nothing is saved yet.")
+                .on_hover_text("Runs gh auth token and fills the field. Nothing is saved yet.")
                 .clicked()
             {
                 github.import_gh(ui.ctx());

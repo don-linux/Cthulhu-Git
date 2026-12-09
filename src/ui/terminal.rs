@@ -198,7 +198,7 @@ fn windows_shell_argv(
             });
         }
     }
-    Err("Could not find an absolute PowerShell.".to_owned())
+    Err("Could not find PowerShell.".to_owned())
 }
 
 /// alacritty builds the ConPTY command line by pasting the program in
