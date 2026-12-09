@@ -37,7 +37,8 @@ use std::thread;
 use std::time::Duration;
 
 use cthulhu_git::git::{
-    self, Branch, CommitDetail, Git, GraphCandidate, GraphTip, Head, HistoryGraph, RepoInfo,
+    self, Branch, CommitDetail, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph,
+    RepoInfo,
 };
 use cthulhu_git::github::{self as gh, GitHubRepo};
 use cthulhu_git::settings::{HistoryColumns, Settings, SettingsError};
@@ -137,7 +138,7 @@ enum Screen {
     Repo(Box<OpenedRepo>),
 }
 
-type OpenResult = Result<Refreshed, String>;
+type OpenResult = Result<Refreshed, GitError>;
 
 struct Opening {
     path: PathBuf,
@@ -400,7 +401,11 @@ impl CthulhuApp {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
-                Err("Opening stopped unexpectedly. Try again.".to_owned())
+                // A worker that died says nothing about the folder: it stays
+                // the last repository.
+                self.opening = None;
+                self.error = Some("Opening stopped unexpectedly. Try again.".to_owned());
+                return;
             }
         };
         let Some(opening) = self.opening.take() else {
@@ -453,9 +458,16 @@ impl CthulhuApp {
                 }));
                 true
             }
-            Err(message) => {
-                self.error = Some(message);
-                if self.settings.last_repository.as_deref() == Some(path) {
+            Err(error) => {
+                self.error = Some(error.to_string());
+                // Only a folder that is gone, or no longer a repository, is
+                // forgotten. Git missing, slow or failing on it says nothing
+                // about the folder, and the next launch should try it again.
+                let gone = matches!(
+                    error,
+                    GitError::NotADirectory(_) | GitError::NotARepository(_)
+                );
+                if gone && self.settings.last_repository.as_deref() == Some(path) {
                     self.update_settings(|settings| {
                         if settings.last_repository.as_deref() == Some(path) {
                             settings.forget_last_repository();
@@ -773,20 +785,16 @@ fn scan_glances(paths: Vec<PathBuf>, sender: Sender<GlanceMsg>, ctx: egui::Conte
 /// Repository chrome. The history graph is not built here, so a log failure
 /// does not reject the open or forget the repository.
 fn load(path: &Path) -> OpenResult {
-    let git = Git::discover().map_err(|error| error.to_string())?;
-    reload_repo(&git, path)
+    reload_repo(&Git::discover()?, path)
 }
 
 /// HEAD, branches and the latest commit, without rebuilding the graph.
-fn reload_repo(git: &Git, path: &Path) -> Result<Refreshed, String> {
-    let info = git::inspect(git, path).map_err(|error| error.to_string())?;
-    let branches = git::branches(git, &info.root, &info.head).map_err(|error| error.to_string())?;
-    let latest =
-        git::latest_commit(git, &info.root, &info.head).map_err(|error| error.to_string())?;
+fn reload_repo(git: &Git, path: &Path) -> OpenResult {
+    let info = git::inspect(git, path)?;
+    let branches = git::branches(git, &info.root, &info.head)?;
+    let latest = git::latest_commit(git, &info.root, &info.head)?;
     let detached_oid = match &info.head {
-        Head::Detached { .. } => {
-            Some(git::head_commit_oid(git, &info.root).map_err(|error| error.to_string())?)
-        }
+        Head::Detached { .. } => Some(git::head_commit_oid(git, &info.root)?),
         Head::Branch(_) | Head::Unborn(_) => None,
     };
     // Remotes only enable avatars and links, so an unreadable config is not an error.
@@ -861,7 +869,7 @@ fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
     };
     SyncOutcome {
         command: result.map_err(|error| error.to_string()),
-        refreshed: reload_repo(&git, root),
+        refreshed: reload_repo(&git, root).map_err(|error| error.to_string()),
     }
 }
 

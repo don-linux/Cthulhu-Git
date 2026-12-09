@@ -1169,8 +1169,31 @@ fn child_home_keeps_last_repository() {
         settings_json()["last_repository"]
             .as_str()
             .map(PathBuf::from),
-        Some(canonical)
+        Some(canonical.clone())
     );
+    drop(harness);
+
+    // A launch that fails forgets it only once the folder is gone: git
+    // failing on a folder that is still there is no reason to.
+    let missing_commit = "1111111111111111111111111111111111111111\n";
+    fs::write(repo.root.join(".git/refs/heads/main"), missing_commit).expect("break main");
+    for (case, forgotten) in [("git fails", false), ("folder gone", true)] {
+        if forgotten {
+            fs::remove_dir_all(&repo.root).expect("remove repo");
+        }
+        let mut harness = app_harness(None);
+        settle_open(&mut harness);
+        assert_home(&harness);
+        assert!(harness.state().error.is_some(), "{case}: no error");
+        let expected = (!forgotten).then(|| canonical.clone());
+        assert_eq!(
+            settings_json()["last_repository"]
+                .as_str()
+                .map(PathBuf::from),
+            expected,
+            "{case}"
+        );
+    }
     println!("CHILD_OK home_keeps_last_repository");
 }
 
