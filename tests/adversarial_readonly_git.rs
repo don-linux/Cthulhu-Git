@@ -243,6 +243,13 @@ fn child_hover_and_file_diff_do_not_run_textconv() {
         diff.lines.iter().any(|line| line.text == "hello"),
         "file diff did not contain the committed line: {diff:?}"
     );
+    // Control: git's own `show` runs the repository's textconv, so the
+    // missing marker above is the client's doing.
+    fixture_git(&git_bin, scratch.path(), &root, &["show", "HEAD"]);
+    assert!(
+        marker.exists(),
+        "control: git show did not run the textconv"
+    );
 }
 
 const MANY_BRANCHES: usize = 30;

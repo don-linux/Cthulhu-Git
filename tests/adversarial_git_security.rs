@@ -460,6 +460,17 @@ fn assert_did_not_run(marker: &Path, what: &str) {
     );
 }
 
+/// Control, run after the client's read: git started straight from the
+/// fixture does run what the repository configured. Without it, a marker
+/// that never appears would prove nothing.
+fn assert_git_itself_runs_it(fixture: &Fixture, marker: &Path, args: &[&str]) {
+    fixture.git(args);
+    assert!(
+        marker.exists(),
+        "control: git {args:?} did not run the repository's command"
+    );
+}
+
 fn assert_recorded_pid_is_dead(path: &Path) {
     let text = fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("missing pid file {}: {error}", path.display()));
@@ -911,6 +922,7 @@ fn stat_dirty_clean_filter_is_not_executed_on_inspect() {
     let info = opened.expect("inspect should open a repository that defines a clean filter");
     assert_eq!(info.root, fixture.canonical_root());
     assert_eq!(info.head, Head::Branch("main".to_owned()));
+    assert_git_itself_runs_it(&fixture, &marker, &["status"]);
 }
 
 #[test]
@@ -1065,6 +1077,19 @@ fn repo_hooks_path_is_not_executed() {
         &hooks.display().to_string(),
     ]);
     open_and_keep_history(&fixture, &marker, "core.hooksPath");
+    let hooks_path = format!("core.hooksPath={}", hooks.display());
+    assert_git_itself_runs_it(
+        &fixture,
+        &marker,
+        &[
+            "-c",
+            &hooks_path,
+            "commit",
+            "--allow-empty",
+            "-m",
+            "control",
+        ],
+    );
 }
 
 #[test]
@@ -1416,6 +1441,7 @@ fn stat_dirty_clean_filter_is_not_executed_on_branch_graph() {
         &marker,
         "branch_graph ran filter.evil.clean from the repository while reading the history log",
     );
+    assert_git_itself_runs_it(&fixture, &marker, &["status"]);
 }
 
 #[test]
