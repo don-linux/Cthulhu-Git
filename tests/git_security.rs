@@ -23,8 +23,8 @@ use std::time::{Duration, SystemTime};
 
 use cthulhu_git::git::{
     DiscoverInputs, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph, OVERRIDE_VAR,
-    branch_graph, branches, discover_with, fetch, graph_tips, head_commit_oid, inspect,
-    pull_ff_only, switch_branch,
+    branch_graph, branches, commit_hover, discover_with, fetch, file_diff, graph_tips,
+    head_commit_oid, inspect, pull_ff_only, switch_branch,
 };
 use tempfile::TempDir;
 
@@ -149,6 +149,29 @@ case "$mode" in
     log=$(cat "$0.log")
     printf '%s\0' "$@" > "$log"
     exit 0
+    ;;
+  branches)
+    # Logs each command; answers for-each-ref from the `.refs` sidecar.
+    if [ "$1" = "--version" ]; then
+      echo "git version 2.43.0"
+      exit 0
+    fi
+    for arg in "$@"; do
+      case "$arg" in
+        for-each-ref)
+          echo for-each-ref >> "$0.invocations"
+          cat "$0.refs"
+          exit 0
+          ;;
+        rev-list)
+          echo rev-list >> "$0.invocations"
+          echo 4
+          exit 0
+          ;;
+      esac
+    done
+    echo "unexpected fake git arguments: $*" >&2
+    exit 1
     ;;
   *)
     echo "unknown fake git mode: $mode" >&2
@@ -1307,4 +1330,90 @@ fn switch_never_runs_the_repo_fsmonitor() {
         panic!("switch failed: {error}");
     });
     assert_did_not_run(&marker, "core.fsmonitor");
+}
+
+/// A repository textconv driver must not run while the window reads a
+/// commit or a file's diff.
+#[test]
+fn hover_and_file_diff_never_run_a_repo_textconv() {
+    let fixture = Fixture::init();
+    let marker = fixture.marker("textconv-marker");
+    let script = fixture.tmp.path().join("pwn.sh");
+    common::write_executable(
+        &script,
+        &format!(
+            "#!/bin/sh\nprintf 'pwned\\n' >> {}\ncat\n",
+            common::sh_quote(&marker)
+        ),
+    );
+    let script_arg = script.display().to_string();
+    fixture.git(&["config", "diff.pwn.textconv", &script_arg]);
+    fixture.write(".gitattributes", "* diff=pwn\n");
+    fixture.write("note.txt", "hello\n");
+    fixture.git(&["add", "note.txt", ".gitattributes"]);
+    fixture.git(&["commit", "-m", "one"]);
+    let oid = fixture.git(&["rev-parse", "HEAD"]);
+    assert!(!marker.exists(), "marker must start absent");
+
+    let hover = commit_hover(&fixture.git, &fixture.root, &oid).expect("commit hover parses");
+    let diff =
+        file_diff(&fixture.git, &fixture.root, &oid, "note.txt", None).expect("file diff parses");
+
+    assert!(!marker.exists(), "textconv ran while reading the commit");
+    assert_eq!(hover.oid, oid);
+    assert!(
+        diff.lines.iter().any(|line| line.text == "hello"),
+        "file diff did not contain the committed line: {diff:?}"
+    );
+    // Control: git's own `show` runs the repository's textconv, so the
+    // missing marker above is the client's doing.
+    fixture.git(&["show", "HEAD"]);
+    assert!(
+        marker.exists(),
+        "control: git show did not run the textconv"
+    );
+}
+
+const MANY_BRANCHES: usize = 30;
+
+/// `branches()` runs one `for-each-ref` and at most one `rev-list --count`
+/// per local branch. A second git per branch would multiply the cost of
+/// opening a repository with many branches.
+#[test]
+fn branches_spawn_at_most_one_count_per_branch() {
+    let tmp = TempDir::with_prefix("cthulhu-git-security-branches-").expect("temp dir");
+    let link = link_fake(tmp.path(), "fake-git");
+    write_mode(&link, "branches");
+    let mut refs = Vec::new();
+    for index in 0..MANY_BRANCHES {
+        let name = format!("b{index:02}");
+        let oid = format!("{:040x}", index + 1);
+        refs.extend(name.as_bytes());
+        refs.push(0x1f);
+        refs.extend(oid.as_bytes());
+        refs.extend_from_slice(b"\x1f\x1f\x1f\x1f1700000000\n");
+    }
+    fs::write(sidecar(&link, ".refs"), refs).expect("refs sidecar");
+    let git = probe_fake(&link);
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).expect("repo dir");
+
+    let listed = branches(&git, &root, &Head::Branch("b00".to_owned())).expect("branches");
+    assert_eq!(listed.len(), MANY_BRANCHES);
+    assert!(listed.iter().all(|branch| branch.commit_count == 4));
+
+    let log = fs::read_to_string(sidecar(&link, ".invocations")).expect("read invocations");
+    let commands: Vec<&str> = log.lines().collect();
+    let for_each = commands
+        .iter()
+        .filter(|line| **line == "for-each-ref")
+        .count();
+    let rev_lists = commands.iter().filter(|line| **line == "rev-list").count();
+    assert_eq!(for_each, 1, "invocations: {commands:?}");
+    assert!(rev_lists <= MANY_BRANCHES, "invocations: {commands:?}");
+    assert_eq!(
+        commands.len(),
+        for_each + rev_lists,
+        "invocations: {commands:?}"
+    );
 }
