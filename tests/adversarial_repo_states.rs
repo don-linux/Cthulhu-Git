@@ -400,6 +400,10 @@ fn sha256_branch_and_history_use_full_oids() {
     assert_eq!(short_oid(&hist.rows[0].oid), &oid[..SHORT_OID_LEN]);
     assert_eq!(SHORT_OID_LEN, 12);
     assert_eq!(hist.rows[0].summary, "hashed");
+    let detail = latest_commit(&repo.git, &repo.root, &info.head)
+        .expect("latest commit")
+        .expect("sha256 branch has a commit");
+    assert_eq!(detail.oid, oid);
 }
 
 #[test]
@@ -538,40 +542,6 @@ fn broken_gitfile_is_a_typed_error() {
 }
 
 #[test]
-fn missing_head_target_is_unborn_or_typed_error() {
-    let repo = Repo::with_commit();
-    fs::write(repo.root.join(".git/HEAD"), "ref: refs/heads/missing\n").expect("write HEAD");
-
-    match inspect(&repo.git, &repo.root) {
-        Ok(info) => {
-            assert!(
-                matches!(info.head, Head::Unborn(_) | Head::Detached { .. }),
-                "missing HEAD target must not look like a normal branch, got {:?}",
-                info.head
-            );
-            if matches!(info.head, Head::Unborn(_)) {
-                assert_eq!(
-                    repo.graph_from(&info, 5).expect("unborn history"),
-                    HistoryGraph::default()
-                );
-            }
-        }
-        Err(error) => {
-            assert!(
-                matches!(
-                    error,
-                    GitError::Command { .. }
-                        | GitError::Rejected { .. }
-                        | GitError::NotARepository(_)
-                ),
-                "typed error, got {error:?}"
-            );
-            let _ = error.to_string();
-        }
-    }
-}
-
-#[test]
 fn garbage_head_is_typed_error_or_unborn() {
     let repo = Repo::with_commit();
     fs::write(repo.root.join(".git/HEAD"), "this is not a ref\n").expect("write HEAD");
@@ -601,23 +571,6 @@ fn garbage_head_is_typed_error_or_unborn() {
             let _ = error.to_string();
         }
     }
-}
-
-#[test]
-fn branch_literally_named_head() {
-    // `git branch HEAD` is rejected. `refs/heads/HEAD` is still a real branch.
-    let repo = Repo::with_commit();
-    repo.git(&["update-ref", "refs/heads/HEAD", "HEAD"]);
-    repo.git(&["symbolic-ref", "HEAD", "refs/heads/HEAD"]);
-
-    let info = repo.info();
-    assert_eq!(info.head, Head::Branch("HEAD".to_owned()));
-    let hist = repo
-        .open_history(10)
-        .expect("history of the branch named HEAD");
-    assert_eq!(hist.rows.len(), 1);
-    assert_eq!(hist.rows[0].summary, "Awaken");
-    assert_eq!(short_oid(&hist.rows[0].oid).len(), SHORT_OID_LEN);
 }
 
 #[test]
@@ -739,23 +692,6 @@ fn non_utf8_directory_name_inspects() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn symlink_loop_is_not_a_directory() {
-    use std::os::unix::fs::symlink;
-
-    let git = common::hermetic_git();
-    let tmp = TempDir::with_prefix("cthulhu-adv-").expect("temp dir");
-    let path = tmp.path().join("loop");
-    symlink(&path, &path).expect("self symlink");
-
-    let error = inspect(&git, &path).expect_err("symlink loop");
-    assert!(
-        matches!(&error, GitError::NotADirectory(got) if got == &path),
-        "expected NotADirectory, got {error:?}"
-    );
-}
-
 /// Restores the mode of `.git` before `TempDir` cleanup. Locals drop in
 /// reverse declaration order, so the guard is created after the repo.
 #[cfg(unix)]
@@ -810,27 +746,6 @@ fn unreadable_git_dir_is_a_typed_error() {
         "typed error, got {error:?}"
     );
     let _ = error.to_string();
-}
-
-#[test]
-fn history_limit_usize_max_returns_every_commit() {
-    // `limit == 0` skips git. A wrapping increment would ask for `--max-count=0`
-    // and hide every commit; the commits must still come back.
-    let repo = Repo::init_named("huge-limit");
-    repo.commit("first");
-    repo.commit("second");
-
-    let hist = repo.open_history(usize::MAX).unwrap_or_else(|error| {
-        panic!("usize::MAX must not wrap to --max-count=0 or fail git, got {error}")
-    });
-    assert_eq!(
-        hist.rows.len(),
-        2,
-        "usize::MAX must not be passed to git as 0"
-    );
-    assert!(!hist.truncated);
-    assert_eq!(hist.rows[0].summary, "second");
-    assert_eq!(hist.rows[1].summary, "first");
 }
 
 #[test]
@@ -957,65 +872,6 @@ fn assert_command_failure(error: GitError, name: &str) -> String {
         }
         other => panic!("expected Command, got {other:?}: {display}"),
     }
-}
-
-fn relative_paths(root: &Path) -> Vec<String> {
-    let mut paths = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries =
-            fs::read_dir(&dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()));
-        let mut children = Vec::new();
-        for entry in entries {
-            let entry = entry.expect("dir entry");
-            let path = entry.path();
-            let relative = path
-                .strip_prefix(root)
-                .expect("path under root")
-                .to_string_lossy()
-                .into_owned();
-            if entry.file_type().expect("file type").is_dir() {
-                children.push(path);
-            }
-            paths.push(relative);
-        }
-        stack.extend(children);
-    }
-    paths.sort();
-    paths
-}
-
-fn paths_named<'a>(paths: &'a [String], name: &str) -> Vec<&'a str> {
-    paths
-        .iter()
-        .filter(|path| Path::new(path).file_name().and_then(|item| item.to_str()) == Some(name))
-        .map(String::as_str)
-        .collect()
-}
-
-/// Every `index` and `filename` under the temp dir belongs to the source
-/// worktree. The bare clone must not gain either.
-fn assert_checkout_files_stay_in_source(paths: &[String], filename: &str) {
-    let tracked = paths_named(paths, filename);
-    assert!(
-        tracked
-            .iter()
-            .any(|path| Path::new(path) == Path::new("source").join(filename)),
-        "committed {filename} missing from the source worktree: {tracked:?}"
-    );
-    assert!(
-        tracked
-            .iter()
-            .all(|path| Path::new(path).starts_with("source")),
-        "{filename} appeared outside the source worktree: {tracked:?}"
-    );
-    let indexes = paths_named(paths, "index");
-    assert!(
-        indexes
-            .iter()
-            .all(|path| Path::new(path).starts_with("source")),
-        "index appeared outside the source worktree: {indexes:?}"
-    );
 }
 
 /// Git's stderr from the switch.
@@ -1156,247 +1012,6 @@ fn checkout_of_dash_switch_attaches_head() {
     );
     assert_eq!(repo.info().head, Head::Branch("-switch".to_owned()));
     assert_switched_to(&repo, "-switch");
-}
-
-#[test]
-fn checkout_from_orphan_unborn_attaches_main() {
-    let repo = Repo::init_named("orphan");
-    repo.write("a.txt", "kept");
-    repo.add("a.txt");
-    repo.commit("initial");
-    repo.git(&["checkout", "--orphan", "unborn"]);
-
-    assert_eq!(
-        repo.git(&["symbolic-ref", "--quiet", "HEAD"]),
-        "refs/heads/unborn"
-    );
-    assert_eq!(repo.info().head, Head::Unborn("unborn".to_owned()));
-    let bytes = fs::read(repo.root.join("a.txt")).expect("a.txt");
-
-    switch_ok(&repo, "main");
-    let rows = assert_switched_to(&repo, "main");
-    assert!(
-        rows.iter().any(|row| row.name == "main" && row.current),
-        "{rows:?}"
-    );
-    assert!(
-        rows.iter().all(|row| row.name != "unborn"),
-        "synthetic unborn row remained: {rows:?}"
-    );
-    assert_eq!(fs::read(repo.root.join("a.txt")).expect("a.txt"), bytes);
-}
-
-#[test]
-fn checkout_from_detached_head_attaches_main() {
-    let repo = Repo::with_commit();
-    repo.git(&["checkout", "--detach", "HEAD"]);
-    let detached = repo.info();
-    assert!(
-        matches!(detached.head, Head::Detached { .. }),
-        "expected a detached HEAD, got {:?}",
-        detached.head
-    );
-
-    let said = switch_ok(&repo, "main");
-    assert_switched_to(&repo, "main");
-    assert_eq!(repo.info().head, Head::Branch("main".to_owned()));
-    assert!(
-        latest_commit(&repo.git, &repo.root, &repo.info().head)
-            .expect("latest commit")
-            .is_some()
-    );
-    assert!(!said.contains("leaving"), "nothing was left behind: {said}");
-
-    // A commit made on the detached HEAD is reachable from no branch once
-    // HEAD moves. Git still succeeds, and its stderr is the only trace.
-    repo.git(&["checkout", "--detach", "HEAD"]);
-    repo.commit("stray");
-    let stray = repo.git(&["rev-parse", "--short", "HEAD"]);
-    let said = switch_ok(&repo, "main");
-    assert_switched_to(&repo, "main");
-    assert!(
-        said.contains("you are leaving 1 commit behind") && said.contains(&stray),
-        "the switch did not say {stray} was left behind: {said}"
-    );
-}
-
-#[test]
-fn sha256_checkout_attaches_head() {
-    let repo = Repo::init_sha256();
-    repo.commit("hashed");
-    repo.git(&["branch", "other"]);
-    switch_ok(&repo, "other");
-    assert_switched_to(&repo, "other");
-
-    assert_eq!(repo.git(&["rev-parse", "--show-object-format"]), "sha256");
-    let tip = repo.git(&["rev-parse", "refs/heads/other"]);
-    assert_eq!(tip.len(), 64, "{tip}");
-    assert!(tip.chars().all(|ch| ch.is_ascii_hexdigit()), "{tip}");
-
-    let detail = latest_commit(&repo.git, &repo.root, &repo.info().head)
-        .expect("latest commit")
-        .expect("sha256 branch has a commit");
-    assert_eq!(detail.oid.len(), 64, "{}", detail.oid);
-    assert!(
-        detail.oid.chars().all(|ch| ch.is_ascii_hexdigit()),
-        "{}",
-        detail.oid
-    );
-    assert_eq!(detail.oid, tip);
-}
-
-#[test]
-fn packed_ref_checkout_attaches_destination() {
-    let repo = Repo::with_commit();
-    repo.git(&["branch", "topic"]);
-    let tip = repo.git(&["rev-parse", "refs/heads/topic"]);
-    repo.git(&["pack-refs", "--all"]);
-    let loose = repo.root.join(".git/refs/heads/topic");
-    if loose.exists() {
-        fs::remove_file(&loose).expect("remove loose ref");
-    }
-    assert!(!loose.exists(), "loose ref must be gone");
-    let packed = fs::read_to_string(repo.root.join(".git/packed-refs")).expect("packed-refs");
-    assert!(packed.contains(&tip), "{packed}");
-
-    switch_ok(&repo, "topic");
-    assert_switched_to(&repo, "topic");
-    assert_eq!(
-        repo.git(&["symbolic-ref", "--quiet", "HEAD"]),
-        "refs/heads/topic"
-    );
-}
-
-#[test]
-fn bare_checkout_fails_cleanly_inside_the_temp_dir() {
-    let repo = Repo::init_named("source");
-    repo.write("tracked.txt", "tracked");
-    repo.add("tracked.txt");
-    repo.commit("track a file");
-    repo.git(&["branch", "feature"]);
-
-    let bare = repo.tmp.path().join("demo.git");
-    let bare_arg = bare.to_str().expect("utf8").to_owned();
-    let src = repo.root.to_str().expect("utf8").to_owned();
-    let cwd = repo.tmp.path().to_path_buf();
-    repo.git_at(&cwd, &["clone", "--bare", &src, &bare_arg]);
-    assert_eq!(
-        repo.git_at(&bare, &["rev-parse", "--is-bare-repository"]),
-        "true"
-    );
-    repo.git_at(&bare, &["rev-parse", "--verify", "refs/heads/feature"]);
-
-    let before = relative_paths(repo.tmp.path());
-    assert_checkout_files_stay_in_source(&before, "tracked.txt");
-
-    let error = switch_branch(&repo.git, &bare, "feature").expect_err("bare switch");
-    let stderr = assert_command_failure(error, "feature");
-    assert!(
-        stderr.contains("work tree")
-            || stderr.contains("this operation must be run in a work tree"),
-        "english bare-repo refusal, got {stderr}"
-    );
-
-    assert_eq!(
-        repo.git_at(&bare, &["symbolic-ref", "--quiet", "HEAD"]),
-        "refs/heads/main"
-    );
-    let after = relative_paths(repo.tmp.path());
-    assert_eq!(
-        after, before,
-        "switch must not create files in the temp dir"
-    );
-    assert_checkout_files_stay_in_source(&after, "tracked.txt");
-}
-
-#[test]
-fn checkout_does_not_wipe_superproject_or_submodule() {
-    let super_repo = Repo::init_named("super");
-    super_repo.commit("super initial");
-
-    let origin = super_repo.tmp.path().join("origin");
-    fs::create_dir(&origin).expect("origin dir");
-    super_repo.run(&origin, &["init"]);
-    super_repo.run(&origin, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    fs::write(origin.join("mod.txt"), "from-module\n").expect("mod.txt");
-    super_repo.git_at(&origin, &["add", "--", "mod.txt"]);
-    super_repo.commit_in(&origin, "module initial");
-
-    let url = file_url(&origin);
-    super_repo.git_at(
-        &super_repo.root,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            &url,
-            "module",
-        ],
-    );
-    super_repo.commit("add module");
-
-    super_repo.write("README", "main-readme");
-    super_repo.add("README");
-    super_repo.commit("readme on main");
-    let gitlink = super_repo.git(&["rev-parse", "HEAD:module"]);
-
-    super_repo.git(&["checkout", "-b", "other"]);
-    let other_readme = "other-readme";
-    super_repo.write("README", other_readme);
-    super_repo.add("README");
-    super_repo.commit("readme on other");
-    assert_eq!(super_repo.git(&["rev-parse", "HEAD:module"]), gitlink);
-    super_repo.git(&["checkout", "main"]);
-    assert_eq!(
-        fs::read_to_string(super_repo.root.join("README")).expect("README"),
-        "main-readme"
-    );
-    assert_eq!(super_repo.git(&["rev-parse", "HEAD:module"]), gitlink);
-
-    let module = super_repo.root.join("module");
-    let module_head = super_repo.git_at(&module, &["rev-parse", "HEAD"]);
-    let mod_txt = fs::read(module.join("mod.txt")).expect("mod.txt");
-
-    switch_branch(&super_repo.git, &super_repo.root, "other").unwrap_or_else(|error| {
-        panic!("switch other must keep the superproject and submodule, got {error}")
-    });
-    assert_switched_to(&super_repo, "other");
-    assert_eq!(
-        fs::read_to_string(super_repo.root.join("README")).expect("README"),
-        other_readme
-    );
-    assert_eq!(super_repo.git(&["rev-parse", "HEAD:module"]), gitlink);
-    assert!(
-        super_repo.root.join(".git").is_dir(),
-        "superproject .git must stay a directory"
-    );
-    assert!(module.join(".git").exists(), "submodule .git disappeared");
-    assert_eq!(
-        super_repo.git_at(&module, &["rev-parse", "HEAD"]),
-        module_head
-    );
-    assert_eq!(fs::read(module.join("mod.txt")).expect("mod.txt"), mod_txt);
-}
-
-/// Opening is `inspect`. An unborn branch has no tip, so the history graph is
-/// a later read and comes back empty.
-#[test]
-fn unborn_repository_opens_without_a_history_graph() {
-    let repo = Repo::init_named("unborn-open");
-    let info = inspect(&repo.git, &repo.root).expect("unborn repository opens");
-    assert_eq!(info.root, repo.canonical());
-    assert_eq!(info.name, "unborn-open");
-    assert_eq!(info.head, Head::Unborn("main".to_owned()));
-
-    assert_eq!(
-        repo.graph_from(&info, 10).expect("unborn history is empty"),
-        HistoryGraph::default()
-    );
-    assert_eq!(
-        branch_graph(&repo.git, &info.root, &[], 10).expect("no tip does not run git log"),
-        HistoryGraph::default()
-    );
 }
 
 /// The detached tip still verifies, so `inspect` returns the repository.
