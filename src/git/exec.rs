@@ -1311,17 +1311,27 @@ mod tests {
         }
     }
 
+    /// No credential prompt on the terminal the app was started from, which
+    /// would hold a fetch until its time limit. No lazy fetch of a missing
+    /// object, unless the parent asked for that.
     #[test]
-    fn command_sets_or_keeps_git_no_lazy_fetch() {
+    fn command_sets_the_child_environment() {
         let built = command(Path::new("git"));
-        let value = built
-            .get_envs()
-            .find(|(key, _)| *key == "GIT_NO_LAZY_FETCH")
-            .and_then(|(_, value)| value)
-            .expect("GIT_NO_LAZY_FETCH");
-        match std::env::var_os("GIT_NO_LAZY_FETCH") {
-            Some(parent) => assert_eq!(value, parent.as_os_str()),
-            None => assert_eq!(value, OsStr::new("1")),
+        let lazy = std::env::var_os("GIT_NO_LAZY_FETCH");
+        // (variable, value the child sees)
+        let cases = [
+            ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
+            (
+                "GIT_NO_LAZY_FETCH",
+                lazy.as_deref().unwrap_or(OsStr::new("1")),
+            ),
+        ];
+        for case @ (name, expected) in cases {
+            let value = built
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value);
+            assert_eq!(value, Some(expected), "{case:?}");
         }
     }
 }
