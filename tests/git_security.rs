@@ -1,4 +1,4 @@
-//! Adversarial checks for the read-only git boundary.
+//! The read-only git boundary.
 //!
 //! Opening a repository must not execute commands planted in that repository
 //! or in the inherited environment, must not hide the real history, and must
@@ -28,13 +28,13 @@ use cthulhu_git::git::{
 };
 use tempfile::TempDir;
 
-const CHILD_TEST: &str = "child_opens_repo_despite_hostile_environment";
-const CHILD_TARGET: &str = "CTHULHU_ADV_A_TARGET";
-const CHILD_ROOT: &str = "CTHULHU_ADV_A_ROOT";
-const CHILD_BRANCH: &str = "CTHULHU_ADV_A_BRANCH";
-const CHILD_HISTORY: &str = "CTHULHU_ADV_A_HISTORY";
-const CHILD_REQUIRED: &str = "CTHULHU_ADV_A_REQUIRED";
-const CHILD_SENTINEL: &str = "CTHULHU_ADV_A_SENTINEL";
+const CHILD_TEST: &str = "child_opens_repo_under_hostile_git_variables";
+const CHILD_TARGET: &str = "CTHULHU_CHILD_TARGET";
+const CHILD_ROOT: &str = "CTHULHU_CHILD_ROOT";
+const CHILD_BRANCH: &str = "CTHULHU_CHILD_BRANCH";
+const CHILD_HISTORY: &str = "CTHULHU_CHILD_HISTORY";
+const CHILD_REQUIRED: &str = "CTHULHU_CHILD_REQUIRED";
+const CHILD_SENTINEL: &str = "CTHULHU_CHILD_SENTINEL";
 const SUGGESTION_MARK: &str = "If you trust it, run: ";
 
 /// Any positive limit runs the same `--max-count` log the window asks for.
@@ -73,22 +73,13 @@ const CLEARED_ENV: &[&str] = &[
 const FAKE_GIT_SCRIPT: &str = r#"#!/bin/sh
 # One shared fake git. Sidecar files next to the invoked symlink select behavior.
 # The quoting test sets this and a PATH that hides the real git; printf is a builtin.
-if [ -n "${CTHULHU_ADV_A_ARGV_LOG-}" ]; then
-  printf '%s\0' "$@" > "$CTHULHU_ADV_A_ARGV_LOG"
+if [ -n "${CTHULHU_FAKE_ARGV_LOG-}" ]; then
+  printf '%s\0' "$@" > "$CTHULHU_FAKE_ARGV_LOG"
   exit 0
 fi
 mode=$(cat "$0.mode" 2>/dev/null || echo version)
 case "$mode" in
   version)
-    echo "git version 2.43.0"
-    exit 0
-    ;;
-  slow-version)
-    if [ "$1" = "--version" ]; then
-      sleep 30 &
-      echo $! > "$0.sleeper"
-      wait
-    fi
     echo "git version 2.43.0"
     exit 0
     ;;
@@ -176,7 +167,7 @@ fn link_fake(dir: &Path, name: &str) -> PathBuf {
     fs::create_dir_all(dir).expect("fake git dir");
     let path = dir.join(name);
     symlink(
-        common::shared_script("cthulhu-adv-a-fake-git.sh", FAKE_GIT_SCRIPT),
+        common::shared_script("cthulhu-git-security-fake-git.sh", FAKE_GIT_SCRIPT),
         &path,
     )
     .expect("symlink fake git");
@@ -286,7 +277,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let git = common::hermetic_git();
-        let tmp = TempDir::with_prefix("cthulhu-adv-a-").expect("temp dir");
+        let tmp = TempDir::with_prefix("cthulhu-git-security-").expect("temp dir");
         let root = tmp.path().join("hostile-repo");
         fs::create_dir(&root).expect("repo dir");
         Self { tmp, root, git }
@@ -375,7 +366,7 @@ fn assert_child_opens(check: &ChildCheck<'_>) {
         .target
         .parent()
         .expect("repo parent")
-        .join("adv-a-sentinel");
+        .join("child-sentinel");
     let _ = fs::remove_file(&sentinel);
 
     #[expect(
@@ -503,7 +494,7 @@ fn assert_suggestion_is_shell_safe(message: &str, expected_path: &str, marker: &
         .arg("-c")
         .arg(suggestion)
         .env("PATH", &recorder_dir)
-        .env("CTHULHU_ADV_A_ARGV_LOG", &log)
+        .env("CTHULHU_FAKE_ARGV_LOG", &log)
         .stdin(Stdio::null())
         .output()
         .expect("run the suggested command under sh");
@@ -559,7 +550,7 @@ fn assert_suggestion_is_shell_safe(message: &str, expected_path: &str, marker: &
 }
 
 #[test]
-fn stat_dirty_clean_filter_is_not_executed_on_inspect() {
+fn opening_never_runs_a_repo_clean_filter() {
     let fixture = Fixture::with_tracked_commit();
     let marker = fixture.marker("clean-filter");
     let poke = poke_script(fixture.tmp.path(), "clean-poke.sh", &marker);
@@ -584,7 +575,7 @@ fn stat_dirty_clean_filter_is_not_executed_on_inspect() {
 }
 
 #[test]
-fn repo_hooks_path_is_not_executed() {
+fn opening_and_history_never_run_repo_hooks() {
     let fixture = Fixture::with_tracked_commit();
     let marker = fixture.marker("hooks-ran");
     let hooks = fixture.tmp.path().join("hooks");
@@ -651,7 +642,7 @@ fn history_ignores_replace_refs_in_the_repository() {
 }
 
 #[test]
-fn inherited_git_shallow_file_does_not_hide_commits() {
+fn inherited_git_variables_do_not_change_the_history() {
     let fixture = Fixture::with_two_commits();
     let expected = fixture.real_history();
     let head = fixture.git(&["rev-parse", "HEAD"]);
@@ -704,7 +695,7 @@ fn assert_branch_graph_keeps_commit(fixture: &Fixture, marker: &Path, what: &str
 }
 
 #[test]
-fn stat_dirty_clean_filter_is_not_executed_on_branch_graph() {
+fn history_never_runs_a_repo_clean_filter() {
     let fixture = Fixture::with_tracked_commit();
     let marker = fixture.marker("graph-clean-filter");
     let poke = poke_script(fixture.tmp.path(), "graph-clean-poke.sh", &marker);
@@ -739,60 +730,16 @@ fn assert_dubious_path_is_quoted(path: &str, marker: &Path, dir: &Path) {
 }
 
 #[test]
-fn dubious_ownership_path_with_quote_is_shell_quoted() {
-    let tmp = TempDir::with_prefix("cthulhu-adv-a-quote-").expect("temp dir");
+fn unsafe_repository_suggestion_pastes_as_one_shell_word() {
+    let tmp = TempDir::with_prefix("cthulhu-git-security-quote-").expect("temp dir");
     let path = format!("{}/o'reilly", tmp.path().display());
     let marker = tmp.path().join("injection-marker");
     assert_dubious_path_is_quoted(&path, &marker, tmp.path());
 }
 
 #[test]
-fn slow_version_probe_does_not_block_discovery() {
-    let tmp = TempDir::with_prefix("cthulhu-adv-a-slow-").expect("temp dir");
-    let slow_dir = tmp.path().join("slow");
-    let fast_dir = tmp.path().join("fast");
-    let slow = link_fake(&slow_dir, "git");
-    let fast = link_fake(&fast_dir, "git");
-    write_mode(&slow, "slow-version");
-    write_mode(&fast, "version");
-    let inputs = DiscoverInputs {
-        override_path: None,
-        path_var: Some(env::join_paths([&slow_dir, &fast_dir]).expect("PATH")),
-        exe_name: "git",
-        fallbacks: Vec::new(),
-        skip_paths: Vec::new(),
-    };
-    let fast_path = fast.clone();
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(discover_with(&inputs).map(|git| git.path));
-    });
-    // `tmp` stays here so the sleeper pid file is not deleted before the assert.
-    // The probe budget is 250ms. Five seconds leaves room for `/bin/ps` while
-    // the timed-out candidate is reaped.
-
-    match rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(path)) => {
-            assert_eq!(
-                path, fast_path,
-                "discover_with should use the later git that answers --version promptly"
-            );
-            assert_recorded_pid_is_dead(&sidecar(&slow, ".sleeper"));
-        }
-        Ok(Err(error)) => panic!("discover_with failed: {error}"),
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-            "discover_with still running after 5s while probing a git --version that sleeps; the probe budget is 250ms and a later candidate is good"
-        ),
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            panic!("discover thread exited without a result");
-        }
-    }
-    drop(tmp);
-}
-
-#[test]
-fn rev_parse_output_bomb_is_refused() {
-    let tmp = TempDir::with_prefix("cthulhu-adv-a-bomb-").expect("temp dir");
+fn a_huge_rev_parse_output_is_refused_not_used_as_a_root() {
+    let tmp = TempDir::with_prefix("cthulhu-git-security-bomb-").expect("temp dir");
     let fake = link_fake(tmp.path(), "git");
     write_mode(&fake, "bomb-rev-parse");
     let git = probe_fake(&fake);
@@ -815,8 +762,8 @@ fn rev_parse_output_bomb_is_refused() {
 }
 
 #[test]
-fn background_writer_does_not_pin_a_finished_git() {
-    let tmp = TempDir::with_prefix("cthulhu-adv-a-writer-").expect("temp dir");
+fn a_finished_git_returns_while_a_grandchild_holds_stdout() {
+    let tmp = TempDir::with_prefix("cthulhu-git-security-writer-").expect("temp dir");
     let fake = link_fake(tmp.path(), "git");
     write_mode(&fake, "detach-writer");
     let git = probe_fake(&fake);
@@ -847,13 +794,13 @@ fn set_local_config(scratch: &Path, root: &Path, git: &Git, key: &str, value: &s
 }
 
 #[test]
-fn pull_ff_only_fast_forwards_when_pull_rebase_is_false_and_behind_upstream() {
+fn pull_fast_forwards_a_branch_behind_its_upstream() {
     let origin = Fixture::init();
     origin.write("tracked.txt", "base\n");
     origin.git(&["add", "tracked.txt"]);
     origin.git(&["commit", "-m", "base"]);
 
-    let local_tmp = TempDir::with_prefix("cthulhu-adv-pull-ff-").expect("local temp");
+    let local_tmp = TempDir::with_prefix("cthulhu-git-security-pull-").expect("local temp");
     let local_root = local_tmp.path().join("clone");
     let origin_path = fs::canonicalize(&origin.root).expect("origin path");
     repo_git(
@@ -906,7 +853,7 @@ fn fetch_updates_the_tracking_ref_git_names_as_upstream() {
     origin.git(&["add", "tracked.txt"]);
     origin.git(&["commit", "-m", "base"]);
     origin.git(&["branch", "other"]);
-    let local_tmp = TempDir::with_prefix("cthulhu-adv-fetch-").expect("local temp");
+    let local_tmp = TempDir::with_prefix("cthulhu-git-security-fetch-").expect("local temp");
     let local_root = local_tmp.path().join("clone");
     let origin_path = fs::canonicalize(&origin.root).expect("origin path");
     let run = |root: &Path, args: &[&str]| repo_git(&origin.git, local_tmp.path(), root, args);
@@ -940,7 +887,7 @@ fn fetch_updates_the_tracking_ref_git_names_as_upstream() {
 
 #[test]
 #[ignore = "spawned with a hostile environment by the inherited-env tests"]
-fn child_opens_repo_despite_hostile_environment() {
+fn child_opens_repo_under_hostile_git_variables() {
     let Ok(target) = env::var(CHILD_TARGET) else {
         return;
     };
@@ -1122,8 +1069,8 @@ fn ref_names(fixture: &Fixture, pattern: &str) -> String {
 }
 
 #[test]
-fn checkout_option_shaped_names_are_one_ref_argument() {
-    let tmp = TempDir::with_prefix("cthulhu-adv-a-switch-argv-").expect("temp dir");
+fn git_argv_is_the_hardened_prefix_then_one_ref_after_dashdash() {
+    let tmp = TempDir::with_prefix("cthulhu-git-security-switch-argv-").expect("temp dir");
     let fake = link_fake(tmp.path(), "git");
     write_mode(&fake, "record-command");
     let argv_log = tmp.path().join("argv.log");
@@ -1155,7 +1102,7 @@ fn checkout_option_shaped_names_are_one_ref_argument() {
 }
 
 #[test]
-fn include_path_checkout_default_remote_does_not_create_a_branch() {
+fn switch_never_creates_a_branch_from_a_remote() {
     let local = Fixture::init();
     local.write("tracked.txt", "local\n");
     local.git(&["add", "tracked.txt"]);
@@ -1248,7 +1195,7 @@ fn include_path_checkout_default_remote_does_not_create_a_branch() {
 }
 
 #[test]
-fn checkout_runs_post_checkout_and_smudge_like_the_terminal() {
+fn switch_runs_post_checkout_and_filters_like_the_terminal() {
     // Terminal `git switch` runs post-checkout with third field 1. Leaving a
     // commit that assigns filter=evil runs clean; coming back runs smudge.
     //
@@ -1344,7 +1291,7 @@ fn checkout_runs_post_checkout_and_smudge_like_the_terminal() {
 }
 
 #[test]
-fn checkout_does_not_run_core_fsmonitor() {
+fn switch_never_runs_the_repo_fsmonitor() {
     let fixture = Fixture::with_two_commits();
     fixture.git(&["branch", "other", "HEAD~1"]);
     let marker = fixture.marker("fsmonitor-checkout");

@@ -26,6 +26,13 @@ use tempfile::TempDir;
 const SCRIPT: &str = r#"#!/bin/sh
 version=$(cat "$0.version")
 [ "$version" = broken ] && exit 1
+if [ "$version" = sleep ]; then
+  sleep 30 &
+  echo $! > "$0.sleeper"
+  wait
+  printf 'git version 2.43.0\n'
+  exit 0
+fi
 if [ "$version" = setsid ]; then
   CTHULHU_HARNESS_SETSID_PIDFILE="$0.setsid" @TEST_EXE@ --exact harness_setsid_sleeper --include-ignored --test-threads=1
   exit 0
@@ -52,7 +59,8 @@ fn shared_script() -> &'static Path {
 
 /// Creates `dir/name` answering `git version <version>`.
 ///
-/// `"broken"` exits 1. `"setsid"` re-execs this test binary, which calls `setsid(2)`
+/// `"broken"` exits 1. `"sleep"` backgrounds `sleep 30` (pid in `git.sleeper`)
+/// then waits. `"setsid"` re-execs this test binary, which calls `setsid(2)`
 /// and sleeps 30s (pid in `git.setsid`) while the shell waits.
 /// `"garbage"` prints non-version stdout (including a non-UTF-8 byte) and exits 0.
 fn fake(dir: &Path, name: &str, version: &str) -> PathBuf {
@@ -404,6 +412,42 @@ fn a_timed_out_version_probe_stops_its_setsid_grandchild() {
         }
     }
     assert_recorded_pid_is_dead(&recorded);
+}
+
+#[test]
+fn a_silent_git_on_path_is_skipped_for_the_next_one() {
+    let tmp = temp();
+    let slow_dir = tmp.path().join("slow");
+    let fast_dir = tmp.path().join("fast");
+    let slow = fake(&slow_dir, "git", "sleep");
+    let fast = fake(&fast_dir, "git", "2.43.0");
+    let inputs = inputs(&[&slow_dir, &fast_dir], Vec::new());
+    let fast_path = fast.clone();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(discover_with(&inputs).map(|git| git.path));
+    });
+    // `tmp` stays here so the sleeper pid file is not deleted before the assert.
+    // The probe budget is 250ms. Five seconds leaves room for `/bin/ps` while
+    // the timed-out candidate is reaped.
+
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(path)) => {
+            assert_eq!(
+                path, fast_path,
+                "discover_with should use the later git that answers --version promptly"
+            );
+            assert_recorded_pid_is_dead(&sidecar(&slow, ".sleeper"));
+        }
+        Ok(Err(error)) => panic!("discover_with failed: {error}"),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+            "discover_with still running after 5s while probing a git --version that sleeps; the probe budget is 250ms and a later candidate is good"
+        ),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("discover thread exited without a result");
+        }
+    }
+    drop(tmp);
 }
 
 #[test]
