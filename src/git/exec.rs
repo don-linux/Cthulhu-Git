@@ -937,10 +937,20 @@ mod tests {
 
     #[test]
     fn parses_windows_suffix() {
-        let parsed = version("git version 2.43.0.windows.1");
-        assert_eq!(parsed.numbers(), (2, 43, 0));
-        assert_eq!(parsed.raw, "2.43.0.windows.1");
-        assert!(parsed.is_supported());
+        for (output, raw, numbers) in [
+            (
+                "git version 2.43.0.windows.1",
+                "2.43.0.windows.1",
+                (2, 43, 0),
+            ),
+            ("git version 2.39.2.vfs.0.0\n", "2.39.2.vfs.0.0", (2, 39, 2)),
+            ("git version 2.43.0\r\n", "2.43.0", (2, 43, 0)),
+        ] {
+            let parsed = version(output);
+            assert_eq!(parsed.numbers(), numbers, "{output:?}");
+            assert_eq!(parsed.raw, raw, "{output:?}");
+            assert!(parsed.is_supported(), "{output:?}");
+        }
     }
 
     #[test]

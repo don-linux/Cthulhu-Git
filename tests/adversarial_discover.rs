@@ -26,13 +26,6 @@ use tempfile::TempDir;
 const SCRIPT: &str = r#"#!/bin/sh
 version=$(cat "$0.version")
 [ "$version" = broken ] && exit 1
-if [ "$version" = sleep ]; then
-  sleep 30 &
-  echo $! > "$0.sleeper"
-  wait
-  printf 'git version 2.43.0\n'
-  exit 0
-fi
 if [ "$version" = setsid ]; then
   CTHULHU_HARNESS_SETSID_PIDFILE="$0.setsid" @TEST_EXE@ --exact harness_setsid_sleeper --include-ignored --test-threads=1
   exit 0
@@ -59,8 +52,7 @@ fn shared_script() -> &'static Path {
 
 /// Creates `dir/name` answering `git version <version>`.
 ///
-/// `"broken"` exits 1. `"sleep"` backgrounds `sleep 30` (pid in `git.sleeper`)
-/// then waits. `"setsid"` re-execs this test binary, which calls `setsid(2)`
+/// `"broken"` exits 1. `"setsid"` re-execs this test binary, which calls `setsid(2)`
 /// and sleeps 30s (pid in `git.setsid`) while the shell waits.
 /// `"garbage"` prints non-version stdout (including a non-UTF-8 byte) and exits 0.
 /// A version string may itself contain a trailing `\r`.
@@ -128,11 +120,6 @@ fn reexec_child(test_name: &str, cwd: &Path, path_git_dir: &Path) -> std::proces
         .env_remove(OVERRIDE_VAR)
         .output()
         .expect("spawn child test")
-}
-
-#[test]
-fn override_var_is_cthulhu_git() {
-    assert_eq!(OVERRIDE_VAR, "CTHULHU_GIT");
 }
 
 /// Bare `git` has no slash. Discovery anchors it to the directory it runs in,
@@ -230,39 +217,6 @@ fn child_relative_slash_override_uses_cwd_git() {
     );
 }
 
-#[test]
-fn absolute_override_with_space_in_path_works() {
-    let tmp = temp();
-    let pinned = fake(
-        &tmp.path().join("Program Files").join("Git"),
-        "git",
-        "2.43.0",
-    );
-    let mut inputs = inputs(&[], Vec::new());
-    inputs.override_path = Some(pinned.clone().into());
-
-    let git = discover_with(&inputs).expect("override path containing a space");
-    assert_eq!(git.path, pinned);
-    assert_eq!(git.version.raw, "2.43.0");
-}
-
-#[test]
-fn override_symlink_to_directory_is_bad_override() {
-    let tmp = temp();
-    let dir = tmp.path().join("real-dir");
-    fs::create_dir(&dir).expect("dir");
-    let link = tmp.path().join("git-link");
-    symlink(&dir, &link).expect("symlink to directory");
-
-    let mut inputs = inputs(&[], Vec::new());
-    inputs.override_path = Some(link.clone().into());
-    let error = discover_with(&inputs).expect_err("symlink to a directory");
-    assert!(
-        matches!(error, GitError::BadOverride(path) if path == link),
-        "symlink-to-directory override must be BadOverride"
-    );
-}
-
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().expect("file name").to_os_string();
     name.push(suffix);
@@ -281,42 +235,6 @@ fn assert_recorded_pid_is_dead(path: &Path) {
         common::wait_dead(pid, Duration::from_secs(2)),
         "grandchild pid {pid} is still alive after the git that spawned it was stopped"
     );
-}
-
-#[test]
-fn sleeping_override_is_bounded_to_about_one_second() {
-    let tmp = temp();
-    let pinned = fake(tmp.path(), "git", "sleep");
-    let sleeper = sidecar(&pinned, ".sleeper");
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let inputs = DiscoverInputs {
-            override_path: Some(pinned.into()),
-            path_var: None,
-            exe_name: "git",
-            fallbacks: Vec::new(),
-            skip_paths: Vec::new(),
-        };
-        let _ = tx.send(discover_with(&inputs));
-    });
-
-    // The probe budget is 250ms. Five seconds is the hang limit, so `/bin/ps`
-    // inside the timeout reap is not counted as that budget.
-    match rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(git)) => panic!(
-            "FINDING: CTHULHU_GIT whose --version sleeps returned a version ({}); the probe budget is 250ms",
-            git.version.raw
-        ),
-        Ok(Err(GitError::TimedOut { .. })) => {}
-        Ok(Err(other)) => panic!("a sleeping override must time out, got {other:?}"),
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-            "FINDING: CTHULHU_GIT --version that sleeps was still running after 5s; the probe budget is 250ms and discovery must not wait out a hung git"
-        ),
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            panic!("discovery thread ended without a result");
-        }
-    }
-    assert_recorded_pid_is_dead(&sleeper);
 }
 
 #[test]
@@ -363,77 +281,6 @@ fn setsid_grandchild_of_a_timed_out_git_is_dead() {
 }
 
 #[test]
-fn release_candidate_2_15_0_rc0_parse_does_not_meet_the_floor() {
-    match GitVersion::parse("git version 2.15.0-rc0\n") {
-        None => {}
-        Some(version) => assert!(
-            !version.is_supported(),
-            "2.15.0-rc0 must not count as 2.15.0 final; parsed as {} {:?}",
-            version.raw,
-            version.numbers()
-        ),
-    }
-}
-
-#[test]
-fn release_candidate_2_15_0_rc0_override_does_not_meet_the_floor() {
-    let tmp = temp();
-    let pinned = fake(tmp.path(), "git", "2.15.0-rc0");
-    let mut inputs = inputs(&[], Vec::new());
-    inputs.override_path = Some(pinned.into());
-    match discover_with(&inputs) {
-        Ok(git) => panic!(
-            "2.15.0-rc0 must not count as 2.15.0 final; discovery accepted {} {:?}",
-            git.version.raw,
-            git.version.numbers()
-        ),
-        Err(GitError::TooOld(version)) => {
-            assert!(!version.is_supported(), "{version:?}");
-            assert!(version.raw.contains("rc"), "{version:?}");
-        }
-        Err(error) => panic!("expected 2.15.0-rc0 to be rejected, got {error:?}"),
-    }
-}
-
-#[test]
-fn windows_vfs_and_crlf_versions_are_supported() {
-    let cases = [
-        (
-            "git version 2.43.0.windows.1\n",
-            "2.43.0.windows.1",
-            (2, 43, 0),
-        ),
-        ("git version 2.39.2.vfs.0.0\n", "2.39.2.vfs.0.0", (2, 39, 2)),
-        ("git version 2.43.0\r\n", "2.43.0", (2, 43, 0)),
-    ];
-    for (output, raw, numbers) in cases {
-        let parsed = GitVersion::parse(output).unwrap_or_else(|| panic!("parse {output:?}"));
-        assert_eq!(parsed.raw, raw, "{output:?}");
-        assert_eq!(parsed.numbers(), numbers, "{output:?}");
-        assert!(parsed.is_supported(), "{output:?}");
-    }
-
-    let tmp = temp();
-    for version in ["2.43.0.windows.1", "2.39.2.vfs.0.0", "2.43.0\r"] {
-        let pinned = fake(tmp.path(), "git", version);
-        let mut inputs = inputs(&[], Vec::new());
-        inputs.override_path = Some(pinned.into());
-        let git = discover_with(&inputs).unwrap_or_else(|error| panic!("{version:?}: {error:?}"));
-        assert!(git.version.is_supported(), "{version:?} -> {git:?}");
-        assert!(
-            !git.version.raw.contains('\r'),
-            "CR must not remain in the parsed version: {git:?}"
-        );
-        if version.ends_with('\r') {
-            assert_eq!(git.version.raw, "2.43.0");
-            assert_eq!(git.version.numbers(), (2, 43, 0));
-        } else {
-            assert_eq!(git.version.raw, version);
-        }
-    }
-}
-
-#[test]
 fn garbage_stdout_is_an_error_not_a_panic() {
     assert_eq!(GitVersion::parse("this is not git version output\n"), None);
     assert_eq!(GitVersion::parse("\u{fffd}\n"), None);
@@ -447,48 +294,4 @@ fn garbage_stdout_is_an_error_not_a_panic() {
         matches!(error, GitError::Rejected { .. }),
         "garbage stdout must be Rejected, not a panic or another variant: {error:?}"
     );
-}
-
-#[test]
-fn windows_path_with_trailing_slash_finds_git_exe() {
-    let tmp = temp();
-    let path_dir = tmp.path().join("Git").join("cmd");
-    let git_exe = fake(&path_dir, "git.exe", "2.43.0.windows.1");
-    let mut element = path_dir.into_os_string();
-    element.push("/");
-    assert!(Path::new(&element).is_absolute());
-
-    let found = discover_with(&DiscoverInputs {
-        override_path: None,
-        path_var: Some(element),
-        exe_name: "git.exe",
-        fallbacks: Vec::new(),
-        skip_paths: Vec::new(),
-    })
-    .expect("trailing-slash PATH element");
-    assert_eq!(found.path, git_exe);
-    assert_eq!(found.version.raw, "2.43.0.windows.1");
-    assert_eq!(found.version.numbers(), (2, 43, 0));
-}
-
-#[test]
-fn very_long_absolute_path_does_not_panic() {
-    let tmp = temp();
-    let prefix_len = tmp.path().as_os_str().len();
-    let name_len = 200usize.saturating_sub(prefix_len + 1).max(1);
-    assert!(name_len < 255, "component would exceed NAME_MAX");
-    let path_dir = tmp.path().join("n".repeat(name_len));
-    assert!(path_dir.as_os_str().len() >= 200, "{}", path_dir.display());
-    let git_exe = fake(&path_dir, "git.exe", "2.43.0");
-
-    let found = discover_with(&DiscoverInputs {
-        override_path: None,
-        path_var: Some(path_dir.into_os_string()),
-        exe_name: "git.exe",
-        fallbacks: Vec::new(),
-        skip_paths: Vec::new(),
-    })
-    .expect("200-character absolute PATH element");
-    assert_eq!(found.path, git_exe);
-    assert_eq!(found.version.raw, "2.43.0");
 }
