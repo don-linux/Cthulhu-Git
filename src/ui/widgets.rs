@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     self, Align2, Button, Context, CursorIcon, Frame, Id, Margin, Order, Response, RichText,
-    Stroke, Ui, Vec2,
+    ScrollArea, Stroke, Ui, Vec2,
 };
 
 use super::icons::{self, Icon};
@@ -115,6 +115,12 @@ pub fn secondary_button(ui: &mut Ui, text: &str, icon: Option<Icon>, enabled: bo
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Tallest an error box grows before its text scrolls.
+const ERROR_BANNER_MAX_HEIGHT: f32 = 160.0;
+
+/// A failure, in a box that stays until the next command. git lists every
+/// file a pull or a switch would overwrite, so the text scrolls inside the box
+/// instead of pushing the screen below it out of the window.
 pub fn error_banner(ui: &mut Ui, message: &str) {
     let palette = theme::current(ui.ctx()).palette;
     Frame::new()
@@ -124,7 +130,12 @@ pub fn error_banner(ui: &mut Ui, message: &str) {
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(message).color(palette.error));
+            ScrollArea::vertical()
+                .max_height(ERROR_BANNER_MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label(RichText::new(message).color(palette.error));
+                });
         });
 }
 

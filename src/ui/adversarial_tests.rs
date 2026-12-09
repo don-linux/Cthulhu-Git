@@ -2068,21 +2068,65 @@ fn a_bidi_branch_name_stays_inside_the_bottom_bar() {
     assert_eq!(button_label(&nodes[5]), "Pull");
 }
 
+/// git lists every file a pull or a switch would overwrite, so the error
+/// above the history can run to hundreds of lines.
 #[test]
 fn the_minimum_window_keeps_folder_branch_fetch_and_pull_reachable() {
-    let mut repo = opened("minimum", &[commit("one")], false);
-    let harness = ui_harness(|ui| {
-        let _ = show_repo(ui, &mut repo, true, true, false);
-    });
-    let row = bottom_bar_buttons(&harness);
-    assert_eq!(row.len(), 7, "bottom row\n{}", button_dump(&harness));
-    assert_eq!(button_label(&bottom_row_nodes(&harness)[3]), "main");
-    assert_eq!(button_label(&bottom_row_nodes(&harness)[4]), "Fetch");
-    assert_eq!(button_label(&bottom_row_nodes(&harness)[5]), "Pull");
-    assert_in_window(row[1], "folder");
-    assert_in_window(row[3], "branch");
-    assert_in_window(row[4], "fetch");
-    assert_in_window(row[5], "pull");
+    let long_error = (1..=300)
+        .map(|line| format!("\tsrc/module_{line}/lib.rs"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (case, error) in [("no error", None), ("a 300-line error", Some(&*long_error))] {
+        let mut repo = opened("minimum", &[commit("one")], false);
+        let harness = ui_harness(|ui| {
+            let _ = repo_view::show(
+                ui,
+                &mut repo,
+                &repo_view::ViewState {
+                    error,
+                    branches_open: true,
+                    detail_open: true,
+                    terminal_open: false,
+                    syncing: None,
+                    columns: HistoryColumns::default(),
+                    history_loading: false,
+                    busy: false,
+                },
+                &mut AvatarService::disabled(),
+            );
+        });
+        let row = bottom_bar_buttons(&harness);
+        assert_eq!(
+            row.len(),
+            7,
+            "{case}: bottom row\n{}",
+            button_dump(&harness)
+        );
+        assert_eq!(
+            button_label(&bottom_row_nodes(&harness)[3]),
+            "main",
+            "{case}"
+        );
+        assert_eq!(
+            button_label(&bottom_row_nodes(&harness)[4]),
+            "Fetch",
+            "{case}"
+        );
+        assert_eq!(
+            button_label(&bottom_row_nodes(&harness)[5]),
+            "Pull",
+            "{case}"
+        );
+        assert_in_window(row[1], &format!("{case}: folder"));
+        assert_in_window(row[3], &format!("{case}: branch"));
+        assert_in_window(row[4], &format!("{case}: fetch"));
+        assert_in_window(row[5], &format!("{case}: pull"));
+        let title = label_rect(&harness, "Commit history (1)");
+        assert!(
+            on_screen(title),
+            "{case}: the history title at {title:?} is out of the window"
+        );
+    }
 }
 
 #[test]
