@@ -582,6 +582,9 @@ fn commit_hover_reads_the_message_dates_and_short_stat() {
 #[test]
 fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
     let fixture = Fixture::with_commit();
+    // A user's `log.showRoot=false` must not hide the root commit's files
+    // or its patch.
+    fixture.git(&["config", "log.showRoot", "false"]);
     let info = fixture.inspect();
     let root = fixture.git(&["rev-parse", "HEAD"]);
     fixture.git(&["tag", "-a", "v1,0", "-m", "annotated", &root]);

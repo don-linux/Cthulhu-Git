@@ -357,7 +357,8 @@ const HOVER_FORMAT: &str =
 /// `--no-textconv` and `--no-ext-diff` keep a repo-local `diff.<driver>`
 /// from executing when the hover opens. `-M` detects renames only: with
 /// `diff.renames=copies` a copy would be listed as a rename of its source,
-/// and its patch would show the source's changes.
+/// and its patch would show the source's changes. `--root` lists a root
+/// commit's files even when the user set `log.showRoot=false`.
 pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, GitError> {
     if !is_commit_oid(oid) {
         return Err(super::exec::rejected(
@@ -374,6 +375,7 @@ pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, Gi
         "-M",
         "-m",
         "--first-parent",
+        "--root",
         "--numstat",
         "-z",
         "--date=format-local:%Y-%m-%d %H:%M",
@@ -608,6 +610,7 @@ const NOTICE_NOT_UTF8: &str =
 ///
 /// `--no-textconv` and `--no-ext-diff` are required here: `git show -p`
 /// otherwise runs the repository's textconv and external diff commands.
+/// `--root` keeps a root commit's patch under `log.showRoot=false`.
 pub fn file_diff(
     git: &Git,
     root: &Path,
@@ -648,6 +651,7 @@ pub fn file_diff(
         "--format=",
         "-m",
         "--first-parent",
+        "--root",
         "-p",
         oid,
         "--",
