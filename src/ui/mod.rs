@@ -1305,7 +1305,6 @@ mod settings_load_tests {
     use tempfile::TempDir;
 
     use super::avatars::AvatarService;
-    use super::github_auth::Change;
     use super::{CthulhuApp, FolderPicker, OpenResult, Opening, Screen, loaded_settings};
 
     fn app_for_save(
@@ -1456,10 +1455,12 @@ mod settings_load_tests {
     }
 
     /// The flag is what sends the next launch to the keychain: a removed
-    /// token clears it in the file, and a saved one sets it.
+    /// token clears it in the file, and a saved one sets it. The keychain
+    /// answers on a worker; the app's own frames collect the answer.
     #[test]
     fn the_keychain_flag_follows_the_token_into_the_settings_file() {
-        for (case, before, change) in [("removed", true, false), ("saved", false, true)] {
+        let ctx = egui::Context::default();
+        for (case, before, save) in [("removed", true, false), ("saved", false, true)] {
             let dir = TempDir::new().expect("temp dir");
             let path = dir.path().join("settings.json");
             let initial = Settings {
@@ -1468,9 +1469,22 @@ mod settings_load_tests {
             };
             initial.save_to(&path).expect("seed");
             let mut app = app_for_save(initial, Some(path.clone()), None);
-            app.apply_github_change(Change::InKeychain(change));
+            if save {
+                app.github.draft = "ghp_abcdefghijklmnopqrstuvwxyz".to_owned();
+                app.github.save_draft(&ctx, true);
+            } else {
+                app.github.remove(&ctx);
+            }
+            for _ in 0..500 {
+                if !app.github.busy() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                app.poll_github(&ctx);
+            }
             let saved = Settings::load_from(&path).expect("reload");
-            assert_eq!(saved.github_token_in_keyring, change, "{case:?}");
+            let notice = app.github.notice();
+            assert_eq!(saved.github_token_in_keyring, save, "{case:?}: {notice:?}");
         }
     }
 
