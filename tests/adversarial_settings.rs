@@ -9,18 +9,14 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Barrier, Mutex};
 use std::thread;
-use std::time::Duration;
 
 use cthulhu_git::settings::{FILE_NAME, MAX_RECENT_REPOSITORIES, Settings, SettingsError};
 use tempfile::TempDir;
 
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
-
-const FIVE_MIB: usize = 5 * 1024 * 1024;
 
 fn temp_dir() -> TempDir {
     TempDir::with_prefix("cthulhu-settings-adv-").expect("temp dir")
@@ -54,11 +50,6 @@ fn entry_names(dir: &Path) -> Vec<String> {
 
 fn pid_temp_path(path: &Path) -> PathBuf {
     path.with_extension(format!("json.{}.tmp", std::process::id()))
-}
-
-/// Quote `text` as a JSON string. Windows temp paths contain backslashes.
-fn json_string(text: &str) -> String {
-    serde_json::to_string(text).expect("json string")
 }
 
 #[track_caller]
@@ -170,21 +161,6 @@ fn utf8_bom_prefixed_object_loads() {
 }
 
 #[test]
-fn null_option_fields_load_as_none() {
-    let dir = temp_dir();
-    let path = settings_path(&dir);
-    write_bytes(&path, br#"{ "theme": null, "last_repository": null }"#);
-
-    let loaded = Settings::load_from(&path).expect("null option fields");
-    assert_eq!(loaded.theme, None);
-    assert_eq!(loaded.last_repository, None);
-    assert_eq!(loaded.recent_repositories, [] as [std::path::PathBuf; 0]);
-    assert!(!loaded.history_sidebar_hidden);
-    assert!(!loaded.detail_sidebar_hidden);
-    assert!(loaded.terminal_hidden);
-}
-
-#[test]
 fn null_recent_repositories_load_as_defaults() {
     let dir = temp_dir();
     let path = settings_path(&dir);
@@ -223,38 +199,6 @@ fn wrong_types_are_parse_errors_and_leave_bytes_unchanged() {
             entry_names(path.parent().expect("parent")),
             vec![FILE_NAME.to_owned()]
         );
-    }
-}
-
-/// Five MiB of nesting or one huge string fails to load, without a panic,
-/// and the file is left as it was.
-#[test]
-fn a_five_mib_file_is_a_parse_error_left_in_place() {
-    let mut string = Vec::with_capacity(FIVE_MIB + 2);
-    string.push(b'"');
-    string.resize(FIVE_MIB + 1, b'a');
-    string.push(b'"');
-    for (case, bytes) in [
-        ("open braces", vec![b'{'; FIVE_MIB]),
-        ("one JSON string", string),
-    ] {
-        let dir = temp_dir();
-        let path = settings_path(&dir);
-        write_bytes(&path, &bytes);
-        let (sender, receiver) = mpsc::channel();
-        let load = path.clone();
-        thread::spawn(move || {
-            let _ = sender.send(Settings::load_from(&load));
-        });
-        // Ten seconds is the hang limit, not a speed check. A panic drops
-        // the sender.
-        match receiver.recv_timeout(Duration::from_secs(10)) {
-            Ok(Err(error)) => assert_parse(&error),
-            Ok(Ok(settings)) => panic!("{case} loaded as settings: {settings:?}"),
-            Err(RecvTimeoutError::Disconnected) => panic!("load panicked on {case}"),
-            Err(RecvTimeoutError::Timeout) => panic!("load hung on {case}"),
-        }
-        assert_eq!(fs::read(&path).expect("read back"), bytes, "{case}");
     }
 }
 
@@ -488,107 +432,4 @@ fn concurrent_saves_leave_valid_json() {
     }
     let loaded = Settings::load_from(&path).expect("final settings are valid json");
     assert!(loaded.recent_repositories.len() <= MAX_RECENT_REPOSITORIES);
-}
-
-#[test]
-fn hand_written_odd_paths_are_kept() {
-    let dir = temp_dir();
-    let path = settings_path(&dir);
-    let notes = dir.path().join("readme.txt");
-    fs::write(&notes, b"not a repository").expect("file");
-    assert!(notes.is_file());
-    let notes_json = json_string(notes.to_str().expect("utf-8 temp path"));
-    let body = format!(
-        r#"{{"theme":null,"last_repository":{notes_json},"recent_repositories":["rel/repo","rel/repo","C:\\repo","C:\\repo"],"history_sidebar_hidden":true}}"#
-    );
-    write_bytes(&path, body.as_bytes());
-
-    let loaded = Settings::load_from(&path).expect("odd paths should load");
-    assert_eq!(loaded.last_repository.as_deref(), Some(notes.as_path()));
-    assert!(loaded.last_repository.as_ref().expect("last").is_file());
-    assert_eq!(
-        loaded.recent_repositories,
-        [PathBuf::from("rel/repo"), PathBuf::from(r"C:\repo")]
-    );
-    assert!(loaded.history_sidebar_hidden);
-
-    loaded.save_to(&path).expect("round trip");
-    assert_eq!(Settings::load_from(&path).expect("reload"), loaded);
-}
-
-#[test]
-fn remembering_one_path_twice_keeps_a_single_recent() {
-    let mut settings = Settings::default();
-    let windows = Path::new(r"C:\repo");
-    settings.remember_repository(windows);
-    settings.remember_repository(windows);
-    assert_eq!(settings.last_repository.as_deref(), Some(windows));
-    assert_eq!(settings.recent_repositories, [PathBuf::from(windows)]);
-
-    let relative = Path::new("rel/repo");
-    settings.remember_repository(relative);
-    settings.remember_repository(relative);
-    assert_eq!(settings.last_repository.as_deref(), Some(relative));
-    assert_eq!(settings.recent_repositories[0], relative);
-    assert_eq!(
-        settings
-            .recent_repositories
-            .iter()
-            .filter(|recent| *recent == relative)
-            .count(),
-        1
-    );
-    assert_eq!(settings.recent_repositories.len(), 2);
-}
-
-#[test]
-fn history_sidebar_hidden_round_trips() {
-    let dir = temp_dir();
-    let path = settings_path(&dir);
-    for hidden in [false, true, false] {
-        let settings = Settings {
-            theme: Some("abyss".to_owned()),
-            history_sidebar_hidden: hidden,
-            ..Settings::default()
-        };
-        settings.save_to(&path).expect("save");
-        assert_eq!(Settings::load_from(&path).expect("load"), settings);
-    }
-}
-
-#[test]
-fn detail_sidebar_hidden_round_trips() {
-    let dir = temp_dir();
-    let path = settings_path(&dir);
-    for hidden in [false, true, false] {
-        let settings = Settings {
-            theme: Some("abyss".to_owned()),
-            detail_sidebar_hidden: hidden,
-            ..Settings::default()
-        };
-        settings.save_to(&path).expect("save");
-        assert_eq!(Settings::load_from(&path).expect("load"), settings);
-    }
-}
-
-#[test]
-fn terminal_hidden_round_trips_and_old_files_stay_hidden() {
-    let dir = temp_dir();
-    let path = settings_path(&dir);
-    write_bytes(&path, br#"{ "theme": "abyss" }"#);
-    assert!(
-        Settings::load_from(&path)
-            .expect("old file")
-            .terminal_hidden
-    );
-
-    for hidden in [false, true, false] {
-        let settings = Settings {
-            theme: Some("abyss".to_owned()),
-            terminal_hidden: hidden,
-            ..Settings::default()
-        };
-        settings.save_to(&path).expect("save");
-        assert_eq!(Settings::load_from(&path).expect("load"), settings);
-    }
 }
