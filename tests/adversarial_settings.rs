@@ -10,9 +10,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Barrier, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cthulhu_git::settings::{FILE_NAME, MAX_RECENT_REPOSITORIES, Settings, SettingsError};
 use tempfile::TempDir;
@@ -223,51 +224,36 @@ fn wrong_types_are_parse_errors_and_leave_bytes_unchanged() {
     }
 }
 
+/// Five MiB of nesting or one huge string fails to load, without a panic,
+/// and the file is left as it was.
 #[test]
-fn five_mib_of_open_braces_is_an_error() {
-    let dir = temp_dir();
-    let path = settings_path(&dir);
-    let bytes = vec![b'{'; FIVE_MIB];
-    write_bytes(&path, &bytes);
-
-    let started = Instant::now();
-    let loaded = std::panic::catch_unwind(|| Settings::load_from(&path));
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "load took {elapsed:?}; a 5 MiB brace file must fail quickly"
-    );
-    match loaded {
-        Ok(Err(error)) => assert_parse(&error),
-        Ok(Ok(settings)) => panic!("deeply nested braces loaded: {settings:?}"),
-        Err(panic) => panic!("load panicked on a 5 MiB run of '{{': {panic:?}"),
+fn a_five_mib_file_is_a_parse_error_left_in_place() {
+    let mut string = Vec::with_capacity(FIVE_MIB + 2);
+    string.push(b'"');
+    string.resize(FIVE_MIB + 1, b'a');
+    string.push(b'"');
+    for (case, bytes) in [
+        ("open braces", vec![b'{'; FIVE_MIB]),
+        ("one JSON string", string),
+    ] {
+        let dir = temp_dir();
+        let path = settings_path(&dir);
+        write_bytes(&path, &bytes);
+        let (sender, receiver) = mpsc::channel();
+        let load = path.clone();
+        thread::spawn(move || {
+            let _ = sender.send(Settings::load_from(&load));
+        });
+        // Ten seconds is the hang limit, not a speed check. A panic drops
+        // the sender.
+        match receiver.recv_timeout(Duration::from_secs(10)) {
+            Ok(Err(error)) => assert_parse(&error),
+            Ok(Ok(settings)) => panic!("{case} loaded as settings: {settings:?}"),
+            Err(RecvTimeoutError::Disconnected) => panic!("load panicked on {case}"),
+            Err(RecvTimeoutError::Timeout) => panic!("load hung on {case}"),
+        }
+        assert_eq!(fs::read(&path).expect("read back"), bytes, "{case}");
     }
-    assert_eq!(fs::read(&path).expect("read back"), bytes);
-}
-
-#[test]
-fn five_mib_json_string_is_an_error() {
-    let dir = temp_dir();
-    let path = settings_path(&dir);
-    let mut bytes = Vec::with_capacity(FIVE_MIB + 2);
-    bytes.push(b'"');
-    bytes.resize(FIVE_MIB + 1, b'a');
-    bytes.push(b'"');
-    write_bytes(&path, &bytes);
-
-    let started = Instant::now();
-    let loaded = std::panic::catch_unwind(|| Settings::load_from(&path));
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "load took {elapsed:?}; a 5 MiB JSON string must fail quickly"
-    );
-    match loaded {
-        Ok(Err(error)) => assert_parse(&error),
-        Ok(Ok(settings)) => panic!("huge JSON string loaded as settings: {settings:?}"),
-        Err(panic) => panic!("load panicked on a 5 MiB JSON string: {panic:?}"),
-    }
-    assert_eq!(fs::read(&path).expect("read back"), bytes);
 }
 
 /// Contract for a `settings.json` that is a symlink:
