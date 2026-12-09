@@ -1466,7 +1466,12 @@ mod settings_load_tests {
     #[test]
     fn the_keychain_flag_follows_the_token_into_the_settings_file() {
         let ctx = egui::Context::default();
-        for (case, before, save) in [("removed", true, false), ("saved", false, true)] {
+        // A load that finds no token clears the flag, as a remove does.
+        for (case, before, after) in [
+            ("removed", true, false),
+            ("saved", false, true),
+            ("loaded from an empty keychain", true, false),
+        ] {
             let dir = TempDir::new().expect("temp dir");
             let path = dir.path().join("settings.json");
             let initial = Settings {
@@ -1475,11 +1480,13 @@ mod settings_load_tests {
             };
             initial.save_to(&path).expect("seed");
             let mut app = app_for_save(initial, Some(path.clone()), None);
-            if save {
-                app.github.draft = "ghp_abcdefghijklmnopqrstuvwxyz".to_owned();
-                app.github.save_draft(&ctx, true);
-            } else {
-                app.github.remove(&ctx);
+            match case {
+                "saved" => {
+                    app.github.draft = "ghp_abcdefghijklmnopqrstuvwxyz".to_owned();
+                    app.github.save_draft(&ctx, true);
+                }
+                "removed" => app.github.remove(&ctx),
+                _ => app.github.load(&ctx),
             }
             for _ in 0..500 {
                 if !app.github.busy() {
@@ -1490,7 +1497,7 @@ mod settings_load_tests {
             }
             let saved = Settings::load_from(&path).expect("reload");
             let notice = app.github.notice();
-            assert_eq!(saved.github_token_in_keyring, save, "{case:?}: {notice:?}");
+            assert_eq!(saved.github_token_in_keyring, after, "{case:?}: {notice:?}");
         }
     }
 

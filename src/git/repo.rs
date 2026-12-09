@@ -210,6 +210,30 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// A `.git` entry, or both halves of a bare layout. One half alone is a
+    /// working tree that tracks a file or folder of that name.
+    #[test]
+    fn a_repository_is_a_git_entry_or_a_bare_layout() {
+        // (case, entries to create, still a repository)
+        let cases: [(&str, &[&str], bool); 4] = [
+            ("empty", &[], false),
+            (".git folder", &[".git/"], true),
+            ("bare", &["HEAD", "objects/"], true),
+            ("HEAD file only", &["HEAD"], false),
+        ];
+        for (case, entries, holds) in cases {
+            let dir = tempfile::tempdir().expect("temp dir");
+            for entry in entries {
+                match entry.strip_suffix('/') {
+                    Some(folder) => fs::create_dir(dir.path().join(folder)),
+                    None => fs::write(dir.path().join(entry), ""),
+                }
+                .expect(case);
+            }
+            assert_eq!(still_holds_a_repository(dir.path()), holds, "{case}");
+        }
+    }
+
     #[test]
     fn head_display_matches_ui_wording() {
         assert_eq!(Head::Branch("main".to_owned()).to_string(), "main");

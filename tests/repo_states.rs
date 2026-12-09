@@ -485,8 +485,10 @@ fn file_url(path: &Path) -> String {
     }
 }
 
+/// A `.git` that points nowhere is not a repository, and failing to open it
+/// is no permission problem.
 #[test]
-fn a_broken_gitfile_is_not_a_repository() {
+fn a_git_entry_that_points_nowhere_is_not_a_repository() {
     let repo = Repo::init_named("gitfile-host");
     let broken = repo.tmp.path().join("broken-gitfile");
     fs::create_dir(&broken).expect("dir");
@@ -495,15 +497,27 @@ fn a_broken_gitfile_is_not_a_repository() {
         format!("gitdir: {}\n", missing_gitdir()),
     )
     .expect("gitfile");
+    // Creating a link needs a privilege on Windows.
+    #[cfg(unix)]
+    let dangling = {
+        let folder = repo.tmp.path().join("dangling-link");
+        fs::create_dir(&folder).expect("dir");
+        std::os::unix::fs::symlink(missing_gitdir(), folder.join(".git")).expect("link");
+        Some(("dangling link", folder))
+    };
+    #[cfg(not(unix))]
+    let dangling = None;
 
-    let error = inspect(&repo.git, &broken).expect_err("missing gitdir");
-    // inspect canonicalizes before classifying. The typed error carries that path.
-    let canonical = dunce::canonicalize(&broken).expect("canonical broken gitfile");
-    assert!(
-        matches!(error, GitError::NotARepository(ref path) if path == &canonical),
-        "broken gitfile must be NotARepository, got {error:?}"
-    );
-    let _ = error.to_string();
+    for (case, folder) in std::iter::once(("gitfile", broken)).chain(dangling) {
+        let error = inspect(&repo.git, &folder).expect_err(case);
+        // inspect canonicalizes before classifying. The typed error carries that path.
+        let canonical = dunce::canonicalize(&folder).expect("canonical folder");
+        assert!(
+            matches!(error, GitError::NotARepository(ref path) if path == &canonical),
+            "{case}: must be NotARepository, got {error:?}"
+        );
+        let _ = error.to_string();
+    }
 }
 
 /// Git does not recognize a `.git` whose `HEAD` is not a ref.
