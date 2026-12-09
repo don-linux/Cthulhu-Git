@@ -804,6 +804,7 @@ fn describe_action(action: &Action) -> String {
         Action::Fetch(branch) => format!("Fetch({branch})"),
         Action::Pull => "Pull".to_owned(),
         Action::Checkout(name) => format!("Checkout({name})"),
+        Action::Reload => "Reload".to_owned(),
         Action::SetHistoryColumns(_) => "SetHistoryColumns".to_owned(),
         Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
     }
@@ -2302,14 +2303,7 @@ fn child_switch_outcome() {
         harness
             .state_mut()
             .start_sync(&ctx, super::SyncCommand::Checkout(target.to_owned()));
-        for _ in 0..OPEN_ATTEMPTS {
-            if harness.state().sync_job.is_none() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-            harness.step();
-        }
-        harness.step();
+        settle_sync(&mut harness);
 
         let Screen::Repo(opened) = &harness.state().screen else {
             panic!("{case}: left the repository screen");
@@ -2331,6 +2325,117 @@ fn child_switch_outcome() {
         assert_text(&harness, banner);
     }
     println!("CHILD_OK switch_outcome");
+}
+
+/// Steps until the sync job has been applied.
+#[cfg(unix)]
+fn settle_sync(harness: &mut Harness<'_, CthulhuApp>) {
+    for _ in 0..OPEN_ATTEMPTS {
+        if harness.state().sync_job.is_none() {
+            harness.step();
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+        harness.step();
+    }
+    panic!("the sync did not finish; error={:?}", harness.state().error);
+}
+
+#[cfg(unix)]
+#[test]
+fn adversarial_leaving_the_terminal_reads_what_it_changed() {
+    let output = reexec(&child_name("child_reload"));
+    assert_child_ok(&output, "CHILD_OK reload");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "child of adversarial_leaving_the_terminal_reads_what_it_changed; isolated config"]
+fn child_reload() {
+    if !spawned() {
+        return;
+    }
+    let repo = GitRepo::init("reload-repo");
+    repo.empty_commit("Awaken");
+    run_git(&repo.root, &["branch", "other"]);
+    let shown = Settings {
+        terminal_hidden: false,
+        ..Settings::default()
+    };
+    shown.save_to(&settings_path()).expect("seed settings");
+    let mut harness = app_harness(Some(repo.root.clone()));
+    settle_open(&mut harness);
+    let ctx = harness.ctx.clone();
+    let kind =
+        |harness: &Harness<'_, CthulhuApp>| harness.state().sync_job.as_ref().map(|job| job.kind);
+    let terminal = |harness: &Harness<'_, CthulhuApp>| match &harness.state().screen {
+        Screen::Repo(opened) => (
+            matches!(opened.terminal, Some(Terminal::Live(_))),
+            super::terminal::focus_id(opened.view_id),
+        ),
+        Screen::Home => panic!("the repository did not open"),
+    };
+    for _ in 0..OPEN_ATTEMPTS {
+        if terminal(&harness).0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+        harness.step();
+    }
+    assert!(terminal(&harness).0, "the shell did not start");
+    let focus = terminal(&harness).1;
+    harness.ctx.memory_mut(|memory| memory.request_focus(focus));
+    harness.step();
+    assert!(harness.ctx.memory(|memory| memory.has_focus(focus)));
+    harness.state_mut().error = Some("an earlier failure".to_owned());
+
+    // What `git switch other`, typed in the terminal, leaves behind. Leaving
+    // the terminal reads the repository again, without disabling the bar.
+    run_git(&repo.root, &["checkout", "other"]);
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    for _ in 0..3 {
+        harness.step();
+        if kind(&harness).is_some() {
+            break;
+        }
+    }
+    assert!(
+        kind(&harness) == Some(None),
+        "leaving the terminal did not start a reload, or it showed in the bar"
+    );
+    settle_sync(&mut harness);
+    let Screen::Repo(opened) = &harness.state().screen else {
+        panic!("the reload left the repository screen");
+    };
+    assert_eq!(opened.info.head, Head::Branch("other".to_owned()));
+    assert!(
+        opened
+            .branches
+            .iter()
+            .any(|listed| listed.branch.name == "other" && listed.checked),
+        "the branch the terminal switched to is not in the graph"
+    );
+    assert_eq!(
+        harness.state().error.as_deref(),
+        Some("an earlier failure"),
+        "a reload the user did not ask for changed the banner"
+    );
+
+    // A command takes the place of a running reload, and not the other way.
+    let app = harness.state_mut();
+    app.start_sync(&ctx, super::SyncCommand::Reload);
+    app.start_sync(&ctx, super::SyncCommand::Checkout("main".to_owned()));
+    app.start_sync(&ctx, super::SyncCommand::Reload);
+    assert!(
+        kind(&harness) == Some(Some(SyncKind::Checkout)),
+        "the switch did not replace the reload, or a reload replaced it"
+    );
+    settle_sync(&mut harness);
+    let Screen::Repo(opened) = &harness.state().screen else {
+        panic!("the switch left the repository screen");
+    };
+    assert_eq!(opened.info.head, Head::Branch("main".to_owned()));
+    println!("CHILD_OK reload");
 }
 
 #[test]

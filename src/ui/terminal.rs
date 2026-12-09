@@ -1170,7 +1170,9 @@ fn prompt_rows(filled: &[bool], cursor_row: usize, max_lines: usize) -> Range<us
     start..cursor + 1
 }
 
-/// Paint the strip and, the first time, start the shell.
+/// Paint the strip and, the first time, start the shell. Returns true on the
+/// frame the strip loses the keyboard, so the caller can read again what a
+/// command typed there may have changed.
 ///
 /// When `interactive` is false the shell still runs, so the prompt uses the
 /// current face, but pointer and keyboard are ignored. The widget shows the
@@ -1183,7 +1185,7 @@ pub fn show(
     view_id: Id,
     palette: &Palette,
     interactive: bool,
-) {
+) -> bool {
     let visible = ui.available_rect_before_wrap();
     let mut metrics = metrics(ui, visible);
     if !interactive {
@@ -1213,6 +1215,7 @@ pub fn show(
     }
 
     let mut restart = false;
+    let mut left = false;
     match terminal {
         Some(Terminal::Exited { message }) => {
             restart = exited_prompt(ui, visible, message, palette, interactive);
@@ -1234,6 +1237,7 @@ pub fn show(
                 }
                 session.resize(&metrics, ui.pixels_per_point());
                 let focused = response.has_focus();
+                left = response.lost_focus();
                 report_focus(session, focused);
                 handle_pointer(ui, session, &response, visible, &metrics);
                 if focused {
@@ -1280,6 +1284,7 @@ pub fn show(
     if restart {
         *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics));
     }
+    left
 }
 
 /// Ctrl+Tab and Ctrl+Shift+Tab move focus out of the terminal, as they do
@@ -3067,6 +3072,8 @@ END
         let dir = tempfile::TempDir::new().expect("temp dir");
         let cwd = dir.path().to_owned();
         let view_id = Id::unique("focus test");
+        let left = std::rc::Rc::new(std::cell::Cell::new(false));
+        let left_ui = std::rc::Rc::clone(&left);
         // A live shell prints the user's own prompt, which may use glyphs no test font has.
         let mut harness = egui_kittest::Harness::builder()
             .with_size(Vec2::new(640.0, 320.0))
@@ -3076,7 +3083,9 @@ END
                 move |ui, terminal: &mut Option<Terminal>| {
                     let _ = ui.button("Above");
                     let palette = super::super::theme::DEFAULT_THEME.palette;
-                    show(ui, terminal, &cwd, view_id, &palette, true);
+                    if show(ui, terminal, &cwd, view_id, &palette, true) {
+                        left_ui.set(true);
+                    }
                 },
                 None,
             );
@@ -3113,6 +3122,7 @@ END
             harness.step();
             assert!(focused(&harness), "{key:?} moved focus out of the terminal");
         }
+        assert!(!left.get(), "the terminal reported a focus loss it kept");
         for modifiers in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
             harness.key_press_modifiers(modifiers, Key::Tab);
             harness.step();
@@ -3120,6 +3130,11 @@ END
             assert!(
                 !focused(&harness),
                 "{modifiers:?}+Tab kept focus in the terminal"
+            );
+            // The window reads the repository again when the user leaves the shell.
+            assert!(
+                left.replace(false),
+                "{modifiers:?}+Tab left the terminal without saying so"
             );
             assert!(
                 harness.ctx.memory(eframe::egui::Memory::focused).is_some(),

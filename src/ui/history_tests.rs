@@ -615,6 +615,7 @@ fn action_name(action: &Action) -> String {
         Action::Fetch(branch) => format!("Fetch({branch})"),
         Action::Pull => "Pull".to_owned(),
         Action::Checkout(name) => format!("Checkout({name})"),
+        Action::Reload => "Reload".to_owned(),
         Action::SetHistoryColumns(columns) => format!("SetHistoryColumns({columns:?})"),
         Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
     }

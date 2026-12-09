@@ -189,14 +189,19 @@ pub fn show(
             branches_panel(ui, repo, &palette);
         });
 
+    let mut left_terminal = false;
     egui::Panel::right("repo-detail-sidebar")
         .resizable(true)
         .default_size(sidebar_default)
         .size_range(SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH)
         .frame(side)
         .show_collapsible(ui, &mut detail_open, |ui| {
-            detail_column(ui, repo, &palette, terminal_open, avatars);
+            left_terminal = detail_column(ui, repo, &palette, terminal_open, avatars);
         });
+    // A command typed in the shell may have switched branch or committed.
+    if left_terminal {
+        actions.push(Action::Reload);
+    }
 
     egui::CentralPanel::default()
         .frame(side_frame(&palette))
@@ -253,16 +258,17 @@ pub fn show(
     actions
 }
 
+/// True on the frame the terminal beneath the detail loses the keyboard.
 fn detail_column(
     ui: &mut Ui,
     repo: &mut OpenedRepo,
     palette: &Palette,
     terminal_open: bool,
     avatars: &mut AvatarService,
-) {
+) -> bool {
     if !terminal_open {
         detail_panel(ui, repo, palette, avatars);
-        return;
+        return false;
     }
 
     let available = ui.available_height();
@@ -290,8 +296,9 @@ fn detail_column(
             repo.view_id,
             palette,
             true,
-        );
-    });
+        )
+    })
+    .inner
 }
 
 fn bar_frame(palette: &Palette) -> Frame {

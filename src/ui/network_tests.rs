@@ -575,6 +575,7 @@ fn action_label(action: &Action) -> String {
         Action::Fetch(branch) => format!("Fetch({branch})"),
         Action::Pull => "Pull".to_owned(),
         Action::Checkout(name) => format!("Checkout({name})"),
+        Action::Reload => "Reload".to_owned(),
         Action::SetHistoryColumns(_) => "SetHistoryColumns".to_owned(),
         Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
     }

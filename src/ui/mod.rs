@@ -100,6 +100,9 @@ pub enum Action {
     Pull,
     /// Local branch to check out. The name is the short ref, unchanged.
     Checkout(String),
+    /// Read the repository again without running a command: the user left the
+    /// terminal, where a command may have changed it.
+    Reload,
     SetHistoryColumns(HistoryColumns),
     SetAuthorAvatars(bool),
 }
@@ -709,6 +712,9 @@ impl eframe::App for CthulhuApp {
                 Action::Checkout(name) => {
                     self.start_sync(ui.ctx(), SyncCommand::Checkout(name));
                 }
+                Action::Reload => {
+                    self.start_sync(ui.ctx(), SyncCommand::Reload);
+                }
                 Action::SetHistoryColumns(columns) => {
                     let columns = columns.normalized();
                     if self.settings.history_columns != columns {
@@ -792,11 +798,26 @@ enum SyncCommand {
     Fetch(String),
     Pull,
     Checkout(String),
+    Reload,
+}
+
+impl SyncCommand {
+    /// What the bar shows while it runs. A reload shows nothing.
+    fn kind(&self) -> Option<SyncKind> {
+        match self {
+            Self::Fetch(_) => Some(SyncKind::Fetch),
+            Self::Pull => Some(SyncKind::Pull),
+            Self::Checkout(_) => Some(SyncKind::Checkout),
+            Self::Reload => None,
+        }
+    }
 }
 
 struct SyncJob {
     view_id: egui::Id,
-    kind: SyncKind,
+    /// `None` for a reload, which keeps the controls enabled and which a
+    /// command replaces: the command reads the repository again anyway.
+    kind: Option<SyncKind>,
     receiver: Receiver<SyncOutcome>,
 }
 
@@ -828,6 +849,7 @@ fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
         SyncCommand::Checkout(name) => {
             git::switch_branch(&git, root, name).map(|stderr| left_behind(&stderr))
         }
+        SyncCommand::Reload => Ok(None),
     };
     SyncOutcome {
         command: result.map_err(|error| error.to_string()),
@@ -917,27 +939,24 @@ impl CthulhuApp {
         };
         self.sync_job
             .as_ref()
-            .and_then(|job| (job.view_id == repo.view_id).then_some(job.kind))
+            .and_then(|job| (job.view_id == repo.view_id).then_some(job.kind)?)
     }
 
     fn start_sync(&mut self, ctx: &egui::Context, command: SyncCommand) {
         let Screen::Repo(repo) = &self.screen else {
             return;
         };
+        let kind = command.kind();
+        // One command per repository. A running reload gives way.
         if self
             .sync_job
             .as_ref()
-            .is_some_and(|job| job.view_id == repo.view_id)
+            .is_some_and(|job| job.view_id == repo.view_id && job.kind.is_some())
         {
             return;
         }
         let view_id = repo.view_id;
         let root = repo.info.root.clone();
-        let kind = match &command {
-            SyncCommand::Fetch(_) => SyncKind::Fetch,
-            SyncCommand::Pull => SyncKind::Pull,
-            SyncCommand::Checkout(_) => SyncKind::Checkout,
-        };
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
@@ -945,7 +964,10 @@ impl CthulhuApp {
             let _ = sender.send(result);
             ctx.request_repaint();
         });
-        self.error = None;
+        // A reload is not something the user asked for: the banner stays.
+        if kind.is_some() {
+            self.error = None;
+        }
         self.sync_job = Some(SyncJob {
             view_id,
             kind,
@@ -958,7 +980,8 @@ impl CthulhuApp {
     ///
     /// The repository read afterwards is applied even when the command failed.
     /// The banner shows the command's error first, then a warning git gave
-    /// while succeeding, then a failed read.
+    /// while succeeding, then a failed read. A reload that read the
+    /// repository leaves the banner as it was.
     fn poll_sync(&mut self) {
         let Some(job) = &self.sync_job else {
             return;
@@ -987,9 +1010,9 @@ impl CthulhuApp {
             Ok(refreshed) => {
                 let head_before = repo.info.head.clone();
                 apply_refresh(repo, refreshed);
-                // A switch that moved HEAD shows the branch it landed on,
-                // whatever the command itself reported.
-                if job.kind == SyncKind::Checkout && repo.info.head != head_before {
+                // A switch that moved HEAD, here or in the terminal, shows the
+                // branch it landed on, whatever the command itself reported.
+                if repo.info.head != head_before {
                     for listed in &mut repo.branches {
                         if listed.branch.current {
                             listed.checked = true;
@@ -1000,10 +1023,13 @@ impl CthulhuApp {
             }
             Err(message) => Some(message),
         };
-        self.error = match outcome.command {
+        let message = match outcome.command {
             Err(message) => Some(message),
             Ok(warning) => warning.or(read_error),
         };
+        if job.kind.is_some() || message.is_some() {
+            self.error = message;
+        }
     }
 
     fn poll_graph(&mut self) {
