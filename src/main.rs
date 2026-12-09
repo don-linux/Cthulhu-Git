@@ -6,6 +6,7 @@ mod ui;
 use std::env;
 use std::path::PathBuf;
 
+use cthulhu_git::settings::Settings;
 use eframe::egui;
 
 fn main() -> eframe::Result {
@@ -37,7 +38,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Cthulhu Git",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::CthulhuApp::new(&cc.egui_ctx, command_line)))),
+        Box::new(move |cc| {
+            Ok(Box::new(ui::CthulhuApp::new(
+                &cc.egui_ctx,
+                command_line,
+                Settings::default_path(),
+            )))
+        }),
     )
 }
 

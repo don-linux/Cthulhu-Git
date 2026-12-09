@@ -8,7 +8,6 @@
 //! bundled faces in `docs/FONTS.md`.
 
 #[cfg(test)]
-#[cfg(unix)]
 mod app_tests;
 mod avatars;
 mod changes;
@@ -222,8 +221,13 @@ fn avatar_cache_dir() -> Option<PathBuf> {
 }
 
 impl CthulhuApp {
-    pub fn new(ctx: &egui::Context, command_line: Option<PathBuf>) -> Self {
-        let settings_path = Settings::default_path();
+    /// `settings_path` is `Settings::default_path()` in the app. `None` (no
+    /// home folder) runs on the defaults and never saves.
+    pub fn new(
+        ctx: &egui::Context,
+        command_line: Option<PathBuf>,
+        settings_path: Option<PathBuf>,
+    ) -> Self {
         let (settings, settings_unread) =
             loaded_settings(settings_path.as_deref().map(Settings::load_from));
         theme::apply(ctx, theme::resolve(settings.theme.as_deref()));
