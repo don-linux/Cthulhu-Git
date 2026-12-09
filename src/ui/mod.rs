@@ -1102,12 +1102,11 @@ impl CthulhuApp {
                     Next::Ignore
                 } else if desired.is_empty() {
                     Next::Clear
-                } else if self
-                    .graph_load
-                    .as_ref()
-                    .is_some_and(|load| load.selection == desired)
-                    || (desired == repo.graph_requested && self.graph_load.is_none())
-                {
+                } else if self.graph_load.is_some() || desired == repo.graph_requested {
+                    // One `git log` at a time: a large repository would pile
+                    // them up as the checkboxes change. The load in flight
+                    // finishes first; `poll_graph` drops it if the selection
+                    // moved on, and the next frame starts the one wanted then.
                     Next::Ignore
                 } else {
                     Next::Start(desired)

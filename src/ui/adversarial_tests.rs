@@ -2478,6 +2478,7 @@ const FAKE_GIT_SCRIPT: &str = r#"#!/bin/sh
 # Metadata commands return immediately. Only `log` with `--max-count` sleeps or fails.
 # `log -1` is the latest-commit read and must not take either path.
 # Sidecars, next to the invoked symlink: .mode .subject .message .sleep .failtext .paths .hits
+# .feature (a second branch, `feature`, on the same commit)
 
 if [ "${1-}" = "--version" ]; then
   echo "git version 2.43.0"
@@ -2638,6 +2639,9 @@ case "$subcommand" in
     ;;
   for-each-ref)
     printf '%s\037%s\037%s\037%s\037%s\037%s\n' main "$OID" "" "" "" 1700000000
+    if [ -f "$0.feature" ]; then
+      printf '%s\037%s\037%s\037%s\037%s\037%s\n' feature "$OID" "" "" "" 1700000000
+    fi
     exit 0
     ;;
   rev-list)
@@ -3248,6 +3252,81 @@ fn second_open_supersedes_inflight_graph() {
     assert_history_contains(&link, &first);
     assert_history_contains(&link, &second);
     println!("CHILD_OK second_open_supersedes");
+}
+
+#[cfg(unix)]
+#[test]
+fn adversarial_a_new_selection_waits_for_the_history_in_flight() {
+    let fake = FakeGit::install();
+    let output = reexec_with_fake(&child_name("child_new_selection_waits"), &fake);
+    assert_child_ok(&output, "CHILD_OK new_selection_waits");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "child of adversarial_a_new_selection_waits_for_the_history_in_flight; isolated config"]
+fn child_new_selection_waits() {
+    if !spawned() {
+        return;
+    }
+    let link = fake_from_env();
+    let (_tmp, root) = repo_dir("selection-repo");
+    write_single_case(&link, "slow", "row-selection", "detail-selection");
+    fs::write(sidecar(&link, ".feature"), "").expect("feature sidecar");
+
+    let mut harness = app_harness(Some(root.clone()));
+    settle_open(&mut harness);
+    assert_opening_history(&harness, "selection-repo", "row-selection");
+
+    // Checking a second branch while the first log runs waits for it.
+    {
+        let Screen::Repo(repo) = &mut harness.state_mut().screen else {
+            panic!("expected the repository screen");
+        };
+        let feature = repo
+            .branches
+            .iter_mut()
+            .find(|listed| listed.branch.name == "feature")
+            .expect("feature branch");
+        feature.checked = true;
+    }
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        thread::sleep(Duration::from_millis(100));
+        let hits = history_hits(&link);
+        if hits.iter().all(|hit| hit.finished) {
+            break;
+        }
+        assert_eq!(
+            hits.len(),
+            1,
+            "a second history log started while the first ran: {hits:?}"
+        );
+    }
+
+    // The selection asked for last is the one the graph ends on.
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        let Screen::Repo(repo) = &harness.state().screen else {
+            panic!("expected the repository screen");
+        };
+        if repo.graph_selection.len() == 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let Screen::Repo(repo) = &harness.state().screen else {
+        panic!("expected the repository screen");
+    };
+    let names: Vec<_> = repo
+        .graph_selection
+        .iter()
+        .map(|tip| tip.name.as_str())
+        .collect();
+    assert_eq!(names, ["main", "feature"], "the last selection was lost");
+    wait_for_history_logs(&link);
+    assert_eq!(history_hits(&link).len(), 2, "{:?}", history_hits(&link));
+    println!("CHILD_OK new_selection_waits");
 }
 
 #[cfg(unix)]
