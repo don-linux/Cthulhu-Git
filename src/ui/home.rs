@@ -478,8 +478,10 @@ fn status_line(ui: &mut Ui, state: &HomeState<'_>) {
     let width = spinner + ui.spacing().item_spacing.x + galley.size().x;
     ui.horizontal(|ui| {
         ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-        ui.add(egui::Spinner::new().size(spinner));
-        ui.label(galley);
+        let spinner = ui.add(egui::Spinner::new().size(spinner));
+        let label = ui.label(galley);
+        // A screen reader reads what the spinner waits for, not a bare "progress".
+        let _ = spinner.labelled_by(label.id);
     });
 }
 

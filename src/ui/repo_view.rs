@@ -280,6 +280,9 @@ fn detail_column(
         detail_panel(ui, repo, palette, avatars);
     });
     let splitter = ui.allocate_response(Vec2::new(ui.available_width(), splitter_h), Sense::drag());
+    splitter.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize the terminal")
+    });
     if splitter.hovered() || splitter.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
     }
@@ -822,6 +825,7 @@ fn open_on_github(ui: &mut Ui, palette: &Palette, url: &str) {
         let mark = ui
             .add(icons::tinted(ui, Icon::GitHub, palette.accent).sense(Sense::click()))
             .on_hover_cursor(CursorIcon::PointingHand);
+        mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "GitHub"));
         ui.hyperlink_to("Open on GitHub", url);
         let new_tab = mark.clicked_with_open_in_background();
         if new_tab || mark.clicked() {

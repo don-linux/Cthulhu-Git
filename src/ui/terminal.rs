@@ -1231,6 +1231,11 @@ pub fn show(
                     ui.memory_mut(|memory| memory.move_focus(direction));
                 }
                 let response = ui.interact(visible, focus_id(view_id), Sense::click_and_drag());
+                // Only the name: the screen's text, which can hold a token, stays
+                // out of the accessibility tree.
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Terminal, true, "Terminal")
+                });
                 let response = response.on_hover_cursor(CursorIcon::Text);
                 if response.hovered() && ui.input(|input| input.pointer.primary_pressed()) {
                     response.request_focus();
@@ -3116,6 +3121,10 @@ END
                 .memory(|memory| memory.has_focus(focus_id(view_id)))
         };
         assert!(focused(&harness), "a click focuses the terminal");
+        assert!(
+            harness.get_by_label("Terminal").is_focused(),
+            "the focused terminal has no accessible name"
+        );
         for key in [Key::Escape, Key::Tab, Key::ArrowUp, Key::ArrowLeft] {
             harness.key_press(key);
             harness.step();

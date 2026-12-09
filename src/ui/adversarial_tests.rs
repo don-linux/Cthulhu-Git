@@ -38,11 +38,11 @@ use cthulhu_git::git::{
     Branch, CommitDetail, CommitGlance, Divergence, GraphCommit, GraphTip, Head, Person,
     RepoGlance, RepoInfo, Upstream, layout_graph,
 };
-use cthulhu_git::github::ApiStatus;
+use cthulhu_git::github::{ApiStatus, GitHubRepo};
 use cthulhu_git::settings::{HistoryColumns, Settings};
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::{self, NodeT, Queryable};
 use tempfile::TempDir;
 
 use super::avatars::{AvatarService, Offline};
@@ -1528,6 +1528,15 @@ fn the_home_screen_shows_the_version_browses_and_opens_settings() {
 
     *busy.borrow_mut() = true;
     harness.step();
+    assert_eq!(
+        harness
+            .get_by_role(Role::ProgressIndicator)
+            .accesskit_node()
+            .label()
+            .as_deref(),
+        Some("Waiting for the folder dialog…"),
+        "the busy spinner has no name"
+    );
     for label in ["Open repository…", "Remove from recents"] {
         let buttons = buttons_labeled(&harness, label);
         assert_eq!(buttons.len(), 1, "{label}\n{}", button_dump(&harness));
@@ -1860,35 +1869,57 @@ fn seed_latest_hover(repo: &mut OpenedRepo) {
     });
 }
 
-/// Screen readers and kittest's accessibility check need a name on every
-/// control, including the icon-only buttons and the branch checkboxes.
+/// Screen readers need a name on every control: anything that takes a
+/// click or the keyboard focus, including the icon-only buttons, the branch
+/// checkboxes, the history cells and the terminal's divider.
 #[test]
-fn every_button_and_checkbox_has_an_accessible_name() {
-    let mut repo = repo_at(
-        "names",
-        Head::Branch("main".to_owned()),
-        vec![listed_branch("main", true), listed_branch("feature", false)],
-    );
-    let harness = ui_harness(|ui| {
-        let _ = show_repo(ui, &mut repo, true, true, false);
-    });
-    let mut named = Vec::new();
-    for role in [Role::Button, Role::CheckBox] {
-        for node in harness.query_all_by_role(role) {
-            let name = node.accesskit_node().label().unwrap_or_default();
-            assert!(
-                !name.is_empty(),
-                "{role:?} at {:?} has no name",
-                node.rect()
-            );
-            named.push(name);
-        }
-    }
-    for expected in ["Settings", "Open another repository", "main", "feature"] {
-        assert!(
-            named.iter().any(|name| name == expected),
-            "{expected:?} in {named:?}"
+fn every_control_has_an_accessible_name() {
+    // The smallest window, and one wide enough to show every history column.
+    for size in [WINDOW_SIZE, egui::Vec2::new(1600.0, 600.0)] {
+        let mut repo = repo_at(
+            "names",
+            Head::Branch("main".to_owned()),
+            vec![listed_branch("main", true), listed_branch("feature", false)],
         );
+        repo.github = Some(GitHubRepo {
+            owner: "ada".to_owned(),
+            name: "names".to_owned(),
+        });
+        seed_latest_hover(&mut repo);
+        // The repository's folder does not exist, so the terminal shows its
+        // exit notice without starting a shell. Its divider is drawn all the same.
+        let harness = Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(PIXELS_PER_POINT)
+            .build_ui(|ui| {
+                let _ = show_repo(ui, &mut repo, true, true, true);
+            });
+        // egui's own scroll bars carry no name, and the app cannot give them one.
+        let controls = harness.query_all(kittest::by().predicate(|node| {
+            let data = node.data();
+            (data.supports_action(egui::accesskit::Action::Click)
+                || data.supports_action(egui::accesskit::Action::Focus))
+                && data.role() != Role::ScrollBar
+        }));
+        let mut named = Vec::new();
+        let mut unnamed = Vec::new();
+        for node in controls {
+            let access = node.accesskit_node();
+            match access.label().or_else(|| access.value()) {
+                Some(name) if !name.is_empty() => named.push(name),
+                _ => unnamed.push(format!("{:?} at {:?}", access.role(), node.rect())),
+            }
+        }
+        assert!(
+            unnamed.is_empty(),
+            "{size:?}: controls without a name: {unnamed:#?}"
+        );
+        for expected in ["Settings", "Open another repository", "main", "feature"] {
+            assert!(
+                named.iter().any(|name| name == expected),
+                "{size:?}: {expected:?} in {named:?}"
+            );
+        }
     }
 }
 

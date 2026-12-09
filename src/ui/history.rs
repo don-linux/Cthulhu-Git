@@ -751,14 +751,15 @@ fn history_row(
         },
     );
 
-    // The accessible name stays on the painted glyphs. These sensors cover
-    // the whole column, padding included, and nothing outside it. A later
-    // click on the same commit changes nothing else. Only the hash column
-    // copies, and only on a double click.
+    // These sensors cover the whole column, padding included, and nothing
+    // outside it, and take their name from the painted text. A later click
+    // on the same commit changes nothing else. Only the hash column copies,
+    // and only on a double click.
     if click_commit(
         ui,
         layout.cell(rect, Column::Hash),
         row_id.with("pick-hash"),
+        row_id.with("hash"),
         &row.oid,
         cx.view_id,
         true,
@@ -766,6 +767,7 @@ fn history_row(
         ui,
         layout.cell(rect, Column::Message),
         row_id.with("pick-message"),
+        row_id.with("message"),
         &row.oid,
         cx.view_id,
         false,
@@ -1316,7 +1318,7 @@ fn retain_selected(ui: &Ui, view_id: Id, rows: &[GraphRow], loading: bool) {
     ui.ctx().request_repaint();
 }
 
-/// Click target for one hash or message cell.
+/// Click target for one hash or message cell. `text_id` is the cell's painted text.
 ///
 /// Returns whether this click chose a different commit. A repeat click on the
 /// chosen commit returns false, so the sidebar and the accent stay put.
@@ -1327,6 +1329,7 @@ fn click_commit(
     ui: &mut Ui,
     cell: Rect,
     id: Id,
+    text_id: Id,
     oid: &str,
     view_id: Id,
     copy_on_double_click: bool,
@@ -1334,8 +1337,11 @@ fn click_commit(
     if cell.width() <= 0.0 {
         return false;
     }
-    let response = ui
-        .interact(cell, id, Sense::click())
+    let response = ui.interact(cell, id, Sense::click());
+    // Tab reaches this sensor, so a screen reader needs a name: the cell's text.
+    response.widget_info(|| WidgetInfo::new(egui::Role::Cell));
+    let response = response
+        .labelled_by(text_id)
         .on_hover_cursor(CursorIcon::PointingHand);
     let response = if copy_on_double_click {
         response.on_hover_text("Double-click to copy the full hash")
