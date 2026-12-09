@@ -613,7 +613,12 @@ impl Closer {
 }
 
 impl ShellSession {
-    fn spawn(cwd: &Path, ctx: &egui::Context, metrics: &Metrics) -> Result<(Self, Closer), String> {
+    fn spawn(
+        cwd: &Path,
+        ctx: &egui::Context,
+        metrics: &Metrics,
+        argv: ShellArgv,
+    ) -> Result<(Self, Closer), String> {
         let (tx, notices) = mpsc::channel();
         let reaped = Arc::new(AtomicBool::new(false));
         let bridge = Bridge {
@@ -630,14 +635,6 @@ impl ShellSession {
             &grid,
             bridge.clone(),
         )));
-        let unset = vars_to_unset(std::env::vars_os());
-        let unset_refs: Vec<&str> = unset.iter().map(String::as_str).collect();
-        let argv = shell_argv(
-            this_host(),
-            std::env::var_os("SHELL").as_deref(),
-            passwd_shell().as_deref(),
-            &unset_refs,
-        )?;
         let program = if cfg!(windows) {
             conpty_program(&argv.program)
         } else {
@@ -1306,6 +1303,18 @@ fn leave_direction(ui: &mut Ui) -> Option<FocusDirection> {
     })
 }
 
+/// The user's shell, from `SHELL` and the passwd entry of this process.
+fn user_shell() -> Result<ShellArgv, String> {
+    let unset = vars_to_unset(std::env::vars_os());
+    let unset_refs: Vec<&str> = unset.iter().map(String::as_str).collect();
+    shell_argv(
+        this_host(),
+        std::env::var_os("SHELL").as_deref(),
+        passwd_shell().as_deref(),
+        &unset_refs,
+    )
+}
+
 fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
     if let Err(message) = ensure_cwd(cwd) {
         return Terminal::Exited { message };
@@ -1314,7 +1323,9 @@ fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
     let ctx = ctx.clone();
     let cwd = cwd.to_path_buf();
     let metrics = metrics.clone();
-    thread::spawn(move || match ShellSession::spawn(&cwd, &ctx, &metrics) {
+    let started =
+        move || user_shell().and_then(|argv| ShellSession::spawn(&cwd, &ctx, &metrics, argv));
+    thread::spawn(move || match started() {
         Ok((session, closer)) => {
             // A dropped receiver means the repository closed first. Drop the
             // session on this worker, not on the egui thread.
@@ -2489,7 +2500,8 @@ mod tests {
         let marker = dir.join("marker");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let (session, closer) = match ShellSession::spawn(&dir, &ctx, &metrics) {
+        let started = user_shell().and_then(|argv| ShellSession::spawn(&dir, &ctx, &metrics, argv));
+        let (session, closer) = match started {
             Ok(started) => started,
             Err(error) => panic!("{error}"),
         };
@@ -2521,7 +2533,7 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let ctx = egui::Context::default();
         let (mut session, closer) =
-            ShellSession::spawn(dir.path(), &ctx, &test_metrics()).expect("shell");
+            ShellSession::spawn(dir.path(), &ctx, &test_metrics(), plain_sh()).expect("shell");
         let _ = session.io.send(Msg::Shutdown);
         closer.run();
         assert!(
@@ -2536,7 +2548,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let ctx = egui::Context::default();
         let (session, closer) =
-            ShellSession::spawn(dir.path(), &ctx, &test_metrics()).expect("shell");
+            ShellSession::spawn(dir.path(), &ctx, &test_metrics(), plain_sh()).expect("shell");
         let pid = session.pid;
         let closed = thread::spawn(move || closer.run());
         let started = std::time::Instant::now();
@@ -2563,7 +2575,7 @@ mod tests {
         let escaped = dir.path().join("escaped");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let (session, closer) = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
+        let (session, closer) = match ShellSession::spawn(dir.path(), &ctx, &metrics, plain_sh()) {
             Ok(started) => started,
             Err(error) => panic!("{error}"),
         };
@@ -2619,6 +2631,17 @@ mod tests {
             !process_is_running(control_pid),
             "same-session sleep survived dropping the shell"
         );
+    }
+
+    /// A POSIX `sh` without `ENV`, the only file it reads when interactive, so
+    /// no test runs the developer's shell or its startup files.
+    #[cfg(unix)]
+    fn plain_sh() -> ShellArgv {
+        let args = ["-u", "ENV", "--", "/bin/sh"];
+        ShellArgv {
+            program: "/usr/bin/env".to_owned(),
+            args: args.map(str::to_owned).to_vec(),
+        }
     }
 
     #[cfg(unix)]
@@ -3082,10 +3105,11 @@ END
         let dir = tempfile::TempDir::new().expect("temp dir");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let (mut session, closer) = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
-            Ok(started) => started,
-            Err(error) => panic!("{error}"),
-        };
+        let (mut session, closer) =
+            match ShellSession::spawn(dir.path(), &ctx, &metrics, plain_sh()) {
+                Ok(started) => started,
+                Err(error) => panic!("{error}"),
+            };
         let closed = thread::spawn(move || closer.run());
         session.write(b"exit\n");
         let started = std::time::Instant::now();
@@ -3137,10 +3161,11 @@ END
             .spawn()
             .expect("sleep");
         let ctx = egui::Context::default();
-        let (session, mut closer) = match ShellSession::spawn(dir.path(), &ctx, &test_metrics()) {
-            Ok(started) => started,
-            Err(error) => panic!("{error}"),
-        };
+        let (session, mut closer) =
+            match ShellSession::spawn(dir.path(), &ctx, &test_metrics(), plain_sh()) {
+                Ok(started) => started,
+                Err(error) => panic!("{error}"),
+            };
         wait_for_shell_output(&session);
         session.write(b"exit\r");
         closer.pid = recycled.id();
