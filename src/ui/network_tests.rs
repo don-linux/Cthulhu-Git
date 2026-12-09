@@ -1187,6 +1187,19 @@ fn open_font_settings(
     (harness, actions, chosen)
 }
 
+/// kittest panics on a glyph no loaded face has. Each interface face draws
+/// every settings page.
+#[test]
+fn every_interface_face_draws_every_settings_page() {
+    for face in super::fonts::UI_FACES {
+        let (mut harness, _, _) = open_font_settings(Some(face.id.to_owned()), None);
+        for page in ["Terminal", "History", "GitHub Auth", "About"] {
+            click_label(&mut harness, page);
+            harness.step();
+        }
+    }
+}
+
 #[test]
 fn obel_on_one_surface_does_not_change_the_other() {
     let (mut harness, actions, chosen) =

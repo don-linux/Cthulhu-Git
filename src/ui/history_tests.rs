@@ -20,6 +20,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
 
 use super::avatars::AvatarService;
+use super::fonts::{FontService, UI_FACES};
 use super::hover::HoverCache;
 use super::repo_view::{self, ViewState};
 use super::theme;
@@ -42,6 +43,10 @@ struct Screen {
     history_loading: bool,
     actions: Vec<Action>,
     avatars: AvatarService,
+    /// The bundled interface face to install, as the app does each frame.
+    /// `None` keeps egui's own fonts.
+    face: Option<&'static str>,
+    fonts: FontService,
 }
 
 struct RowText<'a> {
@@ -71,6 +76,8 @@ fn screen(
         history_loading: false,
         actions: Vec::new(),
         avatars: AvatarService::disabled(),
+        face: None,
+        fonts: FontService::default(),
     }
 }
 
@@ -89,6 +96,9 @@ fn harness_from(
         .with_step_dt(1.0 / 60.0)
         .build_ui_state(
             |ui, screen| {
+                if let Some(face) = screen.face {
+                    screen.fonts.sync(ui.ctx(), Some(face), None);
+                }
                 theme::apply(ui.ctx(), theme::DEFAULT_THEME);
                 let produced = repo_view::show(
                     ui,
@@ -2565,8 +2575,9 @@ fn clicking_the_author_card_hash_copies_it() {
     }
 }
 
-#[test]
-fn view_changes_shows_tags_and_a_colored_diff() {
+/// One commit with a co-author, a tag, an issue reference and one renamed
+/// file whose patch is ready.
+fn estuary_commit() -> OpenedRepo {
     let mut repo = one_commit("field notes from the estuary");
     let oid = repo.latest.as_ref().expect("commit").oid.clone();
     repo.hover.store_ready(CommitHover {
@@ -2575,10 +2586,10 @@ fn view_changes_shows_tags_and_a_colored_diff() {
         co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
         authored_unix: 1_700_000_000,
         authored_at: "2024-05-01 09:30".to_owned(),
-        message: "field notes from the estuary".to_owned(),
+        message: "field notes from the estuary\n\nFixes #12".to_owned(),
         files: vec![CommitFile {
             path: "notes/seal.txt".to_owned(),
-            previous: None,
+            previous: Some("notes/old-seal.txt".to_owned()),
             insertions: Some(1),
             deletions: Some(1),
         }],
@@ -2611,6 +2622,14 @@ fn view_changes_shows_tags_and_a_colored_diff() {
             ],
         },
     );
+    repo
+}
+
+const RENAMED_HEADING: &str = "notes/seal.txt (was notes/old-seal.txt)";
+
+#[test]
+fn view_changes_shows_tags_and_a_colored_diff() {
+    let repo = estuary_commit();
     let mut harness = harness(
         history_window(),
         screen(repo, HistoryColumns::default(), false, true),
@@ -2642,7 +2661,7 @@ fn view_changes_shows_tags_and_a_colored_diff() {
     click_at(&mut harness, button);
     settle(&mut harness);
     assert!(
-        !label_rects(&harness, "notes/seal.txt").is_empty(),
+        !label_rects(&harness, RENAMED_HEADING).is_empty(),
         "the file list did not open\n{}",
         labels(&harness)
     );
@@ -2661,6 +2680,41 @@ fn view_changes_shows_tags_and_a_colored_diff() {
             .any(|rect| rect.contains(removed.center())),
         "the removed line has no red background"
     );
+}
+
+/// kittest panics on a glyph no loaded face has. Each interface face draws
+/// the history, the branches, the selected commit, the author card and a
+/// renamed file's patch.
+#[test]
+fn every_interface_face_draws_the_repository() {
+    for face in UI_FACES {
+        let mut repo = estuary_commit();
+        repo.github = Some(GitHubRepo {
+            owner: "ada".to_owned(),
+            name: "notes".to_owned(),
+        });
+        let mut screen = screen(repo, HistoryColumns::default(), true, true);
+        screen.face = Some(face.id);
+        let mut harness = harness(egui::vec2(1800.0, HEIGHT), screen);
+        let author_title = header_title(&harness, "Author");
+        let row_author = label_rects(&harness, "Ada Lovelace")
+            .into_iter()
+            .find(|rect| (rect.left() - author_title.left()).abs() < 80.0)
+            .unwrap_or_else(|| panic!("{}: no history author", face.id));
+        hover_until(&mut harness, row_author.center(), "Co-author");
+        assert!(
+            harness.query_by_label_contains("#12").is_some(),
+            "{}: the card has no issue link\n{}",
+            face.id,
+            labels(&harness)
+        );
+        move_pointer(&mut harness, egui::pos2(8.0, 8.0));
+        harness.step();
+        let button = harness.get_by_label("View changes").rect().center();
+        click_at(&mut harness, button);
+        settle(&mut harness);
+        harness.get_by_label(RENAMED_HEADING);
+    }
 }
 
 fn rects_filled(harness: &Harness<'_, Screen>, color: egui::Color32) -> Vec<egui::Rect> {
