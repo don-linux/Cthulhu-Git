@@ -1703,27 +1703,21 @@ fn slow_version_probe_does_not_block_discovery() {
     let fast_path = fast.clone();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let started = Instant::now();
-        let found = discover_with(&inputs).map(|git| git.path);
-        let _ = tx.send((found, started.elapsed()));
+        let _ = tx.send(discover_with(&inputs).map(|git| git.path));
     });
     // `tmp` stays here so the sleeper pid file is not deleted before the assert.
     // The probe budget is 250ms. Five seconds leaves room for `/bin/ps` while
     // the timed-out candidate is reaped.
 
     match rx.recv_timeout(Duration::from_secs(5)) {
-        Ok((Ok(path), elapsed)) => {
-            assert!(
-                elapsed < Duration::from_secs(5),
-                "probe budget is 250ms; discover_with took {elapsed:?}"
-            );
+        Ok(Ok(path)) => {
             assert_eq!(
                 path, fast_path,
                 "discover_with should use the later git that answers --version promptly"
             );
             assert_recorded_pid_is_dead(&sidecar(&slow, ".sleeper"));
         }
-        Ok((Err(error), elapsed)) => panic!("discover_with failed after {elapsed:?}: {error}"),
+        Ok(Err(error)) => panic!("discover_with failed: {error}"),
         Err(mpsc::RecvTimeoutError::Timeout) => panic!(
             "discover_with still running after 5s while probing a git --version that sleeps; the probe budget is 250ms and a later candidate is good"
         ),

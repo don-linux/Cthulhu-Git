@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{OnceLock, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cthulhu_git::git::{DiscoverInputs, GitError, GitVersion, OVERRIDE_VAR, discover_with};
 use tempfile::TempDir;
@@ -297,24 +297,18 @@ fn sleeping_override_is_bounded_to_about_one_second() {
             fallbacks: Vec::new(),
             skip_paths: Vec::new(),
         };
-        let started = Instant::now();
-        let result = discover_with(&inputs);
-        let _ = tx.send((result, started.elapsed()));
+        let _ = tx.send(discover_with(&inputs));
     });
 
-    // The probe budget is 250ms. The outer wait is longer so `/bin/ps` inside
-    // the timeout reap is not counted as that budget.
+    // The probe budget is 250ms. Five seconds is the hang limit, so `/bin/ps`
+    // inside the timeout reap is not counted as that budget.
     match rx.recv_timeout(Duration::from_secs(5)) {
-        Ok((Ok(git), elapsed)) => panic!(
-            "FINDING: CTHULHU_GIT whose --version sleeps returned a version in {elapsed:?} ({}); the probe budget is 250ms",
+        Ok(Ok(git)) => panic!(
+            "FINDING: CTHULHU_GIT whose --version sleeps returned a version ({}); the probe budget is 250ms",
             git.version.raw
         ),
-        Ok((Err(_), elapsed)) => {
-            assert!(
-                elapsed < Duration::from_secs(5),
-                "probe budget is 250ms; discover_with took {elapsed:?}"
-            );
-        }
+        Ok(Err(GitError::TimedOut { .. })) => {}
+        Ok(Err(other)) => panic!("a sleeping override must time out, got {other:?}"),
         Err(mpsc::RecvTimeoutError::Timeout) => panic!(
             "FINDING: CTHULHU_GIT --version that sleeps was still running after 5s; the probe budget is 250ms and discovery must not wait out a hung git"
         ),
@@ -348,20 +342,14 @@ fn setsid_grandchild_of_a_timed_out_git_is_dead() {
             fallbacks: Vec::new(),
             skip_paths: Vec::new(),
         };
-        let started = Instant::now();
-        let result = discover_with(&inputs);
-        let _ = tx.send((result, started.elapsed()));
+        let _ = tx.send(discover_with(&inputs));
     });
 
     match rx.recv_timeout(Duration::from_secs(5)) {
-        Ok((Err(_), elapsed)) => {
-            assert!(
-                elapsed < Duration::from_secs(5),
-                "probe budget is 250ms; discover_with took {elapsed:?}"
-            );
-        }
-        Ok((Ok(git), elapsed)) => panic!(
-            "FINDING: CTHULHU_GIT whose --version calls setsid returned a version in {elapsed:?} ({}); the probe budget is 250ms",
+        Ok(Err(GitError::TimedOut { .. })) => {}
+        Ok(Err(other)) => panic!("an override that calls setsid must time out, got {other:?}"),
+        Ok(Ok(git)) => panic!(
+            "FINDING: CTHULHU_GIT whose --version calls setsid returned a version ({}); the probe budget is 250ms",
             git.version.raw
         ),
         Err(mpsc::RecvTimeoutError::Timeout) => panic!(
