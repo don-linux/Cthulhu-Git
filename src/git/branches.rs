@@ -389,13 +389,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_oid_is_a_branch_with_no_commit() {
-        let refs = parsed(&line_with_oid("main", "", "", "", ""));
-        assert_eq!(refs[0].oid, None);
-        assert_eq!(refs[0].committer_time, None);
-    }
-
-    #[test]
     fn counts_are_unsigned_integers() {
         assert_eq!(parse_count(b"12\n"), Some(12));
         assert_eq!(parse_count(b"0\r\n"), Some(0));

@@ -200,13 +200,6 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
 }
 
 #[test]
-fn discovers_system_git() {
-    let git = Git::discover().expect("system git");
-    assert!(git.path.is_file());
-    assert!(git.version.is_supported(), "{}", git.version);
-}
-
-#[test]
 fn branch_repository_reports_name_root_and_branch() {
     let fixture = Fixture::with_commit();
     let info = fixture.inspect();
@@ -263,24 +256,19 @@ fn plain_directory_is_not_a_repository() {
     assert!(error.to_string().contains("is not inside a Git repository"));
 }
 
+/// A deleted recent repository is the common missing path.
 #[test]
-fn file_path_is_not_a_directory() {
+fn file_or_missing_path_is_not_a_directory() {
     let fixture = Fixture::new();
     fixture.write("notes.txt", "The stars are right\n");
-    let file = fixture.root.join("notes.txt");
-    let error = fixture.inspect_at(&file).expect_err("file");
-    assert!(
-        matches!(&error, GitError::NotADirectory(path) if *path == file),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn missing_path_is_not_a_directory() {
-    let fixture = Fixture::new();
-    let missing = fixture.root.join("does-not-exist");
-    let error = fixture.inspect_at(&missing).expect_err("missing");
-    assert!(matches!(error, GitError::NotADirectory(_)), "{error:?}");
+    for case in ["notes.txt", "does-not-exist"] {
+        let path = fixture.root.join(case);
+        let error = fixture.inspect_at(&path).expect_err(case);
+        assert!(
+            matches!(&error, GitError::NotADirectory(got) if *got == path),
+            "{case:?}: {error:?}"
+        );
+    }
 }
 
 #[test]

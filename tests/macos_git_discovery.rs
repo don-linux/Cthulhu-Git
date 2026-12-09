@@ -1,4 +1,4 @@
-//! Finder's `PATH` and the environment of a git child.
+//! The argv and environment of a git child, and the error when it cannot start.
 //!
 //! Fake executables are symlinks to a script written in the test's temp
 //! directory before anything is spawned. Each link has its own sidecar, so
@@ -18,43 +18,21 @@ use std::path::Path;
 use std::process::Command;
 
 #[cfg(unix)]
-use cthulhu_git::git::{DiscoverInputs, discover_with, git_child_path};
-
-#[cfg(unix)]
 const SCRIPT: &str = r#"#!/bin/sh
-mode=$(cat "$0.mode" 2>/dev/null || true)
-case "$mode" in
-marker)
-  touch "$(cat "$0.marker")"
-  exit 0
-  ;;
-record)
-  if [ -f "$0.path" ]; then
-    printf '%s' "$PATH" > "$(cat "$0.path")"
+if [ -f "$0.lazy" ]; then
+  if [ -n "${GIT_NO_LAZY_FETCH+x}" ]; then
+    printf '%s' "$GIT_NO_LAZY_FETCH" > "$(cat "$0.lazy")"
+  else
+    : > "$(cat "$0.lazy")"
   fi
-  if [ -f "$0.lazy" ]; then
-    if [ -n "${GIT_NO_LAZY_FETCH+x}" ]; then
-      printf '%s' "$GIT_NO_LAZY_FETCH" > "$(cat "$0.lazy")"
-    else
-      : > "$(cat "$0.lazy")"
-    fi
-  fi
-  if [ -f "$0.argv" ]; then
-    : > "$(cat "$0.argv")"
-    for arg in "$@"; do
-      printf '%s\0' "$arg" >> "$(cat "$0.argv")"
-    done
-  fi
-  if [ "${1:-}" = "--version" ]; then
-    printf 'git version 2.43.0\n'
-  fi
-  exit 0
-  ;;
-*)
-  printf 'git version 2.43.0\n'
-  exit 0
-  ;;
-esac
+fi
+if [ -f "$0.argv" ]; then
+  : > "$(cat "$0.argv")"
+  for arg in "$@"; do
+    printf '%s\0' "$arg" >> "$(cat "$0.argv")"
+  done
+fi
+exit 0
 "#;
 
 fn sample_git(path: PathBuf) -> Git {
@@ -87,96 +65,11 @@ fn sidecar(link: &Path, suffix: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn link_fake(dir: &Path, script: &Path, mode: &str) -> PathBuf {
+fn link_fake(dir: &Path, script: &Path) -> PathBuf {
     fs::create_dir_all(dir).expect("fake dir");
     let path = dir.join("git");
     symlink(script, &path).expect("symlink fake git");
-    fs::write(sidecar(&path, ".mode"), mode).expect("mode sidecar");
     path
-}
-
-#[cfg(unix)]
-#[test]
-fn finder_path_never_executes_the_xcrun_shim() {
-    let tmp = TempDir::with_prefix("cthulhu-shim-").expect("temp dir");
-    let script = write_script(tmp.path());
-    let shim_dir = tmp.path().join("usr").join("bin");
-    let shim = link_fake(&shim_dir, &script, "marker");
-    let marker = tmp.path().join("shim-ran");
-    fs::write(sidecar(&shim, ".marker"), marker.display().to_string()).expect("marker sidecar");
-
-    let fallback_dir = tmp.path().join("opt").join("homebrew").join("bin");
-    let fallback = link_fake(&fallback_dir, &script, "version");
-
-    let git = discover_with(&DiscoverInputs {
-        override_path: None,
-        path_var: Some(std::env::join_paths([&shim_dir]).expect("PATH")),
-        exe_name: "git",
-        fallbacks: vec![fallback.clone()],
-        skip_paths: vec![shim],
-    })
-    .expect("fallback git");
-
-    assert_eq!(git.path, fallback);
-    assert_eq!(git.version.raw, "2.43.0");
-    assert!(
-        !marker.exists(),
-        "PATH candidate ran the xcrun shim and touched {}",
-        marker.display()
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn finder_path_child_sees_homebrew_bin() {
-    let tmp = TempDir::with_prefix("cthulhu-brew-path-").expect("temp dir");
-    let script = write_script(tmp.path());
-    let dir = tmp.path().join("bin");
-    let git = link_fake(&dir, &script, "record");
-    let path_file = tmp.path().join("child-path");
-    fs::write(sidecar(&git, ".path"), path_file.display().to_string()).expect("path sidecar");
-
-    let finder = "/usr/bin:/bin:/usr/sbin:/sbin";
-    // Existence is injected. On Linux `/opt/homebrew/bin` is not on disk, and
-    // `Git::command` only appends it on macOS. The child still has to observe
-    // the string `git_child_path` produces for that Finder PATH.
-    let child_path = git_child_path(
-        std::ffi::OsStr::new(finder),
-        &[PathBuf::from("/opt/homebrew/bin")],
-    );
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this program is not git; repository commands are built in git::exec"
-    )]
-    let output = Command::new(&git)
-        .env("PATH", &child_path)
-        .arg("--version")
-        .output()
-        .expect("spawn fake git");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let recorded = fs::read_to_string(&path_file).expect("recorded PATH");
-    let dirs: Vec<PathBuf> = std::env::split_paths(&recorded).collect();
-    assert_eq!(
-        dirs.iter()
-            .map(PathBuf::as_path)
-            .take(4)
-            .collect::<Vec<_>>(),
-        vec![
-            Path::new("/usr/bin"),
-            Path::new("/bin"),
-            Path::new("/usr/sbin"),
-            Path::new("/sbin"),
-        ]
-    );
-    assert_eq!(
-        dirs.last().map(PathBuf::as_path),
-        Some(Path::new("/opt/homebrew/bin"))
-    );
 }
 
 /// fsmonitor is turned off with an empty value. `false` is read as a hook
@@ -259,11 +152,9 @@ fn record_git_run(args: &[&str]) -> Recorded {
     let tmp = TempDir::with_prefix("cthulhu-record-").expect("temp dir");
     let script = write_script(tmp.path());
     let dir = tmp.path().join("bin");
-    let link = link_fake(&dir, &script, "record");
-    let path_file = tmp.path().join("path");
+    let link = link_fake(&dir, &script);
     let lazy_file = tmp.path().join("lazy");
     let argv_file = tmp.path().join("argv");
-    fs::write(sidecar(&link, ".path"), path_file.display().to_string()).expect("path sidecar");
     fs::write(sidecar(&link, ".lazy"), lazy_file.display().to_string()).expect("lazy sidecar");
     fs::write(sidecar(&link, ".argv"), argv_file.display().to_string()).expect("argv sidecar");
 

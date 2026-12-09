@@ -1015,36 +1015,6 @@ mod tests {
     }
 
     #[test]
-    fn co_author_lines_follow_the_vs_code_rule() {
-        let text = "Co-authored-by: Ada Voss <ada@miskatonic.test>\n\
-                    CO-AUTHORED-BY:Herbert West   <west@arkham.test>   \n\
-                    Co-authored-by: Ada Voss <ADA@miskatonic.test>\n\
-                    Co-authored-by: <nameless@arkham.test>\n\
-                    Co-authored-by: No Address\n\
-                    Co-authored-by: Empty <>\n\
-                    Reviewed-by: Someone <someone@arkham.test>\n\
-                    Co-authored-by: Odd <Name> <odd@arkham.test>\n\
-                    Co-authored-by: Ünïcödé Ñame <unicode@arkham.test>";
-        let people = parse_co_authors(text);
-        assert_eq!(
-            people,
-            [
-                Person::new("Ada Voss", "ada@miskatonic.test"),
-                Person::new("Herbert West", "west@arkham.test"),
-                Person::new("Odd <Name>", "odd@arkham.test"),
-                Person::new("Ünïcödé Ñame", "unicode@arkham.test"),
-            ]
-        );
-    }
-
-    #[test]
-    fn co_author_key_must_start_the_line() {
-        assert_eq!(parse_co_authors("  Co-authored-by: A <a@b>"), []);
-        assert_eq!(parse_co_authors("Co-authored"), []);
-        assert_eq!(parse_co_authors(""), []);
-    }
-
-    #[test]
     fn commit_detail_keeps_a_nul_inside_the_message() {
         let stdout = detail_record(
             OID_A,
@@ -1198,16 +1168,6 @@ mod tests {
         );
         assert!(files[1].is_binary());
         assert_eq!(files[0].diff_path(), "new name");
-    }
-
-    #[test]
-    fn empty_numstat_is_an_empty_file_list() {
-        assert_eq!(parse_numstat(b""), Some(Vec::new()));
-        assert_eq!(parse_numstat(b"\n"), Some(Vec::new()));
-        let empty = hover_record(b"Merge branch 'topic'\n", b"\n");
-        let hover = parse_commit_hover(&empty).expect("empty");
-        assert_eq!(hover.files, []);
-        assert_eq!(hover.stats, None);
     }
 
     #[test]

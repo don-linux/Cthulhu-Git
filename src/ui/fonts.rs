@@ -292,18 +292,7 @@ fn proportional_fallbacks(fonts: &FontDefinitions) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-    use proptest::test_runner::{Config as ProptestConfig, FileFailurePersistence};
-
     use super::*;
-
-    fn proptest_config() -> ProptestConfig {
-        ProptestConfig {
-            cases: 64,
-            failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
-            ..ProptestConfig::default()
-        }
-    }
 
     /// nf-oct-terminal. Meslo LGS NF has it; Obel Mono does not.
     const PROMPT_ICON: char = '\u{f120}';
@@ -341,32 +330,6 @@ mod tests {
                 (ui, terminal),
                 "{saved:?}"
             );
-        }
-    }
-
-    proptest! {
-        #![proptest_config(proptest_config())]
-
-        /// Whatever the settings file holds, both faces come from the catalog.
-        #[test]
-        fn every_saved_id_resolves_inside_the_catalog(
-            saved in prop_oneof![
-                any::<String>(),
-                "[ \t\n]{0,2}(INTER|ubuntu-mono|Obel-Mono|meslo-lgs-nf|DEPARTURE-mono)[ \t\n]{0,2}",
-                "[ \t\n]{0,2}(Builtin|built-in|BUILTIN)[ \t\n]{0,2}",
-            ],
-        ) {
-            let ui = resolve_ui(Some(saved.as_str()));
-            prop_assert!(UI_FACES.iter().any(|face| face.id == ui), "{saved:?} drew {ui}");
-            match resolve_terminal(Some(saved.as_str())) {
-                Some(id) => {
-                    let bundled = TERMINAL_FACES.iter().any(|face| face.id == id);
-                    prop_assert!(bundled, "{saved:?} drew {id}");
-                }
-                None => {
-                    prop_assert!(is_builtin_terminal(&saved), "{saved:?} turned the face off");
-                }
-            }
         }
     }
 

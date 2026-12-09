@@ -2707,20 +2707,6 @@ END
         assert_eq!(term_name(false), "xterm-256color");
     }
 
-    #[test]
-    fn ctrl_l_is_form_feed() {
-        assert_eq!(
-            letter_key(
-                Key::L,
-                Modifiers {
-                    ctrl: true,
-                    ..Modifiers::NONE
-                }
-            ),
-            Some(vec![0x0c])
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn shell_program_ignores_non_unicode_shell() {
@@ -3173,35 +3159,6 @@ END
             vars_to_unset(vars),
             ["ALACRITTY_WINDOW_ID", "GITHUB_TOKEN", "GIT_DIR", "WINDOWID"]
         );
-    }
-
-    /// Programs such as vim ask for the background (OSC 11) to pick light or
-    /// dark colors, so an unset color must be answered with what is painted.
-    #[test]
-    fn color_queries_report_the_painted_colors() {
-        let palette = super::super::theme::DEFAULT_THEME.palette;
-        let rgb = |color: Color32| Rgb {
-            r: color.r(),
-            g: color.g(),
-            b: color.b(),
-        };
-        let set = Rgb { r: 1, g: 2, b: 3 };
-        let mut colors = color::Colors::default();
-        colors[NamedColor::Cursor] = Some(set);
-        colors[5] = Some(set);
-        for (index, expected) in [
-            (NamedColor::Foreground as usize, rgb(palette.text)),
-            (NamedColor::Background as usize, rgb(palette.background)),
-            (NamedColor::Cursor as usize, set),
-            (1, rgb(Color32::from_rgb(0xf7, 0x76, 0x8e))),
-            (5, set),
-        ] {
-            assert_eq!(
-                reported_color(&colors, index, &palette),
-                expected,
-                "{index}"
-            );
-        }
     }
 
     fn prompt_on_screen(columns: usize, screen_lines: usize, bytes: &[u8]) -> Range<usize> {

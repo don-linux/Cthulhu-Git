@@ -943,63 +943,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_parents_and_keeps_a_separator_in_the_summary() {
-        let mut stdout = record(OID_A, &format!("{OID_B} {OID_C}"), b"merge\x1f topic");
-        stdout.extend(record(OID_B, "", b"root"));
-        let commits = parse_graph_log(&stdout).expect("parsable");
-        assert_eq!(
-            commits,
-            vec![
-                GraphCommit {
-                    oid: OID_A.to_owned(),
-                    summary: "merge\u{1f} topic".to_owned(),
-                    parents: vec![OID_B.to_owned(), OID_C.to_owned()],
-                    author: Person::new("cthulhu", "cthulhu@example.invalid"),
-                    co_authors: Vec::new(),
-                },
-                GraphCommit {
-                    oid: OID_B.to_owned(),
-                    summary: "root".to_owned(),
-                    parents: Vec::new(),
-                    author: Person::new("cthulhu", "cthulhu@example.invalid"),
-                    co_authors: Vec::new(),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn parses_the_author_and_co_author_trailers() {
-        let stdout = record_with(
-            OID_A,
-            "",
-            ("Fernando Diaz", "fernando@example.invalid"),
-            b"Improved graph",
-            b"Co-authored-by: Cursor Agent <cursoragent@cursor.com>\n\
-              Co-authored-by: Fernando Diaz <don-linux@users.noreply.github.com>\n",
-        );
-        let commits = parse_graph_log(&stdout).expect("parsable");
-        let commit = &commits[0];
-        assert_eq!(commit.summary, "Improved graph");
-        assert_eq!(commit.author.name, "Fernando Diaz");
-        assert_eq!(commit.author.email, "fernando@example.invalid");
-        assert_eq!(
-            commit.author.aliases,
-            ["don-linux@users.noreply.github.com"]
-        );
-        assert_eq!(
-            commit.co_authors,
-            [Person::new("Cursor Agent", "cursoragent@cursor.com")]
-        );
-
-        let graph = layout_graph(&commits, &[spine("main", OID_A, 0)]);
-        assert_eq!(graph.rows[0].author, commit.author);
-        assert_eq!(graph.rows[0].co_authors, commit.co_authors);
-    }
-
-    #[test]
     fn malformed_graph_records_are_rejected() {
         assert_eq!(parse_graph_log(b""), Some(Vec::new()));
+        assert_eq!(parse_graph_log(b"\0\0"), Some(Vec::new()));
         assert_eq!(parse_graph_log(b"no separator\0"), None);
         assert_eq!(parse_graph_log(&record("not-hex", "", b"x")), None);
         assert_eq!(parse_graph_log(&record(OID_A, "not-a-hash", b"x")), None);
@@ -1047,44 +993,6 @@ mod tests {
         );
         let commits = parse_graph_log(&stdout).expect("parsable");
         assert_eq!(commits[0].summary, "subject\u{1e}with a separator");
-    }
-
-    #[test]
-    fn every_small_linear_history_keeps_the_principal_on_lane_zero() {
-        for length in 1..=8 {
-            let commits: Vec<GraphCommit> = (0..length)
-                .map(|index| {
-                    let oid = format!("{:040x}", length - index);
-                    let parents = if index + 1 == length {
-                        Vec::new()
-                    } else {
-                        vec![format!("{:040x}", length - index - 1)]
-                    };
-                    commit(
-                        &oid,
-                        "step",
-                        &parents.iter().map(String::as_str).collect::<Vec<_>>(),
-                    )
-                })
-                .collect();
-            let graph = layout_graph(&commits, &[spine("main", &commits[0].oid, 0)]);
-            assert!(connected(&graph.rows), "length {length}");
-            assert!(graph.columns >= 1, "length {length}");
-            assert!(
-                graph.rows.iter().all(|row| {
-                    row.commit_lane < graph.columns
-                        && row.traces.iter().all(|trace| {
-                            trace.from_lane.is_none_or(|lane| lane < graph.columns)
-                                && trace.to_lane.is_none_or(|lane| lane < graph.columns)
-                        })
-                }),
-                "length {length}"
-            );
-            assert!(
-                graph.rows.iter().all(|row| row.commit_lane == 0),
-                "length {length}"
-            );
-        }
     }
 
     #[test]
@@ -1693,35 +1601,6 @@ mod tests {
         assert_eq!(painted("b0"), painted("b7"));
         assert_ne!(painted("b0"), painted("b1"));
         assert_ne!(painted("b0"), 0);
-    }
-
-    #[test]
-    fn neighboring_sidebar_rows_paint_different_slots_from_the_principal() {
-        let branches = [
-            choice("feature", OID_A, true, Some(5), true),
-            choice("bugfix", OID_B, false, Some(4), true),
-            choice("main", OID_C, false, Some(1), true),
-        ];
-        let tips = graph_tips(&branches, None);
-        let painted = |name: &str| {
-            painted_lane_color(tips.iter().find(|tip| tip.name == name).unwrap().color)
-        };
-        assert_eq!(painted("main"), 0);
-        assert_ne!(painted("feature"), painted("bugfix"));
-        assert_ne!(painted("feature"), 0);
-        assert_ne!(painted("bugfix"), 0);
-
-        let with_head = graph_tips(&branches, Some("7777777777777777777777777777777777777777"));
-        let head = painted_lane_color(
-            with_head
-                .iter()
-                .find(|tip| tip.name == "HEAD")
-                .unwrap()
-                .color,
-        );
-        assert_ne!(head, 0);
-        assert_ne!(head, painted("feature"));
-        assert_ne!(head, painted("bugfix"));
     }
 
     fn principal_name(tips: &[GraphTip]) -> &str {

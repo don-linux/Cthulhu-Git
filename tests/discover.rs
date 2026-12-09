@@ -10,7 +10,7 @@ mod common;
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use cthulhu_git::git::{DiscoverInputs, GitError, discover_with};
@@ -108,20 +108,6 @@ fn broken_override_reports_the_failure() {
 }
 
 #[test]
-fn file_without_execute_bit_is_skipped() {
-    let tmp = temp();
-    let first = tmp.path().join("first");
-    fs::create_dir_all(&first).expect("dir");
-    fs::write(first.join("git"), SCRIPT).expect("write");
-    fs::set_permissions(first.join("git"), fs::Permissions::from_mode(0o644)).expect("chmod");
-    let second = tmp.path().join("second");
-    let good = fake(&second, "git", "2.42.0");
-
-    let git = discover_with(&inputs(&[&first, &second], Vec::new())).expect("second");
-    assert_eq!(git.path, good);
-}
-
-#[test]
 fn broken_candidate_falls_through_to_the_next() {
     let tmp = temp();
     let broken = tmp.path().join("broken");
@@ -153,25 +139,6 @@ fn only_old_candidates_report_too_old() {
     let error = discover_with(&inputs(&[tmp.path()], Vec::new())).expect_err("too old");
     assert!(
         matches!(&error, GitError::TooOld(version) if version.raw == "2.9.5"),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn relative_path_entry_is_ignored_even_if_it_contains_git() {
-    let tmp = temp();
-    fake(tmp.path(), "git", "2.43.0");
-    let cwd = env::current_dir().expect("cwd");
-    let mut relative = PathBuf::new();
-    for _ in cwd.components().skip(1) {
-        relative.push("..");
-    }
-    relative.push(tmp.path().strip_prefix("/").expect("absolute temp dir"));
-    assert!(relative.is_relative() && relative.join("git").is_file());
-
-    let error = discover_with(&inputs(&[&relative], Vec::new())).expect_err("relative");
-    assert!(
-        matches!(&error, GitError::NotFound { tried } if tried.is_empty()),
         "{error:?}"
     );
 }

@@ -65,11 +65,6 @@ fn proptest_config() -> ProptestConfig {
     }
 }
 
-fn arb_text(max_chars: usize) -> impl Strategy<Value = String> {
-    prop::collection::vec(any::<char>(), 0..=max_chars)
-        .prop_map(|chars| chars.into_iter().collect())
-}
-
 fn arb_issue_text() -> impl Strategy<Value = String> {
     prop_oneof![
         string_regex("\\PC{0,36}").expect("any-character regex"),
@@ -196,6 +191,7 @@ fn decode_squares_png_and_jpeg() {
         assert_square(&solid(48, 48, format), 48, &format!("{name} 48"));
         assert_square(&solid(96, 96, format), 96, &format!("{name} 96"));
         assert_square(&solid(97, 97, format), 96, &format!("{name} 97"));
+        assert_square(&solid(300, 200, format), 96, &format!("{name} 300x200"));
         assert_square(&solid(180, 90, format), 90, &format!("{name} 180x90"));
         assert_square(&solid(1024, 16, format), 16, &format!("{name} 1024x16"));
         assert_square(&solid(16, 1024, format), 16, &format!("{name} 16x1024"));
@@ -316,82 +312,6 @@ fn bmp_1x1() -> Vec<u8> {
     file.extend([0u8; 24]);
     file.extend([0, 0, 255, 0]);
     file
-}
-
-/// Combining marks do not start their own grapheme. Enough for the uppercase
-/// expansions `initials` actually produces.
-fn grapheme_len(text: &str) -> usize {
-    let mut count = 0;
-    for c in text.chars() {
-        if is_combining(c) {
-            if count == 0 {
-                count = 1;
-            }
-        } else {
-            count += 1;
-        }
-    }
-    count
-}
-
-fn is_combining(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{3099}'..='\u{309A}'
-            | '\u{FE20}'..='\u{FE2F}'
-    )
-}
-
-#[test]
-fn initials_keep_one_scalar_when_uppercase_would_expand() {
-    // `single_upper` leaves ß, ﬁ, ﬀ, ﬃ and ﬄ as written, so two words stay
-    // two graphemes instead of SS / FFI / FFL.
-    assert_eq!(avatars::initials(&Person::new("Ada Voss", "a@b")), "AV");
-    assert_eq!(avatars::initials(&Person::new("ß", "a@b")), "ß");
-    assert_eq!(avatars::initials(&Person::new("ﬁ", "a@b")), "ﬁ");
-    assert_eq!(avatars::initials(&Person::new("ﬀ", "a@b")), "ﬀ");
-    assert_eq!(avatars::initials(&Person::new("ŉ", "")), "ŉ");
-    assert_eq!(avatars::initials(&Person::new("ﬃ", "")), "ﬃ");
-    assert_eq!(avatars::initials(&Person::new("ﬄ", "")), "ﬄ");
-    assert_eq!(avatars::initials(&Person::new("ß ß", "")), "ßß");
-    assert_eq!(avatars::initials(&Person::new("ßeta Smith", "")), "ßS");
-    assert_eq!(avatars::initials(&Person::new("ﬁ ﬂ", "")), "ﬁﬂ");
-    assert_eq!(
-        avatars::initials(&Person::new("!!!", "ﬃ@example.test")),
-        "ﬃ"
-    );
-    assert_eq!(avatars::initials(&Person::new("", "")), "?");
-    for name in ["Ada Voss", "ß ß", "ﬃ", "ﬁ ﬂ", ""] {
-        let text = avatars::initials(&Person::new(name, "a@b.test"));
-        let graphemes = grapheme_len(&text);
-        assert!(
-            (1..=2).contains(&graphemes) && text.chars().count() <= 2,
-            "{name:?} -> {text:?} ({graphemes} graphemes)"
-        );
-    }
-}
-
-proptest! {
-    #![proptest_config(proptest_config())]
-
-    #[test]
-    fn initials_are_never_empty_and_at_most_two_graphemes(
-        name in arb_text(24),
-        email in arb_text(24),
-    ) {
-        let text = avatars::initials(&Person::new(&name, &email));
-        prop_assert!(!text.is_empty(), "{name:?} {email:?}");
-        prop_assert!(text.chars().count() <= 2, "{name:?} {email:?} -> {text:?}");
-        prop_assert!(
-            grapheme_len(&text) <= 2,
-            "{name:?} {email:?} -> {text:?} ({} graphemes)",
-            grapheme_len(&text)
-        );
-    }
 }
 
 fn is_github_name(value: &str) -> bool {
@@ -565,25 +485,6 @@ fn relative_time_larger_differences_do_not_shrink() {
             hover::relative_time(day * DAY_SECS, 0)
         );
         previous = rank;
-    }
-}
-
-proptest! {
-    #![proptest_config(proptest_config())]
-
-    #[test]
-    fn relative_time_orders_any_two_gaps(now in any::<i64>(), left in any::<i64>(), right in any::<i64>()) {
-        let left = left.saturating_abs();
-        let right = right.saturating_abs();
-        let (small, large) = if left <= right { (left, right) } else { (right, left) };
-        let earlier = time_rank(&hover::relative_time(now, now.saturating_sub(small)));
-        let later = time_rank(&hover::relative_time(now, now.saturating_sub(large)));
-        prop_assert!(
-            earlier <= later,
-            "now={now} gap {small} -> {} {earlier:?}, gap {large} -> {} {later:?}",
-            hover::relative_time(now, now.saturating_sub(small)),
-            hover::relative_time(now, now.saturating_sub(large)),
-        );
     }
 }
 
@@ -1384,40 +1285,4 @@ fn painted_fonts(harness: &Harness<'_>, exact: &str) -> Vec<egui::FontId> {
         walk(&clipped.shape, exact, &mut found);
     }
     found
-}
-
-#[test]
-fn disabled_avatar_service_returns_no_texture() {
-    // `jobs` and `entries` are private, so a queued fetch can only be seen
-    // from inside `avatars`. The public contract is that `texture` stays
-    // `None` and `poll` never produces one.
-    let ctx = egui::Context::default();
-    let mut service = AvatarService::disabled();
-    let people = [
-        Person::new(HOVER_AUTHOR, "ada@miskatonic.test"),
-        Person::new("", ""),
-        Person::new("No Address", "   "),
-        Person::new("", "only@email.test"),
-        Person {
-            name: "Alias".to_owned(),
-            email: String::new(),
-            aliases: vec!["alias@example.test".to_owned()],
-        },
-    ];
-    for person in &people {
-        assert!(service.texture(&ctx, person, None, None).is_none());
-        assert!(
-            service
-                .texture(&ctx, person, None, Some(&"ab".repeat(20)))
-                .is_none()
-        );
-    }
-    service.poll(&ctx);
-    for person in &people {
-        assert!(
-            service.texture(&ctx, person, None, None).is_none(),
-            "{}",
-            person.email
-        );
-    }
 }

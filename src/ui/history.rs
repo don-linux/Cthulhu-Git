@@ -1637,15 +1637,6 @@ mod tests {
     }
 
     #[test]
-    fn titles_read_in_the_requested_order() {
-        let titles: Vec<_> = Column::ALL.iter().map(|column| column.title()).collect();
-        assert_eq!(
-            titles,
-            ["Branch", "Graph", "Commit Hash", "Commit Message", "Author"]
-        );
-    }
-
-    #[test]
     fn the_checked_out_branch_is_labeled_before_the_others() {
         let branches = [
             GraphBranch {

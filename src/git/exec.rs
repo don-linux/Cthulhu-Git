@@ -941,7 +941,9 @@ mod tests {
     fn rejects_empty_headerless_and_non_numeric() {
         for output in [
             "",
+            "\0",
             "git version ",
+            "git version \0",
             "git version\n",
             "version 2.43.0",
             "git version abc",
@@ -1003,20 +1005,23 @@ mod tests {
         for supported in [
             "2.15.0",
             "2.15",
+            // A trailing dot after a short version is not an empty component.
+            "2.15.",
             "2.15.0.0",
             "2.15.0.windows.1",
+            "2.16.0\0windows",
             "2.43.0",
             "3.0.0",
         ] {
             assert!(
                 version(&format!("git version {supported}")).is_supported(),
-                "{supported}"
+                "{supported:?}"
             );
         }
-        for old in ["2.14.3", "1.9.1", "2", "2.9.9"] {
+        for old in ["2.14.3", "1.9.1", "2", "2.", "2.9.9"] {
             assert!(
                 !version(&format!("git version {old}")).is_supported(),
-                "{old}"
+                "{old:?}"
             );
         }
     }
@@ -1077,25 +1082,30 @@ mod tests {
 
     #[test]
     fn a_dubious_path_outside_cwd_is_not_offered() {
-        let stderr = "fatal: detected dubious ownership in repository at '/etc'\n\
-                      \tgit config --global --add safe.directory '*'";
-        let error = classify_failure(
-            Path::new("/home/u/repo"),
-            &["fetch"],
-            status_raw(128),
-            stderr,
-        );
-        let GitError::UnsafeRepository(path) = &error else {
-            panic!("expected UnsafeRepository, got {error:?}");
-        };
-        assert_eq!(path, Path::new("/home/u/repo"));
-        let rendered = error.to_string();
-        assert!(
-            rendered.contains("safe.directory /home/u/repo"),
-            "{rendered}"
-        );
-        assert!(!rendered.contains("safe.directory '*'"), "{rendered}");
-        assert!(!rendered.contains("safe.directory /etc"), "{rendered}");
+        for stderr in [
+            "fatal: detected dubious ownership in repository at '/etc'\n\
+             \tgit config --global --add safe.directory '*'",
+            // Empty quotes are not a path.
+            "fatal: detected dubious ownership in repository at ''",
+        ] {
+            let error = classify_failure(
+                Path::new("/home/u/repo"),
+                &["fetch"],
+                status_raw(128),
+                stderr,
+            );
+            let GitError::UnsafeRepository(path) = &error else {
+                panic!("{stderr:?}: expected UnsafeRepository, got {error:?}");
+            };
+            assert_eq!(path, Path::new("/home/u/repo"), "{stderr:?}");
+            let rendered = error.to_string();
+            assert!(
+                rendered.contains("safe.directory /home/u/repo"),
+                "{stderr:?}: {rendered}"
+            );
+            assert!(!rendered.contains("safe.directory '*'"), "{rendered}");
+            assert!(!rendered.contains("safe.directory /etc"), "{rendered}");
+        }
     }
 
     #[test]

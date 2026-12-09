@@ -282,32 +282,14 @@ mod tests {
 
     #[test]
     fn fetch_request_updates_the_remote_tracking_ref() {
-        let request = fetch_request("origin", MAIN, ORIGIN_MAIN).expect("origin/main");
-        assert_eq!(request.remote(), "origin");
-        assert_eq!(
-            request.refspec(),
-            "+refs/heads/main:refs/remotes/origin/main"
-        );
-        assert_eq!(
-            request.args(),
-            [
-                "fetch",
-                "--",
-                "origin",
-                "+refs/heads/main:refs/remotes/origin/main"
-            ]
-        );
-        assert!(
-            !request
-                .args()
-                .iter()
-                .any(|arg| { arg.contains("prune") || arg == &"--all" || arg.contains("--all") })
-        );
-    }
-
-    #[test]
-    fn fetch_request_keeps_slashes_in_the_remote_and_the_branch() {
+        // A slash may be in the remote or in the branch, so neither is split off the other.
         for (remote, merge, tracking, refspec) in [
+            (
+                "origin",
+                MAIN,
+                ORIGIN_MAIN,
+                "+refs/heads/main:refs/remotes/origin/main",
+            ),
             (
                 "origin",
                 "refs/heads/feature/foo",
@@ -321,9 +303,20 @@ mod tests {
                 "+refs/heads/main:refs/remotes/team/origin/main",
             ),
         ] {
-            let request = fetch_request(remote, merge, tracking).expect(remote);
-            assert_eq!(request.remote(), remote);
-            assert_eq!(request.refspec(), refspec);
+            let request = fetch_request(remote, merge, tracking).expect(refspec);
+            assert_eq!(request.remote(), remote, "{refspec:?}");
+            assert_eq!(request.refspec(), refspec, "{refspec:?}");
+            assert_eq!(
+                request.args(),
+                ["fetch", "--", remote, refspec],
+                "{refspec:?}"
+            );
+            assert!(
+                !request.args().iter().any(|arg| {
+                    arg.contains("prune") || arg == &"--all" || arg.contains("--all")
+                }),
+                "{refspec:?}"
+            );
         }
     }
 

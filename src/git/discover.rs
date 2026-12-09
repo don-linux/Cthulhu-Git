@@ -403,17 +403,23 @@ mod tests {
         } else {
             PathBuf::from("/usr/bin")
         };
+        let mut path_var = env::join_paths([
+            Path::new("."),
+            Path::new(""),
+            Path::new("bin"),
+            absolute.as_path(),
+        ])
+        .expect("PATH");
+        // Unquoting must not turn a quoted relative entry into a searched one.
+        // `join_paths` refuses a quote on Windows, so it is appended by hand.
+        path_var.push(if cfg!(windows) {
+            ";\"bin\""
+        } else {
+            ":\"bin\""
+        });
         let inputs = DiscoverInputs {
             override_path: None,
-            path_var: Some(
-                env::join_paths([
-                    Path::new("."),
-                    Path::new(""),
-                    Path::new("bin"),
-                    absolute.as_path(),
-                ])
-                .expect("PATH"),
-            ),
+            path_var: Some(path_var),
             exe_name: "git",
             fallbacks: Vec::new(),
             skip_paths: Vec::new(),
@@ -613,18 +619,6 @@ mod tests {
             skip_paths: Vec::new(),
         };
         assert_eq!(find_git_in(&inputs).existing, vec![git]);
-    }
-
-    #[test]
-    fn quoted_relative_path_entry_is_not_searched() {
-        let inputs = DiscoverInputs {
-            override_path: None,
-            path_var: Some(OsString::from("\"bin\"")),
-            exe_name: "git",
-            fallbacks: Vec::new(),
-            skip_paths: Vec::new(),
-        };
-        assert_eq!(find_git_in(&inputs).searched, Vec::<PathBuf>::new());
     }
 
     #[test]

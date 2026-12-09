@@ -234,8 +234,11 @@ fn arb_subject() -> impl Strategy<Value = String> {
         any::<bool>(),
     )
         .prop_map(|(text, special)| {
+            // The decoy after the newline is a well-formed trailer line: only
+            // the split before the trailer block keeps it out of the co-authors.
+            const DECOY: &str = "Co-authored-by: Decoy <decoy@example.invalid>";
             if special {
-                format!("Co-authored-by: Decoy <decoy@example.invalid>\u{1f}{text}")
+                format!("{DECOY}\u{1f}{text}\n{DECOY}")
             } else {
                 text
             }
@@ -384,79 +387,12 @@ fn arb_remote_value() -> impl Strategy<Value = String> {
 }
 
 #[test]
-fn empty_graph_log_and_bare_nuls_are_empty() {
-    assert_eq!(parse_graph_log(b""), Some(Vec::new()));
-    assert_eq!(parse_graph_log(b"\0"), Some(Vec::new()));
-    assert_eq!(parse_graph_log(b"\0\0"), Some(Vec::new()));
-}
-
-#[test]
-fn graph_record_keeps_subject_separators_and_folds_the_author() {
-    let oid = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-    let parent_a = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
-    let parent_b = "8b137891791fe96927ad78e64b0aad7bded08eec";
-    let subject = "Keep\u{1f}the separator\nCo-authored-by: Decoy <decoy@example.com>";
-    let trailers = "\
-Co-authored-by: Fernando Diaz <FERNANDO@example.com>\n\
-Co-authored-by: fernando diaz <alt@example.com>\n\
-Co-authored-by: Cursor Agent <cursoragent@cursor.com>\n\
-co-authored-by: Cursor Agent <CURSORAGENT@cursor.com>\n\
-Co-authored-by: Other Person <other@example.com>\n";
-    let mut stdout = graph_record(
-        oid,
-        &format!("{parent_a} {parent_b}"),
-        "Fernando Diaz",
-        "Fernando@Example.com",
-        subject,
-        trailers,
-    );
-    stdout.extend(graph_record(
-        parent_a,
-        "",
-        "Root",
-        "root@example.com",
-        "root",
-        "",
-    ));
-
-    let commits = parse_graph_log(&stdout).expect("records parse");
-    assert_eq!(commits.len(), 2);
-
-    let commit = &commits[0];
-    assert_eq!(commit.oid, oid);
-    assert_eq!(commit.parents, vec![parent_a, parent_b]);
-    assert_eq!(commit.summary, subject);
-    assert!(commit.summary.contains('\u{1f}'));
-    assert_eq!(commit.author.name, "Fernando Diaz");
-    assert_eq!(commit.author.email, "Fernando@Example.com");
-    assert_eq!(commit.author.aliases, vec!["alt@example.com".to_owned()]);
-    assert_eq!(
-        commit.co_authors,
-        vec![
-            Person::new("Cursor Agent", "cursoragent@cursor.com"),
-            Person::new("Other Person", "other@example.com"),
-        ]
-    );
-    assert!(
-        commit
-            .co_authors
-            .iter()
-            .all(|person| person.email != "decoy@example.com")
-    );
-
-    assert_eq!(commits[1].oid, parent_a);
-    assert_eq!(commits[1].parents, Vec::<String>::new());
-    assert_eq!(commits[1].summary, "root");
-    assert_eq!(commits[1].co_authors, []);
-    assert_eq!(commits[1].author.aliases, Vec::<String>::new());
-}
-
-#[test]
 fn parse_co_authors_crlf_tabs_case_duplicates_and_brackets() {
     // `concat!` keeps the leading spaces; a `\` line continuation would strip them.
     let text = concat!(
         "Co-authored-by: Ada Voss <ada@miskatonic.test>\r\n",
         "CO-AUTHORED-BY:\tHerb\tWest\t<west@arkham.test>\t\r\n",
+        "CO-AUTHORED-BY:Herbert West   <herbert@arkham.test>   \n",
         "Co-authored-by: Ada Voss <ADA@miskatonic.test>\n",
         "Co-authored-by: First <Dup@Example.com>\n",
         "Co-authored-by: Second <dup@example.com>\n",
@@ -473,6 +409,7 @@ fn parse_co_authors_crlf_tabs_case_duplicates_and_brackets() {
     let expected = vec![
         Person::new("Ada Voss", "ada@miskatonic.test"),
         Person::new("Herb\tWest", "west@arkham.test"),
+        Person::new("Herbert West", "herbert@arkham.test"),
         Person::new("First", "Dup@Example.com"),
         Person::new("Odd <Name>", "odd@arkham.test"),
         Person::new("Tagged", "user<host@example.com"),
@@ -480,9 +417,15 @@ fn parse_co_authors_crlf_tabs_case_duplicates_and_brackets() {
     ];
     assert_eq!(reference_co_authors(text), expected);
     assert_eq!(parse_co_authors(text), expected);
-    let indented = "  Co-authored-by: Indented <in@example.com>";
-    assert_eq!(reference_co_authors(indented), []);
-    assert_eq!(parse_co_authors(indented), []);
+    // The key must start the line, and a line shorter than the key cannot hold it.
+    for case in [
+        "  Co-authored-by: Indented <in@example.com>",
+        "Co-authored",
+        "",
+    ] {
+        assert_eq!(reference_co_authors(case), [], "{case:?}");
+        assert_eq!(parse_co_authors(case), [], "{case:?}");
+    }
 }
 
 #[test]
@@ -591,55 +534,6 @@ fn fold_co_authors_email_case_name_alias_and_empty_name() {
     );
     assert_eq!(whitespace_name.aliases, Vec::<String>::new());
     assert_eq!(kept, vec![Person::new("Ada", "alt@example.com")]);
-}
-
-#[test]
-fn parse_remote_config_dotted_names_and_cr_in_values() {
-    let mut stdout = Vec::new();
-    stdout.extend(remote_entry(
-        "remote.my.fork.url",
-        "https://github.com/someone/fork\r",
-    ));
-    stdout.extend(remote_entry(
-        "remote.a.b.c.url",
-        "git@github.com:org/repo.git\r\nmore",
-    ));
-    stdout.extend(remote_entry(
-        "remote.origin.url",
-        "  https://example.invalid/spaced  ",
-    ));
-    stdout.extend(remote_entry("not.remote", "https://example.invalid/skip"));
-    stdout.extend(remote_entry(
-        "remote..url",
-        "https://example.invalid/empty-name",
-    ));
-    stdout.extend(remote_entry(
-        "remote.cr.mid.url",
-        "https://example.invalid/a\rb",
-    ));
-    stdout.extend(remote_entry("remote.origin.url", ""));
-
-    assert_eq!(
-        parse_remote_config(&stdout),
-        vec![
-            Remote {
-                name: "my.fork".to_owned(),
-                url: "https://github.com/someone/fork".to_owned(),
-            },
-            Remote {
-                name: "a.b.c".to_owned(),
-                url: "git@github.com:org/repo.git\r\nmore".to_owned(),
-            },
-            Remote {
-                name: "origin".to_owned(),
-                url: "https://example.invalid/spaced".to_owned(),
-            },
-            Remote {
-                name: "cr.mid".to_owned(),
-                url: "https://example.invalid/a\rb".to_owned(),
-            },
-        ]
-    );
 }
 
 proptest! {

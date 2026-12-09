@@ -646,6 +646,7 @@ mod tests {
         assert_eq!(initials(&person("ñandú ébano", "a@b")), "ÑÉ");
         assert_eq!(initials(&person("- Cursor Agent", "a@b")), "CA");
         assert_eq!(initials(&person("ß ß", "a@b")), "ßß");
+        assert_eq!(initials(&person("ŉ ﬁ", "a@b")), "ŉﬁ");
         assert_eq!(initials(&person("ßeta Smith", "a@b")), "ßS");
         assert_eq!(initials(&person("", "\u{fb03}x@b")), "\u{fb03}");
     }
@@ -663,17 +664,6 @@ mod tests {
             .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
             .expect("encode");
         bytes
-    }
-
-    #[test]
-    fn decodes_and_squares_pictures_within_the_limits() {
-        let square = decode(&png(48, 48)).expect("small png");
-        assert_eq!(square.size, [48, 48]);
-        let wide = decode(&png(300, 200)).expect("wide png");
-        assert_eq!(wide.size, [96, 96]);
-        assert!(decode(&png(2000, 10)).is_none(), "wider than MAX_SIDE");
-        assert!(decode(b"not an image").is_none());
-        assert!(decode(b"").is_none());
     }
 
     #[test]

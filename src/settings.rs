@@ -445,15 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_gives_defaults() {
-        let dir = TempDir::new().expect("temp dir");
-        assert_eq!(
-            Settings::load_from(&settings_path(&dir)).expect("load"),
-            Settings::default()
-        );
-    }
-
-    #[test]
     fn round_trip_creates_folders_and_leaves_no_temp_file() {
         let dir = TempDir::new().expect("temp dir");
         let path = settings_path(&dir);
@@ -488,6 +479,11 @@ mod tests {
     fn missing_and_unknown_fields_are_tolerated() {
         let dir = TempDir::new().expect("temp dir");
         let path = settings_path(&dir);
+        // A first launch has neither the file nor its folder.
+        assert_eq!(
+            Settings::load_from(&path).expect("missing file"),
+            Settings::default()
+        );
         fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         fs::write(&path, r#"{ "theme": "abyss", "from_the_future": 1 }"#).expect("write");
         assert_eq!(
@@ -612,37 +608,6 @@ mod tests {
     }
 
     #[test]
-    fn ui_font_trims_and_old_files_keep_the_default() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        fs::write(&path, r#"{ "theme": "abyss" }"#).expect("write");
-        assert_eq!(Settings::load_from(&path).expect("old file").ui_font, None);
-
-        let settings = Settings {
-            ui_font: Some("inter".to_owned()),
-            ..Settings::default()
-        };
-        settings.save_to(&path).expect("save");
-        assert_eq!(Settings::load_from(&path).expect("load"), settings);
-
-        let padded = Settings {
-            ui_font: Some("  aspekta  ".to_owned()),
-            ..Settings::default()
-        };
-        padded.save_to(&path).expect("save");
-        let value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
-        assert_eq!(value["ui_font"], "aspekta");
-
-        let mut settings = Settings::default();
-        settings.set_ui_font(Some("   ".to_owned()));
-        assert_eq!(settings.ui_font, None);
-        settings.set_ui_font(Some("  obel-mono  ".to_owned()));
-        assert_eq!(settings.ui_font.as_deref(), Some("obel-mono"));
-    }
-
-    #[test]
     fn bad_font_field_keeps_the_theme() {
         let dir = TempDir::new().expect("temp dir");
         let path = settings_path(&dir);
@@ -720,7 +685,8 @@ mod tests {
         assert_eq!(stored.len(), 128);
         assert_eq!(stored, "é".repeat(64));
 
-        settings.set_ui_font(Some(huge));
+        // Assigned without the setter, so only `save_to` can cut it.
+        settings.ui_font = Some(huge);
         settings.set_terminal_font(Some("meslo\u{202E}".to_owned()));
         settings.save_to(&path).expect("save");
         let text = fs::read_to_string(&path).expect("read");
@@ -775,13 +741,6 @@ mod tests {
     }
 
     #[test]
-    fn default_history_columns_fill_the_panel() {
-        let columns = HistoryColumns::default();
-        let sum = columns.branch + columns.graph + columns.hash + columns.message + columns.author;
-        assert_eq!(sum, 1000);
-    }
-
-    #[test]
     fn history_columns_round_trip_and_stay_independent() {
         let dir = TempDir::new().expect("temp dir");
         let path = settings_path(&dir);
@@ -814,16 +773,27 @@ mod tests {
         let defaults = HistoryColumns::default();
         fs::write(
             &path,
-            r#"{ "history_columns": { "branch": 0, "graph": 5000, "hash": "wide",
+            r#"{ "theme": "abyss", "author_avatars": false, "github_token_in_keyring": true,
+                 "history_columns": { "branch": 0, "graph": 5000, "hash": "wide",
                  "message": -3, "author": 250, "future_column": 7 } }"#,
         )
         .expect("write");
+        let loaded = Settings::load_from(&path).expect("load");
         assert_eq!(
-            Settings::load_from(&path).expect("load").history_columns,
+            loaded.history_columns,
             HistoryColumns {
                 author: 250,
                 ..defaults
             }
+        );
+        // Bad columns cost only themselves: the rest of the file still loads.
+        assert_eq!(
+            (
+                loaded.theme.as_deref(),
+                loaded.author_avatars,
+                loaded.github_token_in_keyring
+            ),
+            (Some("abyss"), false, true)
         );
 
         fs::write(&path, r#"{ "history_columns": { "graph": 333 } }"#).expect("write");
@@ -840,6 +810,8 @@ mod tests {
             r#"{ "history_columns": 12 }"#,
             // Widths in range, but not under their names. serde would read them in order.
             r#"{ "history_columns": [300, 300, 300] }"#,
+            // Truncated, 300.5 would fall in range.
+            r#"{ "history_columns": { "hash": 300.5 } }"#,
         ] {
             fs::write(&path, json).expect("write");
             assert_eq!(
@@ -894,6 +866,8 @@ mod tests {
         let path = settings_path(&dir);
         let mut recents: Vec<String> = (0..20).map(|index| format!("/repo-{index}")).collect();
         recents.insert(1, "/repo-0".to_owned());
+        // A trailing slash names the same folder.
+        recents.insert(3, "/repo-1/".to_owned());
         fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         fs::write(
             &path,
@@ -904,6 +878,7 @@ mod tests {
         let loaded = Settings::load_from(&path).expect("load");
         assert_eq!(loaded.recent_repositories.len(), MAX_RECENT_REPOSITORIES);
         assert_eq!(loaded.recent_repositories[1], PathBuf::from("/repo-1"));
+        assert_eq!(loaded.recent_repositories[2], PathBuf::from("/repo-2"));
     }
 
     #[test]

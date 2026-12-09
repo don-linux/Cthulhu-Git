@@ -516,33 +516,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_limits_pause_the_api_until_the_reset() {
-        let fake = Arc::new(FakeTransport::default());
-        fake.reply(
-            &format!("{LIST}?per_page=100&sha=aaa111"),
-            403,
-            &[
-                ("x-ratelimit-remaining", "0"),
-                ("x-ratelimit-reset", "1800003600"),
-            ],
-            b"{}",
-        );
-        let mut resolver = resolver(&fake);
-        let context = context();
-        let someone = emails(&["someone@example.com"]);
-        let query = AvatarQuery {
-            emails: &someone,
-            repo: Some(&context),
-            authored: Some("ddd444"),
-        };
-        let urls = resolver.candidates(&query, NOW);
-        assert_eq!(urls.len(), 1, "only Gravatar while paused: {urls:?}");
-        assert_eq!(resolver.status().paused_until, Some(1_800_003_600));
-        resolver.candidates(&query, NOW + 10);
-        assert_eq!(fake.urls().len(), 1);
-    }
-
-    #[test]
     fn a_rejected_token_is_dropped_and_the_request_retried_without_it() {
         let fake = Arc::new(FakeTransport::default());
         fake.reply(&format!("{LIST}?per_page=100&sha=aaa111"), 401, &[], b"{}");

@@ -75,13 +75,19 @@ mod tests {
     fn parses_names_with_dots_and_keeps_config_order() {
         let stdout = b"remote.origin.url\ngit@github.com:don-linux/Cthulhu-Git.git\0\
                        remote.my.fork.url\nhttps://github.com/someone/fork\0\
-                       remote.upstream.url\nhttps://example.invalid/a b.git\0";
+                       remote.upstream.url\nhttps://example.invalid/a b.git\0\
+                       remote.cr.url\nhttps://example.invalid/a\rb\r\0\
+                       remote.crlf.url\ngit@github.com:org/repo.git\r\nmore\0\
+                       remote.spaced.url\n  https://example.invalid/spaced  \0";
         assert_eq!(
             parse_remote_config(stdout),
             [
                 remote("origin", "git@github.com:don-linux/Cthulhu-Git.git"),
                 remote("my.fork", "https://github.com/someone/fork"),
                 remote("upstream", "https://example.invalid/a b.git"),
+                remote("cr", "https://example.invalid/a\rb"),
+                remote("crlf", "git@github.com:org/repo.git\r\nmore"),
+                remote("spaced", "https://example.invalid/spaced"),
             ]
         );
     }
