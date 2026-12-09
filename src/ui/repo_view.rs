@@ -90,12 +90,12 @@ pub fn show(
                 } else {
                     palette.text
                 };
-                if icons::icon_button_enabled(
+                if icons::icon_button_blocked(
                     ui,
                     Icon::Folder,
                     folder_tint,
                     "Open a folder",
-                    !state.busy,
+                    state.busy.then_some(super::FOLDER_BUSY),
                 )
                 .clicked()
                 {
@@ -1012,7 +1012,9 @@ fn branch_menu(
     } else {
         (ui.add_enabled(false, button), None)
     };
-    let response = response.on_hover_text(hover);
+    // While a sync runs the menu is disabled, and only the disabled hover
+    // says which one.
+    let response = response.on_hover_text(hover).on_disabled_hover_text(hover);
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand);
     }

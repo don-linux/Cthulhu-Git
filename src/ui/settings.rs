@@ -150,12 +150,12 @@ pub fn show(
                 } else {
                     palette.text
                 };
-                if icons::icon_button_enabled(
+                if icons::icon_button_blocked(
                     ui,
                     Icon::Folder,
                     folder_tint,
                     "Open a folder",
-                    !view_state.busy,
+                    view_state.busy.then_some(super::FOLDER_BUSY),
                 )
                 .clicked()
                 {

@@ -1921,10 +1921,16 @@ fn the_folder_button_browses_once_and_ignores_a_second_click_while_busy() {
 
     drive.borrow_mut().busy = true;
     harness.step();
+    let row = bottom_bar_buttons(&harness);
+    assert_eq!(
+        hover_tooltip(&mut harness, row[home_index + 1]),
+        "A folder is already being opened."
+    );
     {
         let row = bottom_bar_buttons(&harness);
         let folder = button_covering(&harness, row[home_index + 1]);
         assert!(folder.accesskit_node().is_disabled());
+        assert_eq!(button_label(&folder), "Open a folder");
         folder.click();
     }
     harness.step();
@@ -1977,6 +1983,11 @@ fn the_settings_folder_button_sits_right_of_home_and_browses() {
 
     *busy.borrow_mut() = true;
     harness.step();
+    let row = top_bar_buttons(&harness);
+    assert_eq!(
+        hover_tooltip(&mut harness, row[2]),
+        "A folder is already being opened."
+    );
     {
         let row = top_bar_buttons(&harness);
         let folder = button_covering(&harness, row[2]);
@@ -2164,6 +2175,27 @@ fn the_branch_menu_stays_closed_while_fetch_pull_or_checkout_runs() {
             sync_name(kind),
             button_dump(&harness)
         );
+        let running = match kind {
+            SyncKind::Fetch => "Fetching…",
+            SyncKind::Pull => "Pulling…",
+            SyncKind::Checkout => "Switching…",
+        };
+        // The branch menu, Fetch and Pull, each disabled, say what runs. The
+        // pointer rests on the empty bar between them, so the tip of one does
+        // not count as already on screen for the next.
+        let row = bottom_bar_buttons(&harness);
+        let empty = egui::pos2(row[5].right().midpoint(row[6].left()), row[5].center().y);
+        for index in [3, 4, 5] {
+            harness.hover_at(empty);
+            harness.step();
+            harness.step();
+            assert_eq!(
+                hover_tooltip(&mut harness, row[index]),
+                running,
+                "{} control {index}",
+                sync_name(kind)
+            );
+        }
         {
             let nodes = bottom_row_nodes(&harness);
             assert!(

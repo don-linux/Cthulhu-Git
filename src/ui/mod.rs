@@ -104,6 +104,9 @@ pub enum Action {
     SetAuthorAvatars(bool),
 }
 
+/// Why the folder button is disabled while a dialog or an open is running.
+const FOLDER_BUSY: &str = "A folder is already being opened.";
+
 /// A fetch, pull, or branch switch running against the open repository.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SyncKind {

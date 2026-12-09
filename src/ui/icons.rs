@@ -115,17 +115,19 @@ impl Icon {
 /// The rect is the hovered size from the first frame, so the bar around it
 /// does not grow when the pointer arrives.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tint: Color32, hover_text: &str) -> Response {
-    icon_button_enabled(ui, icon, tint, hover_text, true)
+    icon_button_blocked(ui, icon, tint, hover_text, None)
 }
 
-/// Same as [`icon_button`]. A disabled control keeps the icon and does not take the click.
-pub fn icon_button_enabled(
+/// Same as [`icon_button`]. A `blocked` control keeps the icon, does not take
+/// the click, and its hover says why. Its accessible name stays `name`.
+pub fn icon_button_blocked(
     ui: &mut Ui,
     icon: Icon,
     tint: Color32,
-    hover_text: &str,
-    enabled: bool,
+    name: &str,
+    blocked: Option<&str>,
 ) -> Response {
+    let enabled = blocked.is_none();
     let mut response = ui.add_enabled(
         enabled,
         Button::image(icon.image(ui.ctx(), tint))
@@ -134,8 +136,8 @@ pub fn icon_button_enabled(
     );
     // Nothing visible names an icon-only button, so the hover text does.
     ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_label(hover_text));
-    show_hover_tip(ui, &response, hover_text);
+        .accesskit_node_builder(response.id, |node| node.set_label(name));
+    show_hover_tip(ui, &response, blocked.unwrap_or(name));
     if enabled {
         response = response.on_hover_cursor(CursorIcon::PointingHand);
     }
@@ -226,8 +228,14 @@ fn icon_text_min_size(ui: &Ui, text: &str) -> Vec2 {
     )
 }
 
+/// A disabled control shows its hover too: there it says why it cannot run.
 fn show_hover_tip(ui: &Ui, response: &Response, text: &str) {
-    let mut tip = Tooltip::for_enabled(response).gap(HOVER_TIP_GAP);
+    let tip = if response.enabled() {
+        Tooltip::for_enabled(response)
+    } else {
+        Tooltip::for_disabled(response)
+    };
+    let mut tip = tip.gap(HOVER_TIP_GAP);
     tip.popup = tip.popup.frame(hover_tip_frame(ui));
     tip.show(|ui| {
         ui.set_max_width(ui.spacing().tooltip_width);
