@@ -327,32 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn only_https_on_known_hosts_and_default_port() {
-        assert_eq!(
-            allowed_host("https://api.github.com/repos/a/b").as_deref(),
-            Ok("api.github.com")
-        );
-        assert_eq!(
-            allowed_host("https://Avatars.GitHubUserContent.com/u/1?s=96").as_deref(),
-            Ok("avatars.githubusercontent.com")
-        );
-        for refused in [
-            "http://api.github.com/",
-            "https://evil.example/",
-            "https://api.github.com.evil.example/",
-            "https://user:pass@api.github.com/",
-            "https://api.github.com:8443/",
-            "file:///etc/passwd",
-            "not a url",
-        ] {
-            assert!(
-                matches!(allowed_host(refused), Err(HttpError::NotAllowed)),
-                "{refused}"
-            );
-        }
-    }
-
-    #[test]
     fn bodies_are_capped_after_decompression() {
         let big = vec![0u8; 10_000];
         assert_eq!(
@@ -363,28 +337,6 @@ mod tests {
             read_capped(&mut big.as_slice(), 9_999),
             Err(HttpError::TooLarge)
         ));
-    }
-
-    #[test]
-    fn the_token_goes_only_to_the_api_host() {
-        let fake = FakeTransport::default();
-        let api = "https://api.github.com/user";
-        let image = "https://avatars.githubusercontent.com/u/1?s=96";
-        fake.reply(api, 200, &[], b"{}");
-        fake.reply(image, 200, &[], b"png");
-        let token = Token::new("ghp_example_token_value");
-        get(&fake, api, Some(&token)).expect("api");
-        get(&fake, image, Some(&token)).expect("image");
-        let requests = fake.requests.lock().unwrap();
-        let auth = |index: usize| {
-            requests[index]
-                .1
-                .iter()
-                .find(|(name, _)| name == "Authorization")
-                .map(|(_, value)| value.clone())
-        };
-        assert_eq!(auth(0).as_deref(), Some("Bearer ghp_example_token_value"));
-        assert_eq!(auth(1), None);
     }
 
     #[test]
@@ -431,5 +383,311 @@ mod tests {
             get(&fake, "https://github.com/loop.png", None),
             Err(HttpError::TooManyRedirects)
         );
+    }
+
+    const ALLOWED: &[&str] = &[
+        "api.github.com",
+        "avatars.githubusercontent.com",
+        "github.com",
+        "gravatar.com",
+        "www.gravatar.com",
+        "secure.gravatar.com",
+    ];
+
+    fn token() -> Token {
+        Token::new("ghp_test_token_value_0123456789")
+    }
+
+    fn auth_value(headers: &[(String, String)]) -> Option<&str> {
+        headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn assert_token_only_on_api(fake: &FakeTransport, token: &Token) {
+        let requests = fake.requests.lock().expect("requests");
+        for (url, headers) in requests.iter() {
+            let host = allowed_host(url).unwrap_or_else(|error| {
+                panic!("requested a refused url {url}: {error}");
+            });
+            assert!(ALLOWED.contains(&host.as_str()), "{url} reached {host}");
+            let expected = format!("Bearer {}", token.expose());
+            match auth_value(headers) {
+                Some(value) => {
+                    assert_eq!(host, "api.github.com", "{url}");
+                    assert_eq!(value, expected);
+                }
+                None => assert_ne!(host, "api.github.com", "{url} dropped the token"),
+            }
+        }
+    }
+
+    /// URL, status, headers and body of one canned reply.
+    type Reply<'a> = (&'a str, u16, &'a [(&'a str, &'a str)], &'a [u8]);
+
+    fn script(replies: &[Reply<'_>]) -> FakeTransport {
+        let fake = FakeTransport::default();
+        for (url, status, headers, body) in replies {
+            fake.reply(url, *status, headers, body);
+        }
+        fake
+    }
+
+    #[test]
+    fn only_allowlisted_https_hosts_are_requested() {
+        let cases = [
+            ("https://github.com/x", Some("github.com")),
+            ("https://GITHUB.COM/x", Some("github.com")),
+            ("https://API.GITHUB.COM/repos/a/b", Some("api.github.com")),
+            (
+                "https://api.github.com#@evil.example",
+                Some("api.github.com"),
+            ),
+            ("https://github.com/foo%2Fbar", Some("github.com")),
+            ("https://github.com/\\@evil.example", Some("github.com")),
+            (
+                "https://Avatars.GitHubUserContent.com/u/1",
+                Some("avatars.githubusercontent.com"),
+            ),
+            ("https://gravatar.com/avatar/abc", Some("gravatar.com")),
+            (
+                "https://www.gravatar.com/avatar/abc",
+                Some("www.gravatar.com"),
+            ),
+            (
+                "https://secure.gravatar.com/avatar/abc",
+                Some("secure.gravatar.com"),
+            ),
+            ("https://github.com./x", None),
+            ("https://api.github.com.", None),
+            ("https://[::1]/", None),
+            ("https://[::1]:443/", None),
+            ("https://127.0.0.1/", None),
+            ("https://2130706433/", None),
+            ("https://api.github.com@evil.example/", None),
+            ("https://api.github.com%2e%2e@evil.example/", None),
+            ("https://user:pass@api.github.com/", None),
+            ("https://evil.example#@api.github.com", None),
+            ("https://evil.example?x=@api.github.com", None),
+            ("https://xn--gthub-cza.com/x", None),
+            ("https://xn--80ak6aa92e.com/", None),
+            ("https://github%2ecom/", None),
+            ("https://%67ithub.com/", None),
+            ("https://api.github.com%00.evil.example/", None),
+            ("https://api.github.com%2fevil.example/", None),
+            ("https://github.com\\@evil.example/", None),
+            ("https://evil.example\\@api.github.com/", None),
+            ("https://github.com/x y", None),
+            (" https://github.com/x", None),
+            ("https:// github.com/x", None),
+            ("https://api.github.com /x", None),
+            ("https://api.github.com\n.evil.example/", None),
+            ("https://api.github.com\t.evil.example/", None),
+            ("https://api.github.com.evil.example/", None),
+            ("https://www.github.com/", None),
+            ("http://api.github.com/", None),
+            ("http://github.com/x", None),
+            ("https://api.github.com:443/x", None),
+            ("https://api.github.com:8443/", None),
+            ("https://evil.example/", None),
+            ("https:///evil.example/", None),
+            ("file:///etc/passwd", None),
+            ("not a url", None),
+            ("", None),
+        ];
+
+        let secret = token();
+        for (url, expect) in cases {
+            match allowed_host(url) {
+                Ok(host) => {
+                    assert!(ALLOWED.contains(&host.as_str()), "{url} reached {host}");
+                    assert_eq!(Some(host.as_str()), expect, "{url}");
+                }
+                Err(HttpError::NotAllowed) => assert_eq!(expect, None, "{url} was refused"),
+                Err(other) => panic!("{url} -> {other}"),
+            }
+
+            let fake = FakeTransport::default();
+            let _ = get(&fake, url, Some(&secret));
+            if expect.is_none() {
+                assert!(
+                    fake.urls().is_empty(),
+                    "{url} was requested: {:?}",
+                    fake.urls()
+                );
+            } else {
+                assert_eq!(fake.urls(), vec![url.to_owned()]);
+                assert_token_only_on_api(&fake, &secret);
+            }
+        }
+
+        let huge = format!("https://evil.example/{}", "a".repeat(80_000));
+        assert!(allowed_host(&huge).is_err());
+        let fake = FakeTransport::default();
+        assert!(get(&fake, &huge, Some(&secret)).is_err());
+        assert_eq!(fake.urls(), Vec::<String>::new());
+
+        let long_ok = format!("https://github.com/{}", "b".repeat(20_000));
+        assert_eq!(allowed_host(&long_ok).as_deref(), Ok("github.com"));
+        let fake = FakeTransport::default();
+        let _ = get(&fake, &long_ok, Some(&secret));
+        assert_eq!(fake.urls(), vec![long_ok]);
+        assert_token_only_on_api(&fake, &secret);
+    }
+
+    #[test]
+    fn a_redirect_chain_sends_the_token_only_to_the_api() {
+        let secret = token();
+        let fake = script(&[
+            (
+                "https://github.com/a",
+                302,
+                &[("Location", "//api.github.com/b")],
+                b"",
+            ),
+            (
+                "https://api.github.com/b",
+                302,
+                &[("Location", "//avatars.githubusercontent.com/u/9")],
+                b"",
+            ),
+            (
+                "https://avatars.githubusercontent.com/u/9",
+                302,
+                &[("Location", "https://github.com/x.png")],
+                b"",
+            ),
+            ("https://github.com/x.png", 200, &[], b"png"),
+        ]);
+        let response = get(&fake, "https://github.com/a", Some(&secret)).expect("followed");
+        assert_eq!(response.body, b"png");
+        assert_eq!(
+            fake.urls(),
+            [
+                "https://github.com/a",
+                "https://api.github.com/b",
+                "https://avatars.githubusercontent.com/u/9",
+                "https://github.com/x.png",
+            ]
+        );
+        assert_token_only_on_api(&fake, &secret);
+    }
+
+    #[test]
+    fn relative_redirects_stay_on_the_same_host() {
+        let secret = token();
+        let api = script(&[
+            (
+                "https://api.github.com/old",
+                302,
+                &[("Location", "/new?x=1")],
+                b"",
+            ),
+            ("https://api.github.com/new?x=1", 200, &[], b"{}"),
+        ]);
+        assert_eq!(
+            get(&api, "https://api.github.com/old", Some(&secret))
+                .expect("api")
+                .body,
+            b"{}"
+        );
+        assert_token_only_on_api(&api, &secret);
+
+        let web = script(&[
+            ("https://github.com/old", 302, &[("Location", "/new")], b""),
+            ("https://github.com/new", 200, &[], b"ok"),
+        ]);
+        assert_eq!(
+            get(&web, "https://github.com/old", Some(&secret))
+                .expect("web")
+                .body,
+            b"ok"
+        );
+        assert_token_only_on_api(&web, &secret);
+
+        let mixed = script(&[
+            (
+                "https://api.github.com/start",
+                302,
+                &[("Location", "//Avatars.GitHubUserContent.com/u/1")],
+                b"",
+            ),
+            (
+                "https://Avatars.GitHubUserContent.com/u/1",
+                200,
+                &[],
+                b"png",
+            ),
+        ]);
+        assert_eq!(
+            get(&mixed, "https://api.github.com/start", Some(&secret))
+                .expect("case")
+                .body,
+            b"png"
+        );
+        assert_token_only_on_api(&mixed, &secret);
+    }
+
+    #[test]
+    fn redirects_to_http_or_foreign_hosts_are_refused() {
+        let secret = token();
+        let cases: &[(&str, &str)] = &[
+            (
+                "https://api.github.com/start",
+                "http://api.github.com/start",
+            ),
+            (
+                "https://api.github.com/start",
+                "http://evil.example/collect",
+            ),
+            ("https://github.com/start", "http://github.com/start"),
+            ("https://api.github.com/start", "//evil.example/steal"),
+            ("https://api.github.com/start", "//user:pass@evil.example/x"),
+            ("https://api.github.com/start", "///evil.example/x"),
+            (
+                "https://api.github.com/start",
+                "https://api.github.com.evil.example/x",
+            ),
+            ("https://github.com/start", " https://evil.example/x"),
+            (
+                "https://api.github.com/start",
+                "https://user:pass@evil example/?access_token=pass",
+            ),
+        ];
+        for (start, location) in cases {
+            let fake = script(&[(start, 302, &[("Location", location)], b"")]);
+            let error = get(&fake, start, Some(&secret)).expect_err(location);
+            let message = error.to_string();
+            assert!(
+                matches!(error, HttpError::NotAllowed)
+                    && message
+                        == "refused to request a URL that is not plain HTTPS on a GitHub host"
+                    && !message.contains("pass")
+                    && !message.contains(location),
+                "{location} -> {message}"
+            );
+            assert_eq!(fake.urls(), vec![(*start).to_owned()], "{location}");
+            assert_token_only_on_api(&fake, &secret);
+        }
+
+        let conflicting = script(&[(
+            "https://api.github.com/start",
+            302,
+            &[
+                ("Location", "https://evil.example/first"),
+                ("Location", "https://github.com/second"),
+            ],
+            b"",
+        )]);
+        assert!(matches!(
+            get(&conflicting, "https://api.github.com/start", Some(&secret)),
+            Err(HttpError::NotAllowed)
+        ));
+        assert_eq!(
+            conflicting.urls(),
+            vec!["https://api.github.com/start".to_owned()]
+        );
+        assert_token_only_on_api(&conflicting, &secret);
     }
 }

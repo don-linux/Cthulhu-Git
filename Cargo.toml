@@ -2,7 +2,7 @@
 name = "cthulhu-git"
 version = "0.0.8"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 description = "Desktop Git client: opens a repository and shows its branch, latest commit and commit history."
 license = "MIT"
 repository = "https://github.com/don-linux/Cthulhu-Git"
@@ -66,6 +66,8 @@ assets = [
     ["target/release/cthulhu-git", "usr/bin/", "755"],
     ["packaging/linux/cthulhu-git.desktop", "usr/share/applications/", "644"],
     ["README.md", "usr/share/doc/cthulhu-git/", "644"],
+    # cargo-deb's generated copyright file names MIT without the license text.
+    ["LICENSE", "usr/share/doc/cthulhu-git/", "644"],
     ["target/icons/hicolor/16x16/apps/cthulhu-git.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
     ["target/icons/hicolor/22x22/apps/cthulhu-git.png", "usr/share/icons/hicolor/22x22/apps/", "644"],
     ["target/icons/hicolor/24x24/apps/cthulhu-git.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
@@ -141,3 +143,26 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Drawing converts between f32 points and integer cells, rows and lanes.
+# The values are small and clamped first.
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# The library has one caller, this package's binary.
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+# Names like `pid` and `ppid` are the words the kernel uses. Renaming one
+# of them would make the process-tree code harder to follow.
+similar_names = "allow"
+# A few parsers and the graph layout are one sequence. Splitting them to
+# satisfy a line cap would hide that sequence.
+too_many_lines = "allow"
+# Settings is a set of independent switches, not a state machine.
+struct_excessive_bools = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"

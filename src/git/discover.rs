@@ -202,6 +202,8 @@ const MACOS_USR_LOCAL_GIT: &str = "/usr/local/bin/git";
 const MACOS_MACPORTS_GIT: &str = "/opt/local/bin/git";
 const MACOS_CLT_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 const MACOS_XCODE_GIT: &str = "/Applications/Xcode.app/Contents/Developer/usr/bin/git";
+/// `xcode-select -p` when the selected Xcode is not named Xcode.app.
+const MACOS_SELECTED_GIT: &str = "/var/db/xcode_select_link/usr/bin/git";
 const MACOS_SHIM_GIT: &str = "/usr/bin/git";
 
 /// Finder starts the app with a `PATH` that has no Homebrew. `/usr/bin/git`
@@ -209,10 +211,17 @@ const MACOS_SHIM_GIT: &str = "/usr/bin/git";
 /// never exits, so it is searched only when a real developer git is already
 /// installed. MacPorts lives at `/opt/local/bin/git`, after Homebrew and
 /// `/usr/local`. `exists` is injected so Linux tests can lock the table.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    all(not(test), not(target_os = "macos")),
+    expect(
+        dead_code,
+        reason = "macOS search paths run on macOS, and tests call them on every OS"
+    )
+)]
 fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let clt = Path::new(MACOS_CLT_GIT);
     let xcode = Path::new(MACOS_XCODE_GIT);
+    let selected = Path::new(MACOS_SELECTED_GIT);
     let mut paths = vec![
         PathBuf::from(MACOS_HOMEBREW_GIT),
         PathBuf::from(MACOS_USR_LOCAL_GIT),
@@ -224,13 +233,16 @@ fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     if exists(xcode) {
         paths.push(xcode.to_path_buf());
     }
-    if exists(clt) || exists(xcode) {
+    if exists(selected) {
+        paths.push(selected.to_path_buf());
+    }
+    if exists(clt) || exists(xcode) || exists(selected) {
         paths.push(PathBuf::from(MACOS_SHIM_GIT));
     }
     paths
 }
 
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn linux_fallback_paths() -> Vec<PathBuf> {
     ["/usr/bin/git", "/usr/local/bin/git"]
         .into_iter()
@@ -240,7 +252,7 @@ fn linux_fallback_paths() -> Vec<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn platform_fallbacks() -> Vec<PathBuf> {
-    macos_fallback_paths(|path| path.is_file())
+    macos_fallback_paths(Path::is_file)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -391,17 +403,23 @@ mod tests {
         } else {
             PathBuf::from("/usr/bin")
         };
+        let mut path_var = env::join_paths([
+            Path::new("."),
+            Path::new(""),
+            Path::new("bin"),
+            absolute.as_path(),
+        ])
+        .expect("PATH");
+        // Unquoting must not turn a quoted relative entry into a searched one.
+        // `join_paths` refuses a quote on Windows, so it is appended by hand.
+        path_var.push(if cfg!(windows) {
+            ";\"bin\""
+        } else {
+            ":\"bin\""
+        });
         let inputs = DiscoverInputs {
             override_path: None,
-            path_var: Some(
-                env::join_paths([
-                    Path::new("."),
-                    Path::new(""),
-                    Path::new("bin"),
-                    absolute.as_path(),
-                ])
-                .expect("PATH"),
-            ),
+            path_var: Some(path_var),
             exe_name: "git",
             fallbacks: Vec::new(),
             skip_paths: Vec::new(),
@@ -450,6 +468,36 @@ mod tests {
         }
     }
 
+    /// Settings shows a probe failure: an unrecognized answer is cut to the
+    /// start of its first line.
+    #[cfg(unix)]
+    #[test]
+    fn an_unrecognized_version_answer_is_cut_to_its_first_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let long = "x".repeat(200);
+        let kept = "x".repeat(80 - "not a git ".len());
+        // (what the program prints, how the message ends)
+        let cases = [
+            (format!("not a git {long}"), format!("not a git {kept}…")),
+            ("not a git\nsecond line".to_owned(), "not a git".to_owned()),
+        ];
+        for case @ (printed, shown) in &cases {
+            let dir = TempDir::with_prefix("cthulhu-odd-git-").expect("temp dir");
+            let program = dir.path().join("git");
+            let script = format!("#!/bin/sh\nprintf '%s\\n' '{printed}'\n");
+            std::fs::write(&program, script).expect("write");
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            let mut inputs = inputs(&[], Vec::new());
+            inputs.override_path = Some(program.into_os_string());
+            let message = discover_with(&inputs).expect_err("odd git").to_string();
+            assert!(
+                message.ends_with(&format!("unrecognized version output: {shown}")),
+                "{case:?}: {message}"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn file_without_execute_bit_is_not_a_candidate() {
@@ -470,68 +518,47 @@ mod tests {
         assert_eq!(found.searched.len(), 2);
     }
 
+    /// (case, the developer git that exists, what follows Homebrew,
+    /// `/usr/local` and MacPorts).
     #[test]
-    fn linux_fallbacks_are_usr_then_usr_local() {
-        assert_eq!(
-            linux_fallback_paths(),
-            vec![
-                PathBuf::from("/usr/bin/git"),
-                PathBuf::from("/usr/local/bin/git")
-            ]
-        );
-    }
-
-    #[test]
-    fn macos_fallbacks_skip_the_xcode_stub_without_a_developer_git() {
-        let paths = macos_fallback_paths(|_| false);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-            ]
-        );
-        assert!(!paths.iter().any(|path| path == Path::new(MACOS_SHIM_GIT)));
-    }
-
-    #[test]
-    fn macos_fallbacks_keep_homebrew_ahead_of_the_stub_when_clt_exists() {
-        let clt = Path::new(MACOS_CLT_GIT);
-        let paths = macos_fallback_paths(|path| path == clt);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-                PathBuf::from(MACOS_CLT_GIT),
-                PathBuf::from(MACOS_SHIM_GIT),
-            ]
-        );
-    }
-
-    #[test]
-    fn macos_fallbacks_include_xcode_git_only_when_that_file_exists() {
-        let xcode = Path::new(MACOS_XCODE_GIT);
-        let paths = macos_fallback_paths(|path| path == xcode);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-                PathBuf::from(MACOS_XCODE_GIT),
-                PathBuf::from(MACOS_SHIM_GIT),
-            ]
-        );
+    fn macos_fallbacks_put_the_xcode_stub_last_and_only_behind_a_developer_git() {
+        let cases: [(&str, Option<&str>, &[&str]); 4] = [
+            ("none", None, &[]),
+            (
+                "command line tools",
+                Some(MACOS_CLT_GIT),
+                &[MACOS_CLT_GIT, MACOS_SHIM_GIT],
+            ),
+            (
+                "xcode-select under another name",
+                Some(MACOS_SELECTED_GIT),
+                &[MACOS_SELECTED_GIT, MACOS_SHIM_GIT],
+            ),
+            (
+                "Xcode.app",
+                Some(MACOS_XCODE_GIT),
+                &[MACOS_XCODE_GIT, MACOS_SHIM_GIT],
+            ),
+        ];
+        for (case, present, tail) in cases {
+            let paths = macos_fallback_paths(|path| {
+                present.is_some_and(|present| path == Path::new(present))
+            });
+            let expected: Vec<PathBuf> =
+                [MACOS_HOMEBREW_GIT, MACOS_USR_LOCAL_GIT, MACOS_MACPORTS_GIT]
+                    .iter()
+                    .chain(tail)
+                    .map(PathBuf::from)
+                    .collect();
+            assert_eq!(paths, expected, "{case:?}");
+        }
     }
 
     #[test]
     fn from_env_skips_usr_bin_git_only_on_macos() {
-        let skips = DiscoverInputs::from_env().skip_paths;
+        let skips = path_skips_from_env();
         if cfg!(target_os = "macos") {
-            assert_eq!(skips, vec![PathBuf::from(MACOS_SHIM_GIT)]);
+            assert_eq!(skips, [Path::new("/usr/bin/git")]);
         } else {
             assert!(skips.is_empty(), "{skips:?}");
         }
@@ -622,18 +649,6 @@ mod tests {
             skip_paths: Vec::new(),
         };
         assert_eq!(find_git_in(&inputs).existing, vec![git]);
-    }
-
-    #[test]
-    fn quoted_relative_path_entry_is_not_searched() {
-        let inputs = DiscoverInputs {
-            override_path: None,
-            path_var: Some(OsString::from("\"bin\"")),
-            exe_name: "git",
-            fallbacks: Vec::new(),
-            skip_paths: Vec::new(),
-        };
-        assert!(find_git_in(&inputs).searched.is_empty());
     }
 
     #[test]

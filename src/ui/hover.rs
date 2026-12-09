@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use super::task::{Stopped, Task};
 
 use cthulhu_git::git::{self, CommitHover, CommitStats, Git, GraphBranch, GraphRow, Person};
 use cthulhu_git::github::{GitHubRepo, RepoContext};
@@ -26,11 +26,16 @@ const AUTHOR_AVATAR: f32 = 40.0;
 const CO_AUTHOR_AVATAR: f32 = 22.0;
 /// Hovered commits whose details are kept, so the cache cannot grow without bound.
 const MAX_ENTRIES: usize = 256;
+/// A failed read is asked again once this has passed: the cause, such as a
+/// git that was busy or an object not fetched yet, may be gone.
+pub(super) const RETRY_FAILED: Duration = Duration::from_secs(5);
 
 enum State {
     Loading,
     Ready(Box<CommitHover>),
-    Failed(String),
+    /// The message, and when the read failed: it is asked again after
+    /// [`RETRY_FAILED`], or after a sync that worked.
+    Failed(String, Instant),
 }
 
 /// What [`HoverCache::cached`] found for one commit.
@@ -45,7 +50,7 @@ pub(super) enum CachedCommit<'a> {
 pub struct HoverCache {
     entries: HashMap<String, State>,
     order: Vec<String>,
-    inflight: Option<(String, Receiver<Result<CommitHover, String>>)>,
+    inflight: Option<(String, Task<Result<CommitHover, String>>)>,
     /// Asked for while another read was running. Only the newest is kept.
     wanted: Option<String>,
 }
@@ -53,18 +58,18 @@ pub struct HoverCache {
 impl HoverCache {
     /// Collects a finished read and starts the next one.
     pub fn poll(&mut self, ctx: &Context, root: &Path) {
-        if let Some((oid, receiver)) = &self.inflight {
-            let result = match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => {
+        if let Some((oid, task)) = &self.inflight {
+            let result = match task.poll() {
+                Some(Ok(result)) => Some(result),
+                Some(Err(Stopped)) => {
                     Some(Err("The commit details stopped unexpectedly.".to_owned()))
                 }
+                None => None,
             };
             if let Some(result) = result {
                 let state = match result {
                     Ok(hover) => State::Ready(Box::new(hover)),
-                    Err(message) => State::Failed(message),
+                    Err(message) => State::Failed(message, Instant::now()),
                 };
                 let oid = oid.clone();
                 self.inflight = None;
@@ -95,7 +100,9 @@ impl HoverCache {
     /// and the sidebar ask for the commit on screen every frame, so that one
     /// is not the entry the cap drops.
     pub(super) fn request(&mut self, oid: &str) {
-        if self.entries.contains_key(oid) {
+        if self.entries.get(oid).is_some_and(
+            |state| !matches!(state, State::Failed(_, at) if at.elapsed() >= RETRY_FAILED),
+        ) {
             self.touch(oid);
             return;
         }
@@ -109,6 +116,14 @@ impl HoverCache {
         self.wanted = Some(oid.to_owned());
     }
 
+    /// Drops every failed read, so the next request asks git again. A sync
+    /// that worked may have fixed what they failed on.
+    pub(super) fn forget_failures(&mut self) {
+        self.entries
+            .retain(|_, state| !matches!(state, State::Failed(..)));
+        self.order.retain(|key| self.entries.contains_key(key));
+    }
+
     fn touch(&mut self, oid: &str) {
         if let Some(index) = self.order.iter().position(|key| key == oid) {
             let key = self.order.remove(index);
@@ -117,22 +132,18 @@ impl HoverCache {
     }
 
     fn start(&mut self, ctx: &Context, root: &Path, oid: String) {
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
         let root: PathBuf = root.to_path_buf();
         let worker_oid = oid.clone();
-        thread::spawn(move || {
-            let result = Git::discover()
+        let task = Task::spawn(ctx, move || {
+            Git::discover()
                 .and_then(|git| git::commit_hover(&git, &root, &worker_oid))
-                .map_err(|error| error.to_string());
-            let _ = sender.send(result);
-            ctx.request_repaint();
+                .map_err(|error| error.to_string())
         });
         // Record the key when the read starts. Recording it only when the
         // read finishes finds the key already present and never queues it,
         // so the cap never drops anything.
         self.insert(oid.clone(), State::Loading);
-        self.inflight = Some((oid, receiver));
+        self.inflight = Some((oid, task));
     }
 
     /// The read for `oid`, when one has been asked for.
@@ -140,7 +151,7 @@ impl HoverCache {
         self.entries.get(oid).map(|state| match state {
             State::Loading => CachedCommit::Pending,
             State::Ready(hover) => CachedCommit::Ready(hover),
-            State::Failed(message) => CachedCommit::Failed(message),
+            State::Failed(message, _) => CachedCommit::Failed(message),
         })
     }
 
@@ -219,66 +230,74 @@ fn card(
     let author = detail.map_or(&row.author, |hover| &hover.author);
     let co_authors = detail.map_or(row.co_authors.as_slice(), |hover| &hover.co_authors);
 
-    ui.horizontal(|ui| {
-        avatar(ui, avatars, author, AUTHOR_AVATAR, context, Some(&row.oid));
-        ui.vertical(|ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(&author.name).strong().color(palette.text));
-                email_link(ui, &author.email, palette);
+    // A squash merge's message, a mob's co-authors or a release's tags can be
+    // taller than the window. That part scrolls, and the hash and the GitHub
+    // link stay below it, where the pointer can reach them.
+    let max_height = ui.ctx().content_rect().height() * 0.6;
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                avatar(ui, avatars, author, AUTHOR_AVATAR, context, Some(&row.oid));
+                ui.vertical(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new(&author.name).strong().color(palette.text));
+                        email_link(ui, &author.email, palette);
+                    });
+                    match (detail, cache.entries.get(&row.oid)) {
+                        (Some(hover), _) => {
+                            let when = relative_time(now_unix(), hover.authored_unix);
+                            ui.label(
+                                RichText::new(format!("{when} · {}", hover.authored_at))
+                                    .color(palette.text_muted),
+                            );
+                        }
+                        (None, Some(State::Failed(message, _))) => {
+                            ui.label(RichText::new(message).color(palette.error));
+                        }
+                        _ => {
+                            ui.label(RichText::new("Loading…").color(palette.text_muted));
+                        }
+                    }
+                });
             });
-            match (detail, cache.entries.get(&row.oid)) {
-                (Some(hover), _) => {
-                    let when = relative_time(now_unix(), hover.authored_unix);
+
+            for person in co_authors {
+                ui.horizontal(|ui| {
+                    ui.add_space((AUTHOR_AVATAR - CO_AUTHOR_AVATAR) / 2.0);
+                    avatar(ui, avatars, person, CO_AUTHOR_AVATAR, context, None);
+                    ui.label(RichText::new(&person.name).strong().color(palette.text));
+                    email_link(ui, &person.email, palette);
                     ui.label(
-                        RichText::new(format!("{when} · {}", hover.authored_at))
+                        RichText::new("Co-author")
+                            .italics()
                             .color(palette.text_muted),
                     );
-                }
-                (None, Some(State::Failed(message))) => {
-                    ui.label(RichText::new(message).color(palette.error));
-                }
-                _ => {
-                    ui.label(RichText::new("Loading…").color(palette.text_muted));
-                }
+                });
+            }
+
+            ui.separator();
+            let message = detail.map_or(row.summary.as_str(), |hover| hover.message.as_str());
+            message_with_links(ui, message, context.github, palette);
+
+            if !row.branches.is_empty() {
+                ui.separator();
+                branch_chips(ui, &row.branches, palette);
+            }
+
+            if let Some(tags) = detail.map(|hover| hover.tags.as_slice())
+                && !tags.is_empty()
+            {
+                ui.separator();
+                tag_chips(ui, tags, palette);
+            }
+
+            if let Some(stats) = detail.and_then(|hover| hover.stats) {
+                ui.separator();
+                commit_stats_line(ui, stats, palette);
             }
         });
-    });
-
-    for person in co_authors {
-        ui.horizontal(|ui| {
-            ui.add_space((AUTHOR_AVATAR - CO_AUTHOR_AVATAR) / 2.0);
-            avatar(ui, avatars, person, CO_AUTHOR_AVATAR, context, None);
-            ui.label(RichText::new(&person.name).strong().color(palette.text));
-            email_link(ui, &person.email, palette);
-            ui.label(
-                RichText::new("Co-author")
-                    .italics()
-                    .color(palette.text_muted),
-            );
-        });
-    }
-
-    ui.separator();
-    let message = detail.map_or(row.summary.as_str(), |hover| hover.message.as_str());
-    message_with_links(ui, message, context.github, palette);
-
-    if !row.branches.is_empty() {
-        ui.separator();
-        branch_chips(ui, &row.branches, palette);
-    }
-
-    if let Some(tags) = detail.map(|hover| hover.tags.as_slice())
-        && !tags.is_empty()
-    {
-        ui.separator();
-        tag_chips(ui, tags, palette);
-    }
-
-    if let Some(stats) = detail.and_then(|hover| hover.stats) {
-        ui.separator();
-        commit_stats_line(ui, stats, palette);
-    }
 
     ui.separator();
     ui.horizontal_wrapped(|ui| {
@@ -598,8 +617,7 @@ fn line_with_links(
 pub(super) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |elapsed| elapsed.as_secs().cast_signed())
 }
 
 /// "just now", "5 minutes ago", "3 days ago", "2 years ago". A time in the
@@ -629,7 +647,11 @@ pub(crate) fn relative_time(now: i64, then: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
     use std::time::{Duration, Instant};
+
+    use egui_kittest::kittest::Queryable;
 
     use super::*;
 
@@ -650,33 +672,56 @@ mod tests {
 
     #[test]
     fn issue_references_follow_the_vs_code_rule() {
-        assert_eq!(
-            issue_segments("Fix #12 and GH-7, see octo/repo#3."),
-            [
-                Segment::Text("Fix "),
-                Segment::Issue {
-                    label: "#12",
-                    owner: None,
-                    repo: None,
-                    number: 12,
-                },
-                Segment::Text(" and "),
-                Segment::Issue {
-                    label: "GH-7",
-                    owner: None,
-                    repo: None,
-                    number: 7,
-                },
-                Segment::Text(", see "),
-                Segment::Issue {
-                    label: "octo/repo#3",
-                    owner: Some("octo"),
-                    repo: Some("repo"),
-                    number: 3,
-                },
-                Segment::Text("."),
-            ]
-        );
+        let issue = |label, owner, repo, number| Segment::Issue {
+            label,
+            owner,
+            repo,
+            number,
+        };
+        // (text, its segments). Every row has text around or between its
+        // references, so an empty `Text` would show as an extra segment.
+        let rows = [
+            (
+                "Fix #12 and GH-7, see octo/repo#3.",
+                vec![
+                    Segment::Text("Fix "),
+                    issue("#12", None, None, 12),
+                    Segment::Text(" and "),
+                    issue("GH-7", None, None, 7),
+                    Segment::Text(", see "),
+                    issue("octo/repo#3", Some("octo"), Some("repo"), 3),
+                    Segment::Text("."),
+                ],
+            ),
+            (
+                "#99999999999999999999999",
+                vec![Segment::Text("#99999999999999999999999")],
+            ),
+            (
+                "ünïcode #5 ✓",
+                vec![
+                    Segment::Text("ünïcode "),
+                    issue("#5", None, None, 5),
+                    Segment::Text(" ✓"),
+                ],
+            ),
+            // An empty repository name is no repository.
+            (
+                "a/#4",
+                vec![Segment::Text("a/"), issue("#4", None, None, 4)],
+            ),
+            (
+                "#4 #5",
+                vec![
+                    issue("#4", None, None, 4),
+                    Segment::Text(" "),
+                    issue("#5", None, None, 5),
+                ],
+            ),
+        ];
+        for (text, segments) in rows {
+            assert_eq!(issue_segments(text), segments, "{text:?}");
+        }
         for plain in ["#0", "#012", "#12abc", "issue #", "C#", "##", ""] {
             assert!(
                 issue_segments(plain)
@@ -685,23 +730,37 @@ mod tests {
                 "{plain}"
             );
         }
-        assert_eq!(
-            issue_segments("#99999999999999999999999"),
-            [Segment::Text("#99999999999999999999999")]
-        );
-        assert_eq!(
-            issue_segments("ünïcode #5 ✓"),
-            [
-                Segment::Text("ünïcode "),
-                Segment::Issue {
-                    label: "#5",
-                    owner: None,
-                    repo: None,
-                    number: 5,
-                },
-                Segment::Text(" ✓"),
-            ]
-        );
+    }
+
+    /// `owner/repo#3` opens that repository's issue, and `#4` this one's.
+    #[test]
+    fn issue_links_open_the_repository_they_name() {
+        let github = GitHubRepo {
+            owner: "ada".to_owned(),
+            name: "notes".to_owned(),
+        };
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let mut harness = egui_kittest::Harness::builder().build_ui(|ui| {
+            message_with_links(ui, "see octo/repo#3 and #4", Some(&github), &palette);
+        });
+        for (label, url) in [
+            ("octo/repo#3", "https://github.com/octo/repo/issues/3"),
+            ("#4", "https://github.com/ada/notes/issues/4"),
+        ] {
+            harness.get_by_label(label).click();
+            harness.step();
+            let opened: Vec<_> = harness
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::output::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(opened, [url], "{label}");
+        }
     }
 
     #[test]
@@ -763,7 +822,10 @@ mod tests {
     fn the_cache_forgets_the_oldest_commits() {
         let mut cache = HoverCache::default();
         for index in 0..MAX_ENTRIES + 10 {
-            cache.insert(format!("{index:040x}"), State::Failed(String::new()));
+            cache.insert(
+                format!("{index:040x}"),
+                State::Failed(String::new(), Instant::now()),
+            );
         }
         assert_eq!(cache.entries.len(), MAX_ENTRIES);
         assert!(!cache.entries.contains_key(&format!("{:040x}", 0)));
@@ -774,11 +836,41 @@ mod tests {
         );
     }
 
+    /// A failed read is asked again after a sync that worked, or once
+    /// [`RETRY_FAILED`] has passed. Nothing else is dropped.
+    #[test]
+    fn a_failed_read_is_asked_again_after_a_good_sync_or_a_while() {
+        let now = Instant::now();
+        let long_ago = now
+            .checked_sub(RETRY_FAILED + Duration::from_secs(1))
+            .expect("the clock is past the retry delay");
+        let failed = |at| State::Failed(String::new(), at);
+        // (stored state, a good sync first, asked again)
+        let cases = [
+            (failed(now), false, false),
+            (failed(long_ago), false, true),
+            (failed(now), true, true),
+            (State::Loading, true, false),
+        ];
+        for (index, (state, synced, asked)) in cases.into_iter().enumerate() {
+            let mut cache = HoverCache::default();
+            let oid = "a".repeat(40);
+            cache.insert(oid.clone(), state);
+            if synced {
+                cache.forget_failures();
+            }
+            cache.request(&oid);
+            assert_eq!(cache.wanted.is_some(), asked, "case {index}");
+            assert_eq!(cache.order.len(), cache.entries.len(), "case {index}");
+        }
+    }
+
     #[test]
     fn only_the_newest_request_waits_while_one_is_running() {
         let mut cache = HoverCache::default();
-        let (_sender, receiver) = mpsc::channel();
-        cache.inflight = Some(("a".repeat(40), receiver));
+        let (sender, receiver) = mpsc::channel();
+        cache.inflight = Some(("a".repeat(40), Task::from_receiver(receiver)));
+        let _keep = sender;
         cache.request(&"a".repeat(40));
         assert_eq!(cache.wanted, None);
         cache.request(&"b".repeat(40));

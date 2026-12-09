@@ -8,9 +8,12 @@
 //! working directory. Git configuration is applied only to the [`Command`]
 //! passed to [`isolate`].
 
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "each integration-test crate compiles this file and calls a different subset"
+)]
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -113,12 +116,20 @@ pub fn isolate(command: &mut Command, scratch: &Path) {
         .arg(hooks_arg);
 }
 
-/// `git init -b main` through [`isolate`], then a local `core.autocrlf=false`
-/// so later commands that do not pass `-c` still stay on LF.
+/// `git init` on `main` through [`isolate`], then a local `core.autocrlf=false`
+/// so later commands that do not pass `-c` still stay on LF. `symbolic-ref`
+/// names the branch because `init -b` needs git 2.28 and the client supports
+/// 2.15.
 pub fn init_repo(git: &Path, scratch: &Path) -> PathBuf {
     let root = scratch.join("repo");
     fs::create_dir_all(&root).unwrap_or_else(|error| panic!("repo dir: {error}"));
-    run_isolated(git, scratch, &root, &["init", "-b", "main"]);
+    run_isolated(git, scratch, &root, &["init"]);
+    run_isolated(
+        git,
+        scratch,
+        &root,
+        &["symbolic-ref", "HEAD", "refs/heads/main"],
+    );
     run_isolated(
         git,
         scratch,
@@ -129,6 +140,10 @@ pub fn init_repo(git: &Path, scratch: &Path) -> PathBuf {
 }
 
 fn run_isolated(git: &Path, scratch: &Path, cwd: &Path, args: &[&str]) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let mut command = Command::new(git);
     command.current_dir(cwd);
     isolate(&mut command, scratch);
@@ -180,6 +195,10 @@ fn linux_stat_state(text: &str) -> Option<&str> {
 #[cfg(target_os = "macos")]
 fn process_is_alive(pid: u32) -> bool {
     let pid_text = pid.to_string();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let kill = Command::new("/bin/kill")
         .args(["-0", &pid_text])
         .stdin(Stdio::null())
@@ -194,6 +213,10 @@ fn process_is_alive(pid: u32) -> bool {
             return false;
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let Ok(ps) = Command::new("/bin/ps")
         .args(["-o", "state=", "-p", &pid_text])
         .stdin(Stdio::null())
@@ -210,6 +233,10 @@ fn process_is_alive(pid: u32) -> bool {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn process_is_alive(pid: u32) -> bool {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stdin(Stdio::null())
@@ -231,7 +258,9 @@ pub fn sh_quote(path: &Path) -> String {
 ///
 /// The body is POSIX `sh`. A missing shebang is given `#!/bin/sh`. The file
 /// is published with a rename so a concurrent exec keeps the previous inode
-/// (`ETXTBSY`).
+/// (`ETXTBSY`). nextest runs each test in its own process, and every one
+/// stages its copy in a file of its own: a shared staging name is truncated
+/// or renamed away by another test while this one still writes it.
 pub fn shared_script(name: &str, body: &str) -> PathBuf {
     static SCRIPTS: OnceLock<Mutex<std::collections::HashMap<String, PathBuf>>> = OnceLock::new();
     let scripts = SCRIPTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
@@ -243,24 +272,70 @@ pub fn shared_script(name: &str, body: &str) -> PathBuf {
         panic!("CARGO_TARGET_TMPDIR is set when integration tests compile shared_script");
     });
     let path = Path::new(root).join(name);
-    let staged = path.with_extension("tmp");
     let text = if body.starts_with("#!") {
         body.to_owned()
     } else {
         format!("#!/bin/sh\n{body}")
     };
-    {
-        let mut file = File::create(&staged)
-            .unwrap_or_else(|error| panic!("write {}: {error}", staged.display()));
-        file.write_all(text.as_bytes())
-            .unwrap_or_else(|error| panic!("write {}: {error}", staged.display()));
-        let _ = file.sync_all();
-    }
+    let mut staged = tempfile::Builder::new()
+        .prefix(name)
+        .suffix(".tmp")
+        .tempfile_in(root)
+        .unwrap_or_else(|error| panic!("stage {name}: {error}"));
+    staged
+        .write_all(text.as_bytes())
+        .unwrap_or_else(|error| panic!("write {name}: {error}"));
+    let _ = staged.as_file().sync_all();
+    // Closed before the rename: running a file still open for writing fails.
+    let staged = staged.into_temp_path();
     set_executable(&staged);
-    fs::rename(&staged, &path)
+    staged
+        .persist(&path)
         .unwrap_or_else(|error| panic!("install {}: {error}", path.display()));
     guard.insert(name.to_owned(), path.clone());
     path
+}
+
+/// The system git, as the client runs it, but blind to the developer's
+/// `~/.gitconfig`: on Unix it is a shared script that empties `HOME` and
+/// `XDG_CONFIG_HOME`, then `exec`s the real git. The client keeps both on
+/// purpose (credentials, `safe.directory`), so a test that needs a user
+/// setting puts it in the repository's config. System config is untouched:
+/// a test checks that the client drops an inherited `GIT_CONFIG_SYSTEM`.
+pub fn hermetic_git() -> cthulhu_git::git::Git {
+    let git = cthulhu_git::git::Git::discover().expect("system git");
+    if cfg!(windows) {
+        return git;
+    }
+    let root = option_env!("CARGO_TARGET_TMPDIR").unwrap_or_else(|| {
+        panic!("CARGO_TARGET_TMPDIR is set when integration tests compile hermetic_git");
+    });
+    let home = Path::new(root).join("hermetic-home");
+    fs::create_dir_all(&home).unwrap_or_else(|error| panic!("hermetic home: {error}"));
+    let home = sh_quote(&home);
+    let body = format!(
+        "export HOME={home} XDG_CONFIG_HOME={home}\nexec {} \"$@\"\n",
+        sh_quote(&git.path)
+    );
+    cthulhu_git::git::Git {
+        path: shared_script("cthulhu-hermetic-git.sh", &body),
+        version: git.version,
+    }
+}
+
+/// Writes `body` to `path` with mode `0755`. The script is staged next to
+/// `path`, closed and renamed into place, as [`shared_script`] does: running
+/// a file still open for writing fails with `ETXTBSY`.
+pub fn write_executable(path: &Path, body: &str) {
+    let parent = path.parent().expect("script directory");
+    fs::create_dir_all(parent).expect("script directory");
+    let mut staged = tempfile::NamedTempFile::new_in(parent).expect("stage script");
+    staged.write_all(body.as_bytes()).expect("write script");
+    let staged = staged.into_temp_path();
+    set_executable(&staged);
+    staged
+        .persist(path)
+        .unwrap_or_else(|error| panic!("install {}: {error}", path.display()));
 }
 
 #[cfg(unix)]
@@ -283,6 +358,10 @@ fn set_executable(path: &Path) {
 pub fn strip_acls(path: &Path) {
     #[cfg(target_os = "macos")]
     {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let _ = Command::new("/bin/chmod").arg("-N").arg(path).status();
     }
     #[cfg(target_os = "linux")]
@@ -292,6 +371,10 @@ pub fn strip_acls(path: &Path) {
             .map(Path::new)
             .find(|candidate| candidate.is_file());
         if let Some(setfacl) = setfacl {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let _ = Command::new(setfacl).args(["-b", "--"]).arg(path).status();
         }
     }
@@ -313,7 +396,7 @@ pub fn become_setsid_sleeper(pid_file: &Path) {
         std::process::exit(1);
     }
     let pid = std::process::id();
-    let mut file = match File::create(pid_file) {
+    let mut file = match fs::File::create(pid_file) {
         Ok(file) => file,
         Err(error) => {
             eprintln!("pid file {}: {error}", pid_file.display());

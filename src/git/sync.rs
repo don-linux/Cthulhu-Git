@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::exec::{Git, GitError, classify_failure, rejected};
 
 /// Fetch and pull talk to a network. A local read stays on the shorter limit.
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
 
 /// `git pull --ff-only --no-rebase`, with no remote and no branch: git uses
 /// the upstream. `--no-rebase` skips `pull.rebase` and `branch.<name>.rebase`
@@ -211,13 +211,15 @@ pub fn switch_request(version: (u32, u32, u32), name: &str) -> Option<SwitchRequ
     })
 }
 
-/// Checks out a local branch and leaves `HEAD` attached to it.
+/// Checks out a local branch and leaves `HEAD` attached to it. Returns git's
+/// stderr: a switch away from a detached `HEAD` with commits of its own
+/// succeeds and warns there that they are left behind.
 ///
 /// No `--force`. A dirty file that would be overwritten, or a branch checked
 /// out in another worktree, is an error and the repository stays as it was.
 /// Checkout rewrites the work tree, so it gets the same three minutes as
 /// fetch and pull. The 60s local limit kills a slow checkout halfway.
-pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError> {
+pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<String, GitError> {
     let Some(request) = switch_request(git.version.numbers(), name) else {
         return Err(rejected(
             "git switch",
@@ -234,8 +236,8 @@ pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError>
         }
     }
     let args = request.args();
-    git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
-    Ok(())
+    let output = git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
+    Ok(output.stderr)
 }
 
 /// `git check-ref-format` rules for `refs/heads/<name>`, except a leading `-`.
@@ -259,7 +261,11 @@ fn branch_name_is_switchable(name: &str) -> bool {
         return false;
     }
     name.split('/').all(|component| {
-        !component.is_empty() && !component.starts_with('.') && !component.ends_with(".lock")
+        !component.is_empty()
+            && !component.starts_with('.')
+            && !component
+                .get(component.len().saturating_sub(5)..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".lock"))
     })
 }
 
@@ -278,32 +284,14 @@ mod tests {
 
     #[test]
     fn fetch_request_updates_the_remote_tracking_ref() {
-        let request = fetch_request("origin", MAIN, ORIGIN_MAIN).expect("origin/main");
-        assert_eq!(request.remote(), "origin");
-        assert_eq!(
-            request.refspec(),
-            "+refs/heads/main:refs/remotes/origin/main"
-        );
-        assert_eq!(
-            request.args(),
-            [
-                "fetch",
-                "--",
-                "origin",
-                "+refs/heads/main:refs/remotes/origin/main"
-            ]
-        );
-        assert!(
-            !request
-                .args()
-                .iter()
-                .any(|arg| { arg.contains("prune") || arg == &"--all" || arg.contains("--all") })
-        );
-    }
-
-    #[test]
-    fn fetch_request_keeps_slashes_in_the_remote_and_the_branch() {
+        // A slash may be in the remote or in the branch, so neither is split off the other.
         for (remote, merge, tracking, refspec) in [
+            (
+                "origin",
+                MAIN,
+                ORIGIN_MAIN,
+                "+refs/heads/main:refs/remotes/origin/main",
+            ),
             (
                 "origin",
                 "refs/heads/feature/foo",
@@ -317,9 +305,20 @@ mod tests {
                 "+refs/heads/main:refs/remotes/team/origin/main",
             ),
         ] {
-            let request = fetch_request(remote, merge, tracking).expect(remote);
-            assert_eq!(request.remote(), remote);
-            assert_eq!(request.refspec(), refspec);
+            let request = fetch_request(remote, merge, tracking).expect(refspec);
+            assert_eq!(request.remote(), remote, "{refspec:?}");
+            assert_eq!(request.refspec(), refspec, "{refspec:?}");
+            assert_eq!(
+                request.args(),
+                ["fetch", "--", remote, refspec],
+                "{refspec:?}"
+            );
+            assert!(
+                !request.args().iter().any(|arg| {
+                    arg.contains("prune") || arg == &"--all" || arg.contains("--all")
+                }),
+                "{refspec:?}"
+            );
         }
     }
 
@@ -362,6 +361,7 @@ mod tests {
         }
     }
 
+    // The only test that sees `--no-rebase` in CI: it changes git 2.15–2.33, and CI runs a newer git.
     #[test]
     fn pull_is_fast_forward_only() {
         assert_eq!(PULL_FF_ONLY_ARGS, ["pull", "--ff-only", "--no-rebase"]);
@@ -382,9 +382,11 @@ mod tests {
         }
     }
 
+    /// The branch follows `--`. Git 2.15 has no `switch` and its `checkout`
+    /// would read a leading dash as an option, so there the name is refused.
     #[test]
-    fn checkout_args_prefix_the_branch_after_end_of_options() {
-        let modern = (2, 23, 0);
+    fn checkout_args_end_the_options_before_the_branch() {
+        let (new, old) = ((2, 23, 0), (2, 15, 0));
         for name in [
             "main",
             "feature/necronomicon",
@@ -392,17 +394,13 @@ mod tests {
             "--upload-pack=evil",
             "--force",
         ] {
-            assert_switch_args(modern, name, &["switch", "--no-guess", "--", name]);
+            assert_switch_args(new, name, &["switch", "--no-guess", "--", name]);
+            if name.starts_with('-') {
+                assert!(switch_request(old, name).is_none(), "{name}");
+            } else {
+                assert_switch_args(old, name, &["checkout", name, "--"]);
+            }
         }
-    }
-
-    #[test]
-    fn checkout_args_on_git_2_15_use_checkout_and_refuse_a_leading_dash() {
-        let old = (2, 15, 0);
-        assert_switch_args(old, "main", &["checkout", "main", "--"]);
-        assert_switch_args(old, "feature/foo", &["checkout", "feature/foo", "--"]);
-        assert!(switch_request(old, "-switch").is_none());
-        assert!(switch_request(old, "--upload-pack=evil").is_none());
     }
 
     #[test]
@@ -438,6 +436,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn switch_keeps_running_past_the_one_minute_limit() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = tempfile::TempDir::new().expect("temp");
         let root = dir.path().join("repo");
         std::fs::create_dir(&root).expect("repo");
@@ -451,7 +451,6 @@ mod tests {
             ),
         )
         .expect("script");
-        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
         let git = Git {
             path: script,
@@ -472,16 +471,25 @@ mod tests {
                 {
                     break pid;
                 }
-                if started.elapsed() > std::time::Duration::from_secs(5) {
-                    panic!("switch never started");
-                }
+                assert!(
+                    started.elapsed() <= std::time::Duration::from_secs(5),
+                    "switch never started"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(20));
             };
             std::thread::sleep(std::time::Duration::from_secs(70));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let alive = std::process::Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .status()
                 .is_ok_and(|status| status.success());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let _ = std::process::Command::new("kill")
                 .args(["-TERM", &pid.to_string()])
                 .status();

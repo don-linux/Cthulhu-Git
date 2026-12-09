@@ -58,9 +58,12 @@ fn commit_glance(git: &Git, root: &Path, head: &Head) -> Result<Option<CommitGla
     }
 
     // Date first, so a unit separator inside the subject stays in the subject.
+    // No patch is printed; the diff flags keep a repository's driver out if
+    // one ever is.
     let args = [
         "log",
         "-1",
+        log::UTF8_OUTPUT,
         "--date=format-local:%Y-%m-%d %H:%M",
         "--format=%ad%x1f%s",
         "--no-textconv",
@@ -113,32 +116,24 @@ fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
     }
     Some(CommitGlance {
         when: String::from_utf8_lossy(when).into_owned(),
-        subject: String::from_utf8_lossy(subject).into_owned(),
+        subject: log::cut_message(String::from_utf8_lossy(subject).into_owned()),
     })
 }
 
 /// `YYYY-MM-DD HH:MM`, the shape `--date=format-local:%Y-%m-%d %H:%M` prints.
+/// The year has four digits or more: git prints a date past 9999 with a longer year.
 fn is_local_stamp(stamp: &[u8]) -> bool {
-    if stamp.len() != 16 {
+    const TAIL: &[u8] = b"-00-00 00:00";
+    let Some(year_len) = stamp.len().checked_sub(TAIL.len()) else {
         return false;
-    }
-    let digit = |index: usize| stamp[index].is_ascii_digit();
-    digit(0)
-        && digit(1)
-        && digit(2)
-        && digit(3)
-        && stamp[4] == b'-'
-        && digit(5)
-        && digit(6)
-        && stamp[7] == b'-'
-        && digit(8)
-        && digit(9)
-        && stamp[10] == b' '
-        && digit(11)
-        && digit(12)
-        && stamp[13] == b':'
-        && digit(14)
-        && digit(15)
+    };
+    let (year, tail) = stamp.split_at(year_len);
+    year.len() >= 4
+        && year.iter().all(u8::is_ascii_digit)
+        && tail.iter().zip(TAIL).all(|(byte, shape)| match shape {
+            b'0' => byte.is_ascii_digit(),
+            _ => byte == shape,
+        })
 }
 
 fn parse_divergence(stdout: &[u8]) -> Option<Divergence> {
@@ -175,36 +170,38 @@ fn count(text: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// (`git log -1` output, the date and subject the hover shows, or `None`).
     #[test]
-    fn commit_glance_keeps_a_separator_inside_the_subject() {
-        let mut stdout = b"2026-11-10 01:23\x1fAwaken\x1fthe sleeper".to_vec();
-        stdout.push(b'\n');
-        assert_eq!(
-            parse_commit_glance(&stdout),
-            Some(CommitGlance {
-                when: "2026-11-10 01:23".to_owned(),
-                subject: "Awaken\u{1f}the sleeper".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn commit_glance_allows_an_empty_subject() {
-        assert_eq!(
-            parse_commit_glance(b"2026-11-10 01:23\x1f\n"),
-            Some(CommitGlance {
-                when: "2026-11-10 01:23".to_owned(),
-                subject: String::new(),
-            })
-        );
-    }
-
-    #[test]
-    fn commit_glance_rejects_a_missing_separator_or_date() {
-        assert_eq!(parse_commit_glance(b"2026-11-10 01:23\n"), None);
-        assert_eq!(parse_commit_glance(b"\x1fAwaken\n"), None);
-        assert_eq!(parse_commit_glance(b"yesterday\x1fAwaken\n"), None);
-        assert_eq!(parse_commit_glance(b""), None);
+    fn commit_glance_reads_the_date_and_the_whole_subject() {
+        type Shown = Option<(&'static str, &'static str)>;
+        let cases: [(&[u8], Shown); 8] = [
+            (
+                b"2026-11-10 01:23\x1fAwaken\x1fthe sleeper\n",
+                Some(("2026-11-10 01:23", "Awaken\u{1f}the sleeper")),
+            ),
+            (b"2026-11-10 01:23\x1f\n", Some(("2026-11-10 01:23", ""))),
+            (
+                b"3170843-11-07 03:46\x1fFar\n",
+                Some(("3170843-11-07 03:46", "Far")),
+            ),
+            (b"2026-11-10 01:23\n", None),
+            (b"\x1fAwaken\n", None),
+            (b"yesterday\x1fAwaken\n", None),
+            (b"999-12-31 18:00\x1fA\n", None),
+            (b"", None),
+        ];
+        for (stdout, expected) in cases {
+            let expected = expected.map(|(when, subject)| CommitGlance {
+                when: when.to_owned(),
+                subject: subject.to_owned(),
+            });
+            assert_eq!(
+                parse_commit_glance(stdout),
+                expected,
+                "{:?}",
+                String::from_utf8_lossy(stdout)
+            );
+        }
     }
 
     #[test]

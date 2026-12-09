@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: zizmor@1.33.1
+          tool: zizmor@1.33.1,cargo-deny@0.22.1,cargo-shear@1.14.1
       - name: actionlint and zizmor
         shell: bash
         env:
@@ -45,7 +45,43 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/tools/actionlint" -color
           zizmor --persona auditor .github/workflows
+      # zizmor flags a cache in release.yml (it runs on tags) but not in
+      # build.yml, which release.yml calls and which has no trigger of its own.
+      - name: No compiler cache in the publishing path
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if grep -nE 'rust-cache|actions/cache' .github/workflows/release.yml .github/workflows/build.yml; then
+            echo "::error::release.yml and build.yml must not restore a cache; build.yml says why"
+            exit 1
+          fi
+      # The product declares git 2.15. `git init -b` needs 2.28 and `git switch`
+      # 2.23, so a fixture that uses them cannot run on the declared minimum.
+      - name: Fixtures keep the declared git minimum
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if grep -rnE '"init"[^]]*"(-b|--initial-branch[^"]*)"|\.git\(&\["switch"' tests src; then
+            echo "::error::fixtures: use init + symbolic-ref HEAD, and checkout instead of switch"
+            exit 1
+          fi
+      # A wall-clock bound fails on a loaded runner and passes on a fast one
+      # with the same code. A test that can hang waits with recv_timeout.
+      - name: No wall-clock asserts in tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if grep -rnE 'assert.*elapsed\(\)' src tests; then
+            echo "::error::assert what the code did, not how long it took"
+            exit 1
+          fi
       - run: rustup toolchain install
+      # Dependencies only (the workspace crates are not cached). Caches made
+      # by a pull request are only readable from that pull request, and never
+      # from a tag: release.yml and build.yml do not use one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
       - name: Tool versions
         shell: bash
         run: |
@@ -56,6 +92,9 @@ jobs:
           /usr/bin/git --version || true
           rustc --version
       - run: cargo fmt --check
+      # Advisories change without a commit here; advisories.yml checks them weekly.
+      - run: cargo deny --locked check licenses bans sources
+      - run: cargo shear --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
@@ -76,6 +115,12 @@ jobs:
         run: |
           set -Eeuo pipefail
           rustup toolchain install
+      # Dependencies only (the workspace crates are not cached). Caches made
+      # by a pull request are only readable from that pull request, and never
+      # from a tag: release.yml and build.yml do not use one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
       - name: Tool versions
         shell: bash
         run: |

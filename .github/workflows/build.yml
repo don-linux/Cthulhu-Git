@@ -158,6 +158,8 @@ jobs:
           cp "target/$TARGET/release/cthulhu-git" "$appdir/usr/bin/"
           cp packaging/linux/cthulhu-git.desktop "$appdir/"
           cp packaging/linux/cthulhu-git.desktop "$appdir/usr/share/applications/"
+          mkdir -p "$appdir/usr/share/doc/cthulhu-git"
+          cp LICENSE "$appdir/usr/share/doc/cthulhu-git/"
           cp -R target/icons/hicolor "$appdir/usr/share/icons/"
           stage_font_licenses "$appdir/usr/share/doc/cthulhu-git/fonts"
           cp target/icons/hicolor/256x256/apps/cthulhu-git.png "$appdir/cthulhu-git.png"
@@ -180,6 +182,7 @@ jobs:
           sudo apt-get install -y "./$deb"
           test -x /usr/bin/cthulhu-git
           test -f /usr/share/icons/hicolor/256x256/apps/cthulhu-git.png
+          dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/LICENSE'
           dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/FONTS.md'
           dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt'
           test -f /usr/share/doc/cthulhu-git/fonts/FONTS.md
@@ -197,6 +200,7 @@ jobs:
           test -x squashfs-root/AppRun
           test -f squashfs-root/cthulhu-git.desktop
           test -f squashfs-root/.DirIcon
+          test -f squashfs-root/usr/share/doc/cthulhu-git/LICENSE
           test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/FONTS.md
           test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
 

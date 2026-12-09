@@ -239,6 +239,10 @@ impl AvatarResolver {
 
     /// `Some(Some(url))` when an address has an avatar, `Some(None)` when
     /// GitHub already said none of them has one, `None` when unknown.
+    #[expect(
+        clippy::option_option,
+        reason = "an address with no avatar, an address not asked yet, and a found URL are three answers"
+    )]
     fn lookup(&mut self, repo: &GitHubRepo, emails: &[String]) -> Option<Option<String>> {
         let state = self.state(repo);
         let mut all_unlinked = !emails.is_empty();
@@ -274,6 +278,12 @@ impl AvatarResolver {
         }
     }
 
+    fn pause_until(now: u64, until: Option<u64>) -> u64 {
+        const MAX_PAUSE_SECS: u64 = 24 * 60 * 60;
+        let until = until.unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS));
+        until.min(now.saturating_add(MAX_PAUSE_SECS))
+    }
+
     fn ask(
         &mut self,
         repo: &GitHubRepo,
@@ -298,15 +308,11 @@ impl AvatarResolver {
             Ok((_, rate)) => {
                 self.status.rate = Some(*rate);
                 if rate.remaining == Some(0) {
-                    self.status.paused_until = Some(
-                        rate.reset_at
-                            .unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS)),
-                    );
+                    self.status.paused_until = Some(Self::pause_until(now, rate.reset_at));
                 }
             }
             Err(ApiError::RateLimited { until }) => {
-                self.status.paused_until =
-                    Some(until.unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS)));
+                self.status.paused_until = Some(Self::pause_until(now, *until));
             }
             Err(ApiError::NotFound | ApiError::Forbidden | ApiError::Unauthorized) => {
                 self.state(repo).unavailable = true;
@@ -336,9 +342,10 @@ mod tests {
     }
 
     fn commit_json(sha: &str, email: &str, avatar: Option<&str>) -> String {
-        let author = avatar
-            .map(|url| format!(r#"{{"avatar_url": "{url}"}}"#))
-            .unwrap_or_else(|| "null".to_owned());
+        let author = avatar.map_or_else(
+            || "null".to_owned(),
+            |url| format!(r#"{{"avatar_url": "{url}"}}"#),
+        );
         format!(
             r#"{{"sha": "{sha}", "commit": {{"author": {{"email": "{email}"}}, "committer": null}},
                 "author": {author}, "committer": null}}"#
@@ -372,7 +379,7 @@ mod tests {
             "https://avatars.githubusercontent.com/u/199161495?s=96"
         );
         assert!(urls[1].starts_with("https://gravatar.com/avatar/"));
-        assert!(fake.urls().is_empty());
+        assert_eq!(fake.urls(), Vec::<String>::new());
     }
 
     #[test]
@@ -509,33 +516,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_limits_pause_the_api_until_the_reset() {
-        let fake = Arc::new(FakeTransport::default());
-        fake.reply(
-            &format!("{LIST}?per_page=100&sha=aaa111"),
-            403,
-            &[
-                ("x-ratelimit-remaining", "0"),
-                ("x-ratelimit-reset", "1800003600"),
-            ],
-            b"{}",
-        );
-        let mut resolver = resolver(&fake);
-        let context = context();
-        let someone = emails(&["someone@example.com"]);
-        let query = AvatarQuery {
-            emails: &someone,
-            repo: Some(&context),
-            authored: Some("ddd444"),
-        };
-        let urls = resolver.candidates(&query, NOW);
-        assert_eq!(urls.len(), 1, "only Gravatar while paused: {urls:?}");
-        assert_eq!(resolver.status().paused_until, Some(1_800_003_600));
-        resolver.candidates(&query, NOW + 10);
-        assert_eq!(fake.urls().len(), 1);
-    }
-
-    #[test]
     fn a_rejected_token_is_dropped_and_the_request_retried_without_it() {
         let fake = Arc::new(FakeTransport::default());
         fake.reply(&format!("{LIST}?per_page=100&sha=aaa111"), 401, &[], b"{}");
@@ -552,8 +532,23 @@ mod tests {
             NOW,
         );
         assert!(resolver.status().token_rejected);
+        let other = RepoContext {
+            repo: GitHubRepo {
+                owner: "octo".to_owned(),
+                name: "other".to_owned(),
+            },
+            head: "bbb222".to_owned(),
+        };
+        resolver.candidates(
+            &AvatarQuery {
+                emails: &someone,
+                repo: Some(&other),
+                authored: None,
+            },
+            NOW,
+        );
         let requests = fake.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         let has_auth = |index: usize| {
             requests[index]
                 .1
@@ -562,6 +557,10 @@ mod tests {
         };
         assert!(has_auth(0));
         assert!(!has_auth(1));
+        assert!(
+            !has_auth(2),
+            "the next repository was asked with the token GitHub rejected"
+        );
     }
 
     #[test]
@@ -729,5 +728,239 @@ mod tests {
             );
         }
         assert_eq!(fake.urls().len(), 2);
+    }
+
+    fn list_url(per_page: u32, sha: Option<&str>) -> String {
+        let mut url = format!("{LIST}?per_page={per_page}");
+        if let Some(sha) = sha {
+            url.push_str("&sha=");
+            url.push_str(sha);
+        }
+        url
+    }
+
+    fn token() -> Token {
+        Token::new("ghp_test_token_value_0123456789")
+    }
+
+    fn auth_value(headers: &[(String, String)]) -> Option<&str> {
+        headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn people_without_a_commit_share_one_listing() {
+        let fake = Arc::new(FakeTransport::default());
+        let warm = list_url(100, Some("aaa111"));
+        fake.reply(
+            &warm,
+            200,
+            &[("x-ratelimit-remaining", "40")],
+            format!("[{}]", commit_json("aaa111", "author@example.com", None)).as_bytes(),
+        );
+        let mut resolver = resolver(&fake);
+        let context = context();
+        for email in ["co1@example.com", "co2@example.com", "co3@example.com"] {
+            let emails = vec![email.to_owned()];
+            let urls = resolver.candidates(
+                &AvatarQuery {
+                    emails: &emails,
+                    repo: Some(&context),
+                    authored: None,
+                },
+                NOW,
+            );
+            assert!(
+                urls.iter().all(|url| url.contains("gravatar.com")),
+                "{urls:?}"
+            );
+        }
+        assert_eq!(fake.urls(), vec![warm.clone()]);
+        assert!(fake.urls().iter().all(|url| {
+            !url.split('&')
+                .any(|part| part == "per_page=1" || part.ends_with("?per_page=1"))
+        }));
+
+        let one = list_url(1, Some("ccc333"));
+        fake.reply(
+            &one,
+            200,
+            &[],
+            format!(
+                "[{}]",
+                commit_json(
+                    "ccc333",
+                    "raw@example.com",
+                    Some("https://avatars.githubusercontent.com/u/7?v=4")
+                )
+            )
+            .as_bytes(),
+        );
+        let emails = vec!["co1@example.com".to_owned()];
+        let urls = resolver.candidates(
+            &AvatarQuery {
+                emails: &emails,
+                repo: Some(&context),
+                authored: Some("ccc333"),
+            },
+            NOW,
+        );
+        assert_eq!(
+            urls[0],
+            "https://avatars.githubusercontent.com/u/7?v=4&s=96"
+        );
+        assert_eq!(fake.urls(), vec![warm, one]);
+    }
+
+    #[test]
+    fn a_rate_limit_pause_ends_at_the_reset() {
+        let fake = Arc::new(FakeTransport::default());
+        let warm = list_url(100, Some("aaa111"));
+        let reset = 1_800_003_600u64;
+        fake.reply(
+            &warm,
+            403,
+            &[
+                ("x-ratelimit-remaining", "0"),
+                ("x-ratelimit-reset", &reset.to_string()),
+            ],
+            b"{}",
+        );
+        let one = list_url(1, Some("bbb222"));
+        fake.reply(
+            &one,
+            200,
+            &[("x-ratelimit-remaining", "20")],
+            format!(
+                "[{}]",
+                commit_json(
+                    "bbb222",
+                    "person@example.com",
+                    Some("https://avatars.githubusercontent.com/u/8?v=4")
+                )
+            )
+            .as_bytes(),
+        );
+        let mut resolver = resolver(&fake);
+        let context = context();
+        let emails = vec!["person@example.com".to_owned()];
+        let query = AvatarQuery {
+            emails: &emails,
+            repo: Some(&context),
+            authored: Some("bbb222"),
+        };
+        let urls = resolver.candidates(&query, NOW);
+        assert_eq!(urls.len(), 1, "{urls:?}");
+        assert!(urls[0].contains("gravatar.com"));
+        assert_eq!(resolver.status().paused_until, Some(reset));
+        resolver.candidates(&query, reset - 1);
+        assert_eq!(fake.urls(), vec![warm.clone()]);
+        // After the reset the listing is tried again first, then the one commit.
+        fake.reply(&warm, 200, &[("x-ratelimit-remaining", "21")], b"[]");
+        let urls = resolver.candidates(&query, reset);
+        assert_eq!(
+            urls[0],
+            "https://avatars.githubusercontent.com/u/8?v=4&s=96"
+        );
+        assert_eq!(fake.urls(), vec![warm.clone(), warm, one]);
+    }
+
+    #[test]
+    fn a_new_token_forgets_what_the_api_said() {
+        let fake = Arc::new(FakeTransport::default());
+        let warm = list_url(100, Some("aaa111"));
+        fake.reply(
+            &warm,
+            200,
+            &[("x-ratelimit-remaining", "40"), ("x-ratelimit-limit", "60")],
+            format!(
+                "[{}]",
+                commit_json(
+                    "aaa111",
+                    "person@example.com",
+                    Some("https://avatars.githubusercontent.com/u/1?v=4")
+                )
+            )
+            .as_bytes(),
+        );
+        let mut resolver = resolver(&fake);
+        let context = context();
+        let emails = vec!["person@example.com".to_owned()];
+        let query = AvatarQuery {
+            emails: &emails,
+            repo: Some(&context),
+            authored: Some("aaa111"),
+        };
+        let urls = resolver.candidates(&query, NOW);
+        assert_eq!(
+            urls[0],
+            "https://avatars.githubusercontent.com/u/1?v=4&s=96"
+        );
+        assert_eq!(
+            resolver.status().rate.and_then(|rate| rate.remaining),
+            Some(40)
+        );
+
+        let fresh = Token::new("ghp_brand_new_token_value_012345");
+        resolver.set_token(Some(fresh.clone()));
+        assert_eq!(resolver.status(), &ApiStatus::default());
+
+        fake.reply(
+            &warm,
+            200,
+            &[("x-ratelimit-remaining", "7")],
+            format!(
+                "[{}]",
+                commit_json(
+                    "aaa111",
+                    "person@example.com",
+                    Some("https://avatars.githubusercontent.com/u/2?v=4")
+                )
+            )
+            .as_bytes(),
+        );
+        let urls = resolver.candidates(&query, NOW);
+        assert_eq!(
+            urls[0],
+            "https://avatars.githubusercontent.com/u/2?v=4&s=96"
+        );
+        assert_eq!(fake.urls().len(), 2);
+        let requests = fake.requests.lock().expect("requests");
+        let expected = format!("Bearer {}", fresh.expose());
+        assert!(auth_value(&requests[0].1).is_none());
+        assert_eq!(auth_value(&requests[1].1), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn a_new_token_lifts_a_rate_limit_pause() {
+        let fake = Arc::new(FakeTransport::default());
+        let warm = list_url(100, Some("aaa111"));
+        fake.reply(
+            &warm,
+            403,
+            &[
+                ("x-ratelimit-remaining", "0"),
+                ("x-ratelimit-reset", "1800003600"),
+            ],
+            b"{}",
+        );
+        let mut resolver = resolver(&fake);
+        resolver.set_token(Some(token()));
+        let context = context();
+        let emails = vec!["person@example.com".to_owned()];
+        let query = AvatarQuery {
+            emails: &emails,
+            repo: Some(&context),
+            authored: None,
+        };
+        resolver.candidates(&query, NOW);
+        assert_eq!(resolver.status().paused_until, Some(1_800_003_600));
+        assert_eq!(fake.urls().len(), 1);
+        resolver.set_token(None);
+        assert_eq!(resolver.status(), &ApiStatus::default());
+        resolver.candidates(&query, NOW);
+        assert_eq!(fake.urls().len(), 2, "pause must not survive set_token");
     }
 }

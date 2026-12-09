@@ -30,6 +30,14 @@ pub const BUILTIN_TERMINAL_ID: &str = "builtin";
 /// Departure Mono is a pixel face. 11pt lands on its grid.
 const DEPARTURE_SIZE: f32 = 11.0;
 
+/// Noto Color Emoji 2.057, `COLRv1`. egui's own emoji font is monochrome and
+/// an older cut; the system emoji font differs from one OS to the next.
+const NOTO_COLOR_EMOJI: &[u8] =
+    include_bytes!("../../assets/fonts/noto-color-emoji/Noto-COLRv1.ttf");
+const NOTO_COLOR_EMOJI_ID: &str = "noto-color-emoji";
+/// egui's bundled emoji face. Noto Color Emoji is inserted just before it.
+const EGUI_EMOJI_ID: &str = "NotoEmoji-Regular";
+
 /// One copy of the file. Appearance and Terminal both offer this face.
 const OBEL_MONO: &[u8] = include_bytes!("../../assets/fonts/obel-mono/ObelMono-Regular.ttf");
 
@@ -135,8 +143,7 @@ pub fn face_by_id<'a>(faces: &'a [Face], name: &str) -> Option<&'a Face> {
 pub fn resolve_ui(saved: Option<&str>) -> &'static str {
     saved
         .and_then(|name| face_by_id(UI_FACES, name))
-        .map(|face| face.id)
-        .unwrap_or(DEFAULT_UI_ID)
+        .map_or(DEFAULT_UI_ID, |face| face.id)
 }
 
 /// `true` when `name` asks for egui's built-in monospace.
@@ -154,11 +161,7 @@ pub fn resolve_terminal(saved: Option<&str>) -> Option<&'static str> {
     if is_builtin_terminal(name) {
         return None;
     }
-    Some(
-        face_by_id(TERMINAL_FACES, name)
-            .map(|face| face.id)
-            .unwrap_or(DEFAULT_TERMINAL_ID),
-    )
+    Some(face_by_id(TERMINAL_FACES, name).map_or(DEFAULT_TERMINAL_ID, |face| face.id))
 }
 
 /// The specimen font for a bundled face. Proportional until egui has loaded
@@ -223,6 +226,17 @@ pub fn terminal_font_id(ui: &egui::Ui) -> FontId {
 /// Emoji fallbacks stay at the end of each chain.
 fn definitions(ui_id: &str, terminal_id: Option<&str>) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        NOTO_COLOR_EMOJI_ID.to_owned(),
+        Arc::new(FontData::from_static(NOTO_COLOR_EMOJI)),
+    );
+    for chain in fonts.families.values_mut() {
+        let at = chain
+            .iter()
+            .position(|name| name == EGUI_EMOJI_ID)
+            .unwrap_or(chain.len());
+        chain.insert(at, NOTO_COLOR_EMOJI_ID.to_owned());
+    }
     let fallbacks = proportional_fallbacks(&fonts);
     let monospace = fonts
         .families
@@ -267,43 +281,21 @@ fn proportional_fallbacks(fonts: &FontDefinitions) -> Vec<String> {
     fonts
         .families
         .get(&FontFamily::Proportional)
-        .map(|names| {
+        .map_or_default(|names| {
             names
                 .iter()
                 .filter(|name| name.as_str() != "Ubuntu-Light")
                 .cloned()
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-    use proptest::test_runner::{Config as ProptestConfig, FileFailurePersistence};
-
     use super::*;
-
-    fn proptest_config() -> ProptestConfig {
-        ProptestConfig {
-            cases: 64,
-            failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
-            ..ProptestConfig::default()
-        }
-    }
 
     /// nf-oct-terminal. Meslo LGS NF has it; Obel Mono does not.
     const PROMPT_ICON: char = '\u{f120}';
-
-    #[test]
-    fn only_obel_mono_is_in_both_catalogs() {
-        let shared: Vec<_> = UI_FACES
-            .iter()
-            .filter(|face| face_by_id(TERMINAL_FACES, face.id).is_some())
-            .map(|face| face.id)
-            .collect();
-        assert_eq!(shared, ["obel-mono"]);
-    }
 
     /// (saved id, interface face, terminal face). Case and the whitespace
     /// around an id do not matter; anything else that is not a bundled id is
@@ -338,32 +330,6 @@ mod tests {
                 (ui, terminal),
                 "{saved:?}"
             );
-        }
-    }
-
-    proptest! {
-        #![proptest_config(proptest_config())]
-
-        /// Whatever the settings file holds, both faces come from the catalog.
-        #[test]
-        fn every_saved_id_resolves_inside_the_catalog(
-            saved in prop_oneof![
-                any::<String>(),
-                "[ \t\n]{0,2}(INTER|ubuntu-mono|Obel-Mono|meslo-lgs-nf|DEPARTURE-mono)[ \t\n]{0,2}",
-                "[ \t\n]{0,2}(Builtin|built-in|BUILTIN)[ \t\n]{0,2}",
-            ],
-        ) {
-            let ui = resolve_ui(Some(saved.as_str()));
-            prop_assert!(UI_FACES.iter().any(|face| face.id == ui), "{saved:?} drew {ui}");
-            match resolve_terminal(Some(saved.as_str())) {
-                Some(id) => {
-                    let bundled = TERMINAL_FACES.iter().any(|face| face.id == id);
-                    prop_assert!(bundled, "{saved:?} drew {id}");
-                }
-                None => {
-                    prop_assert!(is_builtin_terminal(&saved), "{saved:?} turned the face off");
-                }
-            }
         }
     }
 

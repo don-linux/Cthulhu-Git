@@ -389,7 +389,7 @@ mod tests {
         );
         let (accounts, limit) =
             commit_accounts(&fake, None, &repo, Some("f605456"), 500, NOW).expect("listed");
-        assert!(accounts.authors.is_empty());
+        assert_eq!(accounts.authors, []);
         assert_eq!(limit.remaining, Some(58));
         assert_eq!(
             commit_accounts(&fake, None, &repo, Some("main&x=1"), 1, NOW),
@@ -398,31 +398,8 @@ mod tests {
         assert_eq!(fake.urls().len(), 1);
     }
 
-    /// Two real requests:
-    /// `CTHULHU_LIVE_GITHUB=1 cargo test live_github -- --ignored`.
-    /// Without the variable even `--include-ignored` sends nothing.
     #[test]
-    #[ignore = "uses the network and one of the 60 hourly API calls"]
-    fn live_github_listing_and_avatar_redirect() {
-        if std::env::var_os("CTHULHU_LIVE_GITHUB").is_none() {
-            return;
-        }
-        let transport = super::super::http::UreqTransport::default();
-        let repo = GitHubRepo {
-            owner: "don-linux".to_owned(),
-            name: "Cthulhu-Git".to_owned(),
-        };
-        let (accounts, limit) =
-            commit_accounts(&transport, None, &repo, None, 5, NOW).expect("listing");
-        assert!(!accounts.authors.is_empty());
-        assert!(limit.limit.is_some());
-        let image = fetch_image(&transport, "https://github.com/cursoragent.png?size=96")
-            .expect("redirected avatar");
-        assert!(image.len() > 100);
-    }
-
-    #[test]
-    fn images_are_missing_on_404_and_never_carry_the_token() {
+    fn images_are_missing_on_404_and_a_foreign_host_is_never_asked() {
         let fake = FakeTransport::default();
         fake.reply("https://gravatar.com/avatar/abc?s=96&d=404", 404, &[], b"");
         assert_eq!(
@@ -433,7 +410,11 @@ mod tests {
             fetch_image(&fake, "https://evil.example/a.png"),
             Err(FetchError::Missing)
         );
-        assert!(fake.urls().iter().all(|url| !url.contains("evil")));
+        assert_eq!(
+            fake.urls(),
+            ["https://gravatar.com/avatar/abc?s=96&d=404"],
+            "the foreign host must be refused before the transport"
+        );
     }
 
     #[test]
@@ -455,5 +436,233 @@ mod tests {
         }
         fake.reply(url, 404, &[], b"");
         assert_eq!(fetch_image(&fake, url), Err(FetchError::Missing));
+    }
+
+    #[test]
+    fn rate_limit_headers_that_conflict_or_are_garbage() {
+        assert_eq!(
+            check(
+                &response(
+                    403,
+                    &[
+                        ("X-RateLimit-Remaining", "0"),
+                        ("X-RateLimit-Reset", "1800003600"),
+                        ("Retry-After", "5"),
+                    ],
+                ),
+                NOW,
+            ),
+            Err(ApiError::RateLimited {
+                until: Some(1_800_003_600),
+            })
+        );
+        assert_eq!(
+            check(
+                &response(
+                    429,
+                    &[("x-ratelimit-remaining", "0"), ("retry-after", "30")]
+                ),
+                NOW,
+            ),
+            Err(ApiError::RateLimited {
+                until: Some(NOW + 30),
+            })
+        );
+        assert_eq!(
+            check(
+                &response(
+                    403,
+                    &[("x-ratelimit-remaining", "5"), ("retry-after", " 15 ")]
+                ),
+                NOW,
+            ),
+            Err(ApiError::RateLimited {
+                until: Some(NOW + 15),
+            })
+        );
+        assert_eq!(
+            check(
+                &response(
+                    403,
+                    &[("x-ratelimit-remaining", "nope"), ("retry-after", "soon")]
+                ),
+                NOW,
+            ),
+            Err(ApiError::Forbidden)
+        );
+        assert_eq!(
+            check(
+                &response(429, &[("x-ratelimit-remaining", ""), ("retry-after", "-3")]),
+                NOW,
+            ),
+            Err(ApiError::RateLimited {
+                until: Some(NOW + 60),
+            })
+        );
+        assert_eq!(
+            check(
+                &response(
+                    403,
+                    &[
+                        ("x-ratelimit-remaining", "0"),
+                        ("x-ratelimit-reset", "later"),
+                        ("retry-after", "1.5"),
+                    ],
+                ),
+                NOW,
+            ),
+            Err(ApiError::RateLimited { until: None })
+        );
+        assert_eq!(
+            check(
+                &response(
+                    200,
+                    &[
+                        ("x-ratelimit-limit", " 60 "),
+                        ("x-ratelimit-remaining", "-1"),
+                        ("x-ratelimit-reset", "1800000100"),
+                    ],
+                ),
+                NOW,
+            ),
+            Ok(RateLimit {
+                limit: Some(60),
+                remaining: None,
+                reset_at: Some(1_800_000_100),
+            })
+        );
+        assert_eq!(
+            check(
+                &response(200, &[("x-ratelimit-remaining", "4294967295")]),
+                NOW,
+            )
+            .expect("fits")
+            .remaining,
+            Some(u32::MAX)
+        );
+        assert_eq!(
+            check(
+                &response(
+                    403,
+                    &[
+                        ("x-ratelimit-remaining", "10"),
+                        ("x-ratelimit-remaining", "0"),
+                    ],
+                ),
+                NOW,
+            ),
+            Err(ApiError::Forbidden)
+        );
+        assert_eq!(
+            check(&response(200, &[("x-ratelimit-remaining", "+12")]), NOW)
+                .expect("leading plus")
+                .remaining,
+            Some(12)
+        );
+        for garbage in ["0x10", "1e2", "1_0", "  ", "zero"] {
+            assert_eq!(
+                check(&response(200, &[("x-ratelimit-remaining", garbage)]), NOW)
+                    .expect(garbage)
+                    .remaining,
+                None,
+                "{garbage}"
+            );
+        }
+        let parsed = check(
+            &response(
+                200,
+                &[
+                    ("x-ratelimit-limit", "4294967296"),
+                    ("x-ratelimit-remaining", "4294967296"),
+                ],
+            ),
+            NOW,
+        )
+        .expect("200");
+        assert_eq!(parsed.limit, None);
+        assert_eq!(parsed.remaining, None);
+        assert_eq!(
+            check(
+                &response(
+                    403,
+                    &[
+                        ("x-ratelimit-remaining", "4294967296"),
+                        ("x-ratelimit-reset", "1800003600"),
+                    ],
+                ),
+                NOW,
+            ),
+            Err(ApiError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn commit_listings_with_nulls_missing_fields_or_no_array() {
+        let body = br#"[
+            {"sha":"aaa","commit":{"author":null,"committer":{"email":null}},"author":null,"committer":{"avatar_url":null}},
+            {"sha":"bbb","commit":{"author":{"email":"  TeSt@Example.COM\n"},"committer":{"email":"Keep@Example.com"}},"author":{"avatar_url":""},"committer":{"avatar_url":"https://avatars.githubusercontent.com/u/9?v=4"}},
+            {"sha":"ccc","commit":{"author":{"name":"No Email"},"committer":{}},"author":{"avatar_url":"https://avatars.githubusercontent.com/u/1"},"committer":{}},
+            {"sha":"ddd","extra":[1,2],"commit":{"author":{"email":"plain@example.com","date":"now"},"committer":null},"author":{"login":"p","avatar_url":"https://avatars.githubusercontent.com/u/2"},"files":[{"filename":"a"}]}
+        ]"#;
+        let accounts = parse_commit_accounts(body).expect("parsed");
+        assert_eq!(
+            accounts.authors,
+            vec![
+                (
+                    "bbb".to_owned(),
+                    CommitAccount {
+                        email: "test@example.com".to_owned(),
+                        avatar_url: None,
+                    }
+                ),
+                (
+                    "ddd".to_owned(),
+                    CommitAccount {
+                        email: "plain@example.com".to_owned(),
+                        avatar_url: Some("https://avatars.githubusercontent.com/u/2".to_owned()),
+                    }
+                ),
+            ]
+        );
+        assert_eq!(
+            accounts.committers,
+            vec![CommitAccount {
+                email: "keep@example.com".to_owned(),
+                avatar_url: Some("https://avatars.githubusercontent.com/u/9?v=4".to_owned()),
+            }]
+        );
+
+        let empty = parse_commit_accounts(b"[]").expect("empty array");
+        assert_eq!(empty.authors, []);
+        assert_eq!(empty.committers, []);
+
+        for body in [
+            &b"null"[..],
+            b"{}",
+            b"\"[]\"",
+            b"0",
+            b"false",
+            b"",
+            b"[{]",
+            b"not json",
+            br#"{"message":"Not Found"}"#,
+            br#"[{"commit":{"author":{"email":"a@b.co"}}}]"#,
+            br#"[{"sha":null,"commit":{"author":{"email":"a@b.co"}}}]"#,
+            b"[null]",
+            br#"[{"sha":"abc","commit":null}]"#,
+        ] {
+            assert!(parse_commit_accounts(body).is_none(), "{body:?}");
+        }
+
+        let long_local = "a".repeat(20_000);
+        let long = format!(
+            r#"[{{"sha":"eee","commit":{{"author":{{"email":"{long_local}@Example.com"}}}}}}]"#
+        );
+        let accounts = parse_commit_accounts(long.as_bytes()).expect("long email");
+        assert_eq!(accounts.authors.len(), 1);
+        assert_eq!(
+            accounts.authors[0].1.email,
+            format!("{long_local}@example.com")
+        );
     }
 }

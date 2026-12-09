@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use eframe::egui::{
     self, Align2, Button, Context, CursorIcon, Frame, Id, Margin, Order, Response, RichText,
-    Stroke, Ui, Vec2,
+    ScrollArea, Stroke, Ui, Vec2,
 };
 
 use super::icons::{self, Icon};
 use super::theme;
+use super::{Action, FOLDER_BUSY, SyncKind};
 
 pub const CORNER_RADIUS: u8 = 6;
 
@@ -34,6 +35,48 @@ pub fn centered_column<R>(
         .inner
     })
     .inner
+}
+
+/// Home and the folder button, on the repository bar and on Settings.
+///
+/// Both leave the repository, so both wait while a sync runs against it:
+/// dropping the screen would leave git running and let a second sync start
+/// on the same repository. The folder also waits for a dialog or an open.
+pub fn home_and_folder(ui: &mut Ui, syncing: Option<SyncKind>, busy: bool) -> Option<Action> {
+    let palette = theme::current(ui.ctx()).palette;
+    let tint = |blocked: Option<&str>| {
+        if blocked.is_some() {
+            palette.text_muted
+        } else {
+            palette.text
+        }
+    };
+    let mut action = None;
+    let home_blocked = syncing.map(SyncKind::wait);
+    if icons::icon_button_blocked(
+        ui,
+        Icon::House,
+        tint(home_blocked),
+        "Open another repository",
+        home_blocked,
+    )
+    .clicked()
+    {
+        action = Some(Action::Home);
+    }
+    let folder_blocked = home_blocked.or(busy.then_some(FOLDER_BUSY));
+    if icons::icon_button_blocked(
+        ui,
+        Icon::Folder,
+        tint(folder_blocked),
+        "Open a folder",
+        folder_blocked,
+    )
+    .clicked()
+    {
+        action = Some(Action::Browse);
+    }
+    action
 }
 
 pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
@@ -72,6 +115,28 @@ pub fn secondary_button(ui: &mut Ui, text: &str, icon: Option<Icon>, enabled: bo
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Scrolls the control that Tab just focused into view. egui does this for a
+/// `TextEdit` only, so Tab could move the focus below a scroll area's edge.
+/// Call it last inside a scroll area's contents. A control already in view,
+/// or one focused by a click, does not move.
+pub fn reveal_focus(ui: &Ui) {
+    let Some(id) = ui.memory(egui::Memory::focused) else {
+        return;
+    };
+    if let Some(response) = ui.ctx().read_response(id)
+        && response.gained_focus()
+        && ui.min_rect().intersects(response.rect)
+    {
+        response.scroll_to_me(None);
+    }
+}
+
+/// Tallest an error box grows before its text scrolls.
+const ERROR_BANNER_MAX_HEIGHT: f32 = 160.0;
+
+/// A failure, in a box that stays until the next command. git lists every
+/// file a pull or a switch would overwrite, so the text scrolls inside the box
+/// instead of pushing the screen below it out of the window.
 pub fn error_banner(ui: &mut Ui, message: &str) {
     let palette = theme::current(ui.ctx()).palette;
     Frame::new()
@@ -81,7 +146,12 @@ pub fn error_banner(ui: &mut Ui, message: &str) {
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(message).color(palette.error));
+            ScrollArea::vertical()
+                .max_height(ERROR_BANNER_MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label(RichText::new(message).color(palette.error));
+                });
         });
 }
 
@@ -141,4 +211,194 @@ pub(super) fn show_clipboard_toast(ctx: &Context) {
                     ui.label(RichText::new(&toast.notice).color(palette.text));
                 });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+
+    use cthulhu_git::git::{CommitFile, Head, Person};
+    use eframe::egui;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{self, Queryable};
+
+    use crate::ui::home::{self, HomeState};
+    use crate::ui::test_support::{
+        PIXELS_PER_POINT, WINDOW_SIZE, drive_settings, listed_branch, repo_at, seed_latest_hover,
+        show_repo, ui_harness,
+    };
+    use crate::ui::theme;
+
+    use super::{CLIPBOARD_TOAST_SECS, copy_commit_hash, show_clipboard_toast};
+
+    /// The notice stays up for `CLIPBOARD_TOAST_SECS`, then goes.
+    #[test]
+    fn the_copied_notice_stays_its_seconds_then_goes() {
+        const OID: &str = "0123456789abcdef0123456789abcdef01234567";
+        const STEP: f32 = 0.25;
+        let mut harness = Harness::builder()
+            .with_step_dt(STEP)
+            .build_ui(|ui| show_clipboard_toast(ui.ctx()));
+        copy_commit_hash(&harness.ctx, OID);
+        let notice = format!("Copied {}", cthulhu_git::git::short_oid(OID));
+        let last = (CLIPBOARD_TOAST_SECS / f64::from(STEP)).round() as u32;
+        // egui lays a new area out unseen on its first frame.
+        harness.step();
+        for frame in 2..=last {
+            harness.step();
+            assert_eq!(
+                harness.query_by_label(&notice).is_some(),
+                frame < last,
+                "{:.2} s after the copy",
+                f64::from(frame) * f64::from(STEP)
+            );
+        }
+    }
+
+    /// egui scrolls a focused text field into view, and nothing else. Tab
+    /// through every control: each one, once focused, is inside the window.
+    #[test]
+    fn tab_keeps_the_focused_control_in_the_window() {
+        let files: Vec<_> = (1..=60)
+            .map(|index| CommitFile {
+                path: format!("src/file_{index}.rs"),
+                previous: None,
+                insertions: Some(1),
+                deletions: Some(1),
+            })
+            .collect();
+        // A focused message line scrolls itself into view; a mail link does not.
+        let mob: Vec<_> = (1..=8)
+            .map(|index| Person::new(format!("Mob Member {index}"), "mob@example.invalid"))
+            .collect();
+
+        let busy = Rc::new(RefCell::new(false));
+        let syncing = Rc::new(RefCell::new(None));
+        let (settings, _) = drive_settings(&busy, &syncing);
+
+        // The smallest window stacks Home in one column; a wide one puts the
+        // recents beside the mark, in a list of their own.
+        let home = |size: egui::Vec2| {
+            let recent: Vec<_> = (1..=12)
+                .map(|index| PathBuf::from(format!("/repos/rlyeh-{index}")))
+                .collect();
+            Harness::builder()
+                .with_size(size)
+                .with_pixels_per_point(PIXELS_PER_POINT)
+                .build_ui(move |ui| {
+                    let glances = HashMap::new();
+                    let _ = home::show(
+                        ui,
+                        &HomeState {
+                            recent: &recent,
+                            glances: &glances,
+                            busy: false,
+                            opening: None,
+                            error: None,
+                            no_git: None,
+                            settings_unread: None,
+                        },
+                    );
+                })
+        };
+
+        // Wide enough for every history column, short enough for both sidebars to scroll.
+        let mut branches = vec![listed_branch("main", true)];
+        branches.extend((1..60).map(|index| listed_branch(&format!("topic-{index:02}"), false)));
+        let mut repo = repo_at("tab", Head::Branch("main".to_owned()), branches);
+        if let Some(latest) = &mut repo.latest {
+            latest.co_authors.clone_from(&mob);
+        }
+        seed_latest_hover(&mut repo);
+        let latest = repo.latest.clone().expect("latest commit");
+        repo.hover.store_ready(cthulhu_git::git::CommitHover {
+            oid: latest.oid,
+            author: latest.author,
+            co_authors: mob,
+            authored_unix: 1_700_000_000,
+            authored_at: latest.authored_at,
+            message: "release".to_owned(),
+            files: files.clone(),
+            stats: None,
+            tags: Vec::new(),
+        });
+        let repository = Harness::builder()
+            .with_size(egui::Vec2::new(1600.0, 400.0))
+            .with_pixels_per_point(PIXELS_PER_POINT)
+            .build_ui(move |ui| {
+                let _ = show_repo(ui, &mut repo, true, true, false);
+            });
+
+        let oid = "c".repeat(40);
+        let mut changes = crate::ui::changes::Changes::new(oid, files);
+        let mut diffs = crate::ui::changes::DiffCache::default();
+        let palette = theme::DEFAULT_THEME.palette;
+        let modal = ui_harness(move |ui| {
+            let _ = crate::ui::changes::show(
+                ui.ctx(),
+                &mut changes,
+                &mut diffs,
+                Path::new("/no/such/cthulhu-repo"),
+                &palette,
+            );
+        });
+
+        let cases = [
+            ("Settings", settings),
+            ("Home with 12 recents", home(WINDOW_SIZE)),
+            (
+                "a wide Home with 12 recents",
+                home(egui::Vec2::new(1100.0, 400.0)),
+            ),
+            ("60 branches and a commit by 8 people", repository),
+            ("a commit of 60 files", modal),
+        ];
+        for (case, mut harness) in cases {
+            harness.step();
+            let window = harness.ctx.content_rect();
+            let below =
+                harness
+                    .query_all(kittest::by().predicate(|node| {
+                        node.data().supports_action(egui::accesskit::Action::Focus)
+                    }))
+                    .filter(|node| !window.contains_rect(node.rect()))
+                    .count();
+            assert!(below > 0, "{case}: every control starts in view");
+            let mut seen = Vec::new();
+            for press in 1..=200 {
+                harness.key_press(egui::Key::Tab);
+                harness.step();
+                harness.step();
+                let id = harness
+                    .ctx
+                    .memory(egui::Memory::focused)
+                    .unwrap_or_else(|| panic!("{case}: Tab {press} focused nothing"));
+                if seen.contains(&id) {
+                    break;
+                }
+                seen.push(id);
+                // The scroll is animated: give it half a second of frames.
+                let rect = |harness: &Harness<'_, ()>| {
+                    harness
+                        .ctx
+                        .read_response(id)
+                        .map_or(egui::Rect::NOTHING, |response| response.rect)
+                };
+                for _ in 0..30 {
+                    if window.contains_rect(rect(&harness)) {
+                        break;
+                    }
+                    harness.step();
+                }
+                assert!(
+                    window.contains_rect(rect(&harness)),
+                    "{case}: Tab {press} focused a control at {:?}, outside {window:?}",
+                    rect(&harness)
+                );
+            }
+        }
+    }
 }

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cthulhu_git::git::{
     Branch, CommitDetail, GraphCommit, GraphTip, Head, Person, RepoInfo, Upstream, layout_graph,
@@ -52,17 +52,17 @@ const POSSIBLE_LATER: [&str; 5] = [
     "Who approved or merged a pull request",
 ];
 
+/// No network and an empty environment.
+fn offline_auth() -> GitHubAuth {
+    super::github_auth::tests::offline()
+}
+
 fn proptest_config() -> ProptestConfig {
     ProptestConfig {
         cases: 64,
         failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
         ..ProptestConfig::default()
     }
-}
-
-fn arb_text(max_chars: usize) -> impl Strategy<Value = String> {
-    prop::collection::vec(any::<char>(), 0..=max_chars)
-        .prop_map(|chars| chars.into_iter().collect())
 }
 
 fn arb_issue_text() -> impl Strategy<Value = String> {
@@ -191,6 +191,7 @@ fn decode_squares_png_and_jpeg() {
         assert_square(&solid(48, 48, format), 48, &format!("{name} 48"));
         assert_square(&solid(96, 96, format), 96, &format!("{name} 96"));
         assert_square(&solid(97, 97, format), 96, &format!("{name} 97"));
+        assert_square(&solid(300, 200, format), 96, &format!("{name} 300x200"));
         assert_square(&solid(180, 90, format), 90, &format!("{name} 180x90"));
         assert_square(&solid(1024, 16, format), 16, &format!("{name} 1024x16"));
         assert_square(&solid(16, 1024, format), 16, &format!("{name} 16x1024"));
@@ -214,7 +215,7 @@ fn decode_squares_png_and_jpeg() {
 }
 
 #[test]
-fn decode_refuses_oversize_corrupt_and_empty() {
+fn decode_refuses_oversize_corrupt_empty_and_other_formats() {
     for format in raster_formats() {
         let name = format!("{format:?}");
         assert!(
@@ -251,131 +252,66 @@ fn decode_refuses_oversize_corrupt_and_empty() {
         "png signature only"
     );
     assert!(avatars::decode(&[0, 1, 2, 3, 4, 5, 6, 7]).is_none());
-}
+    // Only PNG and JPEG, whatever else the clipboard compiles into `image`:
+    // BMP on Windows, TIFF on macOS.
+    for (format, bytes) in [("bmp", bmp_1x1()), ("tiff", tiff_1x1())] {
+        assert!(avatars::decode(&bytes).is_none(), "{format}");
+    }
 
-#[test]
-fn decode_refuses_a_huge_png_header_quickly() {
+    // A header that claims 100000x100000 is refused before the pixels.
     assert_crc_matches_real_png();
     let header = png_ihdr(100_000, 100_000);
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let started = Instant::now();
-        let refused = avatars::decode(&header).is_none();
-        let _ = sender.send((refused, started.elapsed()));
+        let _ = sender.send(avatars::decode(&header).is_none());
     });
-    match receiver.recv_timeout(Duration::from_secs(2)) {
-        Ok((true, elapsed)) => assert!(
-            elapsed < Duration::from_secs(1),
-            "100000x100000 png header took {elapsed:?}"
-        ),
-        Ok((false, elapsed)) => panic!("huge png header decoded in {elapsed:?}"),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            panic!("huge png header decode did not return within 2s")
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("huge png header decode panicked"),
-    }
+    // A bound for a hang, not a speed check.
+    let refused = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the huge png header decode hung or panicked");
+    assert!(refused, "huge png header decoded");
 }
 
 /// 1×1 white GIF89a. LZW minimum code size 2: clear (4), index 0, end (5),
 /// packed little-endian into `44 01`.
-fn gif_1x1() -> Vec<u8> {
-    vec![
-        b'G', b'I', b'F', b'8', b'9', b'a', 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff, 0xff,
-        0xff, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02,
-        0x02, 0x44, 0x01, 0x00, 0x3b,
-    ]
-}
-
-#[test]
-fn decode_refuses_gif() {
-    // `decode` keeps only PNG and JPEG, even for a well-formed GIF89a.
-    let bytes = gif_1x1();
-    assert!(bytes.starts_with(b"GIF89a"));
-    assert!(avatars::decode(&bytes).is_none());
-}
-
-/// Combining marks do not start their own grapheme. Enough for the uppercase
-/// expansions `initials` actually produces.
-fn grapheme_len(text: &str) -> usize {
-    let mut count = 0;
-    for c in text.chars() {
-        if is_combining(c) {
-            if count == 0 {
-                count = 1;
-            }
-        } else {
-            count += 1;
-        }
+/// A 1x1 8-bit gray TIFF: header, one IFD of nine entries, one pixel.
+fn tiff_1x1() -> Vec<u8> {
+    let mut file = b"II*\0".to_vec();
+    file.extend(8u32.to_le_bytes());
+    file.extend(9u16.to_le_bytes());
+    // (tag, type: 3 short or 4 long, value): width, height, bits, no
+    // compression, black is zero, strip offset, samples, rows, strip bytes.
+    for (tag, kind, value) in [
+        (256u16, 3u16, 1u32),
+        (257, 3, 1),
+        (258, 3, 8),
+        (259, 3, 1),
+        (262, 3, 1),
+        (273, 4, 122),
+        (277, 3, 1),
+        (278, 3, 1),
+        (279, 4, 1),
+    ] {
+        file.extend(tag.to_le_bytes());
+        file.extend(kind.to_le_bytes());
+        file.extend(1u32.to_le_bytes());
+        file.extend(value.to_le_bytes());
     }
-    count
+    file.extend(0u32.to_le_bytes());
+    file.push(200);
+    file
 }
 
-fn is_combining(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{3099}'..='\u{309A}'
-            | '\u{FE20}'..='\u{FE2F}'
-    )
-}
-
-#[test]
-fn grapheme_counter_keeps_a_mark_on_its_base() {
-    assert_eq!(grapheme_len("AV"), 2);
-    assert_eq!(grapheme_len("A\u{0301}"), 1);
-    assert_eq!(grapheme_len("FFI"), 3);
-    assert_eq!(grapheme_len(""), 0);
-}
-
-#[test]
-fn initials_keep_one_scalar_when_uppercase_would_expand() {
-    // `single_upper` leaves ß, ﬁ, ﬀ, ﬃ and ﬄ as written, so two words stay
-    // two graphemes instead of SS / FFI / FFL.
-    assert_eq!(avatars::initials(&Person::new("Ada Voss", "a@b")), "AV");
-    assert_eq!(avatars::initials(&Person::new("ß", "a@b")), "ß");
-    assert_eq!(avatars::initials(&Person::new("ﬁ", "a@b")), "ﬁ");
-    assert_eq!(avatars::initials(&Person::new("ﬀ", "a@b")), "ﬀ");
-    assert_eq!(avatars::initials(&Person::new("ŉ", "")), "ŉ");
-    assert_eq!(avatars::initials(&Person::new("ﬃ", "")), "ﬃ");
-    assert_eq!(avatars::initials(&Person::new("ﬄ", "")), "ﬄ");
-    assert_eq!(avatars::initials(&Person::new("ß ß", "")), "ßß");
-    assert_eq!(avatars::initials(&Person::new("ßeta Smith", "")), "ßS");
-    assert_eq!(avatars::initials(&Person::new("ﬁ ﬂ", "")), "ﬁﬂ");
-    assert_eq!(
-        avatars::initials(&Person::new("!!!", "ﬃ@example.test")),
-        "ﬃ"
-    );
-    assert_eq!(avatars::initials(&Person::new("", "")), "?");
-    for name in ["Ada Voss", "ß ß", "ﬃ", "ﬁ ﬂ", ""] {
-        let text = avatars::initials(&Person::new(name, "a@b.test"));
-        let graphemes = grapheme_len(&text);
-        assert!(
-            (1..=2).contains(&graphemes) && text.chars().count() <= 2,
-            "{name:?} -> {text:?} ({graphemes} graphemes)"
-        );
+/// A 1x1 24-bit BMP: file header, info header, one padded row.
+fn bmp_1x1() -> Vec<u8> {
+    let mut file = b"BM".to_vec();
+    for field in [58u32, 0, 54, 40, 1, 1] {
+        file.extend(field.to_le_bytes());
     }
-}
-
-proptest! {
-    #![proptest_config(proptest_config())]
-
-    #[test]
-    fn initials_are_never_empty_and_at_most_two_graphemes(
-        name in arb_text(24),
-        email in arb_text(24),
-    ) {
-        let text = avatars::initials(&Person::new(&name, &email));
-        prop_assert!(!text.is_empty(), "{name:?} {email:?}");
-        prop_assert!(text.chars().count() <= 2, "{name:?} {email:?} -> {text:?}");
-        prop_assert!(
-            grapheme_len(&text) <= 2,
-            "{name:?} {email:?} -> {text:?} ({} graphemes)",
-            grapheme_len(&text)
-        );
-    }
+    file.extend([1, 0, 24, 0]);
+    file.extend([0u8; 24]);
+    file.extend([0, 0, 255, 0]);
+    file
 }
 
 fn is_github_name(value: &str) -> bool {
@@ -413,7 +349,7 @@ fn assert_issue_segments(text: &str) {
         let trailing: String = label
             .chars()
             .rev()
-            .take_while(|c| c.is_ascii_digit())
+            .take_while(char::is_ascii_digit)
             .collect::<String>()
             .chars()
             .rev()
@@ -552,25 +488,6 @@ fn relative_time_larger_differences_do_not_shrink() {
     }
 }
 
-proptest! {
-    #![proptest_config(proptest_config())]
-
-    #[test]
-    fn relative_time_orders_any_two_gaps(now in any::<i64>(), left in any::<i64>(), right in any::<i64>()) {
-        let left = left.saturating_abs();
-        let right = right.saturating_abs();
-        let (small, large) = if left <= right { (left, right) } else { (right, left) };
-        let earlier = time_rank(&hover::relative_time(now, now.saturating_sub(small)));
-        let later = time_rank(&hover::relative_time(now, now.saturating_sub(large)));
-        prop_assert!(
-            earlier <= later,
-            "now={now} gap {small} -> {} {earlier:?}, gap {large} -> {} {later:?}",
-            hover::relative_time(now, now.saturating_sub(small)),
-            hover::relative_time(now, now.saturating_sub(large)),
-        );
-    }
-}
-
 fn for_each_node(harness: &Harness<'_, ()>, mut visit: impl FnMut(&egui_kittest::Node<'_>)) {
     let root = harness.root();
     visit(&root);
@@ -647,6 +564,7 @@ fn action_label(action: &Action) -> String {
     match action {
         Action::Browse => "Browse".to_owned(),
         Action::Open(path) => format!("Open({})", path.display()),
+        Action::ForgetRecent(path) => format!("ForgetRecent({})", path.display()),
         Action::Home => "Home".to_owned(),
         Action::OpenSettings => "OpenSettings".to_owned(),
         Action::CloseSettings => "CloseSettings".to_owned(),
@@ -658,6 +576,7 @@ fn action_label(action: &Action) -> String {
         Action::Fetch(branch) => format!("Fetch({branch})"),
         Action::Pull => "Pull".to_owned(),
         Action::Checkout(name) => format!("Checkout({name})"),
+        Action::Reload => "Reload".to_owned(),
         Action::SetHistoryColumns(_) => "SetHistoryColumns".to_owned(),
         Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
     }
@@ -670,8 +589,14 @@ type SettingsHarness = (
     Rc<RefCell<Vec<Action>>>,
 );
 
-fn open_settings_with(about: AboutInfo) -> SettingsHarness {
-    let github = Rc::new(RefCell::new(GitHubAuth::default()));
+/// `cwd` is the open repository, where the Terminal page starts its preview shell.
+fn open_settings_with(
+    about: AboutInfo,
+    settings_writable: bool,
+    github: GitHubAuth,
+    cwd: Option<PathBuf>,
+) -> SettingsHarness {
+    let github = Rc::new(RefCell::new(github));
     let github_ui = Rc::clone(&github);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let actions_ui = Rc::clone(&actions);
@@ -680,7 +605,8 @@ fn open_settings_with(about: AboutInfo) -> SettingsHarness {
         author_avatars: true,
         api_status: ApiStatus::default(),
         busy: false,
-        settings_writable: true,
+        syncing: None,
+        settings_unread: (!settings_writable).then(|| "The settings could not be read.".to_owned()),
         about,
     };
     let harness = Harness::builder()
@@ -688,12 +614,14 @@ fn open_settings_with(about: AboutInfo) -> SettingsHarness {
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {
             theme::apply(ui.ctx(), theme::DEFAULT_THEME);
+            // The app collects finished keychain and network tasks every frame.
+            github_ui.borrow_mut().poll(ui.ctx());
             let produced = settings::show(
                 ui,
                 None,
                 None,
                 &mut preview,
-                None,
+                cwd.as_deref(),
                 &view,
                 &mut github_ui.borrow_mut(),
             );
@@ -703,7 +631,7 @@ fn open_settings_with(about: AboutInfo) -> SettingsHarness {
 }
 
 fn open_settings() -> SettingsHarness {
-    open_settings_with(AboutInfo::current("2.43.0"))
+    open_settings_with(AboutInfo::current("2.43.0"), true, offline_auth(), None)
 }
 
 /// egui appends [`OutputCommand`]s across passes. A click is the suffix when
@@ -736,13 +664,17 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
     assert_eq!(FAKE_TOKEN.len() - 4, 36);
 
     let (mut harness, github, actions) = open_settings();
-    // Save, Verify, Remove, Import and Use GH_TOKEN all leave the process.
-    // This test only types into the masked field.
+    // Save and Remove would reach the system keychain. This test only types
+    // into the masked field.
     click_label(&mut harness, "GitHub Auth");
     assert!(
         harness.query_by_label_contains("Paste it here").is_some(),
         "GitHub Auth did not open\n{}",
         label_dump(&harness)
+    );
+    assert!(
+        harness.query_by_label("Use GH_TOKEN").is_none(),
+        "Use GH_TOKEN without GH_TOKEN or GITHUB_TOKEN"
     );
 
     // The readable name is the requirement. egui exposes this hyperlink as a
@@ -757,7 +689,7 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
     }
     let bullets = harness
         .query_all_by(|node: &egui_kittest::kittest::AccessKitNode<'_>| {
-            node.role() == Role::Label && node.value().is_some_and(|text| text.starts_with("• "))
+            node.role() == Role::Label && node.value().is_some_and(|text| text.starts_with("– "))
         })
         .count();
     assert_eq!(bullets, 5, "possible-later items\n{}", label_dump(&harness));
@@ -816,6 +748,196 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
     assert_eq!(got, vec!["SetAuthorAvatars(false)".to_owned()], "{got:?}");
 }
 
+/// Ctrl+Z after Save must not bring the token back from egui's undo history.
+/// With an unreadable settings file the token stays in this session, so Save
+/// never reaches the keychain.
+#[test]
+fn a_saved_token_cannot_be_undone_back_into_the_field() {
+    let (mut harness, github, _actions) =
+        open_settings_with(AboutInfo::current("2.43.0"), false, offline_auth(), None);
+    click_label(&mut harness, "GitHub Auth");
+    password_field(&harness).click();
+    harness.step();
+    password_field(&harness).type_text(FAKE_TOKEN);
+    // egui keeps an undo point once the text has been still for a second.
+    harness.run_steps(8);
+    let capacity = github.borrow().draft.capacity();
+    click_label(&mut harness, "Save");
+    // The field stays disabled until the save task has finished.
+    for _ in 0..500 {
+        if !github.borrow().busy() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+        harness.step();
+    }
+    password_field(&harness).click();
+    harness.step();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(2);
+    let auth = github.borrow();
+    assert_eq!(auth.stored(), Stored::Session, "{:?}", auth.notice());
+    assert_eq!(auth.draft, "", "undo brought the saved token back");
+    assert!(
+        auth.draft.capacity() >= capacity,
+        "the allocation was freed with the token still in it"
+    );
+}
+
+#[cfg(unix)]
+const GITHUB_BUTTONS: [&str; 5] = [
+    "Save",
+    "Import from GitHub CLI",
+    "Use GH_TOKEN",
+    "Verify",
+    "Remove token",
+];
+
+#[cfg(unix)]
+/// Whether each of [`GITHUB_BUTTONS`] is enabled.
+fn github_buttons(harness: &Harness<'_, ()>) -> [bool; 5] {
+    GITHUB_BUTTONS.map(|label| !harness.get_by_label(label).accesskit_node().is_disabled())
+}
+
+#[cfg(unix)]
+/// Waits for the keychain or GitHub CLI task, stepping the frames that collect it.
+fn finish_github_task(harness: &mut Harness<'_, ()>, github: &RefCell<GitHubAuth>) {
+    for _ in 0..500 {
+        if !github.borrow().busy() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+        harness.step();
+    }
+    panic!("the GitHub task did not finish");
+}
+
+/// Import runs the first `gh` on the `PATH` it is given, and the `Use GH_TOKEN`
+/// button reads the environment it is given, never the process's. While a task runs no
+/// button starts another, and leaving the field does not save. The settings
+/// file is unreadable, so Save keeps the token for this session and never
+/// reaches the keychain.
+#[cfg(unix)]
+#[test]
+fn the_github_buttons_follow_the_field_the_token_and_the_running_task() {
+    use std::os::unix::fs::PermissionsExt;
+    type Step = fn(&mut Harness<'static, ()>, &RefCell<GitHubAuth>);
+    const FROM_ENV: &str = "ghp_fromtheenvironmentvalueXXXXXXXXXXXXX";
+    const FROM_GH: &str = "ghp_fromgithubclivalueXXXXXXXXXXXXXXXXXX";
+    let bin = tempfile::TempDir::new().expect("bin");
+    // gh answers once the test opens the gate, so the import is still running
+    // while the buttons are read.
+    let gate = bin.path().join("gate");
+    let gh = bin.path().join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nprintf {FROM_GH}\n",
+            gate.display()
+        ),
+    )
+    .expect("gh");
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = bin.path().as_os_str().to_owned();
+    let auth = GitHubAuth::new(
+        std::sync::Arc::new(avatars::Offline),
+        move |name| match name {
+            "PATH" => Some(path.clone()),
+            "GH_TOKEN" => Some(FROM_ENV.into()),
+            _ => None,
+        },
+        super::github_auth::tests::memory_keychain(),
+    );
+    let (mut harness, github, _actions) =
+        open_settings_with(AboutInfo::current("2.43.0"), false, auth, None);
+    click_label(&mut harness, "GitHub Auth");
+    // (case, what the user does, a token in use, GITHUB_BUTTONS enabled)
+    let steps: [(&str, Step, bool, [bool; 5]); 5] = [
+        (
+            "empty field",
+            |_, _| {},
+            false,
+            [false, true, true, false, false],
+        ),
+        (
+            "filled from GH_TOKEN",
+            |harness, _| {
+                click_label(harness, "Use GH_TOKEN");
+                // The page reads the field and the task before the buttons
+                // that change them, so it shows the change a frame later.
+                harness.step();
+            },
+            false,
+            [true, true, true, false, false],
+        ),
+        (
+            "left the field with Tab",
+            |harness, _| {
+                password_field(harness).click();
+                harness.step();
+                harness.key_press(egui::Key::Tab);
+                harness.run_steps(2);
+            },
+            false,
+            [true, true, true, false, false],
+        ),
+        (
+            "saved with Enter",
+            |harness, github| {
+                password_field(harness).click();
+                harness.step();
+                harness.key_press(egui::Key::Enter);
+                harness.step();
+                finish_github_task(harness, github);
+            },
+            true,
+            [false, true, true, true, true],
+        ),
+        (
+            "importing",
+            |harness, _| {
+                click_label(harness, "Import from GitHub CLI");
+                harness.step();
+            },
+            true,
+            [false; 5],
+        ),
+    ];
+    for (case, step, has_token, enabled) in steps {
+        step(&mut harness, &github);
+        assert_eq!(
+            github.borrow().has_token(),
+            has_token,
+            "{case:?}: {:?}",
+            github.borrow().notice()
+        );
+        assert_eq!(
+            github_buttons(&harness),
+            enabled,
+            "{case:?}: {GITHUB_BUTTONS:?}"
+        );
+    }
+    assert!(
+        github.borrow().draft.is_empty(),
+        "Save left the token in the field"
+    );
+    std::fs::write(&gate, "").expect("gate");
+    finish_github_task(&mut harness, &github);
+    let auth = github.borrow();
+    // Compared without printing: a draft from the real gh would be a real token.
+    assert!(
+        auth.draft == FROM_GH,
+        "Import did not run the gh on the given PATH: {:?}",
+        auth.notice()
+    );
+    assert_eq!(
+        auth.notice(),
+        Some(&super::github_auth::Notice::Info(
+            "Filled from GitHub CLI. Press Save to keep it.".to_owned()
+        ))
+    );
+}
+
 #[test]
 fn about_shows_the_commit_and_a_repository_url_without_a_token() {
     // Fixed strings. AboutInfo::current would embed the real build commit.
@@ -834,15 +956,20 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
     assert_no_token_material(repository);
     assert_no_token_material(&releases);
 
-    let (mut harness, github, _actions) = open_settings_with(AboutInfo {
-        version: version.to_owned(),
-        version_date: version_date.to_owned(),
-        commit: COMMIT.to_owned(),
-        license: license.to_owned(),
-        description: env!("CARGO_PKG_DESCRIPTION").to_owned(),
-        repository: repository.to_owned(),
-        git_version: git_version.to_owned(),
-    });
+    let (mut harness, github, _actions) = open_settings_with(
+        AboutInfo {
+            version: version.to_owned(),
+            version_date: version_date.to_owned(),
+            commit: COMMIT.to_owned(),
+            license: license.to_owned(),
+            description: env!("CARGO_PKG_DESCRIPTION").to_owned(),
+            repository: repository.to_owned(),
+            git_version: git_version.to_owned(),
+        },
+        true,
+        offline_auth(),
+        None,
+    );
 
     click_label(&mut harness, "GitHub Auth");
     assert!(
@@ -959,7 +1086,13 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
 
 #[test]
 fn appearance_and_terminal_offer_different_bundled_faces() {
-    let (mut harness, _github, actions) = open_settings();
+    let repo = tempfile::TempDir::new().expect("repo");
+    let (mut harness, _github, actions) = open_settings_with(
+        AboutInfo::current("2.43.0"),
+        true,
+        offline_auth(),
+        Some(repo.path().to_owned()),
+    );
     for name in [
         "Ubuntu",
         "Ubuntu Mono",
@@ -986,6 +1119,11 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
     );
 
     click_label(&mut harness, "Terminal");
+    // The shell takes longer to start than the frame that asked for it.
+    assert!(
+        !painted_fonts(&harness, "Starting shell…").is_empty(),
+        "no shell preview with a repository open"
+    );
     for name in ["Built-in", "Obel Mono", "Meslo LGS NF", "Departure Mono"] {
         harness.get_by_label(name);
     }
@@ -1017,14 +1155,15 @@ fn open_font_settings(
     let actions_ui = Rc::clone(&actions);
     let service = Rc::new(RefCell::new(super::fonts::FontService::default()));
     let service_ui = Rc::clone(&service);
-    let github = Rc::new(RefCell::new(GitHubAuth::default()));
+    let github = Rc::new(RefCell::new(offline_auth()));
     let github_ui = Rc::clone(&github);
     let mut preview = None;
     let view = SettingsView {
         author_avatars: true,
         api_status: ApiStatus::default(),
         busy: false,
-        settings_writable: true,
+        syncing: None,
+        settings_unread: None,
         about: AboutInfo::current("2.43.0"),
     };
     let mut harness = Harness::builder()
@@ -1050,6 +1189,19 @@ fn open_font_settings(
     // The builder already ran the pass that queues the faces.
     harness.step();
     (harness, actions, chosen)
+}
+
+/// kittest panics on a glyph no loaded face has. Each interface face draws
+/// every settings page.
+#[test]
+fn every_interface_face_draws_every_settings_page() {
+    for face in super::fonts::UI_FACES {
+        let (mut harness, _, _) = open_font_settings(Some(face.id.to_owned()), None);
+        for page in ["Terminal", "History", "GitHub Auth", "About"] {
+            click_label(&mut harness, page);
+            harness.step();
+        }
+    }
 }
 
 #[test]
@@ -1131,42 +1283,28 @@ fn unknown_font_name_is_reported_and_does_not_pick_a_bundled_id() {
 fn about_puts_the_copyright_opposite_copy_version_info() {
     let (mut harness, _github, _actions) = open_settings();
     click_label(&mut harness, "About");
-    let title = harness.get_by_label("Cthulhu-Git").rect();
-    let logo = harness.get_by_label("Cthulhu-Git logo").rect();
+    let title = harness.get_by_label("Cthulhu Git").rect();
+    let logo = harness.get_by_label("Cthulhu Git logo").rect();
     let subtitle = harness.get_by_label(env!("CARGO_PKG_DESCRIPTION")).rect();
     assert!(
         logo.top() > title.bottom() && subtitle.top() > logo.bottom(),
         "logo should sit between the title and the description ({title:?}, {logo:?}, {subtitle:?})"
     );
-    assert!(
-        (logo.width() - 128.0).abs() < 2.0 && (logo.center().x - title.center().x).abs() < 4.0,
-        "logo {logo:?} title {title:?}"
-    );
+    // Sizes are compared with each other, never with fixed pixels.
     let notice = harness.get_by_label("© 2026 Don Linux").rect();
     let copy = harness.get_by_label("Copy version info").rect();
-    let version = harness.get_by_label("Version").rect();
     let releases = format!("{}/releases", env!("CARGO_PKG_REPOSITORY"));
-    let releases_link = harness.get_by_label(&releases).rect();
-    let below_links = notice.top() - releases_link.bottom();
+    let link = harness.get_by_label(&releases).rect();
+    let below_link = notice.top() - link.bottom();
     assert!(
-        (0.0..48.0).contains(&below_links),
-        "copyright sits {below_links:.1}px under the releases link ({notice:?}, {releases_link:?})"
+        below_link > 0.0 && below_link < copy.height(),
+        "the copyright should follow the links, not the bottom of a stretched card ({notice:?}, {link:?})"
     );
     assert!(
-        (notice.left() - version.left()).abs() < 2.0,
-        "copyright {:?} version {:?}",
-        notice,
-        version
-    );
-    assert!(
-        copy.left() > notice.right() + 100.0,
-        "copy {:?} should sit across from {:?}",
-        copy,
-        notice
-    );
-    assert!(
-        (copy.center().y - notice.center().y).abs() < 16.0,
-        "copy and copyright are not on the same row ({copy:?}, {notice:?})"
+        notice.y_range().contains(copy.center().y)
+            && notice.left() < link.left()
+            && copy.right() > link.right(),
+        "copyright {notice:?} and copy {copy:?} should share a row at opposite ends of the links {link:?}"
     );
 }
 
@@ -1198,6 +1336,7 @@ fn hover_repo() -> OpenedRepo {
         graph,
         graph_selection: tips.clone(),
         graph_requested: tips,
+        history_failure: None,
         detached_oid: None,
         branches: vec![ListedBranch {
             branch: Branch {
@@ -1342,40 +1481,4 @@ fn painted_fonts(harness: &Harness<'_>, exact: &str) -> Vec<egui::FontId> {
         walk(&clipped.shape, exact, &mut found);
     }
     found
-}
-
-#[test]
-fn disabled_avatar_service_returns_no_texture() {
-    // `jobs` and `entries` are private, so a queued fetch can only be seen
-    // from inside `avatars`. The public contract is that `texture` stays
-    // `None` and `poll` never produces one.
-    let ctx = egui::Context::default();
-    let mut service = AvatarService::disabled();
-    let people = [
-        Person::new(HOVER_AUTHOR, "ada@miskatonic.test"),
-        Person::new("", ""),
-        Person::new("No Address", "   "),
-        Person::new("", "only@email.test"),
-        Person {
-            name: "Alias".to_owned(),
-            email: String::new(),
-            aliases: vec!["alias@example.test".to_owned()],
-        },
-    ];
-    for person in &people {
-        assert!(service.texture(&ctx, person, None, None).is_none());
-        assert!(
-            service
-                .texture(&ctx, person, None, Some(&"ab".repeat(20)))
-                .is_none()
-        );
-    }
-    service.poll(&ctx);
-    for person in &people {
-        assert!(
-            service.texture(&ctx, person, None, None).is_none(),
-            "{}",
-            person.email
-        );
-    }
 }

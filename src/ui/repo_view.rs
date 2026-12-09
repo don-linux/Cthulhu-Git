@@ -80,27 +80,7 @@ pub fn show(
         .frame(bar_frame(&palette))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if icons::icon_button(ui, Icon::House, palette.text, "Open another repository")
-                    .clicked()
-                {
-                    actions.push(Action::Home);
-                }
-                let folder_tint = if state.busy {
-                    palette.text_muted
-                } else {
-                    palette.text
-                };
-                if icons::icon_button_enabled(
-                    ui,
-                    Icon::Folder,
-                    folder_tint,
-                    "Open a folder",
-                    !state.busy,
-                )
-                .clicked()
-                {
-                    actions.push(Action::Browse);
-                }
+                actions.extend(widgets::home_and_folder(ui, syncing, state.busy));
                 if icons::icon_button(ui, Icon::Settings, palette.text, "Settings").clicked() {
                     actions.push(Action::OpenSettings);
                 }
@@ -132,7 +112,9 @@ pub fn show(
                             "Switch branch",
                         ),
                     };
-                let (terminal_tint, terminal_hover) = if terminal_open {
+                // The strip lives in the detail sidebar: hiding that hides it too.
+                let terminal_shown = terminal_open && detail_open;
+                let (terminal_tint, terminal_hover) = if terminal_shown {
                     (palette.accent, "Hide terminal")
                 } else {
                     (palette.text_muted, "Show terminal")
@@ -190,8 +172,8 @@ pub fn show(
                     })
                     .inner;
                 if terminal_toggle.clicked() {
-                    terminal_open = !terminal_open;
-                    // The strip lives in the right sidebar, so showing it opens that too.
+                    terminal_open = !terminal_shown;
+                    // Showing the strip opens the sidebar it lives in.
                     if terminal_open {
                         detail_open = true;
                     }
@@ -209,14 +191,19 @@ pub fn show(
             branches_panel(ui, repo, &palette);
         });
 
+    let mut left_terminal = false;
     egui::Panel::right("repo-detail-sidebar")
         .resizable(true)
         .default_size(sidebar_default)
         .size_range(SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH)
         .frame(side)
         .show_collapsible(ui, &mut detail_open, |ui| {
-            detail_column(ui, repo, &palette, terminal_open, avatars);
+            left_terminal = detail_column(ui, repo, &palette, terminal_open, avatars);
         });
+    // A command typed in the shell may have switched branch or committed.
+    if left_terminal {
+        actions.push(Action::Reload);
+    }
 
     egui::CentralPanel::default()
         .frame(side_frame(&palette))
@@ -246,7 +233,7 @@ pub fn show(
     if branches_open != branches_were_open {
         actions.push(Action::ToggleBranchesSidebar);
     }
-    if detail_open != detail_was_open && !(terminal_open && !terminal_was_open) {
+    if detail_open != detail_was_open && (!terminal_open || terminal_was_open) {
         actions.push(Action::ToggleDetailSidebar);
     }
     close_changes_for_other_commit(ui.ctx(), repo);
@@ -273,16 +260,17 @@ pub fn show(
     actions
 }
 
+/// True on the frame the terminal beneath the detail loses the keyboard.
 fn detail_column(
     ui: &mut Ui,
     repo: &mut OpenedRepo,
     palette: &Palette,
     terminal_open: bool,
     avatars: &mut AvatarService,
-) {
+) -> bool {
     if !terminal_open {
         detail_panel(ui, repo, palette, avatars);
-        return;
+        return false;
     }
 
     let available = ui.available_height();
@@ -292,6 +280,9 @@ fn detail_column(
         detail_panel(ui, repo, palette, avatars);
     });
     let splitter = ui.allocate_response(Vec2::new(ui.available_width(), splitter_h), Sense::drag());
+    splitter.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize the terminal")
+    });
     if splitter.hovered() || splitter.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
     }
@@ -310,8 +301,9 @@ fn detail_column(
             repo.view_id,
             palette,
             true,
-        );
-    });
+        )
+    })
+    .inner
 }
 
 fn bar_frame(palette: &Palette) -> Frame {
@@ -417,6 +409,7 @@ fn branches_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) {
                     .map(|tip| tip.color);
                 branch_row(ui, listed, lane, palette);
             }
+            widgets::reveal_focus(ui);
         });
 }
 
@@ -533,11 +526,13 @@ fn detail_panel(
         .id_salt(repo.view_id.with("detail"))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if let Some(oid) = selected.as_deref() {
+            let open = if let Some(oid) = selected.as_deref() {
                 paint_selected(ui, repo, palette, avatars, oid)
             } else {
                 paint_latest(ui, repo, palette, avatars)
-            }
+            };
+            widgets::reveal_focus(ui);
+            open
         })
         .inner;
     if open_changes
@@ -583,14 +578,13 @@ fn paint_latest(
         .rows
         .iter()
         .find(|row| row.oid == commit.oid)
-        .map(|row| row.branches.as_slice())
-        .unwrap_or(&[]);
+        .map_or(&[][..], |row| row.branches.as_slice());
     paint_commit(
         ui,
         repo.github.as_ref(),
         palette,
         avatars,
-        CommitBody {
+        &CommitBody {
             oid: &commit.oid,
             author: Some(&commit.author),
             co_authors: &commit.co_authors,
@@ -644,15 +638,15 @@ fn paint_selected(
         DetailDate::Pending
     };
     let stats = ready.and_then(|hover| hover.stats);
-    let tags = ready.map(|hover| hover.tags.as_slice()).unwrap_or(&[]);
-    let files = ready.map(|hover| hover.files.as_slice()).unwrap_or(&[]);
-    let branches = row.map(|row| row.branches.as_slice()).unwrap_or(&[]);
+    let tags = ready.map_or(&[][..], |hover| hover.tags.as_slice());
+    let files = ready.map_or(&[][..], |hover| hover.files.as_slice());
+    let branches = row.map_or(&[][..], |row| row.branches.as_slice());
     paint_commit(
         ui,
         repo.github.as_ref(),
         palette,
         avatars,
-        CommitBody {
+        &CommitBody {
             oid,
             author,
             co_authors,
@@ -713,7 +707,7 @@ fn paint_commit(
     github: Option<&GitHubRepo>,
     palette: &Palette,
     avatars: &mut AvatarService,
-    body: CommitBody<'_>,
+    body: &CommitBody<'_>,
 ) -> bool {
     let context = github.map(|github| RepoContext {
         repo: github.clone(),
@@ -834,6 +828,7 @@ fn open_on_github(ui: &mut Ui, palette: &Palette, url: &str) {
         let mark = ui
             .add(icons::tinted(ui, Icon::GitHub, palette.accent).sense(Sense::click()))
             .on_hover_cursor(CursorIcon::PointingHand);
+        mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "GitHub"));
         ui.hyperlink_to("Open on GitHub", url);
         let new_tab = mark.clicked_with_open_in_background();
         if new_tab || mark.clicked() {
@@ -1013,7 +1008,9 @@ fn branch_menu(
     } else {
         (ui.add_enabled(false, button), None)
     };
-    let response = response.on_hover_text(hover);
+    // While a sync runs the menu is disabled, and only the disabled hover
+    // says which one.
+    let response = response.on_hover_text(hover).on_disabled_hover_text(hover);
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand);
     }
@@ -1027,13 +1024,21 @@ fn pick_branch(ui: &mut Ui, repo: &OpenedRepo) -> Option<String> {
     }
     ui.set_min_width(160.0);
     let mut chosen = None;
-    for listed in &repo.branches {
-        let current = listed.branch.current;
-        if ui.selectable_label(current, &listed.branch.name).clicked() && !current {
-            ui.close();
-            chosen = Some(listed.branch.name.clone());
-        }
-    }
+    // egui's menus do not scroll. This menu is the only way to switch branch,
+    // and without a scroll area the branches past the window's edge could not
+    // be picked.
+    let max_height = ui.ctx().content_rect().height() * 0.6;
+    ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            for listed in &repo.branches {
+                let current = listed.branch.current;
+                if ui.selectable_label(current, &listed.branch.name).clicked() && !current {
+                    ui.close();
+                    chosen = Some(listed.branch.name.clone());
+                }
+            }
+        });
     chosen
 }
 

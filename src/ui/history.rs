@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use cthulhu_git::git::{GraphBranch, GraphRow, Person};
+use cthulhu_git::git::{GraphBranch, GraphRow, MAX_TIPS, Person};
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -247,9 +247,13 @@ pub fn show(
     avatars: &mut AvatarService,
     loading: bool,
 ) -> HistoryOutput {
-    // While this view's log is still running, an empty table is not "no commits".
+    // While this view's log is still running, or after it failed, an empty
+    // table is not "no commits". The banner says why; a later sync may clear
+    // it, and this line stays until a load succeeds.
     let empty = if loading {
         "Opening history…"
+    } else if repo.history_failure.is_some() {
+        "The history could not be read."
     } else {
         empty_history(&repo.branches, repo.detached_oid.is_some())
     };
@@ -298,6 +302,16 @@ pub fn show(
         );
         ui.add_space(4.0);
     }
+    if graph.tips_left_out > 0 {
+        let left_out = graph.tips_left_out;
+        ui.label(
+            RichText::new(format!(
+                "The history follows {MAX_TIPS} checked branches; uncheck some to follow the other {left_out}."
+            ))
+            .color(palette.text_muted),
+        );
+        ui.add_space(4.0);
+    }
 
     let live_id = view_id.with("history-columns-live");
     let origin_id = view_id.with("history-origin-x");
@@ -305,8 +319,8 @@ pub fn show(
         .ctx()
         .data(|data| data.get_temp(live_id))
         .unwrap_or(saved);
-    let text_font = scaled(ui, TextStyle::Body);
-    let mono_font = scaled(ui, TextStyle::Monospace);
+    let text_font = scaled(ui, &TextStyle::Body);
+    let mono_font = scaled(ui, &TextStyle::Monospace);
     let hash_width = ui
         .painter()
         .layout_no_wrap(
@@ -381,6 +395,7 @@ pub fn show(
                 time,
                 selected,
                 reveal_detail: false,
+                focused: None,
             };
             // Where the rows were placed this frame. The scroll area's returned
             // offset already includes this frame's wheel and scrollbar input,
@@ -400,6 +415,9 @@ pub fn show(
                     }
                     for (offset, row) in rows[range].iter().enumerate() {
                         history_row(ui, row, &layout, row_height, start + offset, &mut cells);
+                    }
+                    if let Some(cell) = cells.focused.take() {
+                        walk_rows(ui, rows, start, row_height, &cell, &mut cells);
                     }
                 });
             ui.ctx()
@@ -450,7 +468,7 @@ fn share_for(wanted: f32, min: f32, panel: f32) -> u16 {
     per_mille_for(wanted, panel)
 }
 
-fn scaled(ui: &Ui, style: TextStyle) -> FontId {
+fn scaled(ui: &Ui, style: &TextStyle) -> FontId {
     let mut font = style.resolve(ui.style());
     font.size *= TEXT_SCALE;
     font
@@ -599,7 +617,17 @@ struct RowContext<'a> {
     selected: Option<String>,
     /// Set when this frame chooses a commit that was not already chosen.
     reveal_detail: bool,
+    /// The hash or message cell that has the keyboard focus, once drawn.
+    focused: Option<FocusedCell>,
 }
+
+struct FocusedCell {
+    index: usize,
+    sensor: &'static str,
+    row: Rect,
+}
+
+const ROW_SENSORS: [&str; 2] = ["pick-hash", "pick-message"];
 
 /// Branch whose lane is lit. The name is what the tag toggles; the color is
 /// the lane strokes the crest travels along.
@@ -631,7 +659,7 @@ fn history_row(
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let row_id = ui.scope_id().with(("history-row", row.oid.as_str()));
+    let row_id = row_id(ui, &row.oid);
     let palette = cx.palette;
     // The pointer, not a hover widget: the hash and message click sensors sit
     // on top of the row and must not take this highlight away.
@@ -717,6 +745,7 @@ fn history_row(
     // The card opens from Author only. A row is wide, and a card on every
     // column would follow the pointer across the whole commit. A click here
     // leaves the chosen commit and returns the sidebar to the latest one.
+    // It takes no focus: that would be one more Tab stop on every row.
     let author = ui.interact(
         layout.cell(rect, Column::Author),
         row_id.with("card"),
@@ -737,14 +766,15 @@ fn history_row(
         },
     );
 
-    // The accessible name stays on the painted glyphs. These sensors cover
-    // the whole column, padding included, and nothing outside it. A later
-    // click on the same commit changes nothing else. Only the hash column
-    // copies, and only on a double click.
+    // These sensors cover the whole column, padding included, and nothing
+    // outside it, and take their name from the painted text. A later click
+    // on the same commit changes nothing else. Only the hash column copies,
+    // and only on a double click.
     if click_commit(
         ui,
         layout.cell(rect, Column::Hash),
         row_id.with("pick-hash"),
+        row_id.with("hash"),
         &row.oid,
         cx.view_id,
         true,
@@ -752,12 +782,94 @@ fn history_row(
         ui,
         layout.cell(rect, Column::Message),
         row_id.with("pick-message"),
+        row_id.with("message"),
         &row.oid,
         cx.view_id,
         false,
     ) {
         cx.reveal_detail = true;
     }
+
+    let target_id = focus_target_id(cx.view_id);
+    if let Some((oid, sensor)) = ui
+        .ctx()
+        .data(|data| data.get_temp::<FocusTarget>(target_id))
+        && oid == row.oid
+    {
+        ui.memory_mut(|memory| memory.request_focus(row_id.with(sensor)));
+        ui.ctx()
+            .data_mut(|data| data.remove::<FocusTarget>(target_id));
+    }
+    let focused = ui.memory(egui::Memory::focused);
+    if let Some(sensor) = ROW_SENSORS
+        .into_iter()
+        .find(|sensor| focused == Some(row_id.with(*sensor)))
+    {
+        cx.focused = Some(FocusedCell {
+            index: row_index,
+            sensor,
+            row: rect,
+        });
+    }
+}
+
+/// A cell that Up or Down moved to: the commit and its sensor. It takes the
+/// focus when its row is drawn, on the next frame: egui drops the focus of a
+/// widget missing from a frame.
+type FocusTarget = (String, &'static str);
+
+fn focus_target_id(view_id: Id) -> Id {
+    view_id.with("history-focus-target")
+}
+
+/// Rings the focused row, and moves the selection and the focus with Up and
+/// Down. `start` is the index of the first row drawn in `ui`.
+fn walk_rows(
+    ui: &mut Ui,
+    rows: &[GraphRow],
+    start: usize,
+    row_height: f32,
+    cell: &FocusedCell,
+    cx: &mut RowContext<'_>,
+) {
+    // egui paints a focused widget with this stroke; a row sensor is not an
+    // egui widget and would otherwise show nothing.
+    ui.painter().rect_stroke(
+        cell.row.intersect(ui.clip_rect()),
+        0.0,
+        ui.visuals().widgets.active.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let by = ui.input_mut(|input| {
+        let down = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+        let up = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+        down.cast_signed() - up.cast_signed()
+    });
+    if by == 0 {
+        return;
+    }
+    // egui would also move the focus to whatever widget sits above or below.
+    ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+    let target = cell.index.saturating_add_signed(by).min(rows.len() - 1);
+    let oid = rows[target].oid.as_str();
+    // The list jumps to the row: an animation would trail behind a held key.
+    let top = ui.max_rect().top() + (target as f32 - start as f32) * row_height;
+    ui.scroll_to_rect_animation(
+        Rect::from_x_y_ranges(ui.clip_rect().x_range(), top..=top + row_height),
+        None,
+        egui::style::ScrollAnimation::none(),
+    );
+    ui.ctx().data_mut(|data| {
+        data.insert_temp::<FocusTarget>(focus_target_id(cx.view_id), (oid.to_owned(), cell.sensor));
+    });
+    ui.ctx().request_repaint();
+    if select_commit(ui, cx.view_id, oid) {
+        cx.reveal_detail = true;
+    }
+}
+
+fn row_id(ui: &Ui, oid: &str) -> Id {
+    ui.scope_id().with(("history-row", oid))
 }
 
 /// One line, ellipsized to `max_width`.
@@ -850,18 +962,24 @@ fn author_cell(
     let mut text_left = center_x(shown - 1) + AVATAR / 2.0 + 6.0;
     let hidden = people.len() - shown;
     if hidden > 0 {
+        // The muted color is too faint on the selection fill.
+        let color = if cx.selected.as_deref() == Some(row.oid.as_str()) {
+            cx.palette.text
+        } else {
+            cx.palette.text_muted
+        };
         let more = elided(
             ui,
             &format!("+{hidden}"),
             cx.text_font.clone(),
-            cx.palette.text_muted,
+            color,
             f32::INFINITY,
         );
         let width = more.size().x;
         painter.galley(
             Pos2::new(text_left, center_y - more.size().y / 2.0),
             more,
-            cx.palette.text_muted,
+            color,
         );
         text_left += width + 6.0;
     }
@@ -1080,11 +1198,11 @@ fn add_glow_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glo
 /// Ring outside the commit dot. `inner` is the opaque circle; `outer` is where
 /// the aura fades out. `peak` is the alpha at the circle's edge.
 fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: Color32, peak: u8) {
+    const STEPS: usize = 16;
     if outer < inner + 0.5 {
         return;
     }
-    const STEPS: usize = 16;
-    let mid_radius = (inner + outer) * 0.5;
+    let mid_radius = f32::midpoint(inner, outer);
     let rings = [
         (inner, peak),
         (mid_radius, glow_share(peak, GLOW_EDGE_SHARE)),
@@ -1220,10 +1338,10 @@ fn add_crest_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, gl
 
 /// Soft spot on the commit dot, fading at `radius`.
 fn add_crest_disc(mesh: &mut Mesh, center: Pos2, radius: f32, color: Color32, lobe: f32) {
+    const STEPS: usize = 12;
     if radius < 0.5 {
         return;
     }
-    const STEPS: usize = 12;
     let rings = [(0.0, 1.0), (0.55, 0.45), (1.0, 0.0)];
     let base = mesh.vertices.len() as u32;
     for (scale, share) in rings {
@@ -1302,7 +1420,7 @@ fn retain_selected(ui: &Ui, view_id: Id, rows: &[GraphRow], loading: bool) {
     ui.ctx().request_repaint();
 }
 
-/// Click target for one hash or message cell.
+/// Click target for one hash or message cell. `text_id` is the cell's painted text.
 ///
 /// Returns whether this click chose a different commit. A repeat click on the
 /// chosen commit returns false, so the sidebar and the accent stay put.
@@ -1313,6 +1431,7 @@ fn click_commit(
     ui: &mut Ui,
     cell: Rect,
     id: Id,
+    text_id: Id,
     oid: &str,
     view_id: Id,
     copy_on_double_click: bool,
@@ -1320,8 +1439,11 @@ fn click_commit(
     if cell.width() <= 0.0 {
         return false;
     }
-    let response = ui
-        .interact(cell, id, Sense::click())
+    let response = ui.interact(cell, id, Sense::click());
+    // Tab reaches this sensor, so a screen reader needs a name: the cell's text.
+    response.widget_info(|| WidgetInfo::new(egui::Role::Cell));
+    let response = response
+        .labelled_by(text_id)
         .on_hover_cursor(CursorIcon::PointingHand);
     let response = if copy_on_double_click {
         response.on_hover_text("Double-click to copy the full hash")
@@ -1447,6 +1569,9 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         let painter = ui
             .painter()
             .with_clip_rect(chip.rect.intersect(ui.clip_rect()));
+        // Over the window background, not the row's fill: the name keeps its
+        // contrast on a selected or hovered row.
+        painter.rect_filled(chip.rect, 4.0, palette.background);
         painter.rect_filled(
             chip.rect,
             4.0,
@@ -1471,6 +1596,8 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         }
     }
     // Painted text is invisible to accesskit unless the widget carries it.
+    // A click lights the branch's lane and another puts it out, so a screen
+    // reader hears a toggle button and whether it is pressed.
     let response = ui
         .interact(
             chip.rect,
@@ -1482,7 +1609,8 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         toggle_lit_branch(ui, view_id, &chip.name);
         clear_selected_commit(ui, view_id);
     }
-    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, chip.names.as_str()));
+    response
+        .widget_info(|| WidgetInfo::selected(egui::Role::Button, true, lit, chip.names.as_str()));
 }
 
 fn chip_fill(palette: &Palette, color: usize, current: bool, lit: bool) -> Color32 {
@@ -1627,15 +1755,6 @@ mod tests {
     }
 
     #[test]
-    fn titles_read_in_the_requested_order() {
-        let titles: Vec<_> = Column::ALL.iter().map(|column| column.title()).collect();
-        assert_eq!(
-            titles,
-            ["Branch", "Graph", "Commit Hash", "Commit Message", "Author"]
-        );
-    }
-
-    #[test]
     fn the_checked_out_branch_is_labeled_before_the_others() {
         let branches = [
             GraphBranch {
@@ -1682,9 +1801,10 @@ mod tests {
 
         assert_eq!(glow_alpha(0.0, 0.0), GLOW_ALPHA_PEAK);
         assert_eq!(glow_alpha(GLOW_PERIOD, GLOW_WAVELENGTH), GLOW_ALPHA_PEAK);
-        // Half a period moves the crest half a wavelength down the branch.
+        // A quarter period moves the crest a quarter wavelength down the
+        // branch. Half of each would read the same if it moved up.
         assert_eq!(
-            glow_alpha(GLOW_PERIOD / 2.0, GLOW_WAVELENGTH / 2.0),
+            glow_alpha(GLOW_PERIOD / 4.0, GLOW_WAVELENGTH / 4.0),
             GLOW_ALPHA_PEAK
         );
 
@@ -1710,8 +1830,8 @@ mod tests {
             "half a wavelength should be dark"
         );
         assert!(
-            (crest_lobe(GLOW_PERIOD / 2.0, GLOW_WAVELENGTH / 2.0) - 1.0).abs() < 1.0e-5,
-            "after half a period the spark is half a wavelength further down"
+            (crest_lobe(GLOW_PERIOD / 4.0, GLOW_WAVELENGTH / 4.0) - 1.0).abs() < 1.0e-5,
+            "after a quarter period the spark is a quarter wavelength further down"
         );
         // The same distance behind the spark is brighter than ahead of it.
         let ahead = crest_lobe(0.0, 36.0);

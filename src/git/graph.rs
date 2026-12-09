@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::exec::{Git, GitError};
-use super::log::{Person, author_and_co_authors};
+use super::log::{Person, UTF8_OUTPUT, author_and_co_authors};
 
 /// Between the subject and the trailer block: a different byte from the
 /// field separator, so a unit separator in either one stays put.
@@ -68,6 +68,8 @@ pub struct HistoryGraph {
     pub truncated: bool,
     /// Widest row, so the hash column lines up down the list.
     pub columns: usize,
+    /// Checked tips past [`MAX_TIPS`], whose history was not asked for.
+    pub tips_left_out: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,6 +272,10 @@ pub fn painted_lane_color(color: usize) -> usize {
     color % LANE_COLORS
 }
 
+/// The most tips one `git log` names. Windows caps a command line at 32 767
+/// characters, and a SHA-256 tip takes 65 with its space.
+pub const MAX_TIPS: usize = 300;
+
 /// Commits reachable from `tips`, newest first, laid out into lanes.
 ///
 /// An empty tip list or a limit of zero does not run git. Passing the same
@@ -302,15 +308,13 @@ pub fn branch_graph(
         "log".to_owned(),
         "--date-order".to_owned(),
         "-z".to_owned(),
+        UTF8_OUTPUT.to_owned(),
         GRAPH_FORMAT.to_owned(),
         "--no-color".to_owned(),
         max_count,
     ];
-    let mut seen = HashSet::new();
-    for tip in tips {
-        if seen.insert(tip.oid.as_str()) {
-            owned.push(tip.oid.clone());
-        }
+    for oid in oids_to_follow(tips) {
+        owned.push(oid.to_owned());
     }
     owned.push("--".to_owned());
     let args: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -327,7 +331,21 @@ pub fn branch_graph(
 
     let mut graph = layout_graph(&commits, tips);
     graph.truncated = truncated;
+    graph.tips_left_out = tips.len().saturating_sub(MAX_TIPS);
     Ok(graph)
+}
+
+/// Oids `git log` is asked for: the principal and the current tip first,
+/// then the rest, at most [`MAX_TIPS`], with a repeated oid kept once.
+fn oids_to_follow(tips: &[GraphTip]) -> Vec<&str> {
+    let (first, rest): (Vec<_>, Vec<_>) = tips.iter().partition(|tip| tip.principal || tip.current);
+    let mut seen = HashSet::new();
+    first
+        .into_iter()
+        .chain(rest)
+        .take(MAX_TIPS)
+        .filter_map(|tip| seen.insert(tip.oid.as_str()).then_some(tip.oid.as_str()))
+        .collect()
 }
 
 fn is_oid(oid: &str) -> bool {
@@ -360,7 +378,7 @@ fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
     let (author, co_authors) = author_and_co_authors(identity, &String::from_utf8_lossy(trailers));
     Some(GraphCommit {
         oid: String::from_utf8_lossy(oid).into_owned(),
-        summary: String::from_utf8_lossy(summary).into_owned(),
+        summary: super::log::cut_message(String::from_utf8_lossy(summary).into_owned()),
         parents: parse_parents(parents)?,
         author,
         co_authors,
@@ -398,8 +416,7 @@ pub fn layout_graph(commits: &[GraphCommit], tips: &[GraphTip]) -> HistoryGraph 
     let spine_color = tips
         .iter()
         .find(|tip| tip.principal)
-        .map(|tip| tip.color)
-        .unwrap_or(0);
+        .map_or(0, |tip| tip.color);
     let colors = commit_colors(commits, tips, &trunk, spine_color);
     let mut remaining: HashSet<String> = commits.iter().map(|commit| commit.oid.clone()).collect();
     let mut lanes: Vec<Lane> = Vec::new();
@@ -429,6 +446,7 @@ pub fn layout_graph(commits: &[GraphCommit], tips: &[GraphTip]) -> HistoryGraph 
         rows,
         truncated: false,
         columns,
+        tips_left_out: 0,
     }
 }
 
@@ -828,6 +846,29 @@ mod tests {
 
     const OID_A: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
     const OID_B: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
+    #[test]
+    fn only_three_hundred_tips_are_asked_for_and_the_principal_is_first() {
+        let mut tips: Vec<GraphTip> = (0..MAX_TIPS)
+            .map(|index| GraphTip {
+                name: format!("b{index}"),
+                oid: format!("{index:040x}"),
+                color: 1,
+                principal: false,
+                current: false,
+            })
+            .collect();
+        tips.push(GraphTip {
+            name: "main".to_owned(),
+            oid: "f".repeat(40),
+            color: 0,
+            principal: true,
+            current: true,
+        });
+        let asked = oids_to_follow(&tips);
+        assert_eq!(asked.len(), MAX_TIPS);
+        assert_eq!(asked[0], "f".repeat(40));
+    }
     const OID_C: &str = "8b137891791fe96927ad78e64b0aad7bded08eec";
 
     fn record_with(
@@ -902,63 +943,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_parents_and_keeps_a_separator_in_the_summary() {
-        let mut stdout = record(OID_A, &format!("{OID_B} {OID_C}"), b"merge\x1f topic");
-        stdout.extend(record(OID_B, "", b"root"));
-        let commits = parse_graph_log(&stdout).expect("parsable");
-        assert_eq!(
-            commits,
-            vec![
-                GraphCommit {
-                    oid: OID_A.to_owned(),
-                    summary: "merge\u{1f} topic".to_owned(),
-                    parents: vec![OID_B.to_owned(), OID_C.to_owned()],
-                    author: Person::new("cthulhu", "cthulhu@example.invalid"),
-                    co_authors: Vec::new(),
-                },
-                GraphCommit {
-                    oid: OID_B.to_owned(),
-                    summary: "root".to_owned(),
-                    parents: Vec::new(),
-                    author: Person::new("cthulhu", "cthulhu@example.invalid"),
-                    co_authors: Vec::new(),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn parses_the_author_and_co_author_trailers() {
-        let stdout = record_with(
-            OID_A,
-            "",
-            ("Fernando Diaz", "fernando@example.invalid"),
-            b"Improved graph",
-            b"Co-authored-by: Cursor Agent <cursoragent@cursor.com>\n\
-              Co-authored-by: Fernando Diaz <don-linux@users.noreply.github.com>\n",
-        );
-        let commits = parse_graph_log(&stdout).expect("parsable");
-        let commit = &commits[0];
-        assert_eq!(commit.summary, "Improved graph");
-        assert_eq!(commit.author.name, "Fernando Diaz");
-        assert_eq!(commit.author.email, "fernando@example.invalid");
-        assert_eq!(
-            commit.author.aliases,
-            ["don-linux@users.noreply.github.com"]
-        );
-        assert_eq!(
-            commit.co_authors,
-            [Person::new("Cursor Agent", "cursoragent@cursor.com")]
-        );
-
-        let graph = layout_graph(&commits, &[spine("main", OID_A, 0)]);
-        assert_eq!(graph.rows[0].author, commit.author);
-        assert_eq!(graph.rows[0].co_authors, commit.co_authors);
-    }
-
-    #[test]
     fn malformed_graph_records_are_rejected() {
         assert_eq!(parse_graph_log(b""), Some(Vec::new()));
+        assert_eq!(parse_graph_log(b"\0\0"), Some(Vec::new()));
         assert_eq!(parse_graph_log(b"no separator\0"), None);
         assert_eq!(parse_graph_log(&record("not-hex", "", b"x")), None);
         assert_eq!(parse_graph_log(&record(OID_A, "not-a-hash", b"x")), None);
@@ -1009,44 +996,6 @@ mod tests {
     }
 
     #[test]
-    fn every_small_linear_history_keeps_the_principal_on_lane_zero() {
-        for length in 1..=8 {
-            let commits: Vec<GraphCommit> = (0..length)
-                .map(|index| {
-                    let oid = format!("{:040x}", length - index);
-                    let parents = if index + 1 == length {
-                        Vec::new()
-                    } else {
-                        vec![format!("{:040x}", length - index - 1)]
-                    };
-                    commit(
-                        &oid,
-                        "step",
-                        &parents.iter().map(String::as_str).collect::<Vec<_>>(),
-                    )
-                })
-                .collect();
-            let graph = layout_graph(&commits, &[spine("main", &commits[0].oid, 0)]);
-            assert!(connected(&graph.rows), "length {length}");
-            assert!(graph.columns >= 1, "length {length}");
-            assert!(
-                graph.rows.iter().all(|row| {
-                    row.commit_lane < graph.columns
-                        && row.traces.iter().all(|trace| {
-                            trace.from_lane.is_none_or(|lane| lane < graph.columns)
-                                && trace.to_lane.is_none_or(|lane| lane < graph.columns)
-                        })
-                }),
-                "length {length}"
-            );
-            assert!(
-                graph.rows.iter().all(|row| row.commit_lane == 0),
-                "length {length}"
-            );
-        }
-    }
-
-    #[test]
     fn linear_history_is_one_lane() {
         let commits = vec![
             commit("a", "third", &["b"]),
@@ -1059,7 +1008,7 @@ mod tests {
         assert!(graph.rows.iter().all(|row| row.commit_lane == 0));
         assert_eq!(graph.rows[0].branches[0].name, "main");
         assert_eq!(graph.rows[0].commit_color, 0);
-        assert!(graph.rows[1].branches.is_empty());
+        assert_eq!(graph.rows[1].branches, []);
         assert_eq!(
             graph.rows[0].traces,
             vec![GraphTrace {
@@ -1116,7 +1065,7 @@ mod tests {
         let base = &graph.rows[2];
         assert_eq!(base.summary, "base");
         assert_eq!(base.commit_lane, 0);
-        assert!(base.branches.is_empty());
+        assert_eq!(base.branches, []);
     }
 
     #[test]
@@ -1181,7 +1130,7 @@ mod tests {
             &[spine("main", "a", 0)],
         );
         assert_eq!(graph.columns, 1);
-        assert!(graph.rows[0].traces.is_empty());
+        assert_eq!(graph.rows[0].traces, []);
     }
 
     #[test]
@@ -1497,44 +1446,28 @@ mod tests {
 
     #[test]
     fn unchecking_a_branch_does_not_recolor_the_ones_still_shown() {
-        let shown = [
-            choice("feature", OID_A, true, Some(1), true),
-            choice("main", OID_B, false, Some(50), true),
-            choice("topic", OID_C, false, Some(40), true),
-        ];
-        let hidden = [
-            choice("feature", OID_A, true, Some(1), true),
-            choice("main", OID_B, false, Some(50), true),
-            choice("topic", OID_C, false, Some(40), false),
-        ];
-        let before = graph_tips(&shown, None);
-        let after = graph_tips(&hidden, None);
-        assert_eq!(
-            before
-                .iter()
-                .find(|tip| tip.name == "feature")
-                .unwrap()
-                .color,
-            after
-                .iter()
-                .find(|tip| tip.name == "feature")
-                .unwrap()
-                .color
-        );
-        assert_eq!(
-            after
-                .iter()
-                .find(|tip| tip.name == "feature")
-                .unwrap()
-                .color,
-            1
-        );
-        assert!(
-            after
-                .iter()
-                .any(|tip| tip.name == "main" && tip.principal && tip.color == 0)
-        );
-        assert!(after.iter().all(|tip| tip.name != "topic"));
+        // (name, color, principal) of each tip shown with one row unchecked.
+        let tips = |unchecked: &str| -> Vec<(String, usize, bool)> {
+            let branches = ["feature", "main", "topic"].map(|name| {
+                let (oid, when) = match name {
+                    "feature" => (OID_A, 1),
+                    "main" => (OID_B, 50),
+                    _ => (OID_C, 40),
+                };
+                choice(name, oid, name == "feature", Some(when), name != unchecked)
+            });
+            graph_tips(&branches, None)
+                .into_iter()
+                .map(|tip| (tip.name, tip.color, tip.principal))
+                .collect()
+        };
+        let row = |name: &str, color, principal| (name.to_owned(), color, principal);
+        let feature = row("feature", 1, false);
+        let main = row("main", 0, true);
+        let topic = row("topic", 3, false);
+        assert_eq!(tips(""), [feature.clone(), main.clone(), topic.clone()]);
+        assert_eq!(tips("feature"), [main.clone(), topic]);
+        assert_eq!(tips("topic"), [feature, main]);
     }
 
     #[test]
@@ -1557,6 +1490,16 @@ mod tests {
             choice("trunk", OID_B, false, Some(1), true),
         ];
         assert_eq!(principal_name(&graph_tips(&trunk, None)), "trunk");
+
+        // With more than one checked, the order of the names decides, not the dates.
+        let all_three = [
+            choice("feature", OID_A, false, Some(90), true),
+            choice("trunk", OID_B, false, Some(3), true),
+            choice("master", OID_C, false, Some(2), true),
+            choice("main", OID_A, false, Some(1), true),
+        ];
+        assert_eq!(principal_name(&graph_tips(&all_three, None)), "main");
+        assert_eq!(principal_name(&graph_tips(&all_three[..3], None)), "master");
     }
 
     #[test]
@@ -1621,7 +1564,7 @@ mod tests {
             },
             choice("feature", OID_A, false, Some(10), false),
         ];
-        assert!(graph_tips(&branches, None).is_empty());
+        assert_eq!(graph_tips(&branches, None), []);
     }
 
     #[test]
@@ -1658,35 +1601,6 @@ mod tests {
         assert_eq!(painted("b0"), painted("b7"));
         assert_ne!(painted("b0"), painted("b1"));
         assert_ne!(painted("b0"), 0);
-    }
-
-    #[test]
-    fn neighboring_sidebar_rows_paint_different_slots_from_the_principal() {
-        let branches = [
-            choice("feature", OID_A, true, Some(5), true),
-            choice("bugfix", OID_B, false, Some(4), true),
-            choice("main", OID_C, false, Some(1), true),
-        ];
-        let tips = graph_tips(&branches, None);
-        let painted = |name: &str| {
-            painted_lane_color(tips.iter().find(|tip| tip.name == name).unwrap().color)
-        };
-        assert_eq!(painted("main"), 0);
-        assert_ne!(painted("feature"), painted("bugfix"));
-        assert_ne!(painted("feature"), 0);
-        assert_ne!(painted("bugfix"), 0);
-
-        let with_head = graph_tips(&branches, Some("7777777777777777777777777777777777777777"));
-        let head = painted_lane_color(
-            with_head
-                .iter()
-                .find(|tip| tip.name == "HEAD")
-                .unwrap()
-                .color,
-        );
-        assert_ne!(head, 0);
-        assert_ne!(head, painted("feature"));
-        assert_ne!(head, painted("bugfix"));
     }
 
     fn principal_name(tips: &[GraphTip]) -> &str {

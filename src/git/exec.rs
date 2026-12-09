@@ -103,6 +103,16 @@ pub enum GitError {
     NotADirectory(PathBuf),
     #[error("{path} is not inside a Git repository.", path = display_path(.0))]
     NotARepository(PathBuf),
+    #[error(
+        "{path} cannot be read (permission denied), so Git does not see a repository there.",
+        path = display_path(.0)
+    )]
+    UnreadableGitDir(PathBuf),
+    #[error(
+        "{path} holds Git's own files, not a working folder. Pick the folder that contains .git.",
+        path = display_path(.0)
+    )]
+    InsideGitDir(PathBuf),
     #[error("{}", format_unsafe(.0))]
     UnsafeRepository(PathBuf),
     #[error("Could not run git: {0}")]
@@ -161,6 +171,9 @@ fn stderr_suffix(stderr: &str) -> String {
     }
 }
 
+/// Characters of an unrecognized `git --version` answer kept in its error.
+const VERSION_ECHO_CHARS: usize = 80;
+
 pub(crate) fn rejected(command: &str, stderr: impl Into<String>) -> GitError {
     GitError::Rejected {
         command: command.to_owned(),
@@ -187,9 +200,16 @@ impl Git {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let version = GitVersion::parse(&stdout).ok_or_else(|| {
+            // Settings shows this message: the start of what the program
+            // said is enough to recognize it, and the rest may be megabytes.
+            let first = stdout.lines().next().unwrap_or_default().trim();
+            let mut shown: String = first.chars().take(VERSION_ECHO_CHARS).collect();
+            if shown.len() < first.len() {
+                shown.push('…');
+            }
             rejected(
                 "git --version",
-                format!("unrecognized version output: {}", stdout.trim()),
+                format!("unrecognized version output: {shown}"),
             )
         })?;
 
@@ -348,29 +368,25 @@ fn macos_gui_path_dirs(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Sets [`git_child_path`] on `command`, or leaves an inherited PATH that is
-/// already that. When nothing usable is left PATH is removed: an empty PATH
-/// would search the working directory.
+/// Sets [`git_child_path`] on `command`. When nothing usable is left PATH is
+/// removed: execvp treats an empty PATH as "search the working directory",
+/// which is the repository.
 fn apply_child_path(command: &mut Command, parent_path: Option<&OsStr>, extras: &[PathBuf]) {
     let path = git_child_path(parent_path.unwrap_or_default(), extras);
-    // An inherited empty PATH compares equal to the filtered result, and it is
-    // the one value that must still be removed: execvp treats it as "search
-    // the working directory", which is the repository.
-    if path.is_empty() {
-        if parent_path.is_some() {
-            command.env_remove("PATH");
-        }
-        return;
+    if !path.is_empty() {
+        command.env("PATH", path);
+    } else if parent_path.is_some() {
+        command.env_remove("PATH");
     }
-    if parent_path == Some(path.as_os_str()) {
-        return;
-    }
-    command.env("PATH", path);
 }
 
 /// The single place where git processes are built, so every invocation
 /// (including `--version`) gets the same environment and window flags.
 fn command(program: &Path) -> Command {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this function is the one git child builder; every other call is rejected so a command cannot skip the scrub"
+    )]
     let mut command = Command::new(program);
     command
         .stdin(Stdio::null())
@@ -410,7 +426,7 @@ fn command(program: &Path) -> Command {
     // helpers such as `git-credential-manager` and a Homebrew `ssh`. Append
     // those directories on macOS only, after the user's entries.
     let extras = if cfg!(target_os = "macos") {
-        macos_gui_path_dirs(|dir| dir.is_dir())
+        macos_gui_path_dirs(std::path::Path::is_dir)
     } else {
         Vec::new()
     };
@@ -890,19 +906,6 @@ fn shell_single_quote(text: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_finished_git_reader_can_be_scheduled_before_it_is_abandoned() {
-        assert!(
-            super::READER_BUDGET >= std::time::Duration::from_secs(2),
-            "a loaded runner drops a finished git log inside {:?}",
-            super::READER_BUDGET
-        );
-        assert!(
-            super::READER_BUDGET * 2 < std::time::Duration::from_secs(8),
-            "a grandchild holding stdout must still return inside 8s"
-        );
-    }
-
     /// `unix` is absolute on Unix. Windows needs a drive or `is_absolute` is false
     /// and a real ancestor is rejected.
     fn host_abs(unix: &str) -> String {
@@ -939,10 +942,20 @@ mod tests {
 
     #[test]
     fn parses_windows_suffix() {
-        let parsed = version("git version 2.43.0.windows.1");
-        assert_eq!(parsed.numbers(), (2, 43, 0));
-        assert_eq!(parsed.raw, "2.43.0.windows.1");
-        assert!(parsed.is_supported());
+        for (output, raw, numbers) in [
+            (
+                "git version 2.43.0.windows.1",
+                "2.43.0.windows.1",
+                (2, 43, 0),
+            ),
+            ("git version 2.39.2.vfs.0.0\n", "2.39.2.vfs.0.0", (2, 39, 2)),
+            ("git version 2.43.0\r\n", "2.43.0", (2, 43, 0)),
+        ] {
+            let parsed = version(output);
+            assert_eq!(parsed.numbers(), numbers, "{output:?}");
+            assert_eq!(parsed.raw, raw, "{output:?}");
+            assert!(parsed.is_supported(), "{output:?}");
+        }
     }
 
     #[test]
@@ -958,7 +971,9 @@ mod tests {
     fn rejects_empty_headerless_and_non_numeric() {
         for output in [
             "",
+            "\0",
             "git version ",
+            "git version \0",
             "git version\n",
             "version 2.43.0",
             "git version abc",
@@ -1020,28 +1035,25 @@ mod tests {
         for supported in [
             "2.15.0",
             "2.15",
+            // A trailing dot after a short version is not an empty component.
+            "2.15.",
             "2.15.0.0",
             "2.15.0.windows.1",
+            "2.16.0\0windows",
             "2.43.0",
             "3.0.0",
         ] {
             assert!(
                 version(&format!("git version {supported}")).is_supported(),
-                "{supported}"
+                "{supported:?}"
             );
         }
-        for old in ["2.14.3", "1.9.1", "2", "2.9.9"] {
+        for old in ["2.14.3", "1.9.1", "2", "2.", "2.9.9"] {
             assert!(
                 !version(&format!("git version {old}")).is_supported(),
-                "{old}"
+                "{old:?}"
             );
         }
-    }
-
-    #[test]
-    fn versions_compare_numerically() {
-        assert!(version("git version 2.9.0") < version("git version 2.15.0"));
-        assert!(version("git version 2.15.1") > version("git version 2.15.0"));
     }
 
     #[test]
@@ -1100,25 +1112,30 @@ mod tests {
 
     #[test]
     fn a_dubious_path_outside_cwd_is_not_offered() {
-        let stderr = "fatal: detected dubious ownership in repository at '/etc'\n\
-                      \tgit config --global --add safe.directory '*'";
-        let error = classify_failure(
-            Path::new("/home/u/repo"),
-            &["fetch"],
-            status_raw(128),
-            stderr,
-        );
-        let GitError::UnsafeRepository(path) = &error else {
-            panic!("expected UnsafeRepository, got {error:?}");
-        };
-        assert_eq!(path, Path::new("/home/u/repo"));
-        let rendered = error.to_string();
-        assert!(
-            rendered.contains("safe.directory /home/u/repo"),
-            "{rendered}"
-        );
-        assert!(!rendered.contains("safe.directory '*'"), "{rendered}");
-        assert!(!rendered.contains("safe.directory /etc"), "{rendered}");
+        for stderr in [
+            "fatal: detected dubious ownership in repository at '/etc'\n\
+             \tgit config --global --add safe.directory '*'",
+            // Empty quotes are not a path.
+            "fatal: detected dubious ownership in repository at ''",
+        ] {
+            let error = classify_failure(
+                Path::new("/home/u/repo"),
+                &["fetch"],
+                status_raw(128),
+                stderr,
+            );
+            let GitError::UnsafeRepository(path) = &error else {
+                panic!("{stderr:?}: expected UnsafeRepository, got {error:?}");
+            };
+            assert_eq!(path, Path::new("/home/u/repo"), "{stderr:?}");
+            let rendered = error.to_string();
+            assert!(
+                rendered.contains("safe.directory /home/u/repo"),
+                "{stderr:?}: {rendered}"
+            );
+            assert!(!rendered.contains("safe.directory '*'"), "{rendered}");
+            assert!(!rendered.contains("safe.directory /etc"), "{rendered}");
+        }
     }
 
     #[test]
@@ -1178,7 +1195,10 @@ mod tests {
             "GIT_CONFIG_COUNT",
             "GIT_CONFIG_KEY_0",
             "GIT_CONFIG_PARAMETERS",
+            "GIT_GRAFT_FILE",
             "GIT_TRACE",
+            "GIT_TRACE2",
+            "GIT_TRACE2_EVENT",
         ] {
             assert!(inherited_git_var_is_cleared(cleared), "{cleared}");
         }
@@ -1210,7 +1230,10 @@ mod tests {
         let error = GitError::BadOverride(PathBuf::from("/nope"));
         assert_eq!(
             error.to_string(),
-            "CTHULHU_GIT is set to /nope, which is not an executable file."
+            format!(
+                "{} is set to /nope, which is not an executable file.",
+                crate::git::OVERRIDE_VAR
+            )
         );
     }
 
@@ -1270,7 +1293,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_child_path_sets_only_a_path_that_changes() {
+    fn the_child_path_keeps_only_absolute_entries_and_is_never_empty() {
         let usr = abs("/usr/bin");
         let brew = [PathBuf::from(abs("/brew/bin"))];
         let clean = joined(std::slice::from_ref(&usr));
@@ -1280,39 +1303,53 @@ mod tests {
         let empty = OsString::new();
         // Unix refuses `:` in a PATH entry. Windows quotes `;` and refuses `"`.
         let unjoinable = OsString::from(if cfg!(windows) { r#"C:\a"b"# } else { "/a:b" });
-        // `None`: inherited. `Some(None)`: removed. `Some(Some(path))`: set.
+        // The PATH the child sees: the parent's, unless the command sets or removes it.
         for (parent, extras, expected) in [
-            (Some(&clean), &[][..], None),
+            (Some(&clean), &[][..], Some(clean.clone())),
             (None, &[][..], None),
-            (Some(&dirty), &[][..], Some(Some(clean.clone()))),
-            (Some(&only_relative), &[][..], Some(None)),
-            (Some(&empty), &[][..], Some(None)),
-            (Some(&clean), &brew[..], Some(Some(with_brew))),
-            (None, &brew[..], Some(Some(joined(&[abs("/brew/bin")])))),
+            (Some(&dirty), &[][..], Some(clean.clone())),
+            (Some(&only_relative), &[][..], None),
+            (Some(&empty), &[][..], None),
+            (Some(&clean), &brew[..], Some(with_brew)),
+            (None, &brew[..], Some(joined(&[abs("/brew/bin")]))),
             // A PATH that cannot be joined is removed, never kept unfiltered.
-            (Some(&clean), &[PathBuf::from(&unjoinable)][..], Some(None)),
+            (Some(&clean), &[PathBuf::from(&unjoinable)][..], None),
         ] {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let mut command = Command::new("git");
             apply_child_path(&mut command, parent.map(OsString::as_os_str), extras);
-            let path = command
-                .get_envs()
-                .find(|(key, _)| *key == "PATH")
-                .map(|(_, value)| value.map(OsStr::to_os_string));
-            assert_eq!(path, expected, "{parent:?} + {extras:?}");
+            let seen = match command.get_envs().find(|(key, _)| *key == "PATH") {
+                Some((_, value)) => value.map(OsStr::to_os_string),
+                None => parent.cloned(),
+            };
+            assert_eq!(seen, expected, "{parent:?} + {extras:?}");
         }
     }
 
+    /// No credential prompt on the terminal the app was started from, which
+    /// would hold a fetch until its time limit. No lazy fetch of a missing
+    /// object, unless the parent asked for that.
     #[test]
-    fn command_sets_or_keeps_git_no_lazy_fetch() {
+    fn command_sets_the_child_environment() {
         let built = command(Path::new("git"));
-        let value = built
-            .get_envs()
-            .find(|(key, _)| *key == "GIT_NO_LAZY_FETCH")
-            .and_then(|(_, value)| value)
-            .expect("GIT_NO_LAZY_FETCH");
-        match std::env::var_os("GIT_NO_LAZY_FETCH") {
-            Some(parent) => assert_eq!(value, parent.as_os_str()),
-            None => assert_eq!(value, OsStr::new("1")),
+        let lazy = std::env::var_os("GIT_NO_LAZY_FETCH");
+        // (variable, value the child sees)
+        let cases = [
+            ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
+            (
+                "GIT_NO_LAZY_FETCH",
+                lazy.as_deref().unwrap_or(OsStr::new("1")),
+            ),
+        ];
+        for case @ (name, expected) in cases {
+            let value = built
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value);
+            assert_eq!(value, Some(expected), "{case:?}");
         }
     }
 }

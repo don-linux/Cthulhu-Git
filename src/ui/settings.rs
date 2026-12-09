@@ -22,13 +22,13 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
 
-use super::Action;
 use super::fonts::{self, Face};
 use super::github_auth::{GitHubAuth, Notice, Stored, token_field_id};
 use super::icons::{self, Icon};
 use super::terminal::{self, Terminal};
 use super::theme::{self, Palette};
 use super::widgets;
+use super::{Action, SyncKind};
 
 const NAV_WIDTH: f32 = 260.0;
 const PAGE_WIDTH: f32 = 780.0;
@@ -68,9 +68,12 @@ pub struct SettingsView {
     pub api_status: ApiStatus,
     /// A folder dialog or a repository open is already in progress.
     pub busy: bool,
-    /// The settings file was read. When it was not, a token cannot be flagged
-    /// for the next launch.
-    pub settings_writable: bool,
+    /// A sync running against the repository underneath.
+    pub syncing: Option<SyncKind>,
+    /// Why the settings file was not read at startup. Every page says it,
+    /// since nothing changed here is saved, and a token cannot be flagged for
+    /// the next launch.
+    pub settings_unread: Option<String>,
     pub about: AboutInfo,
 }
 
@@ -102,7 +105,7 @@ impl AboutInfo {
     /// One block for a bug report. The repository URL is included as stored.
     pub fn copy_text(&self) -> String {
         format!(
-            "Cthulhu-Git {version}\nVersion date: {date}\nCommit: {commit}\nLicense: {license}\nGit: {git}\n{repository}",
+            "Cthulhu Git {version}\nVersion date: {date}\nCommit: {commit}\nLicense: {license}\nGit: {git}\n{repository}",
             version = self.version,
             date = self.version_date,
             commit = self.commit,
@@ -140,27 +143,11 @@ pub fn show(
                 if icons::icon_button(ui, Icon::ArrowLeft, palette.text, "Back").clicked() {
                     actions.push(Action::CloseSettings);
                 }
-                if icons::icon_button(ui, Icon::House, palette.text, "Open another repository")
-                    .clicked()
-                {
-                    actions.push(Action::Home);
-                }
-                let folder_tint = if view_state.busy {
-                    palette.text_muted
-                } else {
-                    palette.text
-                };
-                if icons::icon_button_enabled(
+                actions.extend(widgets::home_and_folder(
                     ui,
-                    Icon::Folder,
-                    folder_tint,
-                    "Open a folder",
-                    !view_state.busy,
-                )
-                .clicked()
-                {
-                    actions.push(Action::Browse);
-                }
+                    view_state.syncing,
+                    view_state.busy,
+                ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new("Settings")
@@ -212,38 +199,45 @@ pub fn show(
             .id_salt("settings-page")
             .auto_shrink(false)
             .show(ui, |ui| {
-                page_column(ui, |ui| match page {
-                    Page::Appearance => {
-                        appearance_page(ui, &palette, ui_font, &mut actions);
+                page_column(ui, |ui| {
+                    if let Some(unread) = &view_state.settings_unread {
+                        ui.add_space(PAGE_TOP);
+                        widgets::error_banner(ui, unread);
                     }
-                    Page::Terminal => {
-                        terminal_page(ui, &palette, terminal_font, &mut actions);
-                        if let Some(cwd) = cwd {
-                            section(ui, |ui| {
-                                centered_text(
-                                    ui,
-                                    RichText::new("Terminal Live Preview")
-                                        .size(SUBTITLE_SIZE)
-                                        .color(palette.text_muted),
-                                );
-                                shell_preview(ui, &palette, preview, cwd);
-                            });
+                    match page {
+                        Page::Appearance => {
+                            appearance_page(ui, &palette, ui_font, &mut actions);
                         }
+                        Page::Terminal => {
+                            terminal_page(ui, &palette, terminal_font, &mut actions);
+                            if let Some(cwd) = cwd {
+                                section(ui, |ui| {
+                                    centered_text(
+                                        ui,
+                                        RichText::new("Terminal Live Preview")
+                                            .size(SUBTITLE_SIZE)
+                                            .color(palette.text_muted),
+                                    );
+                                    shell_preview(ui, &palette, preview, cwd);
+                                });
+                            }
+                        }
+                        Page::History => {
+                            history_page(ui, &palette, view_state.author_avatars, &mut actions);
+                        }
+                        Page::GitHubAuth => {
+                            github_page(
+                                ui,
+                                &palette,
+                                github,
+                                &view_state.api_status,
+                                view_state.settings_unread.is_none(),
+                            );
+                        }
+                        Page::About => about_page(ui, &palette, &view_state.about),
                     }
-                    Page::History => {
-                        history_page(ui, &palette, view_state.author_avatars, &mut actions);
-                    }
-                    Page::GitHubAuth => {
-                        github_page(
-                            ui,
-                            &palette,
-                            github,
-                            &view_state.api_status,
-                            view_state.settings_writable,
-                        );
-                    }
-                    Page::About => about_page(ui, &palette, &view_state.about),
                 });
+                widgets::reveal_focus(ui);
             });
     });
 
@@ -476,7 +470,7 @@ fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
     ui.add_space(PAGE_TOP);
     centered_text(
         ui,
-        RichText::new("Cthulhu-Git")
+        RichText::new("Cthulhu Git")
             .size(TITLE_SIZE)
             .strong()
             .color(palette.text),
@@ -620,6 +614,12 @@ fn connected_login(login: Option<&str>, token_rejected: bool) -> Option<&str> {
     login.filter(|_| !token_rejected)
 }
 
+/// Whole minutes until the API is asked again, rounded up so the notice
+/// never says 0 while the pause lasts. `None` once it is over.
+fn pause_minutes(until: u64, now: u64) -> Option<u64> {
+    (until > now).then(|| (until - now).div_ceil(60))
+}
+
 fn github_page(
     ui: &mut Ui,
     palette: &Palette,
@@ -682,12 +682,12 @@ fn github_page(
         });
         ui.horizontal(|ui| {
             if text_button(ui, "Import from GitHub CLI", !busy)
-                .on_hover_text("Runs `gh auth token` and fills the field. Nothing is saved yet.")
+                .on_hover_text("Runs gh auth token and fills the field. Nothing is saved yet.")
                 .clicked()
             {
                 github.import_gh(ui.ctx());
             }
-            if cthulhu_git::github::token_from_env().is_some()
+            if github.has_env_token()
                 && text_button(ui, "Use GH_TOKEN", !busy)
                     .on_hover_text("Fills the field from GH_TOKEN or GITHUB_TOKEN.")
                     .clicked()
@@ -709,8 +709,9 @@ fn github_page(
             let limit = github
                 .rate()
                 .and_then(|rate| Some((rate.remaining?, rate.limit?)))
-                .map(|(remaining, limit)| format!(" · {remaining}/{limit} requests left this hour"))
-                .unwrap_or_default();
+                .map_or_default(|(remaining, limit)| {
+                    format!(" · {remaining}/{limit} requests left this hour")
+                });
             colored(
                 ui,
                 &format!("Connected as {login}{limit}"),
@@ -724,21 +725,17 @@ fn github_page(
                 palette.warning,
             );
         }
-        if let Some(until) = api.paused_until {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_secs())
-                .unwrap_or(0);
-            if until > now {
-                let minutes = (until - now).div_ceil(60);
-                colored(
-                    ui,
-                    &format!(
-                        "GitHub's rate limit was reached. The API is asked again in {minutes} min."
-                    ),
-                    palette.warning,
-                );
-            }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        if let Some(minutes) = api.paused_until.and_then(|until| pause_minutes(until, now)) {
+            colored(
+                ui,
+                &format!(
+                    "GitHub's rate limit was reached. The API is asked again in {minutes} min."
+                ),
+                palette.warning,
+            );
         }
         match github.notice() {
             Some(Notice::Info(text)) => help(ui, palette, text),
@@ -772,8 +769,9 @@ fn github_page(
         section_title(ui, palette, "Possible later with this token");
         for (feature, permission) in POSSIBLE_LATER {
             ui.horizontal_wrapped(|ui| {
+                // Aspekta, one of the interface fonts, has no bullet.
                 ui.label(
-                    RichText::new(format!("• {feature}"))
+                    RichText::new(format!("– {feature}"))
                         .size(BODY_SIZE)
                         .color(palette.text),
                 );
@@ -800,7 +798,7 @@ fn github_page(
 /// Pointer and keyboard are ignored.
 fn shell_preview(ui: &mut Ui, palette: &Palette, preview: &mut Option<Terminal>, cwd: &Path) {
     let row = terminal_row_height(ui);
-    let lines = terminal::preview_line_count(preview) as f32;
+    let lines = terminal::preview_line_count(preview.as_ref()) as f32;
     let size = Vec2::new(ui.available_width(), row * lines + PREVIEW_PAD * 2.0);
     let drawn = ui.allocate_ui(size, |ui| {
         ui.set_min_size(size);
@@ -999,13 +997,37 @@ fn card(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui)) {
 
 #[cfg(test)]
 mod tests {
-    use super::{connected_login, fonts, stale_font, stale_terminal};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use egui_kittest::kittest::NodeT;
+
+    use crate::ui::SyncKind;
+    use crate::ui::test_support::{
+        WINDOW_SIZE, assert_exact, button_covering, button_dump, describe_actions, drive_settings,
+        hover_tooltip, top_bar_buttons,
+    };
+
+    use super::{connected_login, fonts, pause_minutes, stale_font, stale_terminal};
 
     #[test]
     fn a_rejected_token_is_no_longer_connected() {
         assert_eq!(connected_login(Some("cthulhu"), false), Some("cthulhu"));
         assert_eq!(connected_login(Some("cthulhu"), true), None);
         assert_eq!(connected_login(None, false), None);
+    }
+
+    #[test]
+    fn the_rate_limit_notice_rounds_the_pause_up_and_ends_with_it() {
+        const NOW: u64 = 1_800_000_000;
+        for (case, until, minutes) in [
+            ("90 s left", NOW + 90, Some(2)),
+            ("5 min left", NOW + 300, Some(5)),
+            ("ended a minute ago", NOW - 60, None),
+            ("ends now", NOW, None),
+        ] {
+            assert_eq!(pause_minutes(until, NOW), minutes, "{case:?}");
+        }
     }
 
     #[test]
@@ -1025,5 +1047,88 @@ mod tests {
         let terminal = stale_terminal(Some("\u{202E}Fira Code")).expect("warning");
         assert_eq!(terminal, "Fira Code");
         assert!(!terminal.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn the_settings_folder_button_sits_right_of_home_and_browses() {
+        let busy = Rc::new(RefCell::new(false));
+        let syncing = Rc::new(RefCell::new(None));
+        let (mut harness, actions) = drive_settings(&busy, &syncing);
+        let row = top_bar_buttons(&harness);
+        assert!(
+            row.len() >= 3,
+            "settings top row has {} buttons\n{}",
+            row.len(),
+            button_dump(&harness)
+        );
+        assert_eq!(hover_tooltip(&mut harness, row[0]), "Back");
+        assert_eq!(
+            hover_tooltip(&mut harness, row[1]),
+            "Open another repository"
+        );
+        assert_eq!(hover_tooltip(&mut harness, row[2]), "Open a folder");
+        let row = top_bar_buttons(&harness);
+        assert!(
+            row[1].right() <= row[2].left() + 1.0,
+            "folder is not immediately right of home: {:?} then {:?}",
+            row[1],
+            row[2]
+        );
+        assert!(row[2].width() > 1.0, "folder width {:.2}", row[2].width());
+        assert!(
+            row[2].right() <= WINDOW_SIZE.x + 1.0,
+            "folder right {:.2}",
+            row[2].right()
+        );
+        button_covering(&harness, row[2]).click();
+        harness.step();
+        assert_exact(&actions.borrow(), &["Browse"]);
+
+        *busy.borrow_mut() = true;
+        harness.step();
+        let row = top_bar_buttons(&harness);
+        assert_eq!(
+            hover_tooltip(&mut harness, row[2]),
+            "A folder is already being opened."
+        );
+        {
+            let row = top_bar_buttons(&harness);
+            let folder = button_covering(&harness, row[2]);
+            assert!(folder.accesskit_node().is_disabled());
+            folder.click();
+        }
+        harness.step();
+        assert!(
+            actions.borrow().is_empty(),
+            "busy settings folder click emitted {}",
+            describe_actions(&actions.borrow())
+        );
+        let row = top_bar_buttons(&harness);
+        assert!(
+            button_covering(&harness, row[2])
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        // A sync on the repository underneath keeps Home and the folder from
+        // leaving it.
+        *busy.borrow_mut() = false;
+        *syncing.borrow_mut() = Some(SyncKind::Pull);
+        harness.step();
+        let row = top_bar_buttons(&harness);
+        for index in [1, 2] {
+            assert_eq!(
+                hover_tooltip(&mut harness, row[index]),
+                "Wait for the pull to finish.",
+                "settings button {index}"
+            );
+            button_covering(&harness, row[index]).click();
+            harness.step();
+            assert!(
+                actions.borrow().is_empty(),
+                "settings button {index} left the repository during a pull: {}",
+                describe_actions(&actions.borrow())
+            );
+        }
     }
 }

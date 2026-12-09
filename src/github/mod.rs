@@ -5,8 +5,6 @@
 //! to GitHub and Gravatar hosts, and the optional token only to
 //! `api.github.com`.
 
-#[cfg(test)]
-mod adversarial_tests;
 mod avatar_url;
 mod client;
 mod http;
@@ -23,6 +21,6 @@ pub use http::{HttpError, HttpResponse, MAX_BODY, Transport, USER_AGENT, UreqTra
 pub use remote::{GitHubRepo, github_repo, parse_github_url};
 pub use resolver::{ApiStatus, AvatarQuery, AvatarResolver, Candidates, RepoContext};
 pub use token::{
-    TOKEN_TEMPLATE_URL, Token, TokenStoreError, delete_token, gh_cli_token, load_token, save_token,
-    token_from_env,
+    Keychain, SecretStore, SystemKeychain, TOKEN_TEMPLATE_URL, Token, TokenStoreError,
+    gh_cli_token, token_from_env,
 };
