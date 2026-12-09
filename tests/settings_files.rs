@@ -1,4 +1,5 @@
-//! Adversarial checks for settings load and save.
+//! Loading and saving the settings file: hostile contents, symlinks,
+//! read-only folders and concurrent saves.
 //!
 //! Every path is under a `tempfile` directory. These tests never call
 //! `Settings::default_path()` and never touch the real config folder.
@@ -19,7 +20,7 @@ use tempfile::TempDir;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 fn temp_dir() -> TempDir {
-    TempDir::with_prefix("cthulhu-settings-adv-").expect("temp dir")
+    TempDir::with_prefix("cthulhu-settings-").expect("temp dir")
 }
 
 fn settings_path(dir: &TempDir) -> PathBuf {
@@ -130,7 +131,7 @@ impl Drop for RestoreMode<'_> {
 }
 
 #[test]
-fn utf8_bom_prefixed_object_loads() {
+fn a_utf8_bom_before_the_json_still_loads() {
     let dir = temp_dir();
     let path = settings_path(&dir);
     let mut bytes = b"\xEF\xBB\xBF".to_vec();
@@ -161,7 +162,7 @@ fn utf8_bom_prefixed_object_loads() {
 }
 
 #[test]
-fn null_recent_repositories_load_as_defaults() {
+fn a_null_recent_list_loads_empty() {
     let dir = temp_dir();
     let path = settings_path(&dir);
     // `null` on an option is "no value". `null` on the recent list is the same
@@ -181,8 +182,9 @@ fn null_recent_repositories_load_as_defaults() {
 }
 
 #[test]
-fn wrong_types_are_parse_errors_and_leave_bytes_unchanged() {
-    let samples: [&[u8]; 3] = [
+fn a_corrupt_or_mistyped_file_is_a_parse_error_left_as_is() {
+    let samples: [&[u8]; 4] = [
+        b"{ not json",
         br#"{ "theme": 1 }"#,
         br#"{ "recent_repositories": "/tmp/not-a-list" }"#,
         br#"{ "theme": 7, "recent_repositories": "nope" }"#,
@@ -209,7 +211,7 @@ fn wrong_types_are_parse_errors_and_leave_bytes_unchanged() {
 /// returns the settings that were just saved.
 #[cfg(unix)]
 #[test]
-fn save_replaces_settings_symlink_without_changing_outside_target() {
+fn saving_replaces_a_settings_symlink_without_writing_through_it() {
     let config = temp_dir();
     let outside = temp_dir();
     let path = config.path().join(FILE_NAME);
@@ -242,7 +244,7 @@ fn save_replaces_settings_symlink_without_changing_outside_target() {
 /// temp entry, leaves no temp file, and the settings path loads the new value.
 #[cfg(unix)]
 #[test]
-fn save_does_not_follow_temp_symlink_onto_outside_target() {
+fn saving_never_follows_a_planted_temp_symlink() {
     let config = temp_dir();
     let outside = temp_dir();
     let path = config.path().join(FILE_NAME);
@@ -283,7 +285,7 @@ fn save_does_not_follow_temp_symlink_onto_outside_target() {
 }
 
 #[test]
-fn directory_settings_path_is_read_or_write_error() {
+fn a_directory_at_the_settings_path_is_an_error() {
     let dir = temp_dir();
     let path = settings_path(&dir);
     fs::create_dir_all(&path).expect("settings path is a directory");
@@ -308,7 +310,7 @@ fn directory_settings_path_is_read_or_write_error() {
 
 #[cfg(unix)]
 #[test]
-fn unwritable_parent_directory_is_a_write_error() {
+fn a_read_only_folder_is_a_write_error() {
     let dir = temp_dir();
     let parent = dir.path().join("locked");
     fs::create_dir(&parent).expect("parent");
@@ -348,7 +350,7 @@ fn unwritable_parent_directory_is_a_write_error() {
 }
 
 #[test]
-fn stale_temp_file_is_overwritten_and_removed() {
+fn a_stale_temp_file_does_not_block_a_save() {
     let dir = temp_dir();
     let path = settings_path(&dir);
     let parent = path.parent().expect("parent");
@@ -368,7 +370,7 @@ fn stale_temp_file_is_overwritten_and_removed() {
 }
 
 #[test]
-fn concurrent_saves_leave_valid_json() {
+fn concurrent_saves_never_publish_torn_json() {
     // One 50-save burst often ends on a clean rename, which hides an earlier
     // torn publish. Repeat the burst so a shared temp file cannot slip through.
     const BURSTS: usize = 16;

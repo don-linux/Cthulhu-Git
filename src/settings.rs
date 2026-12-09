@@ -475,16 +475,6 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_file_is_an_error() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        fs::write(&path, "{ not json").expect("write");
-        let error = Settings::load_from(&path).expect_err("corrupt");
-        assert!(matches!(error, SettingsError::Parse(..)), "{error:?}");
-    }
-
-    #[test]
     fn missing_and_unknown_fields_are_tolerated() {
         let dir = TempDir::new().expect("temp dir");
         let path = settings_path(&dir);
