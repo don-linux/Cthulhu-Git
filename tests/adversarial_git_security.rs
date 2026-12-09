@@ -15,7 +15,7 @@ mod common;
 use std::env;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -260,19 +260,9 @@ fn probe_fake(path: &Path) -> Git {
     discover_with(&inputs).unwrap_or_else(|error| panic!("probe fake git: {error}"))
 }
 
-fn write_executable(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("script directory");
-    }
-    fs::write(path, body).expect("write script");
-    let mut permissions = fs::metadata(path).expect("script metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).expect("chmod script");
-}
-
 fn poke_script(dir: &Path, file_name: &str, marker: &Path) -> PathBuf {
     let path = dir.join(file_name);
-    write_executable(
+    common::write_executable(
         &path,
         &format!("#!/bin/sh\ntouch {}\n", common::sh_quote(marker)),
     );
@@ -281,7 +271,7 @@ fn poke_script(dir: &Path, file_name: &str, marker: &Path) -> PathBuf {
 
 fn editor_trap_script(dir: &Path, marker: &Path) -> PathBuf {
     let path = dir.join("editor-trap.sh");
-    write_executable(
+    common::write_executable(
         &path,
         &format!("#!/bin/sh\ntouch {}\nexit 1\n", common::sh_quote(marker)),
     );
@@ -1066,7 +1056,7 @@ fn repo_hooks_path_is_not_executed() {
         "reference-transaction",
         "fsmonitor-watchman",
     ] {
-        write_executable(&hooks.join(name), &body);
+        common::write_executable(&hooks.join(name), &body);
     }
     fixture.git(&[
         "config",
@@ -1295,7 +1285,7 @@ fn inherited_git_exec_path_does_not_run_dashed_commands() {
     let exec_dir = fixture.tmp.path().join("exec-path");
     let body = format!("#!/bin/sh\ntouch {}\n", common::sh_quote(&marker));
     for name in ["git-status", "git-rev-parse", "git-log"] {
-        write_executable(&exec_dir.join(name), &body);
+        common::write_executable(&exec_dir.join(name), &body);
     }
     let extra = [("GIT_EXEC_PATH", exec_dir.display().to_string())];
 
@@ -1795,7 +1785,7 @@ fn inherited_git_exec_path_cannot_run_remote_helper_on_fetch() {
     track_origin_main(&fixture);
     let marker = fixture.marker("remote-helper");
     let exec_dir = fixture.tmp.path().join("exec-path");
-    write_executable(
+    common::write_executable(
         &exec_dir.join("git-remote-https"),
         &format!("#!/bin/sh\ntouch {}\n", common::sh_quote(&marker)),
     );
@@ -2226,7 +2216,7 @@ fn write_passthrough_filter(path: &Path, marker: &Path, label: &str) {
         label,
         common::sh_quote(marker)
     );
-    write_executable(path, &body);
+    common::write_executable(path, &body);
 }
 
 fn write_stripping_clean(path: &Path, marker: &Path) {
@@ -2249,7 +2239,7 @@ fn write_stripping_clean(path: &Path, marker: &Path) {
          rm -f \"$payload\"\n\
          printf '%s\\n' clean >> {quoted}\n"
     );
-    write_executable(path, &body);
+    common::write_executable(path, &body);
 }
 
 fn write_post_checkout(dir: &Path, log: &Path, marker: &Path) {
@@ -2259,7 +2249,7 @@ fn write_post_checkout(dir: &Path, log: &Path, marker: &Path) {
         common::sh_quote(log),
         common::sh_quote(marker)
     );
-    write_executable(&dir.join("post-checkout"), &body);
+    common::write_executable(&dir.join("post-checkout"), &body);
 }
 
 fn assert_filter_appended(path: &Path, label: &str) {

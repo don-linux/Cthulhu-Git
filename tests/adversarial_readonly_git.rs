@@ -16,7 +16,7 @@ mod common;
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -95,16 +95,6 @@ fn probe_fake(path: &Path) -> cthulhu_git::git::Git {
         skip_paths: Vec::new(),
     };
     discover_with(&inputs).unwrap_or_else(|error| panic!("probe fake git: {error}"))
-}
-
-fn write_executable(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("script directory");
-    }
-    fs::write(path, body).expect("write script");
-    let mut permissions = fs::metadata(path).expect("script metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).expect("chmod script");
 }
 
 fn shell_single_quote(text: &str) -> String {
@@ -218,7 +208,7 @@ fn child_hover_and_file_diff_do_not_run_textconv() {
 
     let marker = scratch.path().join("textconv-marker");
     let script = scratch.path().join("pwn.sh");
-    write_executable(
+    common::write_executable(
         &script,
         &format!(
             "#!/bin/sh\nprintf 'pwned\\n' >> {}\ncat\n",

@@ -296,6 +296,21 @@ pub fn shared_script(name: &str, body: &str) -> PathBuf {
     path
 }
 
+/// Writes `body` to `path` with mode `0755`. The script is staged next to
+/// `path`, closed and renamed into place, as [`shared_script`] does: running
+/// a file still open for writing fails with `ETXTBSY`.
+pub fn write_executable(path: &Path, body: &str) {
+    let parent = path.parent().expect("script directory");
+    fs::create_dir_all(parent).expect("script directory");
+    let mut staged = tempfile::NamedTempFile::new_in(parent).expect("stage script");
+    staged.write_all(body.as_bytes()).expect("write script");
+    let staged = staged.into_temp_path();
+    set_executable(&staged);
+    staged
+        .persist(path)
+        .unwrap_or_else(|error| panic!("install {}: {error}", path.display()));
+}
+
 #[cfg(unix)]
 fn set_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
