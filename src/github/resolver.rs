@@ -532,8 +532,23 @@ mod tests {
             NOW,
         );
         assert!(resolver.status().token_rejected);
+        let other = RepoContext {
+            repo: GitHubRepo {
+                owner: "octo".to_owned(),
+                name: "other".to_owned(),
+            },
+            head: "bbb222".to_owned(),
+        };
+        resolver.candidates(
+            &AvatarQuery {
+                emails: &someone,
+                repo: Some(&other),
+                authored: None,
+            },
+            NOW,
+        );
         let requests = fake.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         let has_auth = |index: usize| {
             requests[index]
                 .1
@@ -542,6 +557,10 @@ mod tests {
         };
         assert!(has_auth(0));
         assert!(!has_auth(1));
+        assert!(
+            !has_auth(2),
+            "the next repository was asked with the token GitHub rejected"
+        );
     }
 
     #[test]
