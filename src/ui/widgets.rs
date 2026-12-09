@@ -115,6 +115,22 @@ pub fn secondary_button(ui: &mut Ui, text: &str, icon: Option<Icon>, enabled: bo
         .on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Scrolls the control that Tab just focused into view. egui does this for a
+/// `TextEdit` only, so Tab could move the focus below a scroll area's edge.
+/// Call it last inside a scroll area's contents. A control already in view,
+/// or one focused by a click, does not move.
+pub fn reveal_focus(ui: &Ui) {
+    let Some(id) = ui.memory(egui::Memory::focused) else {
+        return;
+    };
+    if let Some(response) = ui.ctx().read_response(id)
+        && response.gained_focus()
+        && ui.min_rect().intersects(response.rect)
+    {
+        response.scroll_to_me(None);
+    }
+}
+
 /// Tallest an error box grows before its text scrolls.
 const ERROR_BANNER_MAX_HEIGHT: f32 = 160.0;
 

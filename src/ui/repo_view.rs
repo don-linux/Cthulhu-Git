@@ -409,6 +409,7 @@ fn branches_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) {
                     .map(|tip| tip.color);
                 branch_row(ui, listed, lane, palette);
             }
+            widgets::reveal_focus(ui);
         });
 }
 
@@ -525,11 +526,13 @@ fn detail_panel(
         .id_salt(repo.view_id.with("detail"))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if let Some(oid) = selected.as_deref() {
+            let open = if let Some(oid) = selected.as_deref() {
                 paint_selected(ui, repo, palette, avatars, oid)
             } else {
                 paint_latest(ui, repo, palette, avatars)
-            }
+            };
+            widgets::reveal_focus(ui);
+            open
         })
         .inner;
     if open_changes

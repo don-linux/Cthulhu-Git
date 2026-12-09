@@ -237,6 +237,7 @@ pub fn show(
                         Page::About => about_page(ui, &palette, &view_state.about),
                     }
                 });
+                widgets::reveal_focus(ui);
             });
     });
 

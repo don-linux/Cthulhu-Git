@@ -268,6 +268,7 @@ fn file_list(ui: &mut Ui, changes: &mut Changes, palette: &Palette, height: f32)
                 if let Some(index) = clicked {
                     changes.select(index);
                 }
+                widgets::reveal_focus(ui);
             });
     });
 }

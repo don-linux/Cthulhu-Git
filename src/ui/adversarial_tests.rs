@@ -35,8 +35,8 @@ use std::thread;
 use std::time::Duration;
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, CommitGlance, Divergence, GraphCommit, GraphTip, Head, Person,
-    RepoGlance, RepoInfo, Upstream, layout_graph,
+    Branch, CommitDetail, CommitFile, CommitGlance, Divergence, GraphCommit, GraphTip, Head,
+    Person, RepoGlance, RepoInfo, Upstream, layout_graph,
 };
 use cthulhu_git::github::{ApiStatus, GitHubRepo};
 use cthulhu_git::settings::{HistoryColumns, Settings};
@@ -1867,6 +1867,150 @@ fn seed_latest_hover(repo: &mut OpenedRepo) {
         stats: None,
         tags: Vec::new(),
     });
+}
+
+/// egui scrolls a focused text field into view, and nothing else. Tab
+/// through every control: each one, once focused, is inside the window.
+#[test]
+fn tab_keeps_the_focused_control_in_the_window() {
+    let files: Vec<_> = (1..=60)
+        .map(|index| CommitFile {
+            path: format!("src/file_{index}.rs"),
+            previous: None,
+            insertions: Some(1),
+            deletions: Some(1),
+        })
+        .collect();
+    // A focused message line scrolls itself into view; a mail link does not.
+    let mob: Vec<_> = (1..=8)
+        .map(|index| Person::new(format!("Mob Member {index}"), "mob@example.invalid"))
+        .collect();
+
+    let busy = Rc::new(RefCell::new(false));
+    let syncing = Rc::new(RefCell::new(None));
+    let (settings, _) = drive_settings(&busy, &syncing);
+
+    // The smallest window stacks Home in one column; a wide one puts the
+    // recents beside the mark, in a list of their own.
+    let home = |size: egui::Vec2| {
+        let recent: Vec<_> = (1..=12)
+            .map(|index| PathBuf::from(format!("/repos/rlyeh-{index}")))
+            .collect();
+        Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(PIXELS_PER_POINT)
+            .build_ui(move |ui| {
+                let glances = HashMap::new();
+                let _ = home::show(
+                    ui,
+                    &HomeState {
+                        recent: &recent,
+                        glances: &glances,
+                        busy: false,
+                        opening: None,
+                        error: None,
+                        no_git: None,
+                        settings_unread: None,
+                    },
+                );
+            })
+    };
+
+    // Wide enough for every history column, short enough for both sidebars to scroll.
+    let mut branches = vec![listed_branch("main", true)];
+    branches.extend((1..60).map(|index| listed_branch(&format!("topic-{index:02}"), false)));
+    let mut repo = repo_at("tab", Head::Branch("main".to_owned()), branches);
+    if let Some(latest) = &mut repo.latest {
+        latest.co_authors.clone_from(&mob);
+    }
+    seed_latest_hover(&mut repo);
+    let latest = repo.latest.clone().expect("latest commit");
+    repo.hover.store_ready(cthulhu_git::git::CommitHover {
+        oid: latest.oid,
+        author: latest.author,
+        co_authors: mob,
+        authored_unix: 1_700_000_000,
+        authored_at: latest.authored_at,
+        message: "release".to_owned(),
+        files: files.clone(),
+        stats: None,
+        tags: Vec::new(),
+    });
+    let repository = Harness::builder()
+        .with_size(egui::Vec2::new(1600.0, 400.0))
+        .with_pixels_per_point(PIXELS_PER_POINT)
+        .build_ui(move |ui| {
+            let _ = show_repo(ui, &mut repo, true, true, false);
+        });
+
+    let oid = "c".repeat(40);
+    let mut changes = super::changes::Changes::new(oid, files);
+    let mut diffs = super::changes::DiffCache::default();
+    let palette = theme::DEFAULT_THEME.palette;
+    let modal = ui_harness(move |ui| {
+        let _ = super::changes::show(
+            ui.ctx(),
+            &mut changes,
+            &mut diffs,
+            Path::new("/no/such/cthulhu-repo"),
+            &palette,
+        );
+    });
+
+    let cases = [
+        ("Settings", settings),
+        ("Home with 12 recents", home(WINDOW_SIZE)),
+        (
+            "a wide Home with 12 recents",
+            home(egui::Vec2::new(1100.0, 400.0)),
+        ),
+        ("60 branches and a commit by 8 people", repository),
+        ("a commit of 60 files", modal),
+    ];
+    for (case, mut harness) in cases {
+        harness.step();
+        let window = harness.ctx.content_rect();
+        let below = harness
+            .query_all(
+                kittest::by()
+                    .predicate(|node| node.data().supports_action(egui::accesskit::Action::Focus)),
+            )
+            .filter(|node| !window.contains_rect(node.rect()))
+            .count();
+        assert!(below > 0, "{case}: every control starts in view");
+        let mut seen = Vec::new();
+        for press in 1..=200 {
+            harness.key_press(egui::Key::Tab);
+            harness.step();
+            harness.step();
+            let id = harness
+                .ctx
+                .memory(egui::Memory::focused)
+                .unwrap_or_else(|| panic!("{case}: Tab {press} focused nothing"));
+            if seen.contains(&id) {
+                break;
+            }
+            seen.push(id);
+            // The scroll is animated: give it half a second of frames.
+            let rect = |harness: &Harness<'_, ()>| {
+                harness
+                    .ctx
+                    .read_response(id)
+                    .map_or(egui::Rect::NOTHING, |response| response.rect)
+            };
+            for _ in 0..30 {
+                if window.contains_rect(rect(&harness)) {
+                    break;
+                }
+                harness.step();
+            }
+            assert!(
+                window.contains_rect(rect(&harness)),
+                "{case}: Tab {press} focused a control at {:?}, outside {window:?}",
+                rect(&harness)
+            );
+        }
+    }
 }
 
 /// Screen readers need a name on every control: anything that takes a

@@ -113,6 +113,7 @@ fn show_narrow(ui: &mut Ui, state: &HomeState<'_>) -> Option<Action> {
                 show_recents(ui, state, &mut action, false);
                 ui.add_space(24.0);
             });
+            widgets::reveal_focus(ui);
         });
     action
 }
@@ -209,7 +210,10 @@ fn show_recents(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>,
         ScrollArea::vertical()
             .id_salt("home-recents")
             .auto_shrink(false)
-            .show(ui, |ui| recent_cards(ui, state, action));
+            .show(ui, |ui| {
+                recent_cards(ui, state, action);
+                widgets::reveal_focus(ui);
+            });
     } else {
         recent_cards(ui, state, action);
     }
