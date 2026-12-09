@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git};
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, FontId, Frame, Label, Layout, Margin, RichText, ScrollArea,
-    Sense, Stroke, TextStyle, Ui, Vec2,
+    self, Align, Color32, CursorIcon, FontId, FontSelection, Frame, Label, Layout, Margin,
+    RichText, ScrollArea, Sense, Stroke, TextStyle, Ui, Vec2,
     text::{LayoutJob, TextFormat},
 };
 
@@ -218,9 +218,11 @@ pub fn show(
     }
     diffs.poll(ctx, root);
 
+    // egui moves a modal that is larger than the window but never shrinks it,
+    // so the floors stay below the app's 520×400 minimum window.
     let available = ctx.content_rect();
-    let width = (available.width() - 80.0).clamp(560.0, 1200.0);
-    let height = (available.height() - 80.0).clamp(320.0, 800.0);
+    let width = (available.width() - 80.0).clamp(280.0, 1200.0);
+    let height = (available.height() - 80.0).clamp(200.0, 800.0);
     let response = egui::Modal::new(egui::Id::unique(("commit-changes", changes.oid.as_str())))
         .frame(Frame::NONE)
         .backdrop_color(Color32::from_black_alpha(MODAL_BACKDROP_ALPHA))
@@ -296,12 +298,8 @@ fn file_row(ui: &mut Ui, palette: &Palette, file: &CommitFile, selected: bool) -
                             let path_width = (ui.available_width() - counts).max(0.0);
                             ui.scope(|ui| {
                                 ui.set_max_width(path_width);
-                                let label = match &file.previous {
-                                    Some(old) => format!("{old} → {}", file.path),
-                                    None => file.path.clone(),
-                                };
                                 ui.add(
-                                    Label::new(RichText::new(label).color(palette.text))
+                                    Label::new(row_text(ui, file, palette))
                                         .truncate()
                                         .selectable(false),
                                 );
@@ -318,6 +316,42 @@ fn file_row(ui: &mut Ui, palette: &Palette, file: &CommitFile, selected: bool) -
         response.clone().on_hover_cursor(CursorIcon::PointingHand)
     } else {
         response
+    }
+}
+
+/// The file name first, then its folder. The row is cut at its end, and with
+/// the whole path first every row of a deep tree read the same `src/main/…`.
+/// A rename names where the file was: its old name when only the name
+/// changed, its old path when it moved.
+fn row_text(ui: &Ui, file: &CommitFile, palette: &Palette) -> LayoutJob {
+    let (folder, name) = split_path(&file.path);
+    let mut head = name.to_owned();
+    if let Some(old) = &file.previous {
+        let (old_folder, old_name) = split_path(old);
+        let was = if old_folder == folder { old_name } else { old };
+        head = format!("{head} (was {was})");
+    }
+    let mut job = LayoutJob::default();
+    let mut append = |text: String, color: Color32| {
+        RichText::new(text).color(color).append_to(
+            &mut job,
+            ui.style(),
+            FontSelection::Default,
+            Align::Center,
+        );
+    };
+    append(head, palette.text);
+    if let Some(folder) = folder {
+        append(format!("  {folder}/"), palette.text_muted);
+    }
+    job
+}
+
+/// `(folder, name)` of a path git printed. git separates with `/` on every system.
+fn split_path(path: &str) -> (Option<&str>, &str) {
+    match path.rsplit_once('/') {
+        Some((folder, name)) => (Some(folder), name),
+        None => (None, path),
     }
 }
 
@@ -546,6 +580,83 @@ mod tests {
             cache.request(&key.0, &key.1, None);
             assert_eq!(cache.wanted.is_some(), asked, "case {index}");
             assert_eq!(cache.order.len(), cache.entries.len(), "case {index}");
+        }
+    }
+
+    /// 520×400 is the app's minimum window. A 560-point floor on the modal
+    /// spilled it past both sides there. A deep path cut at its end left only
+    /// `src/main/java/…` on every row.
+    #[test]
+    fn the_modal_fits_the_window_and_lists_each_file_by_name() {
+        let file = |path: &str, previous: Option<&str>| CommitFile {
+            path: path.to_owned(),
+            previous: previous.map(str::to_owned),
+            insertions: Some(1),
+            deletions: Some(1),
+        };
+        // (file, its row)
+        let rows = [
+            (
+                file("src/main/java/com/acme/billing/InvoiceService.java", None),
+                "InvoiceService.java  src/main/java/com/acme/billing/",
+            ),
+            (
+                file("guide/setup.md", Some("docs/install.md")),
+                "setup.md (was docs/install.md)  guide/",
+            ),
+            (
+                file("docs/new.md", Some("docs/old.md")),
+                "new.md (was old.md)  docs/",
+            ),
+            (file("README.md", Some("README")), "README.md (was README)"),
+        ];
+        let oid = "c".repeat(40);
+        let lines = (1..=200)
+            .map(|number| DiffLine {
+                kind: DiffKind::Added,
+                old: None,
+                new: Some(number),
+                text: format!("line {number}"),
+            })
+            .collect();
+        let diff = FileDiff {
+            notice: None,
+            columns: 8,
+            lines,
+        };
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        for size in [Vec2::new(520.0, 400.0), Vec2::new(1280.0, 800.0)] {
+            let mut changes =
+                Changes::new(oid.clone(), rows.iter().map(|row| row.0.clone()).collect());
+            let mut diffs = DiffCache::default();
+            diffs.store_ready(&oid, &rows[0].0.path, diff.clone());
+            let harness = egui_kittest::Harness::builder()
+                .with_size(size)
+                .build_ui(|ui| {
+                    let _ = show(
+                        ui.ctx(),
+                        &mut changes,
+                        &mut diffs,
+                        Path::new("/no/such/cthulhu-repo"),
+                        &palette,
+                    );
+                });
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let title = format!("Changes · {}", git::short_oid(&oid));
+            for label in [title.as_str(), "line 1"]
+                .into_iter()
+                .chain(rows.iter().map(|row| row.1))
+            {
+                let rect = harness.get_by_label(label).rect();
+                assert!(
+                    window.contains_rect(rect),
+                    "{size:?}: {label:?} at {rect:?} is outside the window"
+                );
+            }
+            assert!(
+                harness.query_by_label("line 200").is_none(),
+                "{size:?}: the diff grew to its last line instead of scrolling"
+            );
         }
     }
 
