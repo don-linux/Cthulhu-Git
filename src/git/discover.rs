@@ -556,9 +556,9 @@ mod tests {
 
     #[test]
     fn from_env_skips_usr_bin_git_only_on_macos() {
-        let skips = DiscoverInputs::from_env().skip_paths;
+        let skips = path_skips_from_env();
         if cfg!(target_os = "macos") {
-            assert_eq!(skips, vec![PathBuf::from(MACOS_SHIM_GIT)]);
+            assert_eq!(skips, [Path::new("/usr/bin/git")]);
         } else {
             assert!(skips.is_empty(), "{skips:?}");
         }
