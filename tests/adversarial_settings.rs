@@ -7,7 +7,6 @@
 mod common;
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -96,17 +95,22 @@ impl Drop for Finish<'_> {
     }
 }
 
+/// Every save in the race remembers a repository, and a missing file loads
+/// as the defaults, so an empty list means the reader found no file.
 fn note_if_torn(path: &Path, torn: &Mutex<Option<String>>) {
     match Settings::load_from(path) {
         Ok(settings) => {
-            if settings.recent_repositories.len() > MAX_RECENT_REPOSITORIES {
+            let recent = settings.recent_repositories.len();
+            if recent > MAX_RECENT_REPOSITORIES {
                 flag_torn(
                     torn,
-                    &format!(
-                        "recent list longer than {MAX_RECENT_REPOSITORIES}: {}",
-                        settings.recent_repositories.len()
-                    ),
+                    &format!("recent list longer than {MAX_RECENT_REPOSITORIES}: {recent}"),
                 );
+            }
+            // rename(2) replaces the file in one step, so a Unix reader
+            // never finds it missing.
+            if recent == 0 && cfg!(unix) {
+                flag_torn(torn, "the settings file was missing during a save");
             }
         }
         Err(error @ SettingsError::Parse(_, _)) => {
@@ -117,8 +121,6 @@ fn note_if_torn(path: &Path, torn: &Mutex<Option<String>>) {
                 &format!("{error}; len {} sample {sample:?}", bytes.len()),
             );
         }
-        Err(SettingsError::Read(_, error))
-            if error.kind() == ErrorKind::NotFound || error.kind() == ErrorKind::Interrupted => {}
         Err(error) => flag_torn(torn, &error.to_string()),
     }
 }
@@ -428,7 +430,9 @@ fn concurrent_saves_leave_valid_json() {
     const BURSTS: usize = 16;
     let dir = temp_dir();
     let path = settings_path(&dir);
-    Settings::default().save_to(&path).expect("seed");
+    let mut seed = Settings::default();
+    seed.remember_repository(Path::new("/seed"));
+    seed.save_to(&path).expect("seed");
 
     let start = Barrier::new(2);
     let finished = AtomicUsize::new(0);
