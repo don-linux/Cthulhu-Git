@@ -2024,6 +2024,74 @@ fn clicking_another_message_switches_the_selected_commit() {
     );
 }
 
+/// Only the rows in view exist as widgets, so Tab cannot reach the rest.
+/// Up and Down on a focused hash or message cell choose the next commit,
+/// keep the focus in that column and bring the row into view.
+#[test]
+fn arrow_keys_walk_the_selection_past_the_visible_rows() {
+    let oid = |index: usize| format!("{index:02x}{}", "e".repeat(38));
+    for case in ["message", "hash"] {
+        let label = |index: usize| match case {
+            "hash" => short_oid(&oid(index)).to_owned(),
+            _ => format!("row-{index:02}"),
+        };
+        let commits: Vec<FixtureCommit> = (0..60)
+            .map(|index| FixtureCommit {
+                oid: oid(index),
+                summary: format!("row-{index:02}"),
+            })
+            .collect();
+        let mut harness = harness(
+            history_window(),
+            screen(
+                opened("arrow-history", &commits, false),
+                HistoryColumns::default(),
+                false,
+                true,
+            ),
+        );
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::Cell, &label(0)).focus();
+        settle(&mut harness);
+        // Rows scroll under the column titles.
+        let visible = egui::Rect::from_x_y_ranges(
+            harness.ctx.content_rect().x_range(),
+            header_title(&harness, "Commit Message").bottom()..=HEIGHT,
+        );
+        for (key, presses, row) in [
+            (egui::Key::ArrowDown, 70, 59),
+            (egui::Key::ArrowUp, 20, 39),
+            (egui::Key::ArrowUp, 70, 0),
+        ] {
+            // One frame per press. A screen reader follows the focus, so it
+            // must not visit another widget on the way.
+            for _ in 0..presses {
+                harness.key_press(key);
+                settle(&mut harness);
+                assert!(
+                    harness
+                        .query_all_by_role(Role::Cell)
+                        .any(|node| node.is_focused()),
+                    "{case}: {key:?} moved the focus out of the history"
+                );
+            }
+            settle(&mut harness);
+            assert_selected(&harness, &oid(row));
+            let text = label(row);
+            let cell = harness.get_by_role_and_label(Role::Cell, &text);
+            assert!(
+                cell.is_focused(),
+                "{case}: after {presses} × {key:?} row {row} lost the focus"
+            );
+            assert!(
+                visible.contains_rect(cell.rect()),
+                "{case}: row {row} is at {:?}, outside {visible:?}",
+                cell.rect()
+            );
+        }
+    }
+}
+
 #[test]
 fn clicking_the_graph_leaves_the_selected_commit() {
     let (repo, newer, _) = two_commits();

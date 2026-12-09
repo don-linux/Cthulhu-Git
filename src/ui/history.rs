@@ -395,6 +395,7 @@ pub fn show(
                 time,
                 selected,
                 reveal_detail: false,
+                focused: None,
             };
             // Where the rows were placed this frame. The scroll area's returned
             // offset already includes this frame's wheel and scrollbar input,
@@ -414,6 +415,9 @@ pub fn show(
                     }
                     for (offset, row) in rows[range].iter().enumerate() {
                         history_row(ui, row, &layout, row_height, start + offset, &mut cells);
+                    }
+                    if let Some(cell) = cells.focused.take() {
+                        walk_rows(ui, rows, start, row_height, &cell, &mut cells);
                     }
                 });
             ui.ctx()
@@ -613,7 +617,17 @@ struct RowContext<'a> {
     selected: Option<String>,
     /// Set when this frame chooses a commit that was not already chosen.
     reveal_detail: bool,
+    /// The hash or message cell that has the keyboard focus, once drawn.
+    focused: Option<FocusedCell>,
 }
+
+struct FocusedCell {
+    index: usize,
+    sensor: &'static str,
+    row: Rect,
+}
+
+const ROW_SENSORS: [&str; 2] = ["pick-hash", "pick-message"];
 
 /// Branch whose lane is lit. The name is what the tag toggles; the color is
 /// the lane strokes the crest travels along.
@@ -645,7 +659,7 @@ fn history_row(
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let row_id = ui.scope_id().with(("history-row", row.oid.as_str()));
+    let row_id = row_id(ui, &row.oid);
     let palette = cx.palette;
     // The pointer, not a hover widget: the hash and message click sensors sit
     // on top of the row and must not take this highlight away.
@@ -731,6 +745,7 @@ fn history_row(
     // The card opens from Author only. A row is wide, and a card on every
     // column would follow the pointer across the whole commit. A click here
     // leaves the chosen commit and returns the sidebar to the latest one.
+    // It takes no focus: that would be one more Tab stop on every row.
     let author = ui.interact(
         layout.cell(rect, Column::Author),
         row_id.with("card"),
@@ -774,6 +789,87 @@ fn history_row(
     ) {
         cx.reveal_detail = true;
     }
+
+    let target_id = focus_target_id(cx.view_id);
+    if let Some((oid, sensor)) = ui
+        .ctx()
+        .data(|data| data.get_temp::<FocusTarget>(target_id))
+        && oid == row.oid
+    {
+        ui.memory_mut(|memory| memory.request_focus(row_id.with(sensor)));
+        ui.ctx()
+            .data_mut(|data| data.remove::<FocusTarget>(target_id));
+    }
+    let focused = ui.memory(egui::Memory::focused);
+    if let Some(sensor) = ROW_SENSORS
+        .into_iter()
+        .find(|sensor| focused == Some(row_id.with(*sensor)))
+    {
+        cx.focused = Some(FocusedCell {
+            index: row_index,
+            sensor,
+            row: rect,
+        });
+    }
+}
+
+/// A cell that Up or Down moved to: the commit and its sensor. It takes the
+/// focus when its row is drawn, on the next frame: egui drops the focus of a
+/// widget missing from a frame.
+type FocusTarget = (String, &'static str);
+
+fn focus_target_id(view_id: Id) -> Id {
+    view_id.with("history-focus-target")
+}
+
+/// Rings the focused row, and moves the selection and the focus with Up and
+/// Down. `start` is the index of the first row drawn in `ui`.
+fn walk_rows(
+    ui: &mut Ui,
+    rows: &[GraphRow],
+    start: usize,
+    row_height: f32,
+    cell: &FocusedCell,
+    cx: &mut RowContext<'_>,
+) {
+    // egui paints a focused widget with this stroke; a row sensor is not an
+    // egui widget and would otherwise show nothing.
+    ui.painter().rect_stroke(
+        cell.row.intersect(ui.clip_rect()),
+        0.0,
+        ui.visuals().widgets.active.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let by = ui.input_mut(|input| {
+        let down = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+        let up = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+        down.cast_signed() - up.cast_signed()
+    });
+    if by == 0 {
+        return;
+    }
+    // egui would also move the focus to whatever widget sits above or below.
+    ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+    let target = cell.index.saturating_add_signed(by).min(rows.len() - 1);
+    let oid = rows[target].oid.as_str();
+    // The list jumps to the row: an animation would trail behind a held key.
+    let top = ui.max_rect().top() + (target as f32 - start as f32) * row_height;
+    ui.scroll_to_rect_animation(
+        Rect::from_x_y_ranges(ui.clip_rect().x_range(), top..=top + row_height),
+        None,
+        egui::style::ScrollAnimation::none(),
+    );
+    ui.ctx().data_mut(|data| {
+        data.insert_temp::<FocusTarget>(focus_target_id(cx.view_id), (oid.to_owned(), cell.sensor));
+    });
+    ui.ctx().request_repaint();
+    if select_commit(ui, cx.view_id, oid) {
+        cx.reveal_detail = true;
+    }
+}
+
+fn row_id(ui: &Ui, oid: &str) -> Id {
+    ui.scope_id().with(("history-row", oid))
 }
 
 /// One line, ellipsized to `max_width`.
