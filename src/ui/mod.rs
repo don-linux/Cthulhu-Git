@@ -1,11 +1,11 @@
 //! The window: a home screen, a repository view, and a settings screen.
 //!
 //! On launch, a folder passed on the command line opens first, then the last
-//! repository from the settings, otherwise the home screen shows. The
-//! repository chrome is ready before the window appears; the history graph
-//! follows on the worker. A later open stays on a worker because the window
-//! is visible then. Settings are described in `docs/SETTINGS.md`, themes in
-//! `docs/THEMES.md`, bundled faces in `docs/FONTS.md`.
+//! repository from the settings, otherwise the home screen shows. Every open
+//! runs on a worker; at launch the window waits a moment for it, so a quick
+//! open is the first frame. The history graph follows on another worker.
+//! Settings are described in `docs/SETTINGS.md`, themes in `docs/THEMES.md`,
+//! bundled faces in `docs/FONTS.md`.
 
 #[cfg(test)]
 mod adversarial_tests;
@@ -32,7 +32,7 @@ mod widgets;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -50,6 +50,13 @@ use github_auth::GitHubAuth;
 
 /// Newest commits read for the branch graph; the view says when there are more.
 const HISTORY_LIMIT: usize = 1000;
+
+/// How long launch waits for the first open while eframe keeps the window
+/// hidden. A quick open is installed by then, so the first frame is the
+/// repository, not Home. Counting the commits of many branches in a long
+/// history takes seconds, and a window hidden that long looks like a launch
+/// that failed: it shows Home opening the folder instead.
+const STARTUP_OPEN_WAIT: Duration = Duration::from_secs(1);
 
 pub struct OpenedRepo {
     pub info: RepoInfo,
@@ -252,16 +259,8 @@ impl CthulhuApp {
             was_home: false,
         };
         if let Some(path) = startup {
-            // The window stays hidden until the first frame is painted.
-            // Finishing this open here means that frame is the repository
-            // chrome, or the home screen with the error. The history graph
-            // follows on the worker and is not part of that wait. A later
-            // open stays on a worker thread: the window is visible then,
-            // and blocking it would freeze the UI.
-            let result = load(&path);
-            if app.finish_open(&path, result) {
-                app.start_open_graph(ctx);
-            }
+            app.open(ctx, path);
+            app.poll_opening(ctx, STARTUP_OPEN_WAIT);
         }
         app
     }
@@ -393,14 +392,15 @@ impl CthulhuApp {
         self.font_preview = None;
     }
 
-    fn poll_opening(&mut self, ctx: &egui::Context) {
+    /// Installs the open's result if it arrives within `wait`.
+    fn poll_opening(&mut self, ctx: &egui::Context, wait: Duration) {
         let Some(opening) = &self.opening else {
             return;
         };
-        let result = match opening.receiver.try_recv() {
+        let result = match opening.receiver.recv_timeout(wait) {
             Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
+            Err(RecvTimeoutError::Timeout) => return,
+            Err(RecvTimeoutError::Disconnected) => {
                 // A worker that died says nothing about the folder: it stays
                 // the last repository.
                 self.opening = None;
@@ -590,7 +590,7 @@ impl eframe::App for CthulhuApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.poll_opening(ui.ctx());
+        self.poll_opening(ui.ctx(), Duration::ZERO);
         self.poll_graph();
         self.poll_sync();
         self.poll_picker(ui.ctx());

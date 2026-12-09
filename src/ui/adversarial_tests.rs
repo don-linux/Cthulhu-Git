@@ -2557,6 +2557,7 @@ const FAKE_GIT_SCRIPT: &str = r#"#!/bin/sh
 # `log -1` is the latest-commit read and must not take either path.
 # Sidecars, next to the invoked symlink: .mode .subject .message .sleep .failtext .paths .hits
 # .feature (a second branch, `feature`, on the same commit)
+# .openwait (seconds `for-each-ref` sleeps, so the open is slow)
 
 if [ "${1-}" = "--version" ]; then
   echo "git version 2.43.0"
@@ -2716,6 +2717,9 @@ case "$subcommand" in
     exit 0
     ;;
   for-each-ref)
+    if [ -f "$0.openwait" ]; then
+      sleep "$(cat "$0.openwait")"
+    fi
     printf '%s\037%s\037%s\037%s\037%s\037%s\n' main "$OID" "" "" "" 1700000000
     if [ -f "$0.feature" ]; then
       printf '%s\037%s\037%s\037%s\037%s\037%s\n' feature "$OID" "" "" "" 1700000000
@@ -3381,6 +3385,49 @@ fn second_open_supersedes_inflight_graph() {
     assert_history_contains(&link, &first);
     assert_history_contains(&link, &second);
     println!("CHILD_OK second_open_supersedes");
+}
+
+/// Launch waits for a quick open, so the first frame is the repository, and
+/// shows the window on Home while a slow one runs.
+#[cfg(unix)]
+#[test]
+fn adversarial_launch_shows_the_window_while_a_slow_open_runs() {
+    let fake = FakeGit::install();
+    let output = reexec_with_fake(&child_name("child_slow_launch"), &fake);
+    assert_child_ok(&output, "CHILD_OK slow_launch");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "child of adversarial_launch_shows_the_window_while_a_slow_open_runs; isolated config"]
+fn child_slow_launch() {
+    if !spawned() {
+        return;
+    }
+    let link = fake_from_env();
+    let (_tmp, root) = repo_dir("launch-repo");
+    write_single_case(&link, "ok", "row-launch", "detail-launch");
+    // (for-each-ref sleeps, seconds; opened before the first frame)
+    for case @ (openwait, installed) in [(None, true), (Some("3"), false)] {
+        if let Some(seconds) = openwait {
+            fs::write(sidecar(&link, ".openwait"), seconds).expect("openwait sidecar");
+        }
+        let mut harness = app_harness(Some(root.clone()));
+        let state = harness.state();
+        assert_eq!(state.opening.is_none(), installed, "{case:?}");
+        assert_eq!(
+            matches!(state.screen, Screen::Repo(_)),
+            installed,
+            "{case:?}"
+        );
+        if !installed {
+            harness.step();
+            assert_text(&harness, "Opening launch-repo…");
+            settle_open(&mut harness);
+        }
+        assert_repo(&harness, "launch-repo");
+    }
+    println!("CHILD_OK slow_launch");
 }
 
 /// A failed open and a new selection both leave the history log in flight
