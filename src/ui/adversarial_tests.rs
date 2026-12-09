@@ -860,9 +860,16 @@ fn assert_only_checkout(actions: &[Action], name: &str) {
     assert_eq!(got.as_bytes(), name.as_bytes(), "checkout payload bytes");
 }
 
-fn selected_or_disabled(node: &egui_kittest::Node<'_>) -> bool {
-    let access = node.accesskit_node();
-    access.toggled() == Some(egui::accesskit::Toggled::True) || access.is_disabled()
+/// The menu marks the current branch as selected, and no other.
+fn assert_marked_current(harness: &Harness<'_, ()>, current: &str, other: &str) {
+    for (name, marked) in [(current, true), (other, false)] {
+        let toggled = menu_row(harness, name).accesskit_node().toggled();
+        assert_eq!(
+            toggled == Some(egui::accesskit::Toggled::True),
+            marked,
+            "{name} row toggled={toggled:?}"
+        );
+    }
 }
 
 fn on_screen(rect: egui::Rect) -> bool {
@@ -2493,16 +2500,8 @@ fn the_branch_menu_checks_out_another_branch_and_not_the_current_one() {
     );
     open_branch_menu(&mut harness, "feature");
     assert_no_checkout(&actions.borrow());
-    {
-        let current = menu_row(&harness, "main");
-        assert!(
-            selected_or_disabled(&current),
-            "current row toggled={:?} disabled={}",
-            current.accesskit_node().toggled(),
-            current.accesskit_node().is_disabled()
-        );
-        click_menu_row(&mut harness, "feature");
-    }
+    assert_marked_current(&harness, "main", "feature");
+    click_menu_row(&mut harness, "feature");
     assert_only_checkout(&actions.borrow(), "feature");
 
     // The selected row is its own open. A second click in the same harness
@@ -2615,16 +2614,8 @@ fn detached_and_unborn_heads_still_list_other_branches() {
     );
     open_branch_menu(&mut harness, "feature");
     assert_no_checkout(&actions.borrow());
-    {
-        let current = menu_row(&harness, "new");
-        assert!(
-            selected_or_disabled(&current),
-            "unborn row toggled={:?} disabled={}",
-            current.accesskit_node().toggled(),
-            current.accesskit_node().is_disabled()
-        );
-        click_menu_row(&mut harness, "feature");
-    }
+    assert_marked_current(&harness, "new", "feature");
+    click_menu_row(&mut harness, "feature");
     assert_only_checkout(&actions.borrow(), "feature");
 
     let (mut harness, _drive, actions) = drive_repo(closed_repo(repo_at(
