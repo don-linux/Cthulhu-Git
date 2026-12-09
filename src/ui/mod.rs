@@ -8,6 +8,7 @@
 //! bundled faces in `docs/FONTS.md`.
 
 #[cfg(test)]
+#[cfg(unix)]
 mod app_tests;
 mod avatars;
 mod changes;

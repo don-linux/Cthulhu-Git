@@ -3,7 +3,8 @@
 //!
 //! Anything that constructs [`CthulhuApp`] runs in a child process whose
 //! `XDG_CONFIG_HOME` and `HOME` are fresh temporary directories. The parent
-//! process never reads or writes the real settings file.
+//! process never reads or writes the real settings file. Unix only: those
+//! variables do not move the settings folder on Windows.
 //!
 //! Opening a repository shows a spinner, which repaints forever.
 //! [`Harness::run`](egui_kittest::Harness::run) is not used; settle with
@@ -17,15 +18,12 @@
 mod harness;
 
 use std::cmp::Ordering;
-#[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
-#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(unix)]
 use std::process::Output;
 use std::sync::OnceLock;
 use std::thread;
@@ -54,14 +52,12 @@ fn spawned() -> bool {
     std::env::var_os(CHILD_ENV).is_some()
 }
 
-#[cfg(unix)]
 fn reexec(test_name: &str) -> Output {
     reexec_env(test_name, &[], false)
 }
 
 /// `clear_git_override` drops `CTHULHU_GIT` so a fake on `PATH` is the one
 /// that gets probed. Existing cases leave the override alone.
-#[cfg(unix)]
 fn reexec_env(test_name: &str, extra: &[(&str, &OsStr)], clear_git_override: bool) -> Output {
     let config = temp_dir("cthulhu-ui-config-");
     let home = temp_dir("cthulhu-ui-home-");
@@ -94,7 +90,6 @@ fn reexec_env(test_name: &str, extra: &[(&str, &OsStr)], clear_git_override: boo
     command.output().expect("spawn child test")
 }
 
-#[cfg(unix)]
 fn assert_child_ok(output: &Output, marker: &str) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -115,7 +110,6 @@ fn assert_child_ok(output: &Output, marker: &str) {
     );
 }
 
-#[cfg(unix)]
 fn child_name(name: &str) -> String {
     format!("ui::app_tests::{name}")
 }
@@ -342,7 +336,6 @@ fn click_leftmost_top_button<State>(harness: &Harness<'_, State>) {
 
 // Windows resolves the config directory with SHGetKnownFolderPath, which
 // ignores HOME and XDG_CONFIG_HOME, so these tests cannot be sandboxed there.
-#[cfg(unix)]
 #[test]
 fn a_folder_outside_a_repository_shows_its_error_where_it_was_picked() {
     let output = reexec(&child_name(
@@ -401,7 +394,6 @@ fn child_a_folder_outside_a_repository_shows_its_error_where_it_was_picked() {
 
 /// A git that cannot run is named once on Home, not on every card, and
 /// About says why, asking again on the next visit.
-#[cfg(unix)]
 #[test]
 fn a_broken_git_is_named_once_on_home_and_in_about() {
     let tmp = temp_dir("cthulhu-ui-bad-git-");
@@ -415,7 +407,6 @@ fn a_broken_git_is_named_once_on_home_and_in_about() {
     assert_child_ok(&output, "CHILD_OK about_git_failure");
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "helper run by a_broken_git_is_named_once_on_home_and_in_about; isolated settings folder"]
 fn child_a_broken_git_is_named_once_on_home_and_in_about() {
@@ -476,7 +467,6 @@ fn child_a_broken_git_is_named_once_on_home_and_in_about() {
     println!("CHILD_OK about_git_failure");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_missing_folder_on_the_command_line_opens_home_with_the_error() {
     let output = reexec(&child_name(
@@ -500,7 +490,6 @@ fn child_a_missing_folder_on_the_command_line_opens_home_with_the_error() {
     println!("CHILD_OK missing_cli_path");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_file_on_the_command_line_opens_home_with_the_error() {
     let output = reexec(&child_name(
@@ -525,7 +514,6 @@ fn child_a_file_on_the_command_line_opens_home_with_the_error() {
     println!("CHILD_OK file_cli_path");
 }
 
-#[cfg(unix)]
 #[test]
 fn going_home_keeps_the_last_repository() {
     let output = reexec(&child_name("child_going_home_keeps_the_last_repository"));
@@ -615,7 +603,6 @@ fn child_going_home_keeps_the_last_repository() {
     println!("CHILD_OK home_keeps_last_repository");
 }
 
-#[cfg(unix)]
 #[test]
 fn opening_a_deleted_recent_repository_shows_the_error() {
     let output = reexec(&child_name(
@@ -668,7 +655,6 @@ fn child_opening_a_deleted_recent_repository_shows_the_error() {
     println!("CHILD_OK missing_recent");
 }
 
-#[cfg(unix)]
 #[test]
 fn corrupt_settings_show_an_error_and_are_never_overwritten() {
     let output = reexec(&child_name(
@@ -716,7 +702,6 @@ fn child_corrupt_settings_show_an_error_and_are_never_overwritten() {
     println!("CHILD_OK corrupt_settings");
 }
 
-#[cfg(unix)]
 #[test]
 fn hiding_the_branches_sidebar_is_saved() {
     let output = reexec(&child_name("child_hiding_the_branches_sidebar_is_saved"));
@@ -761,7 +746,6 @@ fn child_hiding_the_branches_sidebar_is_saved() {
     println!("CHILD_OK history_sidebar_toggle");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_switch_shows_where_head_landed_and_what_git_said() {
     let output = reexec(&child_name(
@@ -770,7 +754,6 @@ fn a_switch_shows_where_head_landed_and_what_git_said() {
     assert_child_ok(&output, "CHILD_OK switch_outcome");
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "helper run by a_switch_shows_where_head_landed_and_what_git_said; isolated settings folder"]
 fn child_a_switch_shows_where_head_landed_and_what_git_said() {
@@ -827,7 +810,6 @@ fn child_a_switch_shows_where_head_landed_and_what_git_said() {
 }
 
 /// Steps until the sync job has been applied.
-#[cfg(unix)]
 fn settle_sync(harness: &mut Harness<'_, CthulhuApp>) {
     for _ in 0..OPEN_ATTEMPTS {
         if harness.state().sync_job.is_none() {
@@ -840,7 +822,6 @@ fn settle_sync(harness: &mut Harness<'_, CthulhuApp>) {
     panic!("the sync did not finish; error={:?}", harness.state().error);
 }
 
-#[cfg(unix)]
 #[test]
 fn leaving_the_terminal_reads_what_it_changed() {
     let output = reexec(&child_name(
@@ -849,7 +830,6 @@ fn leaving_the_terminal_reads_what_it_changed() {
     assert_child_ok(&output, "CHILD_OK reload");
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "helper run by leaving_the_terminal_reads_what_it_changed; isolated settings folder"]
 fn child_leaving_the_terminal_reads_what_it_changed() {
@@ -965,17 +945,14 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
 
 /// Stderr the fake git writes when the history log is told to fail.
 /// Not a "not a git repository" line, so the open is not reclassified.
-#[cfg(unix)]
 const GRAPH_FAIL_TEXT: &str = "fatal: graph log failed on purpose";
 
 /// Seconds the fake sleeps inside the history log. Long enough that the first
 /// settled paint still shows the in-flight line, short enough for [`OPEN_ATTEMPTS`].
-#[cfg(unix)]
 const GRAPH_LOG_SLEEP_SECS: &str = "2";
 
 /// One shared script. Each case symlinks `git` at it and writes its own sidecars,
 /// so parallel tests do not rewrite an executable that another child is running.
-#[cfg(unix)]
 const FAKE_GIT_SCRIPT: &str = r#"#!/bin/sh
 # Metadata commands return immediately. Only `log` with `--max-count` sleeps or fails.
 # `log -1` is the latest-commit read and must not take either path.
@@ -1170,7 +1147,6 @@ echo "unexpected fake git ($subcommand): $*" >&2
 exit 1
 "#;
 
-#[cfg(unix)]
 fn shared_fake_script() -> &'static Path {
     static SCRIPT: OnceLock<PathBuf> = OnceLock::new();
     SCRIPT.get_or_init(|| {
@@ -1188,7 +1164,6 @@ fn shared_fake_script() -> &'static Path {
     })
 }
 
-#[cfg(unix)]
 fn sidecar(link: &Path, suffix: &str) -> PathBuf {
     let mut name = link.file_name().expect("fake git name").to_os_string();
     name.push(suffix);
@@ -1196,13 +1171,11 @@ fn sidecar(link: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Symlink plus sidecars. The directory stays alive until the child exits.
-#[cfg(unix)]
 struct FakeGit {
     _dir: TempDir,
     link: PathBuf,
 }
 
-#[cfg(unix)]
 impl FakeGit {
     fn install() -> Self {
         let dir = temp_dir("cthulhu-ui-git-");
@@ -1216,7 +1189,6 @@ impl FakeGit {
     }
 }
 
-#[cfg(unix)]
 fn reexec_with_fake(test_name: &str, fake: &FakeGit) -> Output {
     let path = std::env::join_paths(std::iter::once(fake.dir().to_path_buf()).chain(
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
@@ -1232,12 +1204,10 @@ fn reexec_with_fake(test_name: &str, fake: &FakeGit) -> Output {
     )
 }
 
-#[cfg(unix)]
 fn fake_from_env() -> PathBuf {
     PathBuf::from(std::env::var_os("CTHULHU_ADV_UI_GIT").expect("CTHULHU_ADV_UI_GIT"))
 }
 
-#[cfg(unix)]
 fn repo_dir(name: &str) -> (TempDir, PathBuf) {
     let tmp = temp_dir("cthulhu-ui-fake-repo-");
     let root = tmp.path().join(name);
@@ -1245,12 +1215,10 @@ fn repo_dir(name: &str) -> (TempDir, PathBuf) {
     (tmp, root)
 }
 
-#[cfg(unix)]
 fn canonical_repo(root: &Path) -> PathBuf {
     fs::canonicalize(root).expect("canonical repo")
 }
 
-#[cfg(unix)]
 struct GraphCase<'a> {
     action: &'a str,
     subject: &'a str,
@@ -1258,13 +1226,11 @@ struct GraphCase<'a> {
     root: &'a Path,
 }
 
-#[cfg(unix)]
 fn write_sleep_and_failure(link: &Path) {
     fs::write(sidecar(link, ".sleep"), GRAPH_LOG_SLEEP_SECS).expect("sleep sidecar");
     fs::write(sidecar(link, ".failtext"), GRAPH_FAIL_TEXT).expect("failure sidecar");
 }
 
-#[cfg(unix)]
 fn write_single_case(link: &Path, action: &str, subject: &str, message: &str) {
     fs::write(sidecar(link, ".mode"), action).expect("mode sidecar");
     fs::write(sidecar(link, ".subject"), subject).expect("subject sidecar");
@@ -1272,7 +1238,6 @@ fn write_single_case(link: &Path, action: &str, subject: &str, message: &str) {
     write_sleep_and_failure(link);
 }
 
-#[cfg(unix)]
 fn write_graph_cases(link: &Path, cases: &[GraphCase<'_>]) {
     let mut body = String::new();
     for case in cases {
@@ -1298,14 +1263,12 @@ fn write_graph_cases(link: &Path, cases: &[GraphCase<'_>]) {
     write_sleep_and_failure(link);
 }
 
-#[cfg(unix)]
 #[derive(Debug)]
 struct HistoryHit {
     path: String,
     finished: bool,
 }
 
-#[cfg(unix)]
 fn history_hits(link: &Path) -> Vec<HistoryHit> {
     let root = sidecar(link, ".hits");
     let mut hits = Vec::new();
@@ -1332,7 +1295,6 @@ fn history_hits(link: &Path) -> Vec<HistoryHit> {
     hits
 }
 
-#[cfg(unix)]
 fn assert_one_history_log(link: &Path, root: &Path) {
     let hits = history_hits(link);
     assert_eq!(
@@ -1356,7 +1318,6 @@ fn assert_one_history_log(link: &Path, root: &Path) {
 
 /// Steps until the app holds no history load and every `--max-count` log the
 /// fake saw has exited. Only a held load starts a log, so the hits are final.
-#[cfg(unix)]
 fn settle_history(harness: &mut Harness<'_, CthulhuApp>, link: &Path) {
     for _ in 0..OPEN_ATTEMPTS {
         harness.step();
@@ -1372,14 +1333,12 @@ fn settle_history(harness: &mut Harness<'_, CthulhuApp>, link: &Path) {
     panic!("history loads did not settle: {:?}", history_hits(link));
 }
 
-#[cfg(unix)]
 fn has_exact_label<State>(harness: &Harness<'_, State>, text: &str) -> bool {
     harness
         .query_all_by_role(Role::Label)
         .any(|node| node.value().as_deref() == Some(text))
 }
 
-#[cfg(unix)]
 fn assert_exact_label<State>(harness: &Harness<'_, State>, text: &str) {
     assert!(
         has_exact_label(harness, text),
@@ -1389,7 +1348,6 @@ fn assert_exact_label<State>(harness: &Harness<'_, State>, text: &str) {
 }
 
 /// The center line while this view's graph worker is running and the table is empty.
-#[cfg(unix)]
 fn assert_opening_history(harness: &Harness<'_, CthulhuApp>, name: &str, row_subject: &str) {
     assert_repo(harness, name);
     assert!(
@@ -1430,7 +1388,6 @@ fn assert_opening_history(harness: &Harness<'_, CthulhuApp>, name: &str, row_sub
 }
 
 /// Poll until the graph worker has painted `subject`. Does not use [`Harness::run`].
-#[cfg(unix)]
 fn settle_graph(harness: &mut Harness<'_, CthulhuApp>, subject: &str) {
     for _ in 0..OPEN_ATTEMPTS {
         if harness.state().opening.is_none()
@@ -1450,7 +1407,6 @@ fn settle_graph(harness: &mut Harness<'_, CthulhuApp>, subject: &str) {
     );
 }
 
-#[cfg(unix)]
 fn settle_graph_failure(harness: &mut Harness<'_, CthulhuApp>, needle: &str) {
     for _ in 0..OPEN_ATTEMPTS {
         harness.step();
@@ -1469,7 +1425,6 @@ fn settle_graph_failure(harness: &mut Harness<'_, CthulhuApp>, needle: &str) {
     );
 }
 
-#[cfg(unix)]
 fn assert_last_repository(root: &Path) {
     assert_eq!(
         settings_json()["last_repository"]
@@ -1483,7 +1438,6 @@ fn assert_last_repository(root: &Path) {
 /// The frame that handles Open also runs `sync_graph` while the previous
 /// repository is still on screen. Calling both matches that order. The late
 /// worker is not joined.
-#[cfg(unix)]
 fn supersede_open(harness: &mut Harness<'_, CthulhuApp>, path: PathBuf) {
     let ctx = harness.ctx.clone();
     let app = harness.state_mut();
@@ -1491,7 +1445,6 @@ fn supersede_open(harness: &mut Harness<'_, CthulhuApp>, path: PathBuf) {
     app.sync_graph(&ctx);
 }
 
-#[cfg(unix)]
 fn settle_named_graph(harness: &mut Harness<'_, CthulhuApp>, name: &str, subject: &str) {
     for _ in 0..OPEN_ATTEMPTS {
         harness.step();
@@ -1513,7 +1466,6 @@ fn settle_named_graph(harness: &mut Harness<'_, CthulhuApp>, name: &str, subject
     );
 }
 
-#[cfg(unix)]
 fn assert_history_contains(link: &Path, root: &Path) {
     let expected = canonical_repo(root);
     let hits = history_hits(link);
@@ -1525,7 +1477,6 @@ fn assert_history_contains(link: &Path, root: &Path) {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_loading_history_shows_opening_history_then_the_rows() {
     let fake = FakeGit::install();
@@ -1536,7 +1487,6 @@ fn a_loading_history_shows_opening_history_then_the_rows() {
     assert_child_ok(&output, "CHILD_OK inflight_graph");
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "helper run by a_loading_history_shows_opening_history_then_the_rows; isolated settings folder"]
 fn child_a_loading_history_shows_opening_history_then_the_rows() {
@@ -1566,7 +1516,6 @@ fn child_a_loading_history_shows_opening_history_then_the_rows() {
     println!("CHILD_OK inflight_graph");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_failed_history_keeps_the_repository_open() {
     let fake = FakeGit::install();
@@ -1577,7 +1526,6 @@ fn a_failed_history_keeps_the_repository_open() {
     assert_child_ok(&output, "CHILD_OK graph_failure");
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "helper run by a_failed_history_keeps_the_repository_open; isolated settings folder"]
 fn child_a_failed_history_keeps_the_repository_open() {
@@ -1666,7 +1614,6 @@ fn child_a_failed_history_keeps_the_repository_open() {
     println!("CHILD_OK graph_failure");
 }
 
-#[cfg(unix)]
 #[test]
 fn going_home_while_the_history_loads_keeps_settings() {
     let fake = FakeGit::install();
@@ -1677,7 +1624,6 @@ fn going_home_while_the_history_loads_keeps_settings() {
     assert_child_ok(&output, "CHILD_OK home_during_graph_load");
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "helper run by going_home_while_the_history_loads_keeps_settings; isolated settings folder"]
 fn child_going_home_while_the_history_loads_keeps_settings() {
@@ -1716,7 +1662,6 @@ fn child_going_home_while_the_history_loads_keeps_settings() {
     println!("CHILD_OK home_during_graph_load");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_second_open_never_shows_the_first_repositorys_history() {
     let fake = FakeGit::install();
@@ -1727,7 +1672,6 @@ fn a_second_open_never_shows_the_first_repositorys_history() {
     assert_child_ok(&output, "CHILD_OK second_open_supersedes");
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "helper run by a_second_open_never_shows_the_first_repositorys_history; isolated settings folder"]
 fn child_a_second_open_never_shows_the_first_repositorys_history() {
@@ -1774,7 +1718,6 @@ fn child_a_second_open_never_shows_the_first_repositorys_history() {
 
 /// Launch waits for a quick open, so the first frame is the repository, and
 /// shows the window on Home while a slow one runs.
-#[cfg(unix)]
 #[test]
 fn launch_shows_the_window_while_a_slow_open_runs() {
     let fake = FakeGit::install();
@@ -1785,7 +1728,6 @@ fn launch_shows_the_window_while_a_slow_open_runs() {
     assert_child_ok(&output, "CHILD_OK slow_launch");
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "helper run by launch_shows_the_window_while_a_slow_open_runs; isolated settings folder"]
 fn child_launch_shows_the_window_while_a_slow_open_runs() {
@@ -1820,7 +1762,6 @@ fn child_launch_shows_the_window_while_a_slow_open_runs() {
 
 /// A failed open and a new selection both leave the history log in flight
 /// alone, and the graph that loads afterwards keeps the open's banner.
-#[cfg(unix)]
 #[test]
 fn the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
     let fake = FakeGit::install();
@@ -1831,7 +1772,6 @@ fn the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
     assert_child_ok(&output, "CHILD_OK new_selection_waits");
 }
 
-#[cfg(unix)]
 #[test]
 #[ignore = "helper run by the_history_in_flight_outlives_a_failed_open_and_a_new_selection; isolated settings folder"]
 fn child_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
@@ -1911,7 +1851,6 @@ fn child_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
     println!("CHILD_OK new_selection_waits");
 }
 
-#[cfg(unix)]
 fn assert_second_repo_without_first(harness: &Harness<'_, CthulhuApp>) {
     assert!(
         matches!(harness.state().screen, Screen::Repo(_)),
