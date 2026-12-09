@@ -115,6 +115,17 @@ pub enum SyncKind {
     Checkout,
 }
 
+impl SyncKind {
+    /// Why a control that would leave the repository is disabled meanwhile.
+    fn wait(self) -> &'static str {
+        match self {
+            Self::Fetch => "Wait for the fetch to finish.",
+            Self::Pull => "Wait for the pull to finish.",
+            Self::Checkout => "Wait for the branch switch to finish.",
+        }
+    }
+}
+
 enum Screen {
     Home,
     Repo(Box<OpenedRepo>),
@@ -595,6 +606,7 @@ impl eframe::App for CthulhuApp {
                 author_avatars: self.settings.author_avatars,
                 api_status: self.avatars.api_status(),
                 busy: self.opening.is_some() || self.picker.is_some(),
+                syncing,
                 settings_writable: self.loaded_ok,
                 about: settings::AboutInfo::current(git_label),
             };

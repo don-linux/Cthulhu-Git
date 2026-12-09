@@ -10,6 +10,7 @@ use eframe::egui::{
 
 use super::icons::{self, Icon};
 use super::theme;
+use super::{Action, FOLDER_BUSY, SyncKind};
 
 pub const CORNER_RADIUS: u8 = 6;
 
@@ -34,6 +35,48 @@ pub fn centered_column<R>(
         .inner
     })
     .inner
+}
+
+/// Home and the folder button, on the repository bar and on Settings.
+///
+/// Both leave the repository, so both wait while a sync runs against it:
+/// dropping the screen would leave git running and let a second sync start
+/// on the same repository. The folder also waits for a dialog or an open.
+pub fn home_and_folder(ui: &mut Ui, syncing: Option<SyncKind>, busy: bool) -> Option<Action> {
+    let palette = theme::current(ui.ctx()).palette;
+    let tint = |blocked: Option<&str>| {
+        if blocked.is_some() {
+            palette.text_muted
+        } else {
+            palette.text
+        }
+    };
+    let mut action = None;
+    let home_blocked = syncing.map(SyncKind::wait);
+    if icons::icon_button_blocked(
+        ui,
+        Icon::House,
+        tint(home_blocked),
+        "Open another repository",
+        home_blocked,
+    )
+    .clicked()
+    {
+        action = Some(Action::Home);
+    }
+    let folder_blocked = home_blocked.or(busy.then_some(FOLDER_BUSY));
+    if icons::icon_button_blocked(
+        ui,
+        Icon::Folder,
+        tint(folder_blocked),
+        "Open a folder",
+        folder_blocked,
+    )
+    .clicked()
+    {
+        action = Some(Action::Browse);
+    }
+    action
 }
 
 pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {

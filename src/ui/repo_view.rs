@@ -80,27 +80,7 @@ pub fn show(
         .frame(bar_frame(&palette))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if icons::icon_button(ui, Icon::House, palette.text, "Open another repository")
-                    .clicked()
-                {
-                    actions.push(Action::Home);
-                }
-                let folder_tint = if state.busy {
-                    palette.text_muted
-                } else {
-                    palette.text
-                };
-                if icons::icon_button_blocked(
-                    ui,
-                    Icon::Folder,
-                    folder_tint,
-                    "Open a folder",
-                    state.busy.then_some(super::FOLDER_BUSY),
-                )
-                .clicked()
-                {
-                    actions.push(Action::Browse);
-                }
+                actions.extend(widgets::home_and_folder(ui, syncing, state.busy));
                 if icons::icon_button(ui, Icon::Settings, palette.text, "Settings").clicked() {
                     actions.push(Action::OpenSettings);
                 }

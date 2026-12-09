@@ -603,10 +603,14 @@ fn about_info() -> AboutInfo {
     }
 }
 
-fn drive_settings(busy: &Rc<RefCell<bool>>) -> (Harness<'static, ()>, ActionLog) {
+fn drive_settings(
+    busy: &Rc<RefCell<bool>>,
+    syncing: &Rc<RefCell<Option<SyncKind>>>,
+) -> (Harness<'static, ()>, ActionLog) {
     let actions = Rc::new(RefCell::new(Vec::new()));
     let actions_ui = Rc::clone(&actions);
     let busy_ui = Rc::clone(busy);
+    let syncing_ui = Rc::clone(syncing);
     let mut preview: Option<Terminal> = None;
     let mut github = GitHubAuth::new(Arc::new(Offline), |_| None);
     let harness = Harness::builder()
@@ -618,6 +622,7 @@ fn drive_settings(busy: &Rc<RefCell<bool>>) -> (Harness<'static, ()>, ActionLog)
                 author_avatars: true,
                 api_status: ApiStatus::default(),
                 busy: *busy_ui.borrow(),
+                syncing: *syncing_ui.borrow(),
                 settings_writable: true,
                 about: about_info(),
             };
@@ -1950,7 +1955,8 @@ fn the_folder_button_browses_once_and_ignores_a_second_click_while_busy() {
 #[test]
 fn the_settings_folder_button_sits_right_of_home_and_browses() {
     let busy = Rc::new(RefCell::new(false));
-    let (mut harness, actions) = drive_settings(&busy);
+    let syncing = Rc::new(RefCell::new(None));
+    let (mut harness, actions) = drive_settings(&busy, &syncing);
     let row = top_bar_buttons(&harness);
     assert!(
         row.len() >= 3,
@@ -2006,6 +2012,27 @@ fn the_settings_folder_button_sits_right_of_home_and_browses() {
             .accesskit_node()
             .is_disabled()
     );
+
+    // A sync on the repository underneath keeps Home and the folder from
+    // leaving it.
+    *busy.borrow_mut() = false;
+    *syncing.borrow_mut() = Some(SyncKind::Pull);
+    harness.step();
+    let row = top_bar_buttons(&harness);
+    for index in [1, 2] {
+        assert_eq!(
+            hover_tooltip(&mut harness, row[index]),
+            "Wait for the pull to finish.",
+            "settings button {index}"
+        );
+        button_covering(&harness, row[index]).click();
+        harness.step();
+        assert!(
+            actions.borrow().is_empty(),
+            "settings button {index} left the repository during a pull: {}",
+            describe_actions(&actions.borrow())
+        );
+    }
 }
 
 fn branch_menu_repo(name: &str, head: Head, branches: Vec<ListedBranch>) -> OpenedRepo {
@@ -2159,7 +2186,7 @@ fn detached_and_unborn_heads_still_list_other_branches() {
 }
 
 #[test]
-fn the_branch_menu_stays_closed_while_fetch_pull_or_checkout_runs() {
+fn nothing_leaves_or_switches_the_repository_while_fetch_pull_or_checkout_runs() {
     for kind in [SyncKind::Fetch, SyncKind::Pull, SyncKind::Checkout] {
         let repo = repo_at(
             "syncing",
@@ -2180,20 +2207,40 @@ fn the_branch_menu_stays_closed_while_fetch_pull_or_checkout_runs() {
             SyncKind::Pull => "Pulling…",
             SyncKind::Checkout => "Switching…",
         };
-        // The branch menu, Fetch and Pull, each disabled, say what runs. The
-        // pointer rests on the empty bar between them, so the tip of one does
-        // not count as already on screen for the next.
+        let wait = match kind {
+            SyncKind::Fetch => "Wait for the fetch to finish.",
+            SyncKind::Pull => "Wait for the pull to finish.",
+            SyncKind::Checkout => "Wait for the branch switch to finish.",
+        };
+        // Home and the folder would leave the repository; the branch menu,
+        // Fetch and Pull say what runs. The pointer rests on the empty bar
+        // between them, so the tip of one does not count as already on
+        // screen for the next.
         let row = bottom_bar_buttons(&harness);
         let empty = egui::pos2(row[5].right().midpoint(row[6].left()), row[5].center().y);
-        for index in [3, 4, 5] {
+        for (index, tip) in [
+            (0, wait),
+            (1, wait),
+            (3, running),
+            (4, running),
+            (5, running),
+        ] {
             harness.hover_at(empty);
             harness.step();
             harness.step();
             assert_eq!(
                 hover_tooltip(&mut harness, row[index]),
-                running,
+                tip,
                 "{} control {index}",
                 sync_name(kind)
+            );
+            button_covering(&harness, row[index]).click();
+            harness.step();
+            assert!(
+                actions.borrow().is_empty(),
+                "{} control {index} emitted {}",
+                sync_name(kind),
+                describe_actions(&actions.borrow())
             );
         }
         {

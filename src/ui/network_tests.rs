@@ -597,6 +597,7 @@ fn open_settings_with(about: AboutInfo, settings_writable: bool) -> SettingsHarn
         author_avatars: true,
         api_status: ApiStatus::default(),
         busy: false,
+        syncing: None,
         settings_writable,
         about,
     };
@@ -981,6 +982,7 @@ fn open_font_settings(
         author_avatars: true,
         api_status: ApiStatus::default(),
         busy: false,
+        syncing: None,
         settings_writable: true,
         about: AboutInfo::current("2.43.0"),
     };

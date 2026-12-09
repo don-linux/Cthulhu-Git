@@ -22,13 +22,13 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
 
-use super::Action;
 use super::fonts::{self, Face};
 use super::github_auth::{GitHubAuth, Notice, Stored, token_field_id};
 use super::icons::{self, Icon};
 use super::terminal::{self, Terminal};
 use super::theme::{self, Palette};
 use super::widgets;
+use super::{Action, SyncKind};
 
 const NAV_WIDTH: f32 = 260.0;
 const PAGE_WIDTH: f32 = 780.0;
@@ -68,6 +68,8 @@ pub struct SettingsView {
     pub api_status: ApiStatus,
     /// A folder dialog or a repository open is already in progress.
     pub busy: bool,
+    /// A sync running against the repository underneath.
+    pub syncing: Option<SyncKind>,
     /// The settings file was read. When it was not, a token cannot be flagged
     /// for the next launch.
     pub settings_writable: bool,
@@ -140,27 +142,11 @@ pub fn show(
                 if icons::icon_button(ui, Icon::ArrowLeft, palette.text, "Back").clicked() {
                     actions.push(Action::CloseSettings);
                 }
-                if icons::icon_button(ui, Icon::House, palette.text, "Open another repository")
-                    .clicked()
-                {
-                    actions.push(Action::Home);
-                }
-                let folder_tint = if view_state.busy {
-                    palette.text_muted
-                } else {
-                    palette.text
-                };
-                if icons::icon_button_blocked(
+                actions.extend(widgets::home_and_folder(
                     ui,
-                    Icon::Folder,
-                    folder_tint,
-                    "Open a folder",
-                    view_state.busy.then_some(super::FOLDER_BUSY),
-                )
-                .clicked()
-                {
-                    actions.push(Action::Browse);
-                }
+                    view_state.syncing,
+                    view_state.busy,
+                ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new("Settings")
