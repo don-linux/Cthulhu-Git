@@ -222,36 +222,60 @@ fn snapshot_ppids() -> HashMap<u32, u32> {
     HashMap::new()
 }
 
-#[cfg(all(test, unix))]
+// Two attributes, not `all(test, unix)`: clippy allows `expect` in helpers
+// only under a bare `cfg(test)`.
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
+    use std::os::unix::process::CommandExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Child, ExitStatus};
+    use std::time::{Duration, Instant};
+
+    /// `sleep 600` in process group `group`; 0 makes it the leader of a new one.
+    fn sleep_in_group(group: u32) -> Child {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
+        std::process::Command::new("sleep")
+            .arg("600")
+            .process_group(i32::try_from(group).expect("pgid"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("sleep")
+    }
+
+    /// `None` when `child` is still running after two seconds. It is then
+    /// killed, so a failing test does not leave a sleep behind.
+    fn wait_within_two_seconds(child: &mut Child) -> Option<ExitStatus> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break Some(status);
+            }
+            if started.elapsed() > Duration::from_secs(2) {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// A process left in the group of a leader that has exited is stopped:
     /// what `capture` does with git's helpers. Unreaped, the leader still owns
     /// its pid. Reaped, the pid is free and `getpgid` answers ESRCH while the
     /// group still has a member, which must not skip the signal.
     #[test]
     fn killing_the_group_after_the_leader_has_exited_stops_what_is_left() {
-        use std::os::unix::process::CommandExt;
-        use std::os::unix::process::ExitStatusExt;
-
         use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process, waitid};
 
-        let sleep = |group: u32| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "this program is not git; repository commands are built in git::exec"
-            )]
-            std::process::Command::new("sleep")
-                .arg("600")
-                .process_group(i32::try_from(group).expect("pgid"))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("sleep")
-        };
         for reaped in [false, true] {
-            let mut leader = sleep(0);
-            let mut helper = sleep(leader.id());
+            let mut leader = sleep_in_group(0);
+            let mut helper = sleep_in_group(leader.id());
             let pid = rustix::process::Pid::from_child(&leader);
             kill_process(pid, Signal::KILL).expect("stop the leader");
             let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
@@ -263,18 +287,7 @@ mod tests {
 
             super::kill_group(leader.id());
 
-            let started = std::time::Instant::now();
-            let status = loop {
-                if let Some(status) = helper.try_wait().expect("try_wait") {
-                    break Some(status);
-                }
-                if started.elapsed() > std::time::Duration::from_secs(2) {
-                    let _ = helper.kill();
-                    let _ = helper.wait();
-                    break None;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            };
+            let status = wait_within_two_seconds(&mut helper);
             leader.wait().expect("reap the leader");
             let signal = status.and_then(|status| status.signal());
             assert_eq!(
@@ -290,42 +303,11 @@ mod tests {
     /// is only reached by the group signal.
     #[test]
     fn reaping_a_live_leader_stops_the_group_members_that_are_not_its_children() {
-        use std::os::unix::process::CommandExt;
-        use std::os::unix::process::ExitStatusExt;
-
-        let sleep = |group: u32| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "this program is not git; repository commands are built in git::exec"
-            )]
-            std::process::Command::new("sleep")
-                .arg("600")
-                .process_group(i32::try_from(group).expect("pgid"))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("sleep")
-        };
-        let mut leader = sleep(0);
-        let mut member = sleep(leader.id());
+        let mut leader = sleep_in_group(0);
+        let mut member = sleep_in_group(leader.id());
 
         super::reap_process_tree(leader.id());
 
-        let wait_within_two_seconds = |child: &mut std::process::Child| {
-            let started = std::time::Instant::now();
-            loop {
-                if let Some(status) = child.try_wait().expect("try_wait") {
-                    break Some(status);
-                }
-                if started.elapsed() > std::time::Duration::from_secs(2) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        };
         let member_status = wait_within_two_seconds(&mut member);
         let leader_status = wait_within_two_seconds(&mut leader);
         assert_eq!(
