@@ -433,10 +433,19 @@ mod tests {
         let fallback = empty.path().join("fallback").join("git");
         let error = discover_with(&inputs(&[empty.path()], vec![fallback.clone()]))
             .expect_err("nothing to find");
+        // The window shows the message, so it names every place it looked.
+        let message = error.to_string();
         let GitError::NotFound { tried } = error else {
             panic!("expected NotFound, got {error:?}");
         };
-        assert_eq!(tried, vec![empty.path().join("git"), fallback]);
+        assert_eq!(tried, vec![empty.path().join("git"), fallback.clone()]);
+        assert!(message.starts_with("Git was not found."), "{message}");
+        let searched = format!(
+            " Searched: {}, {}",
+            empty.path().join("git").display(),
+            fallback.display()
+        );
+        assert!(message.ends_with(&searched), "{message}");
     }
 
     /// A candidate that never answers `--version` is not "Git was not found".
@@ -589,13 +598,16 @@ mod tests {
         let tmp = TempDir::with_prefix("cthulhu-skip-").expect("temp dir");
         let shim_dir = tmp.path().join("usr").join("bin");
         let shim = touch_executable(&shim_dir, "git");
+        let other_dir = tmp.path().join("usr").join("local").join("bin");
+        let other = touch_executable(&other_dir, "git");
         let fallback_dir = tmp.path().join("opt").join("homebrew").join("bin");
         let fallback = touch_executable(&fallback_dir, "git");
 
-        let mut skipped = inputs(&[&shim_dir], vec![fallback.clone()]);
+        // Only the skipped file drops out: another PATH entry is still a candidate.
+        let mut skipped = inputs(&[&shim_dir, &other_dir], vec![fallback.clone()]);
         skipped.skip_paths = vec![shim.clone()];
         let found = find_git_in(&skipped);
-        assert_eq!(found.existing, vec![fallback.clone()]);
+        assert_eq!(found.existing, vec![other, fallback.clone()]);
         assert!(
             !found.searched.iter().any(|path| path == &shim),
             "skipped PATH entry was still searched: {:?}",
@@ -663,6 +675,17 @@ mod tests {
             "git.cmd was searched: {:?}",
             found.searched
         );
+
+        // A quote on one side only is not a quoted element: it stays relative
+        // and is skipped like any other.
+        for entry in [format!("\"{}", dir.display()), "\"".to_owned()] {
+            inputs.path_var = Some(OsString::from(&entry));
+            assert_eq!(
+                find_git_in(&inputs).searched,
+                Vec::<PathBuf>::new(),
+                "{entry:?}"
+            );
+        }
     }
 
     #[test]

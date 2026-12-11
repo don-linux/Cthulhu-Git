@@ -1102,6 +1102,8 @@ pub(super) mod tests {
         for stderr in [
             "fatal: detected dubious ownership in repository at '/etc'\n\
              \tgit config --global --add safe.directory '*'",
+            // No hint: the path git names is outside the folder the command ran in.
+            "fatal: detected dubious ownership in repository at '/etc'",
             // Empty quotes are not a path.
             "fatal: detected dubious ownership in repository at ''",
         ] {
@@ -1151,27 +1153,51 @@ pub(super) mod tests {
 
     #[test]
     fn a_read_error_is_not_an_empty_success() {
-        struct ThenBoom {
-            sent: bool,
+        /// One byte, then `kind`, then one more byte and EOF.
+        struct ThenError {
+            step: usize,
+            kind: io::ErrorKind,
         }
-        impl Read for ThenBoom {
+        impl Read for ThenError {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                if !self.sent {
-                    self.sent = true;
-                    buf[0] = b'x';
-                    return Ok(1);
+                self.step += 1;
+                match self.step {
+                    1 => {
+                        buf[0] = b'x';
+                        Ok(1)
+                    }
+                    2 => Err(io::Error::new(self.kind, "mid-read")),
+                    3 => {
+                        buf[0] = b'y';
+                        Ok(1)
+                    }
+                    _ => Ok(0),
                 }
-                Err(io::Error::other("mid-read"))
             }
         }
-        let flag = AtomicBool::new(false);
-        let read = read_capped(ThenBoom { sent: false }, 64, &flag);
-        assert!(
-            read.error.is_some(),
-            "a mid-read error must not look like EOF"
-        );
-        assert!(!read.exceeded);
-        assert!(!flag.load(Ordering::Relaxed));
+        // (case, the error, bytes read, the read failed). A signal that
+        // interrupts a read is retried; any other error ends it.
+        let cases = [
+            ("a read that fails", io::ErrorKind::Other, &b"x"[..], true),
+            (
+                "a signal mid-read",
+                io::ErrorKind::Interrupted,
+                &b"xy"[..],
+                false,
+            ),
+        ];
+        for case @ (_, kind, bytes, failed) in cases {
+            let flag = AtomicBool::new(false);
+            let read = read_capped(ThenError { step: 0, kind }, 64, &flag);
+            assert_eq!(read.bytes, bytes, "{case:?}");
+            assert_eq!(
+                read.error.is_some(),
+                failed,
+                "{case:?}: a mid-read error must not look like EOF"
+            );
+            assert!(!read.exceeded, "{case:?}");
+            assert!(!flag.load(Ordering::Relaxed), "{case:?}");
+        }
     }
 
     #[test]
