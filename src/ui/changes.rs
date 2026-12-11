@@ -156,10 +156,13 @@ fn file_list(ui: &mut Ui, changes: &mut Changes, palette: &Palette, height: f32)
 }
 
 fn file_row(ui: &mut Ui, palette: &Palette, file: &CommitFile, selected: bool) -> egui::Response {
+    let text = row_text(ui, file, palette);
+    let name = text.text.clone();
     widgets::selectable_row(
         ui,
         palette,
         &file.path,
+        &name,
         selected,
         Margin::symmetric(8, 6),
         |ui| {
@@ -168,11 +171,7 @@ fn file_row(ui: &mut Ui, palette: &Palette, file: &CommitFile, selected: bool) -
                 let path_width = (ui.available_width() - counts).max(0.0);
                 ui.scope(|ui| {
                     ui.set_max_width(path_width);
-                    ui.add(
-                        Label::new(row_text(ui, file, palette))
-                            .truncate()
-                            .selectable(false),
-                    );
+                    ui.add(Label::new(text).truncate().selectable(false));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     file_counts(ui, file, palette);

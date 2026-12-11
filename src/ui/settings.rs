@@ -422,30 +422,38 @@ fn specimen_row(
         title_font,
         sample_font,
     } = row;
-    widgets::selectable_row(ui, palette, id, selected, Margin::symmetric(12, 10), |ui| {
-        ui.horizontal(|ui| {
-            ui.add(
-                Label::new(RichText::new(title).font(title_font).color(palette.text))
+    widgets::selectable_row(
+        ui,
+        palette,
+        id,
+        title,
+        selected,
+        Margin::symmetric(12, 10),
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    Label::new(RichText::new(title).font(title_font).color(palette.text))
+                        .selectable(false),
+                );
+                ui.add(
+                    Label::new(
+                        RichText::new(note)
+                            .size(HELP_SIZE)
+                            .color(palette.text_muted),
+                    )
                     .selectable(false),
-            );
+                );
+            });
             ui.add(
                 Label::new(
-                    RichText::new(note)
-                        .size(HELP_SIZE)
+                    RichText::new(sample)
+                        .font(sample_font)
                         .color(palette.text_muted),
                 )
                 .selectable(false),
             );
-        });
-        ui.add(
-            Label::new(
-                RichText::new(sample)
-                    .font(sample_font)
-                    .color(palette.text_muted),
-            )
-            .selectable(false),
-        );
-    })
+        },
+    )
 }
 
 fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
@@ -820,6 +828,7 @@ fn nav_button(ui: &mut Ui, label: &str, icon: Icon, selected: bool) -> egui::Res
     widgets::selectable_row(
         ui,
         &palette,
+        label,
         label,
         selected,
         Margin::symmetric(14, 12),

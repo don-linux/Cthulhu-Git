@@ -132,38 +132,49 @@ pub fn reveal_focus(ui: &Ui) {
 }
 
 /// A clickable row: the active fill when `selected`, the hover fill under
-/// the pointer. `add` lays out its contents at the row's full width.
+/// the pointer. `add` lays out its contents at the row's full width. A
+/// screen reader reads `name`, and whether the row is selected.
 pub fn selectable_row(
     ui: &mut Ui,
     palette: &Palette,
     id_salt: impl egui::AsIdSalt,
+    name: &str,
     selected: bool,
     margin: Margin,
     add: impl FnOnce(&mut Ui),
 ) -> Response {
-    ui.scope_builder(
-        UiBuilder::new().id_salt(id_salt).sense(Sense::click()),
-        |ui| {
-            let hovered = ui.response().hovered();
-            let fill = if selected {
-                palette.surface_active
-            } else if hovered {
-                palette.surface_hover
-            } else {
-                Color32::TRANSPARENT
-            };
-            Frame::new()
-                .fill(fill)
-                .corner_radius(CORNER_RADIUS)
-                .inner_margin(margin)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    add(ui);
-                });
-        },
-    )
-    .response
-    .on_hover_cursor(CursorIcon::PointingHand)
+    let response = ui
+        .scope_builder(
+            UiBuilder::new().id_salt(id_salt).sense(Sense::click()),
+            |ui| {
+                let hovered = ui.response().hovered();
+                let fill = if selected {
+                    palette.surface_active
+                } else if hovered {
+                    palette.surface_hover
+                } else {
+                    Color32::TRANSPARENT
+                };
+                Frame::new()
+                    .fill(fill)
+                    .corner_radius(CORNER_RADIUS)
+                    .inner_margin(margin)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        add(ui);
+                    });
+            },
+        )
+        .response;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::accesskit::Role::Button,
+            ui.is_enabled(),
+            selected,
+            name,
+        )
+    });
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// The chrome of the bars along the repository and the settings page.

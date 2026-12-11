@@ -17,8 +17,8 @@ use super::repo_view;
 use super::test_support::{
     ActionLog, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text, bar_buttons,
     button_covering, button_dump, button_label, buttons_labeled, commit, describe_action,
-    describe_actions, hover_tooltip, label_rect, listed_branch, opened, repo_at, seed_latest_hover,
-    show_repo, temp_dir, top_bar_buttons, ui_harness, visible_text,
+    describe_actions, drive_settings, hover_tooltip, label_rect, listed_branch, opened, repo_at,
+    seed_latest_hover, show_repo, temp_dir, top_bar_buttons, ui_harness, visible_text,
 };
 use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind};
 
@@ -328,8 +328,10 @@ fn a_long_name_and_a_bidi_summary_stay_inside_the_minimum_window() {
 /// checkboxes, the history cells and the terminal's divider.
 #[test]
 fn every_control_has_an_accessible_name() {
-    // The smallest window, and one wide enough to show every history column.
-    for size in [WINDOW_SIZE, egui::Vec2::new(1600.0, 600.0)] {
+    /// Each name to find, and whether it reads as selected: `None` for a
+    /// control that is not one of several choices.
+    type Names = &'static [(&'static str, Option<bool>)];
+    let repository = |size: egui::Vec2| {
         let mut repo = repo_at(
             "names",
             Head::Branch("main".to_owned()),
@@ -342,12 +344,81 @@ fn every_control_has_an_accessible_name() {
         seed_latest_hover(&mut repo);
         // The repository's folder does not exist, so the terminal shows its
         // exit notice without starting a shell. Its divider is drawn all the same.
-        let harness = Harness::builder()
+        Harness::builder()
             .with_size(size)
             .with_pixels_per_point(PIXELS_PER_POINT)
-            .build_ui(|ui| {
+            .build_ui(move |ui| {
                 let _ = show_repo(ui, &mut repo, true, true, true);
-            });
+            })
+    };
+    let busy = Rc::new(RefCell::new(false));
+    let syncing = Rc::new(RefCell::new(None));
+    let (settings, _) = drive_settings(&busy, &syncing);
+    let mut changes = crate::ui::changes::Changes::new(
+        "c".repeat(40),
+        vec![
+            cthulhu_git::git::CommitFile {
+                path: "guide/setup.md".to_owned(),
+                previous: Some("docs/install.md".to_owned()),
+                insertions: Some(1),
+                deletions: Some(1),
+            },
+            cthulhu_git::git::CommitFile {
+                path: "README.md".to_owned(),
+                previous: None,
+                insertions: Some(2),
+                deletions: None,
+            },
+        ],
+    );
+    let mut diffs = crate::ui::changes::DiffCache::default();
+    let palette = crate::ui::theme::DEFAULT_THEME.palette;
+    let modal = ui_harness(move |ui| {
+        let _ = crate::ui::changes::show(
+            ui.ctx(),
+            &mut changes,
+            &mut diffs,
+            std::path::Path::new("/no/such/cthulhu-repo"),
+            &palette,
+        );
+    });
+    let cases: [(&str, Harness<'_, ()>, Names); 4] = [
+        (
+            "the repository at the smallest window",
+            repository(WINDOW_SIZE),
+            &[
+                ("Settings", None),
+                ("Open another repository", None),
+                ("main", None),
+                ("feature", None),
+            ],
+        ),
+        (
+            "the repository wide enough for every history column",
+            repository(egui::Vec2::new(1600.0, 600.0)),
+            &[("Settings", None), ("main", None), ("feature", None)],
+        ),
+        (
+            "Settings",
+            settings,
+            &[
+                ("Appearance", Some(true)),
+                ("Terminal", Some(false)),
+                ("Ubuntu", Some(true)),
+                ("Inter", Some(false)),
+            ],
+        ),
+        (
+            "a commit's changes",
+            modal,
+            &[
+                ("setup.md (was docs/install.md)  guide/", Some(true)),
+                ("README.md", Some(false)),
+            ],
+        ),
+    ];
+    for (case, mut harness, expected) in cases {
+        harness.step();
         // egui's own scroll bars carry no name, and the app cannot give them one.
         let controls = harness.query_all(kittest::by().predicate(|node| {
             let data = node.data();
@@ -360,18 +431,26 @@ fn every_control_has_an_accessible_name() {
         for node in controls {
             let access = node.accesskit_node();
             match access.label().or_else(|| access.value()) {
-                Some(name) if !name.is_empty() => named.push(name),
+                Some(name) if !name.is_empty() => {
+                    let selected = access
+                        .toggled()
+                        .map(|toggled| toggled == egui::accesskit::Toggled::True);
+                    named.push((name, selected));
+                }
                 _ => unnamed.push(format!("{:?} at {:?}", access.role(), node.rect())),
             }
         }
         assert!(
             unnamed.is_empty(),
-            "{size:?}: controls without a name: {unnamed:#?}"
+            "{case:?}: controls without a name: {unnamed:#?}"
         );
-        for expected in ["Settings", "Open another repository", "main", "feature"] {
+        for &(name, selected) in expected {
             assert!(
-                named.iter().any(|name| name == expected),
-                "{size:?}: {expected:?} in {named:?}"
+                named
+                    .iter()
+                    .any(|(found, state)| found == name
+                        && (selected.is_none() || *state == selected)),
+                "{case:?}: {name:?} selected {selected:?} in {named:?}"
             );
         }
     }
