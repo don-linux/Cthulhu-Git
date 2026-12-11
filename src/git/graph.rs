@@ -837,15 +837,24 @@ mod tests {
     const OID_B: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 
     #[test]
-    fn only_three_hundred_tips_are_asked_for_and_the_principal_is_first() {
+    fn only_three_hundred_tips_are_asked_for_the_principal_and_checkout_first() {
         // (case, distinct side tips, side tips on the first one's commit,
-        // oids asked, tips left out). `main` is always added last.
+        // checked out apart from main, oids asked, tips left out). `main`,
+        // then the checked-out `topic` when it is apart, are added last.
         let cases = [
-            ("one past the cap", MAX_TIPS, 0, MAX_TIPS, 1),
-            ("repeats use no room", MAX_TIPS, 100, MAX_TIPS, 1),
-            ("repeats under the cap", 150, 200, 151, 0),
+            ("one past the cap", MAX_TIPS, 0, false, MAX_TIPS, 1),
+            ("repeats use no room", MAX_TIPS, 100, false, MAX_TIPS, 1),
+            ("repeats under the cap", 150, 200, false, 151, 0),
+            (
+                "checked out apart from main",
+                MAX_TIPS,
+                0,
+                true,
+                MAX_TIPS,
+                2,
+            ),
         ];
-        for (case, distinct, repeats, asked_len, left_out) in cases {
+        for case @ (_, distinct, repeats, apart, asked_len, left_out) in cases {
             let side = |index: usize| GraphTip {
                 name: format!("b{index}"),
                 oid: format!("{index:040x}"),
@@ -860,12 +869,23 @@ mod tests {
                 oid: "f".repeat(40),
                 color: 0,
                 principal: true,
-                current: true,
+                current: !apart,
             });
+            let mut first = vec!["f".repeat(40)];
+            if apart {
+                tips.push(GraphTip {
+                    name: "topic".to_owned(),
+                    oid: "e".repeat(40),
+                    color: 2,
+                    principal: false,
+                    current: true,
+                });
+                first.push("e".repeat(40));
+            }
             let (asked, dropped) = oids_to_follow(&tips);
             assert_eq!(asked.len(), asked_len, "{case:?}");
             assert_eq!(dropped, left_out, "{case:?}");
-            assert_eq!(asked[0], "f".repeat(40), "{case:?}");
+            assert_eq!(asked[..first.len()], first[..], "{case:?}");
             let unique: HashSet<_> = asked.iter().collect();
             assert_eq!(unique.len(), asked.len(), "{case:?}: an oid asked twice");
         }
@@ -1187,6 +1207,21 @@ mod tests {
                 // main's lane still crosses the side row, in the principal color.
                 traces: &[("side", None, Some(0), 1), ("side", Some(0), Some(0), 0)],
             },
+            Layout {
+                what: "a branch merged into main and into a newer selected one keeps the principal color",
+                main: "m",
+                tips: &[("feature", "fm", 1)],
+                rows: &[
+                    ("fm", &["f1", "u"], 1, 1),
+                    ("m", &["a", "u"], 0, 0),
+                    ("u", &["base"], 2, 0),
+                    ("f1", &["base"], 1, 1),
+                    ("a", &["base"], 0, 0),
+                    ("base", &[], 0, 0),
+                ],
+                columns: 3,
+                traces: &[("fm", None, Some(2), 0), ("m", None, Some(2), 0)],
+            },
         ];
         for case in cases {
             let what = case.what;
@@ -1418,10 +1453,20 @@ mod tests {
 
     #[test]
     fn without_a_default_name_the_newest_tip_is_principal() {
+        // A newer row that is unchecked, or has no commit, is not drawn, so
+        // it cannot hold the principal lane.
         let branches = [
             choice("old", OID_A, false, Some(10), true),
             choice("new", OID_B, false, Some(40), true),
             choice("mid", OID_C, false, None, true),
+            choice("hidden", OID_A, false, Some(99), false),
+            GraphCandidate {
+                name: "unborn",
+                oid: None,
+                current: false,
+                committer_time: Some(98),
+                checked: true,
+            },
         ];
         let tips = graph_tips(&branches, None);
         assert_eq!(principal_name(&tips), "new");
