@@ -860,13 +860,22 @@ mod tests {
         use std::process::Command;
 
         let dir = tempfile::TempDir::new().expect("temp");
+        let home = tempfile::TempDir::new().expect("temp home");
         let git = super::super::exec::Git::discover().expect("git");
-        let run = |args: &[&str]| {
-            let status = Command::new(&git.path)
+        // An empty HOME keeps the config and hooks of whoever runs the tests
+        // out, on every git version (GIT_CONFIG_GLOBAL needs 2.32).
+        let git_command = |args: &[&str]| {
+            let mut command = Command::new(&git.path);
+            command
                 .current_dir(dir.path())
-                .args(args)
-                .status()
-                .expect("git");
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args);
+            command
+        };
+        let run = |args: &[&str]| {
+            let status = git_command(args).status().expect("git");
             assert!(status.success(), "{args:?}");
         };
         run(&["init", "-q"]);
@@ -894,9 +903,7 @@ mod tests {
             "latin-1",
         ]);
         let oid = String::from_utf8(
-            Command::new(&git.path)
-                .current_dir(dir.path())
-                .args(["rev-parse", "HEAD"])
+            git_command(&["rev-parse", "HEAD"])
                 .output()
                 .expect("rev-parse")
                 .stdout,

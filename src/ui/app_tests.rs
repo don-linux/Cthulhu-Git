@@ -135,6 +135,10 @@ impl GitRepo {
         fs::create_dir(&root).expect("repo dir");
         run_git(&root, &["init"]);
         run_git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        // The window's own git reads the ~/.gitconfig of whoever runs the
+        // tests. The repository's hooksPath wins over a global one, so that
+        // person's hooks never run here and a test's own hook does.
+        run_git(&root, &["config", "core.hooksPath", ".git/hooks"]);
         Self { _tmp: tmp, root }
     }
 
