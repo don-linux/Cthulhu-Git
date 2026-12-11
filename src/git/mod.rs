@@ -32,12 +32,10 @@ pub use glance::{CommitGlance, Divergence, RepoGlance, glance};
 pub use graph::{
     GraphBranch, GraphCandidate, GraphCommit, GraphRow, GraphTip, GraphTrace, HistoryGraph,
     LANE_COLORS, MAX_TIPS, branch_graph, graph_tips, head_commit_oid, layout_graph,
-    painted_lane_color,
 };
 pub use log::{
     CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, Person,
-    SHORT_OID_LEN, commit_hover, email_key, file_diff, fold_co_authors, latest_commit,
-    parse_co_authors, short_oid,
+    SHORT_OID_LEN, commit_hover, email_key, file_diff, latest_commit, parse_co_authors, short_oid,
 };
 pub use reap::reap_process_tree;
 pub use remotes::{Remote, remotes};

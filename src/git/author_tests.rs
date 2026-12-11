@@ -10,6 +10,7 @@ use proptest::string::string_regex;
 use proptest::test_runner::FileFailurePersistence;
 
 use super::graph::parse_graph_log;
+use super::log::fold_with_recorded;
 use super::remotes::parse_remote_config;
 use super::*;
 
@@ -477,10 +478,16 @@ fn parse_co_authors_splits_on_bare_cr_like_the_vscode_regex() {
     }
 }
 
+/// The author as written in the commit, with no `.mailmap` rewrite.
+fn fold_as_recorded(author: &mut Person, co_authors: Vec<Person>) -> Vec<Person> {
+    let recorded = author.clone();
+    fold_with_recorded(author, &recorded, co_authors)
+}
+
 #[test]
 fn fold_co_authors_email_case_name_alias_and_empty_name() {
     let mut author = Person::new("Ada Lovelace", "Ada@Example.com");
-    let kept = fold_co_authors(
+    let kept = fold_as_recorded(
         &mut author,
         vec![
             Person::new("Someone", "ada@example.com"),
@@ -503,7 +510,7 @@ fn fold_co_authors_email_case_name_alias_and_empty_name() {
     assert_eq!(kept, vec![Person::new("Grace Hopper", "grace@example.com")]);
 
     let mut blank = Person::new("", "author@example.com");
-    let kept = fold_co_authors(
+    let kept = fold_as_recorded(
         &mut blank,
         vec![
             Person::new("", "other@example.com"),
@@ -524,13 +531,13 @@ fn fold_co_authors_email_case_name_alias_and_empty_name() {
     );
 
     let mut spaced = Person::new("Ada ", "ada@example.com");
-    let kept = fold_co_authors(&mut spaced, vec![Person::new("ada", "alt@example.com")]);
+    let kept = fold_as_recorded(&mut spaced, vec![Person::new("ada", "alt@example.com")]);
     assert_eq!(kept, []);
     assert_eq!(spaced.aliases, vec!["alt@example.com".to_owned()]);
     assert_eq!(spaced.name, "Ada ");
 
     let mut whitespace_name = Person::new("   ", "ada@example.com");
-    let kept = fold_co_authors(
+    let kept = fold_as_recorded(
         &mut whitespace_name,
         vec![Person::new("Ada", "alt@example.com")],
     );
@@ -666,7 +673,7 @@ proptest! {
             })
             .collect();
         let mut folded = author.clone();
-        let kept = fold_co_authors(&mut folded, co_authors.clone());
+        let kept = fold_as_recorded(&mut folded, co_authors.clone());
         assert_eq!(folded.name, author.name);
         assert_eq!(folded.email, author.email);
         let author_key = norm_email(&author.email);

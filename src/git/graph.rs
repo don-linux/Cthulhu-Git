@@ -266,12 +266,6 @@ fn lane_color(sidebar_index: usize, principal: bool) -> usize {
     }
 }
 
-/// The palette slot a stored color paints. Kept next to [`lane_color`] so the
-/// theme's modulo cannot drift from the assignment.
-pub fn painted_lane_color(color: usize) -> usize {
-    color % LANE_COLORS
-}
-
 /// The most tips one `git log` names. Windows caps a command line at 32 767
 /// characters, and a SHA-256 tip takes 65 with its space.
 pub const MAX_TIPS: usize = 300;
@@ -1594,13 +1588,11 @@ mod tests {
         }
         branches.push(choice("main", OID_A, true, Some(9), true));
         let tips = graph_tips(&branches, None);
-        let painted = |name: &str| {
-            painted_lane_color(tips.iter().find(|tip| tip.name == name).unwrap().color)
-        };
-        assert_eq!(painted("main"), 0);
-        assert_eq!(painted("b0"), painted("b7"));
-        assert_ne!(painted("b0"), painted("b1"));
-        assert_ne!(painted("b0"), 0);
+        let color = |name: &str| tips.iter().find(|tip| tip.name == name).unwrap().color;
+        assert_eq!(color("main"), 0);
+        assert_eq!(color("b0"), color("b7"));
+        assert_ne!(color("b0"), color("b1"));
+        assert_ne!(color("b0"), 0);
     }
 
     fn principal_name(tips: &[GraphTip]) -> &str {
