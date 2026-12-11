@@ -325,7 +325,7 @@ impl AvatarResolver {
 
 #[cfg(test)]
 mod tests {
-    use super::super::http::fake::FakeTransport;
+    use super::super::http::fake::{FakeTransport, auth_value, token};
     use super::*;
 
     const NOW: u64 = 1_800_000_000;
@@ -737,17 +737,6 @@ mod tests {
             url.push_str(sha);
         }
         url
-    }
-
-    fn token() -> Token {
-        Token::new("ghp_test_token_value_0123456789")
-    }
-
-    fn auth_value(headers: &[(String, String)]) -> Option<&str> {
-        headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
-            .map(|(_, value)| value.as_str())
     }
 
     #[test]

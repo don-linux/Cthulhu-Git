@@ -254,6 +254,18 @@ pub(crate) mod fake {
     /// A URL and the headers sent with it.
     pub type Request = (String, Vec<(String, String)>);
 
+    pub fn token() -> Token {
+        Token::new("ghp_test_token_value_0123456789")
+    }
+
+    /// The `Authorization` header of a recorded request.
+    pub fn auth_value(headers: &[(String, String)]) -> Option<&str> {
+        headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.as_str())
+    }
+
     /// Answers from a table and records every request, headers included.
     #[derive(Default)]
     pub struct FakeTransport {
@@ -311,7 +323,7 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::FakeTransport;
+    use super::fake::{FakeTransport, auth_value, token};
     use super::*;
 
     #[test]
@@ -393,17 +405,6 @@ mod tests {
         "www.gravatar.com",
         "secure.gravatar.com",
     ];
-
-    fn token() -> Token {
-        Token::new("ghp_test_token_value_0123456789")
-    }
-
-    fn auth_value(headers: &[(String, String)]) -> Option<&str> {
-        headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
-            .map(|(_, value)| value.as_str())
-    }
 
     fn assert_token_only_on_api(fake: &FakeTransport, token: &Token) {
         let requests = fake.requests.lock().expect("requests");
