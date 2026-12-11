@@ -865,55 +865,54 @@ mod tests {
 
     const NOREPLY: &str = "1+ada@users.noreply.github.com";
 
+    /// One person and every host answers 404, without a hold or a token.
+    /// Each row names what it changes; `case`, `steps`, `asked` and `end` always.
+    const NOTHING_FOUND: Lookup = Lookup {
+        case: "",
+        people: &["ada@miskatonic.test"],
+        api: Reply::Status(404),
+        avatar: Reply::Status(404),
+        gravatar: Reply::Status(404),
+        hold: false,
+        rejected_token: false,
+        steps: &[],
+        asked: &[],
+        end: End::Missing,
+        miss_file: false,
+    };
+
     const LOOKUPS: &[Lookup] = &[
         Lookup {
             case: "nothing without a repository: not final, and not asked again without one",
-            people: &["ada@miskatonic.test"],
-            api: Reply::Status(404),
-            avatar: Reply::Status(404),
-            gravatar: Reply::Status(404),
-            hold: false,
-            rejected_token: false,
             steps: &[Step::Ask { repo: false }, Step::Ask { repo: false }],
             asked: &[Host::Gravatar],
             end: End::MissingWithoutRepo,
-            miss_file: false,
+            ..NOTHING_FOUND
         },
         Lookup {
             case: "nothing without a repository, then the API is asked in a GitHub one",
-            people: &["ada@miskatonic.test"],
-            api: Reply::Status(404),
-            avatar: Reply::Status(404),
-            gravatar: Reply::Status(404),
-            hold: false,
-            rejected_token: false,
             steps: &[Step::Ask { repo: false }, Step::Ask { repo: true }],
             // A 404 for the head is an unpushed commit: the default branch is listed next.
             asked: &[Host::Gravatar, Host::Api, Host::Api, Host::Gravatar],
             end: End::Missing,
             miss_file: true,
+            ..NOTHING_FOUND
         },
         Lookup {
             case: "a timeout tries the next URL",
             people: &[NOREPLY],
-            api: Reply::Status(404),
             avatar: Reply::TimedOut,
             gravatar: Reply::Picture,
-            hold: false,
-            rejected_token: false,
             steps: &[Step::Ask { repo: false }],
             asked: &[Host::Avatar, Host::Gravatar],
             end: End::Picture,
-            miss_file: false,
+            ..NOTHING_FOUND
         },
         Lookup {
             case: "every URL timed out: no miss is stored, a retry waits, and a due one asks again",
             people: &[NOREPLY],
-            api: Reply::Status(404),
             avatar: Reply::TimedOut,
             gravatar: Reply::TimedOut,
-            hold: false,
-            rejected_token: false,
             steps: &[
                 Step::Ask { repo: false },
                 Step::Ask { repo: false },
@@ -922,16 +921,13 @@ mod tests {
             ],
             asked: &[Host::Avatar, Host::Gravatar, Host::Avatar, Host::Gravatar],
             end: End::RetryLater,
-            miss_file: false,
+            ..NOTHING_FOUND
         },
         Lookup {
             case: "turned off mid-lookup: the next URL waits until it is back on",
             people: &[NOREPLY],
-            api: Reply::Status(404),
-            avatar: Reply::Status(404),
             gravatar: Reply::Picture,
             hold: true,
-            rejected_token: false,
             steps: &[
                 Step::Ask { repo: false },
                 Step::TurnOff,
@@ -940,59 +936,43 @@ mod tests {
             ],
             asked: &[Host::Avatar, Host::Avatar, Host::Gravatar],
             end: End::Picture,
-            miss_file: false,
+            ..NOTHING_FOUND
         },
         Lookup {
             case: "turned off while the API answers one person: the queued one asks nothing",
             people: &["ada@miskatonic.test", "west@arkham.test"],
             api: Reply::Status(500),
-            avatar: Reply::Status(404),
-            gravatar: Reply::Status(404),
             hold: true,
-            rejected_token: false,
             steps: &[Step::Ask { repo: true }, Step::TurnOff],
             asked: &[Host::Api],
             end: End::RetryNow,
-            miss_file: false,
+            ..NOTHING_FOUND
         },
         Lookup {
             case: "the API fails for now: asked again later, no miss stored",
-            people: &["ada@miskatonic.test"],
             api: Reply::Status(500),
-            avatar: Reply::Status(404),
-            gravatar: Reply::Status(404),
-            hold: false,
-            rejected_token: false,
             steps: &[Step::Ask { repo: true }],
             asked: &[Host::Api, Host::Gravatar],
             end: End::RetryLater,
-            miss_file: false,
+            ..NOTHING_FOUND
         },
         Lookup {
             case: "a rejected token is dropped and the API asked without it",
-            people: &["ada@miskatonic.test"],
             api: Reply::Status(401),
-            avatar: Reply::Status(404),
-            gravatar: Reply::Status(404),
-            hold: false,
             rejected_token: true,
             steps: &[Step::Ask { repo: true }],
             asked: &[Host::Api, Host::Api, Host::Gravatar],
             end: End::Missing,
             miss_file: true,
+            ..NOTHING_FOUND
         },
         Lookup {
             case: "a picture, then avatars off: initials",
-            people: &["ada@miskatonic.test"],
-            api: Reply::Status(404),
-            avatar: Reply::Status(404),
             gravatar: Reply::Picture,
-            hold: false,
-            rejected_token: false,
             steps: &[Step::Ask { repo: false }, Step::TurnOff],
             asked: &[Host::Gravatar],
             end: End::Picture,
-            miss_file: false,
+            ..NOTHING_FOUND
         },
     ];
 
