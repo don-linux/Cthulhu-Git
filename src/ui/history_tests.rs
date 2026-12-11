@@ -706,17 +706,23 @@ fn titles_stay_aligned_while_the_history_scrolls_right() {
     assert_scrolled_together(&before, &after, true);
 }
 
-#[test]
-fn dragging_the_message_divider_widens_only_that_column() {
-    let mut harness = harness(
+/// One commit on a 1700 px window, wide enough that no column is at its
+/// minimum.
+fn wide_history(columns: HistoryColumns) -> Harness<'static, Screen> {
+    harness(
         egui::vec2(1700.0, HEIGHT),
         screen(
             one_commit("field notes from the estuary"),
-            HistoryColumns::default(),
+            columns,
             false,
             false,
         ),
-    );
+    )
+}
+
+#[test]
+fn dragging_the_message_divider_widens_only_that_column() {
+    let mut harness = wide_history(HistoryColumns::default());
     let before = header_row(&harness);
     let panel = panel_width(&before);
     for (title, text) in [
@@ -834,15 +840,7 @@ struct Shrink {
 }
 
 fn drag_message_below_its_minimum() -> Shrink {
-    let mut harness = harness(
-        egui::vec2(1700.0, HEIGHT),
-        screen(
-            one_commit("field notes from the estuary"),
-            HistoryColumns::default(),
-            false,
-            false,
-        ),
-    );
+    let mut harness = wide_history(HistoryColumns::default());
     let before = header_row(&harness);
     let panel = panel_width(&before);
     let minimum = message_min();
@@ -920,15 +918,7 @@ fn double_clicking_a_divider_resets_only_that_column() {
         message: 520,
         author: 160,
     };
-    let mut harness = harness(
-        egui::vec2(1700.0, HEIGHT),
-        screen(
-            one_commit("field notes from the estuary"),
-            columns,
-            false,
-            false,
-        ),
-    );
+    let mut harness = wide_history(columns);
     let before = header_row(&harness);
     let at = harness
         .get_by_label("Resize Commit Message")
