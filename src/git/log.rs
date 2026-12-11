@@ -870,14 +870,15 @@ pub fn short_oid(oid: &str) -> &str {
 mod tests {
     /// Git lists a Latin-1 name with U+FFFD. Asking for that lossy name
     /// matches no file, so the patch must say why instead of "No line changes."
-    /// macOS rejects the name at creation (`Illegal byte sequence`).
+    /// A name that really holds U+FFFD is valid UTF-8 and keeps its patch.
+    /// macOS rejects the Latin-1 name at creation (`Illegal byte sequence`).
     #[cfg(target_os = "linux")]
     #[test]
     #[expect(
         clippy::disallowed_methods,
         reason = "the fixture creates a non-UTF-8 path with the discovered git binary"
     )]
-    fn a_latin1_file_name_is_not_an_empty_patch() {
+    fn only_a_name_git_lists_lossy_is_said_to_be_not_utf8() {
         use std::os::unix::ffi::OsStrExt;
         use std::process::Command;
 
@@ -906,12 +907,17 @@ mod tests {
             let status = git_command(args).status().expect("git");
             assert!(status.success(), "{args:?}");
         };
+        // (case, name on disk, notice, lines). The Latin-1 name is listed as
+        // `caf\u{FFFD}.txt`, which no file on disk holds.
+        let cases: [(&str, &[u8], Option<&str>, usize); 2] = [
+            ("latin-1", b"caf\xe9.txt", Some(NOTICE_NOT_UTF8), 0),
+            ("a real U+FFFD", "fffd-\u{FFFD}.txt".as_bytes(), None, 2),
+        ];
         run(&["init", "-q"]);
-        std::fs::write(
-            dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt")),
-            "hola\n",
-        )
-        .expect("write");
+        for (_, name, ..) in cases {
+            std::fs::write(dir.path().join(std::ffi::OsStr::from_bytes(name)), "hola\n")
+                .expect("write");
+        }
         run(&[
             "-c",
             "user.email=t@example.com",
@@ -939,10 +945,12 @@ mod tests {
         .expect("oid")
         .trim()
         .to_owned();
-        let lossy = String::from_utf8_lossy(b"caf\xe9.txt").into_owned();
-        let diff = file_diff(&git, dir.path(), &oid, &lossy, None).expect("diff");
-        assert_eq!(diff.notice.as_deref(), Some(NOTICE_NOT_UTF8));
-        assert_eq!(diff.lines.len(), 0);
+        for case @ (_, name, notice, lines) in cases {
+            let listed = String::from_utf8_lossy(name).into_owned();
+            let diff = file_diff(&git, dir.path(), &oid, &listed, None).expect("diff");
+            assert_eq!(diff.notice.as_deref(), notice, "{case:?}");
+            assert_eq!(diff.lines.len(), lines, "{case:?}");
+        }
     }
 
     use super::*;
@@ -951,10 +959,20 @@ mod tests {
 
     #[test]
     fn a_long_message_is_cut_on_a_character_and_a_long_diff_says_so() {
-        // The two bytes of «á» straddle the limit, so the cut falls before it.
         let kept = "b".repeat(MAX_MESSAGE_BYTES - 1);
-        assert_eq!(cut_message(format!("{kept}ábbb")), format!("{kept}…"));
-        assert_eq!(cut_message("short".to_owned()), "short");
+        let full = "b".repeat(MAX_MESSAGE_BYTES);
+        let cuts = [
+            (
+                "the two bytes of «á» straddle the limit, so the cut falls before it",
+                format!("{kept}ábbb"),
+                format!("{kept}…"),
+            ),
+            ("exactly at the limit", full.clone(), full),
+            ("short", "short".to_owned(), "short".to_owned()),
+        ];
+        for (case, message, shown) in cuts {
+            assert_eq!(cut_message(message), shown, "{case:?}");
+        }
 
         let mut text = String::from("diff --git a/f b/f\n");
         text.push_str("@@ -1,1 +1,1 @@\n");
@@ -1209,8 +1227,15 @@ mod tests {
 
     #[test]
     fn malformed_numstat_is_rejected() {
-        assert_eq!(parse_numstat(b"\nno tabs"), None);
-        assert_eq!(parse_numstat(b"\n1\t0\t\0only-old\0"), None);
+        let lists: [(&str, &[u8]); 4] = [
+            ("no tabs", b"\nno tabs"),
+            ("a rename without its new path", b"\n1\t0\t\0only-old\0"),
+            ("a rename to an empty path", b"\n1\t0\t\0old\0\0"),
+            ("a rename from an empty path", b"\n1\t0\t\0\0new\0"),
+        ];
+        for case @ (_, list) in lists {
+            assert_eq!(parse_numstat(list), None, "{case:?}");
+        }
         assert_eq!(
             parse_commit_hover(&hover_record(b"m", b"\nnot-numstat")),
             None
@@ -1234,7 +1259,7 @@ mod tests {
     #[test]
     fn unified_diff_numbers_lines_and_keeps_the_no_newline_marker() {
         let diff = parse_file_diff(
-            "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -1,3 +1,3 @@\n kept\n\n-old line\n+new line\n\\ No newline at end of file\n",
+            "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -7,3 +9,3 @@\n kept\n\n-old line\n+new line\n\\ No newline at end of file\n",
         );
         assert_eq!(diff.notice, None);
         assert_eq!(
@@ -1244,30 +1269,30 @@ mod tests {
                     kind: DiffKind::Hunk,
                     old: None,
                     new: None,
-                    text: "@@ -1,3 +1,3 @@".to_owned(),
+                    text: "@@ -7,3 +9,3 @@".to_owned(),
                 },
                 DiffLine {
                     kind: DiffKind::Context,
-                    old: Some(1),
-                    new: Some(1),
+                    old: Some(7),
+                    new: Some(9),
                     text: "kept".to_owned(),
                 },
                 DiffLine {
                     kind: DiffKind::Context,
-                    old: Some(2),
-                    new: Some(2),
+                    old: Some(8),
+                    new: Some(10),
                     text: String::new(),
                 },
                 DiffLine {
                     kind: DiffKind::Removed,
-                    old: Some(3),
+                    old: Some(9),
                     new: None,
                     text: "old line".to_owned(),
                 },
                 DiffLine {
                     kind: DiffKind::Added,
                     old: None,
-                    new: Some(3),
+                    new: Some(11),
                     text: "new line".to_owned(),
                 },
                 DiffLine {
@@ -1356,15 +1381,20 @@ mod tests {
 
     #[test]
     fn malformed_hover_records_are_rejected() {
-        assert_eq!(parse_commit_hover(b""), None);
-        assert_eq!(parse_commit_hover(b"no record end"), None);
-        let mut bad_time = hover_record(b"m", b"");
-        let at = bad_time
-            .windows(10)
-            .position(|window| window == b"1792598400")
-            .expect("time");
-        bad_time[at] = b'x';
-        assert_eq!(parse_commit_hover(&bad_time), None);
+        let good = String::from_utf8(hover_record(b"m", b"")).expect("utf-8");
+        let records = [
+            ("empty", String::new()),
+            ("no record end", "no record end".to_owned()),
+            (
+                "a letter in the time",
+                good.replacen("1792598400", "x792598400", 1),
+            ),
+            ("an oid that is not hex", good.replacen(OID_A, "not-hex", 1)),
+            ("no oid", good.replacen(OID_A, "", 1)),
+        ];
+        for (case, record) in records {
+            assert_eq!(parse_commit_hover(record.as_bytes()), None, "{case:?}");
+        }
     }
 
     #[test]
