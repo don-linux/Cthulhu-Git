@@ -863,7 +863,7 @@ fn walk_rows(
         data.insert_temp::<FocusTarget>(focus_target_id(cx.view_id), (oid.to_owned(), cell.sensor));
     });
     ui.ctx().request_repaint();
-    if select_commit(ui, cx.view_id, oid) {
+    if remember_choice(ui, selected_commit_id(cx.view_id), oid) {
         cx.reveal_detail = true;
     }
 }
@@ -1348,18 +1348,18 @@ pub(super) fn selected_commit(ctx: &egui::Context, view_id: Id) -> Option<String
     ctx.data(|data| data.get_temp(selected_commit_id(view_id)))
 }
 
-/// Remembers `oid` when it is not already the chosen commit.
+/// Stores `choice` under `id` when it is not already the one stored.
 ///
 /// Returns whether the choice changed. A second click on the same commit
-/// does not.
-fn select_commit(ui: &Ui, view_id: Id, oid: &str) -> bool {
-    let id = selected_commit_id(view_id);
+/// or chip does not. This frame is already drawn, so a change asks for one
+/// more frame to show it.
+fn remember_choice(ui: &Ui, id: Id, choice: &str) -> bool {
     let current: Option<String> = ui.ctx().data(|data| data.get_temp(id));
-    if current.as_deref() == Some(oid) {
+    if current.as_deref() == Some(choice) {
         return false;
     }
     ui.ctx()
-        .data_mut(|data| data.insert_temp(id, oid.to_owned()));
+        .data_mut(|data| data.insert_temp(id, choice.to_owned()));
     ui.ctx().request_repaint();
     true
 }
@@ -1421,20 +1421,15 @@ fn click_commit(
     if copy_on_double_click && response.double_clicked() {
         widgets::copy_commit_hash(ui.ctx(), oid);
     }
-    response.clicked() && select_commit(ui, view_id, oid)
+    response.clicked() && remember_choice(ui, selected_commit_id(view_id), oid)
 }
 
 fn toggle_lit_branch(ui: &Ui, view_id: Id, name: &str) {
     let id = lit_branch_id(view_id);
-    let current: Option<String> = ui.ctx().data(|data| data.get_temp(id));
-    if current.as_deref() == Some(name) {
+    if !remember_choice(ui, id, name) {
         ui.ctx().data_mut(|data| data.remove::<String>(id));
-    } else {
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(id, name.to_owned()));
+        ui.ctx().request_repaint();
     }
-    // The lanes for this frame are already drawn. One more frame shows the change.
-    ui.ctx().request_repaint();
 }
 
 /// The stored name, when that branch is still on a row. A missing branch is forgotten.
