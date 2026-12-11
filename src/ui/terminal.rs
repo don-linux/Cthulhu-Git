@@ -2431,6 +2431,45 @@ mod tests {
         let _ = child.wait();
     }
 
+    /// A job that leaves its parent and has its own process group is neither a
+    /// descendant of the shell nor in the shell's group, so only the sweep of
+    /// the shell's session reaches it. `set -m` gives the job its own group.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_session_kills_a_job_whose_parent_is_gone() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let sleeper = dir.path().join("sleeper");
+        let leader_file = dir.path().join("leader");
+        let script = format!(
+            "trap '' HUP; (set -m; sleep 30 & echo $! > '{}'); echo $$ > '{}'; wait",
+            sleeper.display(),
+            leader_file.display()
+        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
+        let mut child = std::process::Command::new("setsid")
+            .args(["bash", "-c", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("setsid");
+        let leader = wait_for_pid(&leader_file);
+        let sleep_pid = wait_for_pid(&sleeper);
+        stop_session(leader);
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(1) && process_is_running(sleep_pid) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !process_is_running(sleep_pid),
+            "a job that left its parent survived the session sweep"
+        );
+        let _ = child.wait();
+    }
+
     #[cfg(unix)]
     #[test]
     fn relative_shell_does_not_execute_a_planted_binary() {

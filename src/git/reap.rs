@@ -287,4 +287,59 @@ mod tests {
             );
         }
     }
+
+    /// A live leader is stopped with its group: a process that is in the
+    /// group but is not one of its descendants (here, a child of the test)
+    /// is only reached by the group signal.
+    #[test]
+    fn reaping_a_live_leader_stops_the_group_members_that_are_not_its_children() {
+        use std::os::unix::process::CommandExt;
+        use std::os::unix::process::ExitStatusExt;
+
+        let sleep = |group: u32| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
+            std::process::Command::new("sleep")
+                .arg("600")
+                .process_group(i32::try_from(group).expect("pgid"))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("sleep")
+        };
+        let mut leader = sleep(0);
+        let mut member = sleep(leader.id());
+
+        super::reap_process_tree(leader.id());
+
+        let wait_within_two_seconds = |child: &mut std::process::Child| {
+            let started = std::time::Instant::now();
+            loop {
+                if let Some(status) = child.try_wait().expect("try_wait") {
+                    break Some(status);
+                }
+                if started.elapsed() > std::time::Duration::from_secs(2) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let member_status = wait_within_two_seconds(&mut member);
+        let leader_status = wait_within_two_seconds(&mut leader);
+        assert_eq!(
+            member_status.and_then(|status| status.signal()),
+            Some(9),
+            "the group member was left running: {member_status:?}"
+        );
+        assert_eq!(
+            leader_status.and_then(|status| status.signal()),
+            Some(9),
+            "the leader was left running: {leader_status:?}"
+        );
+    }
 }
