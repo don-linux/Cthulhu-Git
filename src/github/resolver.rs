@@ -111,14 +111,10 @@ impl AvatarResolver {
         &self.status
     }
 
-    /// URLs to try in order. May block on the GitHub API; `now` is Unix seconds.
-    pub fn candidates(&mut self, query: &AvatarQuery<'_>, now: u64) -> Vec<String> {
-        self.resolve(query, now, &|| true).urls
-    }
-
-    /// [`Self::candidates`], with whether the answer may improve later.
-    /// `may_ask` is checked before each request to the API: one lookup can
-    /// send several, and a `false` leaves the answer provisional.
+    /// URLs to try in order, and whether the answer may improve later. May
+    /// block on the GitHub API; `now` is Unix seconds. `may_ask` is checked
+    /// before each request to the API: one lookup can send several, and a
+    /// `false` leaves the answer provisional.
     pub fn resolve(
         &mut self,
         query: &AvatarQuery<'_>,
@@ -510,13 +506,14 @@ mod tests {
             },
             head: "bbb222".to_owned(),
         };
-        resolver.candidates(
+        resolver.resolve(
             &AvatarQuery {
                 emails: &emails(&["someone@example.com"]),
                 repo: Some(&other),
                 authored: None,
             },
             NOW,
+            &|| true,
         );
         let requests = fake.requests.lock().unwrap();
         assert_eq!(requests.len(), 3);
