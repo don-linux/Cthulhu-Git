@@ -24,12 +24,12 @@ use cthulhu_git::git::Head;
 use cthulhu_git::settings::Settings;
 use eframe::egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use tempfile::TempDir;
 
 use super::test_support::{
     PIXELS_PER_POINT, WINDOW_SIZE, assert_text, button_dump, button_label, buttons_labeled,
-    count_text, harness, temp_dir, visible_text,
+    click_labeled, count_text, harness, hover_tooltip, temp_dir, visible_text,
 };
 use super::{CthulhuApp, Screen};
 
@@ -230,32 +230,6 @@ fn click_extreme_button<State>(harness: &Harness<'_, State>, top: bool) {
             Ordering::Equal => false,
         };
         if pick {
-            chosen = index;
-        }
-    }
-    buttons[chosen].click();
-}
-
-fn click_leftmost_top_button<State>(harness: &Harness<'_, State>) {
-    let buttons: Vec<_> = harness.query_all_by_role(Role::Button).collect();
-    assert!(
-        !buttons.is_empty(),
-        "no buttons in the layout:\n{}",
-        visible_text(harness)
-    );
-    let top_y = buttons
-        .iter()
-        .map(|button| button.rect().center().y)
-        .fold(f32::MAX, f32::min);
-    let mut chosen = 0;
-    let mut best_x = f32::MAX;
-    for (index, button) in buttons.iter().enumerate() {
-        let center = button.rect().center();
-        if (center.y - top_y).abs() > 1.0 {
-            continue;
-        }
-        if center.x < best_x {
-            best_x = center.x;
             chosen = index;
         }
     }
@@ -505,38 +479,129 @@ fn corrupt_settings_show_an_error_and_are_never_overwritten() {
     assert_home(&harness);
 }
 
+/// Each sidebar button hides its own sidebar and saves that, and only that.
 #[test]
-fn hiding_the_branches_sidebar_is_saved() {
+fn hiding_a_sidebar_is_saved() {
+    // (button, the setting it saves)
+    let cases = [
+        ("Hide branches", "history_sidebar_hidden"),
+        ("Hide commit details", "detail_sidebar_hidden"),
+    ];
+    for case @ (button, key) in cases {
+        let config = AppSettings::new();
+        let repo = GitRepo::init("sidebar-repo");
+        repo.empty_commit("Awaken");
+        let mut harness = config.harness(Some(repo.root.clone()));
+        settle_open(&mut harness);
+        assert_repo(&harness, "sidebar-repo");
+        assert_text(&harness, "Branches");
+        assert_text(&harness, "Commit history");
+        let before = config.json();
+        assert_eq!(before[key].as_bool(), Some(false), "{case:?}");
+
+        buttons_labeled(&harness, button)[0].click_accesskit();
+        harness.step();
+
+        let mut expected = before;
+        expected[key] = serde_json::Value::Bool(true);
+        assert_eq!(
+            config.json(),
+            expected,
+            "{case:?}: not saved, or more changed"
+        );
+        assert_text(&harness, "Commit history");
+        if key == "history_sidebar_hidden" {
+            assert!(harness.state().settings.history_sidebar_hidden);
+            assert_eq!(count_text(&harness, "Branches"), 0);
+        }
+    }
+}
+
+/// Home reads its cards when it appears, and again each time it comes back,
+/// so a card shows the branch its repository is on now.
+#[test]
+fn home_reads_the_cards_again_when_it_comes_back() {
     let config = AppSettings::new();
-    let repo = GitRepo::init("sidebar-repo");
+    let repo = GitRepo::init("glance-repo");
+    repo.empty_commit("Awaken");
+    let card = dunce::canonicalize(&repo.root)
+        .expect("canonical repo")
+        .display()
+        .to_string();
+    let mut harness = config.harness(Some(repo.root.clone()));
+    settle_open(&mut harness);
+    for branch in ["main", "switched-elsewhere"] {
+        if branch != "main" {
+            // A switch made in another program while the repository was open.
+            run_git(&repo.root, &["checkout", "-b", branch]);
+        }
+        click_labeled(&harness, "Open another repository");
+        harness.step();
+        harness.step();
+        assert_home(&harness);
+        settle_glances(&mut harness);
+        harness.step();
+        assert_text(&harness, branch);
+
+        buttons_labeled(&harness, &card)[0].click_accesskit();
+        harness.step();
+        settle_open(&mut harness);
+        assert_repo(&harness, "glance-repo");
+    }
+}
+
+/// While a folder opens, nothing starts a second open or a command: Home's
+/// button is off, Fetch waits, and the settings' folder button says why.
+#[test]
+fn an_opening_folder_holds_every_screen() {
+    let config = AppSettings::new();
+    let repo = GitRepo::init("held-repo");
     repo.empty_commit("Awaken");
     let mut harness = config.harness(Some(repo.root.clone()));
     settle_open(&mut harness);
-    assert_repo(&harness, "sidebar-repo");
-    assert_text(&harness, "Branches");
-    assert_text(&harness, "Commit history");
-    assert_eq!(
-        config.json()["history_sidebar_hidden"].as_bool(),
-        Some(false)
-    );
-    let last_before = config.json()["last_repository"].clone();
-
-    click_leftmost_top_button(&harness);
-    harness.step();
-
-    assert_eq!(
-        config.json()["history_sidebar_hidden"].as_bool(),
-        Some(true),
-        "branches sidebar toggle was not saved"
-    );
-    assert_eq!(
-        config.json()["last_repository"],
-        last_before,
-        "toggling the sidebar changed last_repository"
-    );
-    assert!(harness.state().settings.history_sidebar_hidden);
-    assert_eq!(count_text(&harness, "Branches"), 0);
-    assert_text(&harness, "Commit history");
+    // An open that does not answer while `_answer` lives.
+    let (_answer, receiver) = std::sync::mpsc::channel();
+    harness.state_mut().opening = Some(super::Opening {
+        path: repo.root.join("elsewhere"),
+        receiver,
+    });
+    for screen in ["repository", "settings", "home"] {
+        match screen {
+            "settings" => harness.state_mut().settings_open = true,
+            "home" => {
+                harness.state_mut().settings_open = false;
+                harness.state_mut().screen = Screen::Home;
+            }
+            _ => {}
+        }
+        harness.step();
+        harness.step();
+        match screen {
+            "repository" => {
+                click_labeled(&harness, "Fetch");
+                harness.step();
+                assert!(
+                    harness.state().sync_job.is_none(),
+                    "{screen}: Fetch ran while a folder opened"
+                );
+            }
+            "settings" => {
+                let folder = buttons_labeled(&harness, "Open a folder")[0].rect();
+                assert_eq!(
+                    hover_tooltip(&mut harness, folder),
+                    super::FOLDER_BUSY,
+                    "{screen}"
+                );
+            }
+            _ => assert!(
+                buttons_labeled(&harness, "Open repository…")[0]
+                    .accesskit_node()
+                    .is_disabled(),
+                "{screen}: Home offers another open"
+            ),
+        }
+    }
+    harness.state_mut().opening = None;
 }
 
 #[test]

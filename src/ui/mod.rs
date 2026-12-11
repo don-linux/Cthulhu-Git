@@ -1315,14 +1315,17 @@ mod settings_load_tests {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
-    use cthulhu_git::git::Person;
+    use cthulhu_git::git::{Branch, GitError, Head, HistoryGraph, Person, RepoInfo, Upstream};
     use cthulhu_git::github::{HttpError, HttpResponse, Transport};
     use cthulhu_git::settings::Settings;
     use eframe::egui;
     use tempfile::TempDir;
 
     use super::avatars::AvatarService;
-    use super::{CthulhuApp, FolderPicker, JobError, OpenResult, Opening, Screen, loaded_settings};
+    use super::{
+        CthulhuApp, FolderPicker, GraphLoad, JobError, OpenResult, OpenedRepo, Opening, Refreshed,
+        Screen, SyncJob, SyncKind, SyncOutcome, loaded_settings, selected_tips, test_support,
+    };
 
     fn app_for_save(
         settings: Settings,
@@ -1424,15 +1427,35 @@ mod settings_load_tests {
             "the change must still apply to this session"
         );
 
-        // A file that fails later is named once, however many saves fail.
+        // A file that fails later is named once, however many saves fail,
+        // below what the banner already said.
         let folder = dir.path().join("folder");
         fs::create_dir(&folder).expect("dir");
-        let mut app = app_for_save(Settings::default(), Some(folder), None);
-        for _ in 0..2 {
-            app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
+        let earlier = "The last folder was not a repository.";
+        for case @ (_, before) in [
+            ("an empty banner", None),
+            ("an earlier error", Some(earlier)),
+        ] {
+            let mut app = app_for_save(Settings::default(), Some(folder.clone()), None);
+            app.error = before.map(str::to_owned);
+            for _ in 0..2 {
+                app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
+            }
+            let error = app.error.unwrap_or_default();
+            let lines: Vec<&str> = error.lines().collect();
+            assert_eq!(
+                lines.len(),
+                1 + usize::from(before.is_some()),
+                "{case:?}: {error}"
+            );
+            assert!(
+                lines[lines.len() - 1].contains("folder"),
+                "{case:?}: {error}"
+            );
+            if let Some(before) = before {
+                assert_eq!(lines[0], before, "{case:?}");
+            }
         }
-        let error = app.error.unwrap_or_default();
-        assert_eq!(error.lines().count(), 1, "{error}");
     }
 
     /// Reports every URL asked for, and refuses it.
@@ -1612,6 +1635,229 @@ mod settings_load_tests {
 
         let (_, unread) = loaded_settings(None);
         assert!(unread.is_some());
+    }
+
+    /// The folder picked in the dialog opens; a cancelled dialog opens nothing.
+    #[test]
+    fn the_folder_picked_in_the_dialog_opens() {
+        let ctx = egui::Context::default();
+        let picked = PathBuf::from("/nonexistent/picked-in-the-dialog");
+        for (case, answer) in [("picked", Some(picked)), ("cancelled", None)] {
+            let mut app = app_for_save(Settings::default(), None, None);
+            let handle = answer.clone().map(rfd::FileHandle::from);
+            app.picker = Some(FolderPicker::wait(&ctx, std::future::ready(handle)));
+            for _ in 0..200 {
+                app.poll_picker(&ctx);
+                if app.picker.is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(app.picker.is_none(), "{case:?}: the answer was never taken");
+            assert_eq!(
+                app.opening.as_ref().map(|opening| opening.path.clone()),
+                answer,
+                "{case:?}"
+            );
+        }
+    }
+
+    fn refreshed(name: &str, branches: &[(&str, bool)]) -> Refreshed {
+        Refreshed {
+            info: RepoInfo {
+                root: PathBuf::from("/repos").join(name),
+                name: name.to_owned(),
+                head: Head::Branch(branches[0].0.to_owned()),
+            },
+            branches: branches
+                .iter()
+                .map(|&(name, current)| Branch {
+                    name: name.to_owned(),
+                    oid: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+                    committer_time: Some(1_700_000_000),
+                    commit_count: 1,
+                    upstream: Upstream::None,
+                    current,
+                })
+                .collect(),
+            latest: None,
+            detached_oid: None,
+            github: None,
+        }
+    }
+
+    fn repo_on_screen(app: &CthulhuApp) -> &OpenedRepo {
+        match &app.screen {
+            Screen::Repo(repo) => repo,
+            Screen::Home => panic!("no repository on screen"),
+        }
+    }
+
+    /// A reload still running when another repository opens answers for the
+    /// one it read, so the one on screen keeps its own branches.
+    #[test]
+    fn a_sync_result_lands_only_on_the_repository_that_ran_it() {
+        // (case, a second repository opens before the reload answers)
+        for case @ (_, another_opens) in [("same repository", false), ("another opened", true)] {
+            let mut app = app_for_save(Settings::default(), None, None);
+            app.finish_open(
+                Path::new("/repos/first"),
+                Ok(refreshed("first", &[("main", true)])),
+            );
+            let (sender, receiver) = mpsc::channel();
+            app.sync_job = Some(SyncJob {
+                view_id: repo_on_screen(&app).view_id,
+                kind: None,
+                receiver,
+            });
+            if another_opens {
+                let second = refreshed("second", &[("trunk", true)]);
+                app.finish_open(Path::new("/repos/second"), Ok(second));
+            }
+            let reread = refreshed("first", &[("main", true), ("feature", false)]);
+            sender
+                .send(SyncOutcome {
+                    command: Ok(None),
+                    refreshed: Some(Ok(reread)),
+                })
+                .expect("send");
+            app.poll_sync();
+            let repo = repo_on_screen(&app);
+            let names: Vec<&str> = repo
+                .branches
+                .iter()
+                .map(|listed| listed.branch.name.as_str())
+                .collect();
+            let expected: &[&str] = if another_opens {
+                &["trunk"]
+            } else {
+                &["main", "feature"]
+            };
+            assert_eq!(names, expected, "{case:?}");
+        }
+    }
+
+    /// A reload keeps the checkboxes the user set, leaves the banner alone
+    /// when it read the repository, and says why when it could not.
+    #[test]
+    fn a_reload_keeps_the_checkboxes_and_says_why_it_failed() {
+        const EARLIER: &str = "an earlier failure";
+        let gone = GitError::NotADirectory(PathBuf::from("/repos/reloaded"));
+        let gone_text = gone.to_string();
+        // (case, what the reload read, banner after)
+        let cases = [
+            (
+                "it read",
+                Ok(refreshed("reloaded", &[("main", true), ("feature", false)])),
+                Some(EARLIER),
+            ),
+            ("it could not read", Err(gone), Some(gone_text.as_str())),
+        ];
+        for (case, read, banner) in cases {
+            let mut app = app_for_save(Settings::default(), None, None);
+            let opened = refreshed("reloaded", &[("main", true), ("feature", false)]);
+            app.finish_open(Path::new("/repos/reloaded"), Ok(opened));
+            if case == "it read" {
+                app.error = Some(EARLIER.to_owned());
+            }
+            let (sender, receiver) = mpsc::channel();
+            app.sync_job = Some(SyncJob {
+                view_id: repo_on_screen(&app).view_id,
+                kind: None,
+                receiver,
+            });
+            sender
+                .send(SyncOutcome {
+                    command: Ok(None),
+                    refreshed: Some(read),
+                })
+                .expect("send");
+            app.poll_sync();
+            assert_eq!(app.error.as_deref(), banner, "{case:?}");
+            let checked: Vec<(&str, bool)> = repo_on_screen(&app)
+                .branches
+                .iter()
+                .map(|listed| (listed.branch.name.as_str(), listed.checked))
+                .collect();
+            assert_eq!(checked, [("main", true), ("feature", false)], "{case:?}");
+        }
+    }
+
+    /// The bar waits for the command of the repository on screen, not for
+    /// one another repository started, nor for a reload.
+    #[test]
+    fn the_bar_waits_only_for_this_repositorys_command() {
+        // (case, the job's kind, the job is this repository's, what the bar waits for)
+        let cases = [
+            (
+                "this repository's fetch",
+                Some(SyncKind::Fetch),
+                true,
+                Some(SyncKind::Fetch),
+            ),
+            (
+                "another repository's fetch",
+                Some(SyncKind::Fetch),
+                false,
+                None,
+            ),
+            ("a reload", None, true, None),
+        ];
+        for (case, kind, own, waits) in cases {
+            let mut app = app_for_save(Settings::default(), None, None);
+            app.finish_open(
+                Path::new("/repos/bar"),
+                Ok(refreshed("bar", &[("main", true)])),
+            );
+            let view_id = if own {
+                repo_on_screen(&app).view_id
+            } else {
+                egui::Id::unique("another repository")
+            };
+            app.sync_job = Some(SyncJob {
+                view_id,
+                kind,
+                receiver: mpsc::channel().1,
+            });
+            // `SyncKind` has no `Debug`: the case names the row.
+            assert!(app.sync_for_open_repo() == waits, "{case:?}");
+        }
+    }
+
+    /// A history that loads again clears the banner of its own last failure,
+    /// not a message that took its place, such as a failed fetch.
+    #[test]
+    fn a_history_that_loads_again_clears_only_its_own_failure() {
+        const FAILURE: &str = "fatal: the history could not be read";
+        // (case, banner when the load lands, banner after)
+        let cases = [
+            ("its own failure", Some(FAILURE), None),
+            (
+                "another message",
+                Some("Fetch failed."),
+                Some("Fetch failed."),
+            ),
+        ];
+        for case @ (_, before, after) in cases {
+            let mut app = app_for_save(Settings::default(), None, None);
+            let mut repo = test_support::opened("reloaded", &[test_support::commit("one")], false);
+            repo.history_failure = Some(FAILURE.to_owned());
+            let selection = selected_tips(&repo.branches, repo.detached_oid.as_deref());
+            let view_id = repo.view_id;
+            app.screen = Screen::Repo(Box::new(repo));
+            app.error = before.map(str::to_owned);
+            let (sender, receiver) = mpsc::channel();
+            sender.send(Ok(HistoryGraph::default())).expect("send");
+            app.graph_load = Some(GraphLoad {
+                generation: app.graph_generation,
+                view_id,
+                selection,
+                receiver,
+            });
+            app.poll_graph();
+            assert_eq!(app.error.as_deref(), after, "{case:?}");
+            assert_eq!(repo_on_screen(&app).history_failure, None, "{case:?}");
+        }
     }
 
     /// On Unix the settings file itself is unreadable. Elsewhere a directory

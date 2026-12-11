@@ -271,6 +271,67 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
     println!("CHILD_OK reload");
 }
 
+#[test]
+fn showing_the_terminal_shows_its_sidebar_and_closing_the_window_stops_it() {
+    let output = reexec(&child_name(
+        "child_showing_the_terminal_shows_its_sidebar_and_closing_the_window_stops_it",
+    ));
+    assert_child_ok(&output, "CHILD_OK terminal_toggle");
+}
+
+#[test]
+#[ignore = "helper run by showing_the_terminal_shows_its_sidebar_and_closing_the_window_stops_it; a HOME of its own"]
+fn child_showing_the_terminal_shows_its_sidebar_and_closing_the_window_stops_it() {
+    if !spawned() {
+        return;
+    }
+    let config = AppSettings::new();
+    let repo = GitRepo::init("toggle-repo");
+    repo.empty_commit("Awaken");
+    let hidden = Settings {
+        terminal_hidden: true,
+        detail_sidebar_hidden: true,
+        ..Settings::default()
+    };
+    hidden.save_to(&config.path).expect("seed settings");
+    let mut harness = config.harness(Some(repo.root.clone()));
+    settle_open(&mut harness);
+
+    // The strip lives in the commit details, so showing it shows them too.
+    click_labeled(&harness, "Show terminal");
+    harness.step();
+    let saved = config.json();
+    assert_eq!(
+        (
+            saved["terminal_hidden"].as_bool(),
+            saved["detail_sidebar_hidden"].as_bool()
+        ),
+        (Some(false), Some(false)),
+        "the terminal button did not show the terminal and its sidebar"
+    );
+    let live = |harness: &Harness<'_, CthulhuApp>| {
+        matches!(&harness.state().screen,
+            Screen::Repo(opened) if matches!(opened.terminal, Some(Terminal::Live(_))))
+    };
+    for _ in 0..OPEN_ATTEMPTS {
+        if live(&harness) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+        harness.step();
+    }
+    assert!(live(&harness), "the shell did not start");
+
+    // Closing the window hands the shell to `terminal::close_all`, which
+    // stops it before `main` returns.
+    eframe::App::on_exit(harness.state_mut());
+    assert!(
+        matches!(&harness.state().screen, Screen::Repo(opened) if opened.terminal.is_none()),
+        "closing the window left the shell to outlive the app"
+    );
+    println!("CHILD_OK terminal_toggle");
+}
+
 /// Stderr the fake git writes when the history log is told to fail.
 /// Not a "not a git repository" line, so the open is not reclassified.
 const GRAPH_FAIL_TEXT: &str = "fatal: graph log failed on purpose";

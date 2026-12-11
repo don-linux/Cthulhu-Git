@@ -667,11 +667,19 @@ mod tests {
         settings.set_terminal_font(Some("\u{202E}".to_owned()));
         assert_eq!(settings.terminal_font, None);
 
-        let accented = "é".repeat(100);
-        settings.set_ui_font(Some(accented));
-        let stored = settings.ui_font.clone().expect("truncated");
-        assert_eq!(stored.len(), 128);
-        assert_eq!(stored, "é".repeat(64));
+        // (case, typed, kept): a cut inside a character leaves the character out.
+        let cuts = [
+            ("on a character boundary", "é".repeat(100), "é".repeat(64)),
+            (
+                "inside a character",
+                format!("a{}", "é".repeat(100)),
+                format!("a{}", "é".repeat(63)),
+            ),
+        ];
+        for case @ (_, typed, kept) in &cuts {
+            settings.set_ui_font(Some(typed.clone()));
+            assert_eq!(settings.ui_font.as_ref(), Some(kept), "{case:?}");
+        }
 
         // Assigned without the setter, so only `save_to` can cut it.
         settings.ui_font = Some(huge);
@@ -734,14 +742,21 @@ mod tests {
             (Some("abyss"), false, true)
         );
 
-        fs::write(&path, r#"{ "history_columns": { "graph": 333 } }"#).expect("write");
-        assert_eq!(
-            Settings::load_from(&path).expect("load").history_columns,
-            HistoryColumns {
-                graph: 333,
-                ..defaults
-            }
-        );
+        // A hand-edited whole number keeps its width, written either way.
+        for json in [
+            r#"{ "history_columns": { "graph": 333 } }"#,
+            r#"{ "history_columns": { "graph": 333.0 } }"#,
+        ] {
+            fs::write(&path, json).expect("write");
+            assert_eq!(
+                Settings::load_from(&path).expect(json).history_columns,
+                HistoryColumns {
+                    graph: 333,
+                    ..defaults
+                },
+                "{json}"
+            );
+        }
 
         for json in [
             r#"{ "history_columns": null }"#,
