@@ -191,6 +191,8 @@ fn decode_squares_png_and_jpeg() {
         assert_square(&solid(180, 90, format), 90, &format!("{name} 180x90"));
         assert_square(&solid(1024, 16, format), 16, &format!("{name} 1024x16"));
         assert_square(&solid(16, 1024, format), 16, &format!("{name} 16x1024"));
+        // The largest side allowed on both: the memory cap must leave room.
+        assert_square(&solid(1024, 1024, format), 96, &format!("{name} 1024"));
         let wide = banded(120, 40, format, false);
         assert_square(&wide, 40, &format!("{name} wide"));
         let tall = banded(40, 120, format, true);

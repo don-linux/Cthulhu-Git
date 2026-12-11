@@ -626,11 +626,32 @@ mod tests {
         assert_eq!(initials(&person("", "\u{fb03}x@b")), "\u{fb03}");
     }
 
+    /// One address keeps one lane color however it is written, and people
+    /// spread over the lanes instead of sharing one.
     #[test]
-    fn a_person_keeps_one_color() {
-        let a = person("Ada", "Ada@Miskatonic.test");
-        let b = person("Someone else", " ada@miskatonic.test ");
-        assert_eq!(initials_color(&a), initials_color(&b));
+    fn a_person_keeps_one_color_and_people_spread_over_the_lanes() {
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let color =
+            |name: &str, email: &str| palette.graph_color(initials_color(&person(name, email)));
+        assert_eq!(
+            color("Ada", "Ada@Miskatonic.test"),
+            color("Someone else", " ada@miskatonic.test "),
+            "one address, two spellings"
+        );
+        let people = [
+            "ada", "west", "wilbur", "lavinia", "herbert", "randolph", "asenath", "keziah",
+            "robert", "nahum", "henry", "walter",
+        ];
+        let colors: std::collections::HashSet<Color32> = people
+            .iter()
+            .map(|name| color(name, &format!("{name}@miskatonic.test")))
+            .collect();
+        assert!(
+            colors.len() >= cthulhu_git::git::LANE_COLORS / 2,
+            "{} people share {} colors",
+            people.len(),
+            colors.len()
+        );
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
@@ -711,6 +732,60 @@ mod tests {
         }
     }
 
+    /// The cache writes nothing larger than a download, so a bigger file was
+    /// planted and is never read.
+    #[test]
+    fn the_disk_cache_reads_no_picture_larger_than_a_download() {
+        for (case, len, read) in [
+            ("at the cap", MAX_BODY, true),
+            ("past the cap", MAX_BODY + 1, false),
+        ] {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let cache = DiskCache {
+                dir: dir.path().to_path_buf(),
+            };
+            fs::File::create(cache.path("big@example.test", "img"))
+                .and_then(|file| file.set_len(len))
+                .expect("plant the picture");
+            let found = matches!(cache.lookup("big@example.test"), Cached::Image(_));
+            assert_eq!(found, read, "{case:?}");
+        }
+    }
+
+    /// A new token may find what the old one could not: the misses and the
+    /// waits go. The pictures, the lookups in flight and the misses that had
+    /// no repository to ask about stay.
+    #[test]
+    fn a_new_token_forgets_only_what_it_may_change() {
+        let ctx = Context::default();
+        let mut service = AvatarService::disabled();
+        let picture = ctx.load_texture(
+            "picture",
+            decode(&png(8, 8)).expect("png"),
+            TextureOptions::LINEAR,
+        );
+        let rows = [
+            ("a picture", Entry::Ready(picture), true),
+            ("a lookup in flight", Entry::Pending, true),
+            (
+                "a miss without a repository",
+                Entry::MissingWithoutRepo,
+                true,
+            ),
+            ("a miss", Entry::Missing, false),
+            ("a wait", Entry::Retry(Instant::now()), false),
+        ];
+        let mut expected = Vec::new();
+        for (case, entry, kept) in rows {
+            service.entries.insert(case.to_owned(), entry);
+            expected.push((case, kept));
+        }
+        service.set_token(None);
+        for (case, kept) in expected {
+            assert_eq!(service.entries.contains_key(case), kept, "{case:?}");
+        }
+    }
+
     /// Only the newest pictures stay on the GPU; an older one is read again
     /// from the disk cache when it scrolls back.
     #[test]
@@ -775,6 +850,9 @@ mod tests {
         Picture,
         Status(u16),
         TimedOut,
+        /// 403 with no requests left, and a reset GitHub puts a minute ago
+        /// by this machine's clock.
+        LimitEnded,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -809,14 +887,23 @@ mod tests {
                 Host::Avatar => self.avatar,
                 Host::Gravatar => self.gravatar,
             };
-            let (status, body) = match reply {
-                Reply::Picture => (200, png(8, 8)),
-                Reply::Status(status) => (status, Vec::new()),
+            let (status, headers, body) = match reply {
+                Reply::Picture => (200, Vec::new(), png(8, 8)),
+                Reply::Status(status) => (status, Vec::new(), Vec::new()),
                 Reply::TimedOut => return Err(HttpError::TimedOut),
+                Reply::LimitEnded => {
+                    let reset = SystemTime::now() - Duration::from_secs(60);
+                    let reset = reset.duration_since(UNIX_EPOCH).expect("clock").as_secs();
+                    let headers = vec![
+                        ("x-ratelimit-remaining".to_owned(), "0".to_owned()),
+                        ("x-ratelimit-reset".to_owned(), reset.to_string()),
+                    ];
+                    (403, headers, Vec::new())
+                }
             };
             Ok(HttpResponse {
                 status,
-                headers: Vec::new(),
+                headers,
                 body,
             })
         }
@@ -963,6 +1050,18 @@ mod tests {
             steps: &[Step::Ask { repo: true }, Step::TurnOff],
             asked: &[Host::Api],
             end: End::RetryNow,
+            ..NOTHING_FOUND
+        },
+        Lookup {
+            case: "a rate limit already over by this clock: the next lookup asks the API again",
+            api: Reply::LimitEnded,
+            steps: &[
+                Step::Ask { repo: true },
+                Step::Expire,
+                Step::Ask { repo: true },
+            ],
+            asked: &[Host::Api, Host::Gravatar, Host::Api, Host::Gravatar],
+            end: End::RetryLater,
             ..NOTHING_FOUND
         },
         Lookup {

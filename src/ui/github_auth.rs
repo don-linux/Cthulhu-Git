@@ -393,13 +393,17 @@ pub(crate) mod tests {
                 .push((url.to_owned(), authorization));
             Ok(HttpResponse {
                 status: 200,
-                headers: Vec::new(),
+                headers: vec![
+                    ("x-ratelimit-limit".to_owned(), "5000".to_owned()),
+                    ("x-ratelimit-remaining".to_owned(), "4999".to_owned()),
+                ],
                 body: br#"{"login":"ada"}"#.to_vec(),
             })
         }
     }
 
-    /// The token reaches only `api.github.com`, and Save checks it once.
+    /// The token reaches only `api.github.com`, and Save checks it once. The
+    /// page then names the account and the requests it has left.
     #[test]
     fn a_saved_token_is_verified_once_against_the_user_endpoint() {
         let ctx = Context::default();
@@ -424,6 +428,10 @@ pub(crate) mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(auth.user(), Some("ada"), "notice {:?}", auth.notice());
+        assert_eq!(
+            auth.rate().map(|rate| (rate.remaining, rate.limit)),
+            Some((Some(4999), Some(5000)))
+        );
         assert_eq!(
             *api.requests.lock().expect("requests"),
             [(

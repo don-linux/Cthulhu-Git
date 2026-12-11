@@ -1192,6 +1192,9 @@ fn long_cells_stay_inside_their_columns() {
     );
     // One tag for four branches, three avatars for nine people.
     assert_eq!(painted_counts(&harness), ["+3", "+6"]);
+    // No picture loads in a test: the three avatars are initials.
+    let initials = painted_where(&harness, &|text| text == "AE" || text == "CN");
+    assert_eq!(initials.len(), 3, "the avatars are not drawn");
     let more = &painted_text(&harness, "+6")[0];
     let names = painted_text(&harness, &row.author);
     assert_eq!(names.len(), 1, "the names are not painted once");

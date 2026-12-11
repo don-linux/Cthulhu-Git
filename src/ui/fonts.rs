@@ -448,6 +448,9 @@ mod tests {
             assert!(fonts.glyph_width(&obel, 'M') > 0.0);
             assert!(fonts.glyph_width(&meslo, PROMPT_ICON) > 0.0);
             assert_eq!(fonts.glyph_width(&obel, PROMPT_ICON), 0.0);
+            // The interface face has no emoji: the fallbacks behind it draw them.
+            let interface = FontId::new(14.0, FontFamily::Proportional);
+            assert!(fonts.glyph_width(&interface, '🐙') > 0.0);
         });
         finish_pass(&ctx);
     }

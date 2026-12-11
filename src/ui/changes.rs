@@ -508,6 +508,47 @@ mod tests {
         }
     }
 
+    /// A row is as wide as the gutter and the longest line together, so the
+    /// pane scrolls to the end of a long line instead of cutting it.
+    #[test]
+    fn a_long_line_scrolls_to_its_end() {
+        let text = "W".repeat(300);
+        let diff = FileDiff {
+            notice: None,
+            columns: text.chars().count(),
+            lines: vec![DiffLine {
+                kind: DiffKind::Added,
+                old: None,
+                new: Some(1000),
+                text: text.clone(),
+            }],
+        };
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(520.0, 400.0))
+            .build_ui(|ui| paint_diff(ui, &diff, &palette));
+        let shapes = &harness.output().shapes;
+        let row = shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) if rect.fill == palette.diff_added_fill => Some(rect.rect),
+            _ => None,
+        });
+        let line = shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(shape) if shape.galley.text().ends_with(&text) => {
+                Some(shape.galley.rect)
+            }
+            _ => None,
+        });
+        let (Some(row), Some(line)) = (row, line) else {
+            panic!("the line or its row is not painted: {row:?} {line:?}");
+        };
+        assert!(
+            line.width() <= row.width(),
+            "the line is {} wide, its row {}",
+            line.width(),
+            row.width()
+        );
+    }
+
     /// The gutter is as wide as the largest line number, old or new. A side
     /// without a number stays blank, so the signs line up.
     #[test]

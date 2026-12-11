@@ -659,6 +659,42 @@ fn a_switch_shows_where_head_landed_and_what_git_said() {
     }
 }
 
+/// The sidebar reads the latest commit with the window's own git, and View
+/// changes reads the file's patch the same way: nothing here is seeded.
+#[test]
+fn view_changes_reads_the_patch_with_git() {
+    let config = AppSettings::new();
+    let repo = GitRepo::init("view-changes");
+    let seal = repo.root.join("seal.txt");
+    fs::write(&seal, "vault door shuts\n").expect("write the file");
+    run_git(&repo.root, &["add", "seal.txt"]);
+    run_git(&repo.root, &["commit", "-m", "Seal the vault"]);
+    fs::write(&seal, "vault door opens\n").expect("change the file");
+    run_git(&repo.root, &["commit", "-am", "Open the vault"]);
+
+    let mut harness = config.harness(Some(repo.root.clone()));
+    settle_open(&mut harness);
+    // At the smallest window the button sits at the bottom edge of the
+    // sidebar, by the bottom bar, and the click does not reach it.
+    harness.set_size(eframe::egui::vec2(1280.0, 900.0));
+    step_until_text(&mut harness, "View changes");
+    click_labeled(&harness, "View changes");
+    step_until_text(&mut harness, "vault door opens");
+    assert_text(&harness, "vault door shuts");
+}
+
+/// Steps until `needle` is on screen, while a git child reads in the background.
+fn step_until_text(harness: &mut Harness<'_, CthulhuApp>, needle: &str) {
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        if count_text(harness, needle) > 0 {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{needle:?} never showed\n{}", visible_text(harness));
+}
+
 /// Steps until the sync job has been applied.
 fn settle_sync(harness: &mut Harness<'_, CthulhuApp>) {
     for _ in 0..OPEN_ATTEMPTS {
