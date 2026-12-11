@@ -212,15 +212,28 @@ pub(crate) const UTF8_OUTPUT: &str = "--encoding=UTF-8";
 ///
 /// The record is not NUL-terminated. A NUL inside the message stays in
 /// `message` instead of cutting the record short.
-///
-/// No patch is printed, so git runs no diff driver here. `--no-textconv` and
-/// `--no-ext-diff` keep a repository's driver from running if a patch is
-/// ever added: displaying a commit never runs repository code.
 pub fn latest_commit(
     git: &Git,
     root: &Path,
     head: &Head,
 ) -> Result<Option<CommitDetail>, GitError> {
+    head_commit(git, root, head, DETAIL_FORMAT, parse_commit_detail)
+}
+
+/// `HEAD`'s newest commit printed with `format`, the dates as local
+/// `YYYY-MM-DD HH:MM`, and read by `parse`. `None` on an unborn branch,
+/// which has no commit to ask git for.
+///
+/// No patch is printed, so git runs no diff driver here. `--no-textconv` and
+/// `--no-ext-diff` keep a repository's driver from running if a patch is
+/// ever added: displaying a commit never runs repository code.
+pub(crate) fn head_commit<T>(
+    git: &Git,
+    root: &Path,
+    head: &Head,
+    format: &str,
+    parse: fn(&[u8]) -> Option<T>,
+) -> Result<Option<T>, GitError> {
     if matches!(head, Head::Unborn(_)) {
         return Ok(None);
     }
@@ -230,14 +243,14 @@ pub fn latest_commit(
         "-1",
         UTF8_OUTPUT,
         "--date=format-local:%Y-%m-%d %H:%M",
-        DETAIL_FORMAT,
+        format,
         "--no-textconv",
         "--no-ext-diff",
         "HEAD",
         "--",
     ];
     let output = git.require_ok(root, &args)?;
-    parse_commit_detail(&output.stdout)
+    parse(&output.stdout)
         .ok_or_else(|| {
             super::exec::rejected(
                 &format!("git {}", args.join(" ")),

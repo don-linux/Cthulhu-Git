@@ -40,7 +40,13 @@ pub struct Divergence {
 /// Reads [`RepoGlance`] for the repository that contains `path`.
 pub fn glance(git: &Git, path: &Path) -> Result<RepoGlance, GitError> {
     let info = super::repo::inspect(git, path)?;
-    let latest = commit_glance(git, &info.root, &info.head)?;
+    let latest = log::head_commit(
+        git,
+        &info.root,
+        &info.head,
+        GLANCE_FORMAT,
+        parse_commit_glance,
+    )?;
     let upstream = match info.head {
         Head::Branch(_) => upstream_divergence(git, &info.root)?,
         Head::Unborn(_) | Head::Detached { .. } => None,
@@ -50,36 +56,6 @@ pub fn glance(git: &Git, path: &Path) -> Result<RepoGlance, GitError> {
         latest,
         upstream,
     })
-}
-
-fn commit_glance(git: &Git, root: &Path, head: &Head) -> Result<Option<CommitGlance>, GitError> {
-    if matches!(head, Head::Unborn(_)) {
-        return Ok(None);
-    }
-
-    // Date first, so a unit separator inside the subject stays in the subject.
-    // No patch is printed; the diff flags keep a repository's driver out if
-    // one ever is.
-    let args = [
-        "log",
-        "-1",
-        log::UTF8_OUTPUT,
-        "--date=format-local:%Y-%m-%d %H:%M",
-        "--format=%ad%x1f%s",
-        "--no-textconv",
-        "--no-ext-diff",
-        "HEAD",
-        "--",
-    ];
-    let output = git.require_ok(root, &args)?;
-    parse_commit_glance(&output.stdout)
-        .ok_or_else(|| {
-            super::exec::rejected(
-                &format!("git {}", args.join(" ")),
-                "unrecognized log output",
-            )
-        })
-        .map(Some)
 }
 
 fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, GitError> {
@@ -96,6 +72,9 @@ fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, Git
         )
     })
 }
+
+/// Date first, so a unit separator inside the subject stays in the subject.
+const GLANCE_FORMAT: &str = "--format=%ad%x1f%s";
 
 fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
     if stdout.is_empty() {
