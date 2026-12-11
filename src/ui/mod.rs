@@ -1355,6 +1355,15 @@ mod settings_load_tests {
         }
     }
 
+    /// An app saving to `settings.json` in a new folder, first written as `initial`.
+    fn app_saving(initial: Settings) -> (TempDir, PathBuf, CthulhuApp) {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("settings.json");
+        initial.save_to(&path).expect("seed");
+        let app = app_for_save(initial, Some(path.clone()), None);
+        (dir, path, app)
+    }
+
     /// Makes `path` fail `Settings::load_from` and restores it on drop.
     ///
     /// Mode bits are restored only on Unix. Other platforms leave the field
@@ -1437,14 +1446,10 @@ mod settings_load_tests {
 
     #[test]
     fn a_save_keeps_what_another_window_wrote() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = dir.path().join("settings.json");
-        let initial = Settings {
+        let (dir, path, mut app) = app_saving(Settings {
             author_avatars: true,
             ..Settings::default()
-        };
-        initial.save_to(&path).expect("seed");
-        let mut app = app_for_save(initial, Some(path.clone()), None);
+        });
         let (sender, asked) = mpsc::channel();
         app.avatars =
             AvatarService::with_transport(Arc::new(Asked(Mutex::new(sender))), None, true);
@@ -1482,14 +1487,10 @@ mod settings_load_tests {
             ("saved", false, true),
             ("loaded from an empty keychain", true, false),
         ] {
-            let dir = TempDir::new().expect("temp dir");
-            let path = dir.path().join("settings.json");
-            let initial = Settings {
+            let (_dir, path, mut app) = app_saving(Settings {
                 github_token_in_keyring: before,
                 ..Settings::default()
-            };
-            initial.save_to(&path).expect("seed");
-            let mut app = app_for_save(initial, Some(path.clone()), None);
+            });
             match case {
                 "saved" => {
                     app.github.draft = "ghp_abcdefghijklmnopqrstuvwxyz".to_owned();
