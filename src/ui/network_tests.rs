@@ -630,6 +630,21 @@ fn opened_url<'a>(commands: &'a [OutputCommand], url: &str) -> Option<&'a str> {
     })
 }
 
+/// Typing only edits the draft: no keychain or network task starts and
+/// nothing is stored.
+fn type_fake_token(harness: &mut Harness<'_, ()>, github: &RefCell<GitHubAuth>) {
+    password_field(harness).click();
+    harness.step();
+    password_field(harness).type_text(FAKE_TOKEN);
+    harness.step();
+    let auth = github.borrow();
+    assert_eq!(auth.draft, FAKE_TOKEN, "the field did not take the token");
+    assert!(!auth.busy(), "typing started a keychain or network task");
+    assert!(!auth.has_token(), "typing stored a token");
+    assert_eq!(auth.stored(), Stored::None);
+    assert!(auth.notice().is_none(), "typing produced a notice");
+}
+
 fn assert_no_token_material(text: &str) {
     for needle in ["?", "@", "ghp_", "github_pat_", FAKE_TOKEN] {
         assert!(!text.contains(needle), "{text:?} contains {needle}");
@@ -678,23 +693,7 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
         "token field is not a password input\n{}",
         label_dump(&harness)
     );
-    {
-        password_field(&harness).click();
-    }
-    harness.step();
-    {
-        password_field(&harness).type_text(FAKE_TOKEN);
-    }
-    harness.step();
-
-    {
-        let auth = github.borrow();
-        assert_eq!(auth.draft, FAKE_TOKEN, "the field did not take the token");
-        assert!(!auth.busy(), "typing started a keychain or network task");
-        assert!(!auth.has_token(), "typing stored a token");
-        assert_eq!(auth.stored(), Stored::None);
-        assert!(auth.notice().is_none(), "typing produced a notice");
-    }
+    type_fake_token(&mut harness, &github);
     let shown = password_display(&harness);
     assert_eq!(
         shown.chars().count(),
@@ -955,22 +954,7 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
         "GitHub Auth did not open\n{}",
         label_dump(&harness)
     );
-    {
-        password_field(&harness).click();
-    }
-    harness.step();
-    {
-        password_field(&harness).type_text(FAKE_TOKEN);
-    }
-    harness.step();
-    {
-        let auth = github.borrow();
-        assert_eq!(auth.draft, FAKE_TOKEN, "the field did not take the token");
-        assert!(!auth.busy(), "typing started a keychain or network task");
-        assert!(!auth.has_token(), "typing stored a token");
-        assert_eq!(auth.stored(), Stored::None);
-        assert!(auth.notice().is_none(), "typing produced a notice");
-    }
+    type_fake_token(&mut harness, &github);
 
     click_label(&mut harness, "About");
     assert_eq!(
