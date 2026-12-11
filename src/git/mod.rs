@@ -22,6 +22,7 @@ mod author_tests;
 mod proptest_tests;
 
 pub use branches::{Branch, Upstream, branches};
+pub(crate) use discover::is_executable;
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
 pub(crate) use exec::has_exited;
 pub use exec::{

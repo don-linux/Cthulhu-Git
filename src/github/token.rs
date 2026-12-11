@@ -508,20 +508,7 @@ fn find_gh(env: impl Fn(&str) -> Option<std::ffi::OsString>, cwd: &Path) -> Opti
         .chain(gh_fallbacks(env))
         // Each candidate is looked up where the spawn would resolve it.
         .map(|path| cwd.join(path))
-        .find(|path| is_executable_file(path))
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
+        .find(|path| crate::git::is_executable(path))
 }
 
 /// `(success, stdout)`. The child is killed when it runs past `timeout`.
