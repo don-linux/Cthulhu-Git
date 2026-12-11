@@ -74,7 +74,8 @@ again, so a branch switch or a commit typed there shows up.
 **The history table.** Every column title starts exactly where that column's
 content starts. Each column has its own width, saved as a share of the
 history panel, and its own minimum; drag the divider at a column's right edge
-to resize only that column, and double-click it to restore that column. When
+to resize only that column, and double-click it to restore that column;
+Settings → History → *Reset all column widths* restores them all. When
 the columns are wider than the panel, the table scrolls sideways. The Author
 column shows the author's avatar, then up to two co-authors from
 `Co-authored-by:` trailers stacked beside it (`+N` for more), then the names.
@@ -141,7 +142,7 @@ app makes HTTPS requests for author avatars, only while Settings → History →
 | Avatar of an older `login@users.noreply.github.com` | `github.com` (`/{login}.png`), then its redirect | The login |
 | Commit authors, for a repository on GitHub (`upstream`, then `origin`, then the first GitHub remote) | `api.github.com` | Owner, repository and a commit hash; the token, if one is set |
 | Avatar of every address, after the above | `gravatar.com` | The SHA-256 of the trimmed, lowercased address, never the address |
-| Who a token belongs to, after Save or Verify on Settings → GitHub Auth (whatever the avatar switch says) | `api.github.com` (`/user`) | The token |
+| Who a token belongs to, after a Save that stores it in the keychain, or Verify, on Settings → GitHub Auth (whatever the avatar switch says) | `api.github.com` (`/user`) | The token |
 
 Redirects stay on `api.github.com`, `avatars.githubusercontent.com`,
 `github.com`, `gravatar.com`, `www.gravatar.com` and `secure.gravatar.com`,
@@ -258,7 +259,8 @@ author again (under either identity) only adds an address to the author. The
 hover asks
 `git show --encoding=UTF-8 --no-color --no-textconv --no-ext-diff -M -m --first-parent --root --numstat -z --date=format-local:%Y-%m-%d %H:%M --format=%H%x1f%aN<%aE>%an<%ae>%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B%x1d <oid> --`
 and then one `git for-each-ref --points-at=<oid>` for the tags on that commit,
-the first time a commit's card opens. An unborn branch skips the calls.
+the first time a commit's card opens or the right sidebar shows it. An unborn
+branch skips the calls.
 
 **GitHub and avatars** (`src/github/`). No GUI code: every request goes through
 a `Transport`. Tests pass a fake one, and under `cfg!(test)` the window uses
@@ -292,8 +294,8 @@ covered by a simulated test that runs on Linux.
 The rules for code and tests, for people and coding agents alike, are in
 [`AGENTS.md`](AGENTS.md).
 
-The checks CI runs (`cargo test` on Linux, macOS and Windows, the rest on
-Linux):
+The checks CI runs (clippy and `cargo test` on Linux, macOS and Windows, the
+rest on Linux):
 
 ```bash
 cargo fmt --check

@@ -41,7 +41,7 @@ the terminal's ANSI colors are the exceptions.
 | `background` | Window and panels |
 | `surface` | Cards, list rows, buttons at rest, top and bottom bars |
 | `surface_hover` | Hovered buttons and rows |
-| `surface_active` | Pressed buttons, open headers |
+| `surface_active` | Pressed buttons, open headers, the selected row of the Settings pages, the fonts and the changed files |
 | `input_background` | Text fields, scroll wells |
 | `border` | Card and widget outlines, separators |
 | `text` | Main text |

@@ -15,7 +15,8 @@ change    CthulhuApp::update_settings(change): load_from(path) -> change -> save
           the change lands on the file as it is now, so what another window saved is kept;
           this window adopts the result, avatars switch included
 token     github_token_in_keyring -> GitHubAuth::load reads the keychain on a worker thread
-columns   history_columns is read every frame; a divider release saves it
+columns   history_columns is read every frame; a divider release or Reset all column widths
+          (Settings → History) saves it
 font      ui_font and terminal_font are ids of faces compiled into the app
           a missing or unknown ui_font uses Ubuntu
           a missing or unknown terminal_font uses Meslo LGS NF
