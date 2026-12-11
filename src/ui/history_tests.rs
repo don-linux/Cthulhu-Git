@@ -472,14 +472,11 @@ fn pointer_over_history(harness: &Harness<'_, Screen>, height: f32) -> Pos2 {
     Pos2::new(title.left() + 8.0, height - 120.0)
 }
 
-/// Horizontal wheel. `Start` then `Move` makes egui apply `delta_x` on this
-/// frame instead of smoothing a notch over later frames. Negative `delta_x`
-/// scrolls the table to the right.
-fn wheel_x(harness: &mut Harness<'_, Screen>, at: Pos2, delta_x: f32) {
-    harness
-        .input_mut()
-        .events
-        .push(egui::Event::PointerMoved(at));
+/// Wheel by `delta` points. `Start` then `Move` makes egui apply it on this
+/// frame instead of smoothing a notch over later frames. Negative x scrolls
+/// the table to the right, negative y scrolls it down.
+fn wheel(harness: &mut Harness<'_, Screen>, at: Pos2, delta: egui::Vec2) {
+    move_pointer(harness, at);
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit: MouseWheelUnit::Point,
         source: egui::MouseWheelSource::Unknown,
@@ -490,7 +487,7 @@ fn wheel_x(harness: &mut Harness<'_, Screen>, at: Pos2, delta_x: f32) {
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit: MouseWheelUnit::Point,
         source: egui::MouseWheelSource::Unknown,
-        delta: egui::vec2(delta_x, 0.0),
+        delta,
         phase: TouchPhase::Move,
         modifiers: Modifiers::default(),
     });
@@ -711,7 +708,7 @@ fn titles_stay_aligned_after_the_history_scrolls_right() {
     );
     let before = aligned_edges(&harness, "before scroll", &row, true, true);
     let at = pointer_over_history(&harness, HEIGHT);
-    wheel_x(&mut harness, at, -80.0);
+    wheel(&mut harness, at, egui::vec2(-80.0, 0.0));
     // The wheel is consumed while the rows of this frame are already placed.
     // One more frame paints the rows at the offset the header just adopted.
     move_pointer(&mut harness, Pos2::new(2.0, 2.0));
@@ -737,7 +734,7 @@ fn titles_match_cells_on_the_frame_the_wheel_is_applied() {
     );
     let before = aligned_edges(&harness, "before wheel frame", &row, true, false);
     let at = pointer_over_history(&harness, HEIGHT);
-    wheel_x(&mut harness, at, -80.0);
+    wheel(&mut harness, at, egui::vec2(-80.0, 0.0));
     // The wheel changes the scroll offset after the rows are placed, and the
     // header uses that same placement. Titles and cells must still agree on
     // this frame; the movement shows up on the next one.
@@ -1066,7 +1063,7 @@ fn scrolling_a_thousand_commits_shows_the_rows_under_the_viewport() {
     move_pointer(&mut harness, at);
     harness.step();
     for _ in 0..20 {
-        wheel_y(&mut harness, at, -400.0);
+        wheel(&mut harness, at, egui::vec2(0.0, -400.0));
     }
     for _ in 0..40 {
         harness.step();
@@ -1624,28 +1621,6 @@ fn repaint_delay(harness: &Harness<'_, Screen>) -> Duration {
         .map_or(Duration::MAX, |viewport| viewport.repaint_delay)
 }
 
-fn wheel_y(harness: &mut Harness<'_, Screen>, at: Pos2, delta_y: f32) {
-    harness
-        .input_mut()
-        .events
-        .push(egui::Event::PointerMoved(at));
-    harness.input_mut().events.push(egui::Event::MouseWheel {
-        unit: MouseWheelUnit::Point,
-        source: egui::MouseWheelSource::Unknown,
-        delta: egui::Vec2::ZERO,
-        phase: TouchPhase::Start,
-        modifiers: Modifiers::default(),
-    });
-    harness.input_mut().events.push(egui::Event::MouseWheel {
-        unit: MouseWheelUnit::Point,
-        source: egui::MouseWheelSource::Unknown,
-        delta: egui::vec2(0.0, delta_y),
-        phase: TouchPhase::Move,
-        modifiers: Modifiers::default(),
-    });
-    harness.step();
-}
-
 /// `feature` is one commit on top of a long `main`, so scrolling the table
 /// can move that lane off the window.
 fn feature_above_a_long_main() -> HistoryGraph {
@@ -1718,7 +1693,7 @@ fn a_lit_lane_asks_for_frames_only_while_it_is_visible_and_focused() {
     move_pointer(&mut harness, at);
     harness.step();
     for _ in 0..40 {
-        wheel_y(&mut harness, at, -200.0);
+        wheel(&mut harness, at, egui::vec2(0.0, -200.0));
     }
     // The scrollbar's fade asks for frames on its own. Let that finish.
     for _ in 0..40 {
@@ -2410,7 +2385,7 @@ fn clicking_the_author_card_hash_copies_it() {
         let window = egui::Rect::from_min_size(Pos2::ZERO, history_window());
         if let Some(last_line) = last_line {
             let first = harness.get_by_label("squashed change 1").rect();
-            wheel_y(&mut harness, first.center(), -4000.0);
+            wheel(&mut harness, first.center(), egui::vec2(0.0, -4000.0));
             for _ in 0..40 {
                 harness.step();
             }
