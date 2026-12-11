@@ -295,7 +295,8 @@ pub fn branch_graph(
         "--no-color".to_owned(),
         max_count,
     ];
-    for oid in oids_to_follow(tips) {
+    let (oids, tips_left_out) = oids_to_follow(tips);
+    for oid in oids {
         owned.push(oid.to_owned());
     }
     owned.push("--".to_owned());
@@ -313,21 +314,30 @@ pub fn branch_graph(
 
     let mut graph = layout_graph(&commits, tips);
     graph.truncated = truncated;
-    graph.tips_left_out = tips.len().saturating_sub(MAX_TIPS);
+    graph.tips_left_out = tips_left_out;
     Ok(graph)
 }
 
-/// Oids `git log` is asked for: the principal and the current tip first,
-/// then the rest, at most [`MAX_TIPS`], with a repeated oid kept once.
-fn oids_to_follow(tips: &[GraphTip]) -> Vec<&str> {
+/// Oids `git log` is asked for, the principal and the current tip first, and
+/// how many tips point past them. The cap is on distinct oids: branches on
+/// one commit add one argument, so they do not use up the room of others.
+fn oids_to_follow(tips: &[GraphTip]) -> (Vec<&str>, usize) {
     let (first, rest): (Vec<_>, Vec<_>) = tips.iter().partition(|tip| tip.principal || tip.current);
+    let mut asked = Vec::new();
     let mut seen = HashSet::new();
-    first
-        .into_iter()
-        .chain(rest)
-        .take(MAX_TIPS)
-        .filter_map(|tip| seen.insert(tip.oid.as_str()).then_some(tip.oid.as_str()))
-        .collect()
+    let mut left_out = 0;
+    for oid in first.into_iter().chain(rest).map(|tip| tip.oid.as_str()) {
+        if seen.contains(oid) {
+            continue;
+        }
+        if asked.len() < MAX_TIPS {
+            seen.insert(oid);
+            asked.push(oid);
+        } else {
+            left_out += 1;
+        }
+    }
+    (asked, left_out)
 }
 
 fn is_oid(oid: &str) -> bool {
@@ -828,25 +838,37 @@ mod tests {
 
     #[test]
     fn only_three_hundred_tips_are_asked_for_and_the_principal_is_first() {
-        let mut tips: Vec<GraphTip> = (0..MAX_TIPS)
-            .map(|index| GraphTip {
+        // (case, distinct side tips, side tips on the first one's commit,
+        // oids asked, tips left out). `main` is always added last.
+        let cases = [
+            ("one past the cap", MAX_TIPS, 0, MAX_TIPS, 1),
+            ("repeats use no room", MAX_TIPS, 100, MAX_TIPS, 1),
+            ("repeats under the cap", 150, 200, 151, 0),
+        ];
+        for (case, distinct, repeats, asked_len, left_out) in cases {
+            let side = |index: usize| GraphTip {
                 name: format!("b{index}"),
                 oid: format!("{index:040x}"),
                 color: 1,
                 principal: false,
                 current: false,
-            })
-            .collect();
-        tips.push(GraphTip {
-            name: "main".to_owned(),
-            oid: "f".repeat(40),
-            color: 0,
-            principal: true,
-            current: true,
-        });
-        let asked = oids_to_follow(&tips);
-        assert_eq!(asked.len(), MAX_TIPS);
-        assert_eq!(asked[0], "f".repeat(40));
+            };
+            let mut tips: Vec<GraphTip> = (0..distinct).map(side).collect();
+            tips.extend((0..repeats).map(|_| side(0)));
+            tips.push(GraphTip {
+                name: "main".to_owned(),
+                oid: "f".repeat(40),
+                color: 0,
+                principal: true,
+                current: true,
+            });
+            let (asked, dropped) = oids_to_follow(&tips);
+            assert_eq!(asked.len(), asked_len, "{case:?}");
+            assert_eq!(dropped, left_out, "{case:?}");
+            assert_eq!(asked[0], "f".repeat(40), "{case:?}");
+            let unique: HashSet<_> = asked.iter().collect();
+            assert_eq!(unique.len(), asked.len(), "{case:?}: an oid asked twice");
+        }
     }
     const OID_C: &str = "8b137891791fe96927ad78e64b0aad7bded08eec";
 

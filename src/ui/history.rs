@@ -306,7 +306,7 @@ pub fn show(
         let left_out = graph.tips_left_out;
         ui.label(
             RichText::new(format!(
-                "The history follows {MAX_TIPS} checked branches; uncheck some to follow the other {left_out}."
+                "The history follows {MAX_TIPS} branch tips; uncheck some to follow the other {left_out} checked branches."
             ))
             .color(palette.text_muted),
         );
