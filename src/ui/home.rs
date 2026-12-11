@@ -211,16 +211,20 @@ fn show_recents(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>,
             .id_salt("home-recents")
             .auto_shrink(false)
             .show(ui, |ui| {
-                recent_cards(ui, state, action);
+                recent_cards(ui, state, &palette, action);
                 widgets::reveal_focus(ui);
             });
     } else {
-        recent_cards(ui, state, action);
+        recent_cards(ui, state, &palette, action);
     }
 }
 
-fn recent_cards(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>) {
-    let palette = theme::current(ui.ctx()).palette;
+fn recent_cards(
+    ui: &mut Ui,
+    state: &HomeState<'_>,
+    palette: &theme::Palette,
+    action: &mut Option<Action>,
+) {
     if state.recent.is_empty() {
         ui.label(
             RichText::new("Repositories you open will appear here.").color(palette.text_muted),
