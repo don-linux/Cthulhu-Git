@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git};
+use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git, GitError};
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, FontSelection, Frame, Label, Layout, Margin,
     RichText, ScrollArea, Sense, Stroke, TextStyle, Ui, Vec2,
@@ -42,7 +42,7 @@ enum CachedPatch<'a> {
 struct Inflight {
     oid: String,
     path: String,
-    task: Task<Result<FileDiff, String>>,
+    task: Task<Result<FileDiff, GitError>>,
 }
 
 /// Patches already read, and the one `git show -p` in flight.
@@ -58,21 +58,19 @@ pub struct DiffCache {
 
 impl DiffCache {
     pub fn poll(&mut self, ctx: &egui::Context, root: &Path) {
-        if let Some(inflight) = &self.inflight {
-            let result = match inflight.task.poll() {
-                Some(Ok(result)) => Some(result),
-                Some(Err(Stopped)) => Some(Err("The diff stopped unexpectedly.".to_owned())),
-                None => None,
+        if let Some(inflight) = &self.inflight
+            && let Some(result) = inflight.task.poll()
+        {
+            let state = match result {
+                Ok(Ok(diff)) => State::Ready(Box::new(diff)),
+                Ok(Err(error)) => State::Failed(error.to_string(), Instant::now()),
+                Err(Stopped) => {
+                    State::Failed("The diff stopped unexpectedly.".to_owned(), Instant::now())
+                }
             };
-            if let Some(result) = result {
-                let state = match result {
-                    Ok(diff) => State::Ready(Box::new(diff)),
-                    Err(message) => State::Failed(message, Instant::now()),
-                };
-                let key = (inflight.oid.clone(), inflight.path.clone());
-                self.inflight = None;
-                self.insert(key, state);
-            }
+            let key = (inflight.oid.clone(), inflight.path.clone());
+            self.inflight = None;
+            self.insert(key, state);
         }
         if self.inflight.is_none()
             && let Some((oid, path, previous)) = self.wanted.take()
@@ -140,11 +138,9 @@ impl DiffCache {
         let worker_oid = oid.clone();
         let worker_path = path.clone();
         let task = Task::spawn(ctx, move || {
-            Git::discover()
-                .and_then(|git| {
-                    git::file_diff(&git, &root, &worker_oid, &worker_path, previous.as_deref())
-                })
-                .map_err(|error| error.to_string())
+            Git::discover().and_then(|git| {
+                git::file_diff(&git, &root, &worker_oid, &worker_path, previous.as_deref())
+            })
         });
         // Same as the hover cache: the order is recorded when the entry is
         // created. A finished read finds the key present and would not queue it.

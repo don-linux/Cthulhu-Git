@@ -158,11 +158,21 @@ struct Opening {
     receiver: Receiver<OpenResult>,
 }
 
+/// Why a worker gave the window no answer it can use.
+#[derive(Debug, thiserror::Error)]
+enum JobError {
+    #[error(transparent)]
+    Git(#[from] GitError),
+    /// The worker ended without an answer. The text names the worker.
+    #[error("{0}")]
+    Stopped(&'static str),
+}
+
 /// One home-screen scan. Dropping it disconnects the worker, which stops
 /// after the git command it is already in.
 struct GlanceScan {
     /// One `Err` instead of any glance when git could not be run.
-    receiver: Receiver<Result<GlanceMsg, String>>,
+    receiver: Receiver<Result<GlanceMsg, GitError>>,
 }
 
 struct GlanceMsg {
@@ -199,8 +209,8 @@ pub struct CthulhuApp {
     /// `git --version` for the About page, or why it could not be read.
     /// `None` until Settings has asked. A failure is asked again the next
     /// time Settings opens: the user may have fixed git meanwhile.
-    git_version: Option<Result<String, String>>,
-    git_probe: Option<Receiver<Result<String, String>>>,
+    git_version: Option<Result<String, JobError>>,
+    git_probe: Option<Receiver<Result<String, GitError>>>,
     /// Branch and latest commit for the recent list. Missing means the scan
     /// has not reported that path yet.
     glances: HashMap<PathBuf, home::Glance>,
@@ -294,9 +304,7 @@ impl CthulhuApp {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let answer = Git::discover()
-                .map(|git| git.version.to_string())
-                .map_err(|error| error.to_string());
+            let answer = Git::discover().map(|git| git.version.to_string());
             let _ = sender.send(answer);
             ctx.request_repaint();
         });
@@ -308,10 +316,10 @@ impl CthulhuApp {
             return;
         };
         let answer = match probe.try_recv() {
-            Ok(answer) => answer,
+            Ok(answer) => answer.map_err(JobError::from),
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
-                Err("The Git check stopped unexpectedly.".to_owned())
+                Err(JobError::Stopped("The Git check stopped unexpectedly."))
             }
         };
         self.git_version = Some(answer);
@@ -376,7 +384,7 @@ impl CthulhuApp {
                     self.glances.insert(msg.path, msg.glance);
                 }
                 Ok(_) => {}
-                Err(message) => self.glance_git_error = Some(message),
+                Err(error) => self.glance_git_error = Some(error.to_string()),
             }
         }
     }
@@ -664,8 +672,9 @@ impl eframe::App for CthulhuApp {
             terminal::service(ui.ctx(), &mut self.font_preview);
             // Settings asked above, so no answer yet means it is on its way.
             let git_label = match &self.git_version {
-                Some(Ok(answer) | Err(answer)) => answer.as_str(),
-                None => "Checking…",
+                Some(Ok(answer)) => answer.clone(),
+                Some(Err(error)) => error.to_string(),
+                None => "Checking…".to_owned(),
             };
             let view = settings::SettingsView {
                 author_avatars: self.settings.author_avatars,
@@ -673,7 +682,7 @@ impl eframe::App for CthulhuApp {
                 busy: self.opening.is_some() || self.picker.is_some(),
                 syncing,
                 settings_unread: self.settings_unread.clone(),
-                about: settings::AboutInfo::current(git_label),
+                about: settings::AboutInfo::current(&git_label),
             };
             settings::show(
                 ui,
@@ -809,13 +818,13 @@ struct Refreshed {
 )]
 fn scan_glances(
     paths: Vec<PathBuf>,
-    sender: Sender<Result<GlanceMsg, String>>,
+    sender: Sender<Result<GlanceMsg, GitError>>,
     ctx: egui::Context,
 ) {
     let git = match Git::discover() {
         Ok(git) => git,
         Err(error) => {
-            let _ = sender.send(Err(error.to_string()));
+            let _ = sender.send(Err(error));
             ctx.request_repaint();
             return;
         }
@@ -894,18 +903,18 @@ struct SyncJob {
 /// moved. So the repository is read again either way.
 struct SyncOutcome {
     /// `Ok` carries what git warned about while succeeding.
-    command: Result<Option<String>, String>,
-    refreshed: Result<Refreshed, String>,
+    command: Result<Option<String>, JobError>,
+    /// `None` when git could not be run or the worker stopped.
+    refreshed: Option<Result<Refreshed, GitError>>,
 }
 
 fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
     let git = match Git::discover() {
         Ok(git) => git,
         Err(error) => {
-            let message = error.to_string();
             return SyncOutcome {
-                command: Err(message.clone()),
-                refreshed: Err(message),
+                command: Err(error.into()),
+                refreshed: None,
             };
         }
     };
@@ -918,8 +927,8 @@ fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
         SyncCommand::Reload => Ok(None),
     };
     SyncOutcome {
-        command: result.map_err(|error| error.to_string()),
-        refreshed: reload_repo(&git, root).map_err(|error| error.to_string()),
+        command: result.map_err(JobError::from),
+        refreshed: Some(reload_repo(&git, root)),
     }
 }
 
@@ -984,7 +993,7 @@ struct GraphLoad {
     generation: u64,
     view_id: egui::Id,
     selection: Vec<GraphTip>,
-    receiver: Receiver<Result<HistoryGraph, String>>,
+    receiver: Receiver<Result<HistoryGraph, GitError>>,
 }
 
 impl CthulhuApp {
@@ -1055,13 +1064,12 @@ impl CthulhuApp {
         let outcome = match job.receiver.try_recv() {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                let message = "The Git command stopped unexpectedly. Try again.".to_owned();
-                SyncOutcome {
-                    command: Err(message.clone()),
-                    refreshed: Err(message),
-                }
-            }
+            Err(TryRecvError::Disconnected) => SyncOutcome {
+                command: Err(JobError::Stopped(
+                    "The Git command stopped unexpectedly. Try again.",
+                )),
+                refreshed: None,
+            },
         };
         let Some(job) = self.sync_job.take() else {
             return;
@@ -1073,7 +1081,7 @@ impl CthulhuApp {
             return;
         }
         let read_error = match outcome.refreshed {
-            Ok(refreshed) => {
+            Some(Ok(refreshed)) => {
                 let head_before = repo.info.head.clone();
                 apply_refresh(repo, refreshed);
                 // A switch that moved HEAD, here or in the terminal, shows the
@@ -1087,7 +1095,8 @@ impl CthulhuApp {
                 }
                 None
             }
-            Err(message) => Some(message),
+            Some(Err(error)) => Some(error.to_string()),
+            None => None,
         };
         // What a hover or a diff failed on, such as an object not fetched
         // yet, may be fixed now.
@@ -1096,7 +1105,7 @@ impl CthulhuApp {
             repo.diffs.forget_failures();
         }
         let message = match outcome.command {
-            Err(message) => Some(message),
+            Err(error) => Some(error.to_string()),
             Ok(warning) => warning.or(read_error),
         };
         if job.kind.is_some() || message.is_some() {
@@ -1118,11 +1127,11 @@ impl CthulhuApp {
                 return;
             };
             match load.receiver.try_recv() {
-                Ok(result) => result,
+                Ok(result) => result.map_err(JobError::from),
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    Err("The history graph stopped unexpectedly. Try again.".to_owned())
-                }
+                Err(TryRecvError::Disconnected) => Err(JobError::Stopped(
+                    "The history graph stopped unexpectedly. Try again.",
+                )),
             }
         };
         let Some(load) = self.graph_load.take() else {
@@ -1145,7 +1154,8 @@ impl CthulhuApp {
                     repo.graph_requested = load.selection;
                     stale = repo.history_failure.take();
                 }
-                Err(message) => {
+                Err(error) => {
+                    let message = error.to_string();
                     repo.graph_requested = load.selection;
                     repo.history_failure = Some(message.clone());
                     failure = Some(message);
@@ -1240,9 +1250,9 @@ impl CthulhuApp {
     }
 }
 
-fn reload_graph(root: &Path, tips: &[GraphTip]) -> Result<HistoryGraph, String> {
-    let git = Git::discover().map_err(|error| error.to_string())?;
-    git::branch_graph(&git, root, tips, HISTORY_LIMIT).map_err(|error| error.to_string())
+fn reload_graph(root: &Path, tips: &[GraphTip]) -> Result<HistoryGraph, GitError> {
+    let git = Git::discover()?;
+    git::branch_graph(&git, root, tips, HISTORY_LIMIT)
 }
 
 #[cfg(test)]
@@ -1311,7 +1321,7 @@ mod settings_load_tests {
     use tempfile::TempDir;
 
     use super::avatars::AvatarService;
-    use super::{CthulhuApp, FolderPicker, OpenResult, Opening, Screen, loaded_settings};
+    use super::{CthulhuApp, FolderPicker, JobError, OpenResult, Opening, Screen, loaded_settings};
 
     fn app_for_save(
         settings: Settings,
@@ -1516,7 +1526,12 @@ mod settings_load_tests {
                 false,
                 false,
             ),
-            ("failed", Some(Err("no git".to_owned())), false, false),
+            (
+                "failed",
+                Some(Err(JobError::Stopped("no git"))),
+                false,
+                false,
+            ),
             ("asking", None, true, false),
         ] {
             let mut app = app_for_save(Settings::default(), None, None);

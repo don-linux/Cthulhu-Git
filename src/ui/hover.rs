@@ -11,7 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::task::{Stopped, Task};
 
-use cthulhu_git::git::{self, CommitHover, CommitStats, Git, GraphBranch, GraphRow, Person};
+use cthulhu_git::git::{
+    self, CommitHover, CommitStats, Git, GitError, GraphBranch, GraphRow, Person,
+};
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use eframe::egui::{
     self, Context, CursorIcon, FontSelection, Label, RichText, Sense, Ui, Vec2, WidgetText,
@@ -50,7 +52,7 @@ pub(super) enum CachedCommit<'a> {
 pub struct HoverCache {
     entries: HashMap<String, State>,
     order: Vec<String>,
-    inflight: Option<(String, Task<Result<CommitHover, String>>)>,
+    inflight: Option<(String, Task<Result<CommitHover, GitError>>)>,
     /// Asked for while another read was running. Only the newest is kept.
     wanted: Option<String>,
 }
@@ -58,23 +60,20 @@ pub struct HoverCache {
 impl HoverCache {
     /// Collects a finished read and starts the next one.
     pub fn poll(&mut self, ctx: &Context, root: &Path) {
-        if let Some((oid, task)) = &self.inflight {
-            let result = match task.poll() {
-                Some(Ok(result)) => Some(result),
-                Some(Err(Stopped)) => {
-                    Some(Err("The commit details stopped unexpectedly.".to_owned()))
-                }
-                None => None,
+        if let Some((oid, task)) = &self.inflight
+            && let Some(result) = task.poll()
+        {
+            let state = match result {
+                Ok(Ok(hover)) => State::Ready(Box::new(hover)),
+                Ok(Err(error)) => State::Failed(error.to_string(), Instant::now()),
+                Err(Stopped) => State::Failed(
+                    "The commit details stopped unexpectedly.".to_owned(),
+                    Instant::now(),
+                ),
             };
-            if let Some(result) = result {
-                let state = match result {
-                    Ok(hover) => State::Ready(Box::new(hover)),
-                    Err(message) => State::Failed(message, Instant::now()),
-                };
-                let oid = oid.clone();
-                self.inflight = None;
-                self.insert(oid, state);
-            }
+            let oid = oid.clone();
+            self.inflight = None;
+            self.insert(oid, state);
         }
         if self.inflight.is_none()
             && let Some(oid) = self.wanted.take()
@@ -135,9 +134,7 @@ impl HoverCache {
         let root: PathBuf = root.to_path_buf();
         let worker_oid = oid.clone();
         let task = Task::spawn(ctx, move || {
-            Git::discover()
-                .and_then(|git| git::commit_hover(&git, &root, &worker_oid))
-                .map_err(|error| error.to_string())
+            Git::discover().and_then(|git| git::commit_hover(&git, &root, &worker_oid))
         });
         // Record the key when the read starts. Recording it only when the
         // read finishes finds the key already present and never queues it,
