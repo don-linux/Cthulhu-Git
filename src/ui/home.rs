@@ -503,7 +503,7 @@ fn display_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -704,25 +704,11 @@ mod tests {
             }),
         );
         glances.insert(missing.clone(), Glance::Unreadable);
-        let recent = vec![ready, missing, pending];
-        let harness = Harness::builder()
-            .with_size(egui::Vec2::new(1200.0, 800.0))
-            .with_pixels_per_point(PIXELS_PER_POINT)
-            .build_ui(move |ui| {
-                theme::apply(ui.ctx(), theme::DEFAULT_THEME);
-                let _ = home::show(
-                    ui,
-                    &HomeState {
-                        recent: &recent,
-                        glances: &glances,
-                        busy: false,
-                        opening: None,
-                        error: None,
-                        no_git: None,
-                        settings_unread: None,
-                    },
-                );
-            });
+        let harness = idle_home(
+            egui::Vec2::new(1200.0, 800.0),
+            vec![ready, missing, pending],
+            glances,
+        );
 
         assert_text(&harness, "rlyeh");
         assert_text(&harness, "innsmouth");
@@ -762,19 +748,21 @@ mod tests {
         );
     }
 
-    fn card_rects(window: egui::Vec2, recent: &[PathBuf]) -> Vec<egui::Rect> {
-        let owned = recent.to_vec();
-        let shown = owned.clone();
-        let harness = Harness::builder()
-            .with_size(window)
+    /// Home listing `recent`, with nothing busy and nothing wrong.
+    pub(crate) fn idle_home(
+        size: egui::Vec2,
+        recent: Vec<PathBuf>,
+        glances: HashMap<PathBuf, Glance>,
+    ) -> Harness<'static> {
+        Harness::builder()
+            .with_size(size)
             .with_pixels_per_point(PIXELS_PER_POINT)
             .build_ui(move |ui| {
                 theme::apply(ui.ctx(), theme::DEFAULT_THEME);
-                let glances = HashMap::new();
                 let _ = home::show(
                     ui,
                     &HomeState {
-                        recent: &shown,
+                        recent: &recent,
                         glances: &glances,
                         busy: false,
                         opening: None,
@@ -783,8 +771,12 @@ mod tests {
                         settings_unread: None,
                     },
                 );
-            });
-        owned
+            })
+    }
+
+    fn card_rects(window: egui::Vec2, recent: &[PathBuf]) -> Vec<egui::Rect> {
+        let harness = idle_home(window, recent.to_vec(), HashMap::new());
+        recent
             .iter()
             .map(|path| {
                 let label = path.display().to_string();

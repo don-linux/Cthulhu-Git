@@ -268,7 +268,7 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{self, Queryable};
 
-    use crate::ui::home::{self, HomeState};
+    use crate::ui::home::tests::idle_home;
     use crate::ui::test_support::{
         PIXELS_PER_POINT, WINDOW_SIZE, drive_settings, listed_branch, repo_at, seed_latest_hover,
         show_repo, ui_harness,
@@ -325,27 +325,10 @@ mod tests {
         // The smallest window stacks Home in one column; a wide one puts the
         // recents beside the mark, in a list of their own.
         let home = |size: egui::Vec2| {
-            let recent: Vec<_> = (1..=12)
+            let recent = (1..=12)
                 .map(|index| PathBuf::from(format!("/repos/rlyeh-{index}")))
                 .collect();
-            Harness::builder()
-                .with_size(size)
-                .with_pixels_per_point(PIXELS_PER_POINT)
-                .build_ui(move |ui| {
-                    let glances = HashMap::new();
-                    let _ = home::show(
-                        ui,
-                        &HomeState {
-                            recent: &recent,
-                            glances: &glances,
-                            busy: false,
-                            opening: None,
-                            error: None,
-                            no_git: None,
-                            settings_unread: None,
-                        },
-                    );
-                })
+            idle_home(size, recent, HashMap::new())
         };
 
         // Wide enough for every history column, short enough for both sidebars to scroll.
