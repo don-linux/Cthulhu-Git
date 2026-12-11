@@ -952,6 +952,69 @@ mod tests {
     }
 
     #[test]
+    fn a_save_that_timed_out_in_the_queue_never_reaches_the_keychain() {
+        const QUEUED: &str = "ghp_queuedtokenvalue_abcdefghij";
+        let store = Prompted::holding(Some(OLD));
+        let keychain = Arc::new(Keychain::new(store.clone()));
+        let first = late_save(&store, &keychain);
+        assert!(
+            matches!(first, Err(TokenStoreError::Locked(_))),
+            "{first:?}"
+        );
+        // The worker is still inside the held set, so this save waits in the
+        // queue until its own deadline passes.
+        let queued = Token::parse(QUEUED).expect("plausible token");
+        let result = keychain.finish(Kind::Save(queued), Duration::from_millis(200));
+        assert!(
+            matches!(result, Err(TokenStoreError::Locked(_))),
+            "{result:?}"
+        );
+        store.release();
+        let stored = keychain.load().expect("load");
+        assert_eq!(stored.as_ref().map(Token::expose), Some(OLD));
+        let log = store.shelf().log.clone();
+        assert!(
+            !log.contains(&format!("set {QUEUED}")),
+            "a save whose deadline passed before it started must not write, log={log:?}"
+        );
+    }
+
+    /// A keychain whose current value cannot be read, and that counts writes.
+    struct Unreadable(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl SecretStore for Unreadable {
+        fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError> {
+            Err(TokenStoreError::Failed("cannot read".to_owned()))
+        }
+
+        fn set(&mut self, _secret: &str) -> Result<(), TokenStoreError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn delete(&mut self) -> Result<(), TokenStoreError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_save_does_not_write_when_the_stored_value_cannot_be_read() {
+        let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let keychain = Keychain::new(Unreadable(Arc::clone(&writes)));
+        let token = Token::parse(NEW).expect("plausible token");
+        let result = keychain.save(&token);
+        assert!(
+            matches!(result, Err(TokenStoreError::Failed(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            writes.load(Ordering::SeqCst),
+            0,
+            "without the previous value a failed write could not be put back"
+        );
+    }
+
+    #[test]
     fn a_late_save_does_not_overwrite_a_newer_delete() {
         let store = Prompted::holding(None);
         let keychain = Arc::new(Keychain::new(store.clone()));
