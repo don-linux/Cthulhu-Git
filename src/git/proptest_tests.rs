@@ -4,26 +4,13 @@
 //! capped (byte strings at `0..4096`) so the suite stays a fast fuzz harness.
 
 use std::path::Path;
-use std::process::ExitStatus;
 
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
 
+use super::exec::tests::status_raw;
 use super::exec::{GitError, GitVersion, classify_failure};
 use super::log::{SHORT_OID_LEN, short_oid};
-
-fn status_raw(raw: i32) -> ExitStatus {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        ExitStatus::from_raw(raw)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::ExitStatusExt;
-        ExitStatus::from_raw(raw as u32)
-    }
-}
 
 fn proptest_config() -> ProptestConfig {
     ProptestConfig {
@@ -176,40 +163,4 @@ fn short_oid_never_splits_a_character() {
     for text in [oid.clone(), format!("{oid}{}", "z".repeat(100))] {
         assert_eq!(short_oid(&text), "a".repeat(11), "{text:?}");
     }
-}
-
-/// An apostrophe in the path is escaped in git's suggested command as `'\''`.
-#[test]
-fn dubious_ownership_apostrophe_keeps_the_path() {
-    let (root, cwd, quoted) = if cfg!(windows) {
-        (
-            "C:/srv/o'brien/repo",
-            "C:/srv/o'brien/repo/src",
-            "safe.directory 'C:/srv/o'\\''brien/repo'",
-        )
-    } else {
-        (
-            "/srv/o'brien/repo",
-            "/srv/o'brien/repo/src",
-            "safe.directory '/srv/o'\\''brien/repo'",
-        )
-    };
-    let stderr = format!(
-        "fatal: detected dubious ownership in repository at '{root}'\n\
-         To add an exception for this directory, call:\n\n\
-         \tgit config --global --add {quoted}"
-    );
-    let error = classify_failure(
-        Path::new(cwd),
-        &["rev-parse", "--show-toplevel"],
-        status_raw(128),
-        &stderr,
-    );
-    let GitError::UnsafeRepository(path) = &error else {
-        panic!("expected UnsafeRepository, got {error:?}");
-    };
-    assert_eq!(path, Path::new(root));
-    let rendered = error.to_string();
-    assert!(rendered.contains("brien"), "{rendered}");
-    assert!(rendered.contains(quoted), "{rendered}");
 }

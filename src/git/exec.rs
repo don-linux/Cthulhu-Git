@@ -884,7 +884,7 @@ fn shell_single_quote(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// `unix` is absolute on Unix. Windows needs a drive or `is_absolute` is false
@@ -897,7 +897,7 @@ mod tests {
         }
     }
 
-    fn status_raw(raw: i32) -> ExitStatus {
+    pub(in crate::git) fn status_raw(raw: i32) -> ExitStatus {
         #[cfg(unix)]
         {
             use std::os::unix::process::ExitStatusExt;
@@ -1050,29 +1050,35 @@ mod tests {
         );
     }
 
+    /// An apostrophe in the path is escaped in git's suggested command as `'\''`.
     #[test]
     fn dubious_ownership_reports_repository_root() {
-        let root = host_abs("/srv/shared/repo");
-        let stderr = format!(
-            "fatal: detected dubious ownership in repository at '{root}'\n\
-             To add an exception for this directory, call:\n\n\
-             \tgit config --global --add safe.directory {root}"
-        );
-        let error = classify_failure(
-            Path::new(&host_abs("/srv/shared/repo/sub")),
-            &["rev-parse"],
-            status_raw(128),
-            &stderr,
-        );
-        let GitError::UnsafeRepository(path) = &error else {
-            panic!("expected UnsafeRepository, got {error:?}");
-        };
-        assert_eq!(path, Path::new(&root));
-        assert!(
-            error
-                .to_string()
-                .contains(&format!("git config --global --add safe.directory {root}"))
-        );
+        // (root, as git's suggested command quotes it)
+        for (root, quoted) in [
+            (host_abs("/srv/shared/repo"), host_abs("/srv/shared/repo")),
+            (
+                host_abs("/srv/o'brien/repo"),
+                format!("'{}'", host_abs("/srv/o'\\''brien/repo")),
+            ),
+        ] {
+            let suggested = format!("git config --global --add safe.directory {quoted}");
+            let stderr = format!(
+                "fatal: detected dubious ownership in repository at '{root}'\n\
+                 To add an exception for this directory, call:\n\n\
+                 \t{suggested}"
+            );
+            let error = classify_failure(
+                Path::new(&format!("{root}/sub")),
+                &["rev-parse"],
+                status_raw(128),
+                &stderr,
+            );
+            let GitError::UnsafeRepository(path) = &error else {
+                panic!("{root}: expected UnsafeRepository, got {error:?}");
+            };
+            assert_eq!(path, Path::new(&root), "{root}");
+            assert!(error.to_string().contains(&suggested), "{root}: {error}");
+        }
     }
 
     #[test]
