@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::github::{
-    self, ApiError, GitHubUser, Keychain, RateLimit, Token, TokenStoreError, Transport,
+    self, ApiError, GitHubUser, Keychain, RateLimit, Token, TokenError, Transport,
 };
 use eframe::egui::{Context, Id, TextEdit};
 use zeroize::Zeroize;
@@ -36,14 +36,14 @@ pub enum Notice {
 }
 
 enum Outcome {
-    Loaded(Result<Option<Token>, TokenStoreError>),
-    Saved(Token, Result<(), TokenStoreError>),
+    Loaded(Result<Option<Token>, TokenError>),
+    Saved(Token, Result<(), TokenError>),
     /// Kept for this session. The settings cannot be written, so the flag
     /// that would send the next launch to the keychain is lost.
     Kept(Token),
-    Removed(Result<(), TokenStoreError>),
+    Removed(Result<(), TokenError>),
     Verified(Result<(GitHubUser, RateLimit), ApiError>),
-    Imported(Result<Token, String>),
+    Imported(Result<Token, TokenError>),
 }
 
 /// What the app must do after [`GitHubAuth::poll`].
@@ -324,8 +324,8 @@ impl GitHubAuth {
                     "Filled from GitHub CLI. Press Save to keep it.".to_owned(),
                 ));
             }
-            Outcome::Imported(Err(message)) => {
-                self.notice = Some(Notice::Error(message));
+            Outcome::Imported(Err(error)) => {
+                self.notice = Some(Notice::Error(error.to_string()));
             }
         }
         changes
@@ -351,14 +351,14 @@ pub(crate) mod tests {
         #[derive(Default)]
         struct Memory(Option<String>);
         impl SecretStore for Memory {
-            fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError> {
+            fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
                 Ok(self.0.clone().map(Zeroizing::new))
             }
-            fn set(&mut self, secret: &str) -> Result<(), TokenStoreError> {
+            fn set(&mut self, secret: &str) -> Result<(), TokenError> {
                 self.0 = Some(secret.to_owned());
                 Ok(())
             }
-            fn delete(&mut self) -> Result<(), TokenStoreError> {
+            fn delete(&mut self) -> Result<(), TokenError> {
                 self.0 = None;
                 Ok(())
             }
@@ -490,7 +490,7 @@ pub(crate) mod tests {
     #[test]
     fn a_delete_clears_the_keychain_flag_only_when_it_worked() {
         let ctx = Context::default();
-        let locked = TokenStoreError::Locked("locked".to_owned());
+        let locked = TokenError::Locked("locked".to_owned());
         // (case, keychain answer, where the token is left, notice)
         let rows = [
             (
@@ -539,10 +539,10 @@ pub(crate) mod tests {
     fn a_failed_save_says_the_token_is_not_saved_and_keeps_the_flag() {
         let ctx = Context::default();
         for error in [
-            TokenStoreError::Locked("the keychain did not answer in time".to_owned()),
-            TokenStoreError::Locked("the collection is locked".to_owned()),
-            TokenStoreError::Failed("refused".to_owned()),
-            TokenStoreError::Unavailable("no keychain".to_owned()),
+            TokenError::Locked("the keychain did not answer in time".to_owned()),
+            TokenError::Locked("the collection is locked".to_owned()),
+            TokenError::Failed("refused".to_owned()),
+            TokenError::Unavailable("no keychain".to_owned()),
         ] {
             let (sender, receiver) = mpsc::channel();
             sender

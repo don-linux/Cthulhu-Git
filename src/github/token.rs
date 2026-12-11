@@ -65,38 +65,42 @@ impl Drop for Token {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TokenStoreError {
+/// Why the keychain or GitHub CLI gave no token.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TokenError {
     /// No keychain or Secret Service to talk to. The token can still be used
     /// for this session.
+    #[error("No system keychain is available ({0}).")]
     Unavailable(String),
     /// The keychain exists but did not answer: it is locked, or the call
     /// passed the deadline. A token already stored is left in place.
+    #[error("The system keychain did not answer ({0}).")]
     Locked(String),
+    #[error("The system keychain refused the request ({0}).")]
     Failed(String),
+    #[error("GitHub CLI (gh) was not found.")]
+    GhNotFound,
+    #[error("Could not start GitHub CLI: {0}")]
+    GhStart(String),
+    #[error("GitHub CLI failed: {0}")]
+    GhFailed(String),
+    #[error("GitHub CLI did not answer in time.")]
+    GhTimedOut,
+    #[error("GitHub CLI is not signed in to github.com (run: gh auth login).")]
+    GhNotSignedIn,
+    #[error("GitHub CLI did not print a token.")]
+    GhNoToken,
 }
 
-impl fmt::Display for TokenStoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unavailable(detail) => write!(f, "No system keychain is available ({detail})."),
-            Self::Locked(detail) => write!(f, "The system keychain did not answer ({detail})."),
-            Self::Failed(detail) => {
-                write!(f, "The system keychain refused the request ({detail}).")
-            }
-        }
-    }
-}
-
-fn store_error(error: keyring::Error) -> TokenStoreError {
+fn store_error(error: keyring::Error) -> TokenError {
     match error {
         keyring::Error::NoDefaultStore | keyring::Error::NotSupportedByStore(_) => {
-            TokenStoreError::Unavailable(error.to_string())
+            TokenError::Unavailable(error.to_string())
         }
         keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => {
-            TokenStoreError::Locked(error.to_string())
+            TokenError::Locked(error.to_string())
         }
-        other => TokenStoreError::Failed(other.to_string()),
+        other => TokenError::Failed(other.to_string()),
     }
 }
 
@@ -105,10 +109,10 @@ fn store_error(error: keyring::Error) -> TokenStoreError {
 /// [`Keychain`] worker calls it.
 pub trait SecretStore: Send + 'static {
     /// `None` when nothing is stored.
-    fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError>;
-    fn set(&mut self, secret: &str) -> Result<(), TokenStoreError>;
+    fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError>;
+    fn set(&mut self, secret: &str) -> Result<(), TokenError>;
     /// Removing a secret that is not there succeeds.
-    fn delete(&mut self) -> Result<(), TokenStoreError>;
+    fn delete(&mut self) -> Result<(), TokenError>;
 }
 
 /// The macOS keychain, Windows Credential Manager or Linux Secret Service.
@@ -116,13 +120,13 @@ pub trait SecretStore: Send + 'static {
 pub struct SystemKeychain;
 
 impl SystemKeychain {
-    fn entry() -> Result<keyring::Entry, TokenStoreError> {
+    fn entry() -> Result<keyring::Entry, TokenError> {
         keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(store_error)
     }
 }
 
 impl SecretStore for SystemKeychain {
-    fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError> {
+    fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
         match Self::entry()?.get_password() {
             Ok(value) => Ok(Some(Zeroizing::new(value))),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -130,11 +134,11 @@ impl SecretStore for SystemKeychain {
         }
     }
 
-    fn set(&mut self, secret: &str) -> Result<(), TokenStoreError> {
+    fn set(&mut self, secret: &str) -> Result<(), TokenError> {
         Self::entry()?.set_password(secret).map_err(store_error)
     }
 
-    fn delete(&mut self) -> Result<(), TokenStoreError> {
+    fn delete(&mut self) -> Result<(), TokenError> {
         match Self::entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(store_error(error)),
@@ -152,7 +156,7 @@ impl SecretStore for SystemKeychain {
 /// a cancelled save puts back whatever was stored before it.
 pub struct Keychain {
     /// `Err` says why the worker could not start.
-    jobs: Result<Sender<Job>, String>,
+    jobs: Result<Sender<Job>, TokenError>,
     book: Arc<Mutex<CommitBook>>,
     next_generation: AtomicU64,
 }
@@ -169,9 +173,9 @@ impl Keychain {
             .name("keychain".to_owned())
             .spawn(move || worker_loop(&mut store, &worker_book, &incoming));
         Self {
-            jobs: started
-                .map(|_| jobs)
-                .map_err(|error| format!("could not start the keychain worker: {error}")),
+            jobs: started.map(|_| jobs).map_err(|error| {
+                TokenError::Unavailable(format!("could not start the keychain worker: {error}"))
+            }),
             book,
             next_generation: AtomicU64::new(1),
         }
@@ -180,34 +184,31 @@ impl Keychain {
     /// Blocks on the keychain; call it off the UI thread. `None` when nothing
     /// is stored. A stored value that is not a token is an error, not
     /// "nothing stored", so the settings keep pointing at the keychain.
-    pub fn load(&self) -> Result<Option<Token>, TokenStoreError> {
+    pub fn load(&self) -> Result<Option<Token>, TokenError> {
         match self.dispatch(Kind::Load, KEYCHAIN_LOAD_TIMEOUT)? {
             KeychainReply::Loaded(result) => result,
             KeychainReply::Finished(_) => Err(wrong_reply()),
         }
     }
 
-    pub fn save(&self, token: &Token) -> Result<(), TokenStoreError> {
+    pub fn save(&self, token: &Token) -> Result<(), TokenError> {
         self.finish(Kind::Save(token.clone()), KEYCHAIN_TIMEOUT)
     }
 
     /// Removing a token that is not there succeeds.
-    pub fn delete(&self) -> Result<(), TokenStoreError> {
+    pub fn delete(&self) -> Result<(), TokenError> {
         self.finish(Kind::Delete, KEYCHAIN_TIMEOUT)
     }
 
-    fn finish(&self, kind: Kind, timeout: Duration) -> Result<(), TokenStoreError> {
+    fn finish(&self, kind: Kind, timeout: Duration) -> Result<(), TokenError> {
         match self.dispatch(kind, timeout)? {
             KeychainReply::Finished(result) => result,
             KeychainReply::Loaded(_) => Err(wrong_reply()),
         }
     }
 
-    fn dispatch(&self, kind: Kind, timeout: Duration) -> Result<KeychainReply, TokenStoreError> {
-        let jobs = self
-            .jobs
-            .as_ref()
-            .map_err(|reason| TokenStoreError::Unavailable(reason.clone()))?;
+    fn dispatch(&self, kind: Kind, timeout: Duration) -> Result<KeychainReply, TokenError> {
+        let jobs = self.jobs.as_ref().map_err(Clone::clone)?;
         let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
         let (sender, receiver) = mpsc::channel();
         let job = Job {
@@ -238,7 +239,7 @@ impl Keychain {
                         .recv_timeout(Duration::from_secs(1))
                         .map_err(|_| worker_stopped())
                 } else {
-                    Err(TokenStoreError::Locked(
+                    Err(TokenError::Locked(
                         "the keychain did not answer in time".to_owned(),
                     ))
                 }
@@ -248,12 +249,12 @@ impl Keychain {
     }
 }
 
-fn worker_stopped() -> TokenStoreError {
-    TokenStoreError::Unavailable("the keychain worker stopped".to_owned())
+fn worker_stopped() -> TokenError {
+    TokenError::Unavailable("the keychain worker stopped".to_owned())
 }
 
-fn wrong_reply() -> TokenStoreError {
-    TokenStoreError::Failed("the keychain worker returned the wrong result".to_owned())
+fn wrong_reply() -> TokenError {
+    TokenError::Failed("the keychain worker returned the wrong result".to_owned())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -280,11 +281,11 @@ fn worker_loop(store: &mut impl SecretStore, book: &Mutex<CommitBook>, incoming:
     }
 }
 
-fn perform_load(store: &mut impl SecretStore) -> Result<Option<Token>, TokenStoreError> {
+fn perform_load(store: &mut impl SecretStore) -> Result<Option<Token>, TokenError> {
     match store.get()? {
         Some(value) => Token::parse(&value)
             .map(Some)
-            .ok_or_else(|| TokenStoreError::Failed("the saved value is not a token".to_owned())),
+            .ok_or_else(|| TokenError::Failed("the saved value is not a token".to_owned())),
         None => Ok(None),
     }
 }
@@ -364,8 +365,8 @@ fn settle(
     }
 }
 
-fn discarded_error() -> TokenStoreError {
-    TokenStoreError::Locked("the keychain result belonged to an older request".to_owned())
+fn discarded_error() -> TokenError {
+    TokenError::Locked("the keychain result belonged to an older request".to_owned())
 }
 
 #[expect(
@@ -409,17 +410,17 @@ struct Job {
 }
 
 enum Performed {
-    Load(Result<Option<Token>, TokenStoreError>),
+    Load(Result<Option<Token>, TokenError>),
     Save {
-        result: Result<(), TokenStoreError>,
+        result: Result<(), TokenError>,
         previous: Option<Zeroizing<String>>,
     },
-    Delete(Result<(), TokenStoreError>),
+    Delete(Result<(), TokenError>),
 }
 
 enum KeychainReply {
-    Loaded(Result<Option<Token>, TokenStoreError>),
-    Finished(Result<(), TokenStoreError>),
+    Loaded(Result<Option<Token>, TokenError>),
+    Finished(Result<(), TokenError>),
 }
 
 /// `GH_TOKEN`, then `GITHUB_TOKEN`, the names GitHub CLI reads. `read` is
@@ -439,9 +440,9 @@ pub fn token_from_env(
 /// Asks GitHub CLI for its github.com token (`gh auth token`). Only absolute
 /// `PATH` entries and the usual install folders are searched. `env` is
 /// `std::env::var_os` in the app.
-pub fn gh_cli_token(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Token, String> {
+pub fn gh_cli_token(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Token, TokenError> {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let gh = find_gh(env, &cwd).ok_or_else(|| "GitHub CLI (gh) was not found.".to_owned())?;
+    let gh = find_gh(env, &cwd).ok_or(TokenError::GhNotFound)?;
     let output = run_with_timeout(
         #[expect(
             clippy::disallowed_methods,
@@ -460,9 +461,9 @@ pub fn gh_cli_token(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<
     text.zeroize();
     bytes.zeroize();
     if !signed_in {
-        return Err("GitHub CLI is not signed in to github.com (run: gh auth login).".to_owned());
+        return Err(TokenError::GhNotSignedIn);
     }
-    token.ok_or_else(|| "GitHub CLI did not print a token.".to_owned())
+    token.ok_or(TokenError::GhNoToken)
 }
 
 fn gh_name() -> &'static str {
@@ -524,7 +525,10 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 /// `(success, stdout)`. The child is killed when it runs past `timeout`.
-fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<(bool, Vec<u8>), String> {
+fn run_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<(bool, Vec<u8>), TokenError> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -537,11 +541,11 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<(bool, V
     }
     let mut child = command
         .spawn()
-        .map_err(|error| format!("Could not start GitHub CLI: {error}"))?;
+        .map_err(|error| TokenError::GhStart(error.to_string()))?;
     let mut stdout = child
         .stdout
         .take()
-        .ok_or_else(|| "GitHub CLI output was not captured.".to_owned())?;
+        .ok_or_else(|| TokenError::GhFailed("its output was not captured".to_owned()))?;
     // A grandchild of gh may hold the pipe after gh exits, so the reader is
     // waited for only as long as the budget lasts, never joined. A buffer
     // sent after that is wiped with the channel. Joining the reader would
@@ -560,19 +564,19 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<(bool, V
             Ok(true) => {
                 let status = child
                     .wait()
-                    .map_err(|error| format!("GitHub CLI failed: {error}"))?;
+                    .map_err(|error| TokenError::GhFailed(error.to_string()))?;
                 break status.success();
             }
             Ok(false) if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 drop(receiver);
-                return Err("GitHub CLI did not answer in time.".to_owned());
+                return Err(TokenError::GhTimedOut);
             }
             Ok(false) => thread::sleep(Duration::from_millis(10)),
             // Something else reaped gh. Its pid may already name another
             // process, so it is not signaled.
-            Err(error) => return Err(format!("GitHub CLI failed: {error}")),
+            Err(error) => return Err(TokenError::GhFailed(error.to_string())),
         }
     };
     // A failed gh has no token to read. Waiting for its stdout is what pinned
@@ -582,9 +586,7 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<(bool, V
     }
     let mut stdout = match receiver.recv_timeout(timeout.saturating_sub(started.elapsed())) {
         Ok(bytes) => bytes,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            return Err("GitHub CLI did not answer in time.".to_owned());
-        }
+        Err(mpsc::RecvTimeoutError::Timeout) => return Err(TokenError::GhTimedOut),
         Err(mpsc::RecvTimeoutError::Disconnected) => Zeroizing::new(Vec::new()),
     };
     // Move the bytes out. `stdout`'s drop still wipes the wrapper; `gh_cli_token`
@@ -745,7 +747,7 @@ mod tests {
         let result = within_hang_limit(move || {
             run_with_timeout(&mut hung, Duration::from_millis(500)).map(|(ok, _)| ok)
         });
-        assert_eq!(result, Err("GitHub CLI did not answer in time.".to_owned()));
+        assert_eq!(result, Err(TokenError::GhTimedOut));
         #[cfg(unix)]
         {
             let pid = std::fs::read_to_string(&pidfile).expect("the child wrote its pid");
@@ -800,7 +802,7 @@ mod tests {
             result
                 .expect("the wait was pinned by the grandchild")
                 .expect_err("timed out"),
-            "GitHub CLI did not answer in time."
+            TokenError::GhTimedOut
         );
     }
 
@@ -878,21 +880,21 @@ mod tests {
     }
 
     impl SecretStore for Prompted {
-        fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError> {
+        fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
             let mut shelf = self.enter("get");
             let value = shelf.value.clone().map(Zeroizing::new);
             shelf.leave("get".to_owned());
             Ok(value)
         }
 
-        fn set(&mut self, secret: &str) -> Result<(), TokenStoreError> {
+        fn set(&mut self, secret: &str) -> Result<(), TokenError> {
             let mut shelf = self.enter("set");
             shelf.value = Some(secret.to_owned());
             shelf.leave(format!("set {secret}"));
             Ok(())
         }
 
-        fn delete(&mut self) -> Result<(), TokenStoreError> {
+        fn delete(&mut self) -> Result<(), TokenError> {
             let mut shelf = self.enter("delete");
             shelf.value = None;
             shelf.leave("delete".to_owned());
@@ -905,7 +907,7 @@ mod tests {
 
     /// Starts a save that the held prompt makes miss its 500 ms deadline,
     /// and waits until the worker is inside `set`.
-    fn late_save(store: &Prompted, keychain: &Arc<Keychain>) -> Result<(), TokenStoreError> {
+    fn late_save(store: &Prompted, keychain: &Arc<Keychain>) -> Result<(), TokenError> {
         let late = Arc::clone(keychain);
         let save = thread::spawn(move || {
             let token = Token::parse(NEW).expect("plausible token");
@@ -932,7 +934,7 @@ mod tests {
         let keychain = Arc::new(Keychain::new(store.clone()));
         let result = late_save(&store, &keychain);
         assert!(
-            matches!(result, Err(TokenStoreError::Locked(_))),
+            matches!(result, Err(TokenError::Locked(_))),
             "a held set_password must surface the locked timeout, got {result:?}"
         );
         store.release();
@@ -957,18 +959,12 @@ mod tests {
         let store = Prompted::holding(Some(OLD));
         let keychain = Arc::new(Keychain::new(store.clone()));
         let first = late_save(&store, &keychain);
-        assert!(
-            matches!(first, Err(TokenStoreError::Locked(_))),
-            "{first:?}"
-        );
+        assert!(matches!(first, Err(TokenError::Locked(_))), "{first:?}");
         // The worker is still inside the held set, so this save waits in the
         // queue until its own deadline passes.
         let queued = Token::parse(QUEUED).expect("plausible token");
         let result = keychain.finish(Kind::Save(queued), Duration::from_millis(200));
-        assert!(
-            matches!(result, Err(TokenStoreError::Locked(_))),
-            "{result:?}"
-        );
+        assert!(matches!(result, Err(TokenError::Locked(_))), "{result:?}");
         store.release();
         let stored = keychain.load().expect("load");
         assert_eq!(stored.as_ref().map(Token::expose), Some(OLD));
@@ -983,16 +979,16 @@ mod tests {
     struct Unreadable(Arc<std::sync::atomic::AtomicUsize>);
 
     impl SecretStore for Unreadable {
-        fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenStoreError> {
-            Err(TokenStoreError::Failed("cannot read".to_owned()))
+        fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
+            Err(TokenError::Failed("cannot read".to_owned()))
         }
 
-        fn set(&mut self, _secret: &str) -> Result<(), TokenStoreError> {
+        fn set(&mut self, _secret: &str) -> Result<(), TokenError> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
 
-        fn delete(&mut self) -> Result<(), TokenStoreError> {
+        fn delete(&mut self) -> Result<(), TokenError> {
             Ok(())
         }
     }
@@ -1003,10 +999,7 @@ mod tests {
         let keychain = Keychain::new(Unreadable(Arc::clone(&writes)));
         let token = Token::parse(NEW).expect("plausible token");
         let result = keychain.save(&token);
-        assert!(
-            matches!(result, Err(TokenStoreError::Failed(_))),
-            "{result:?}"
-        );
+        assert!(matches!(result, Err(TokenError::Failed(_))), "{result:?}");
         assert_eq!(
             writes.load(Ordering::SeqCst),
             0,
@@ -1019,10 +1012,7 @@ mod tests {
         let store = Prompted::holding(None);
         let keychain = Arc::new(Keychain::new(store.clone()));
         let save = late_save(&store, &keychain);
-        assert!(
-            matches!(save, Err(TokenStoreError::Locked(_))),
-            "got {save:?}"
-        );
+        assert!(matches!(save, Err(TokenError::Locked(_))), "got {save:?}");
 
         let (sender, receiver) = mpsc::channel();
         let newer = Arc::clone(&keychain);
