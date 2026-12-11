@@ -328,10 +328,8 @@ fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
     let now = now_unix();
     let (answer, transport) = {
         let mut resolver = lock(&shared.resolver);
-        // Checked with the lock held: lookups queue on it while one asks the API.
-        if off() {
-            return stopped();
-        }
+        // Checked before each request, with the lock held: lookups queue on
+        // it while one asks the API.
         let answer = resolver.resolve(
             &AvatarQuery {
                 emails: &job.emails,
@@ -339,6 +337,7 @@ fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
                 authored: job.authored.as_deref(),
             },
             now,
+            &|| !off(),
         );
         *lock(&shared.status) = resolver.status().clone();
         (answer, resolver.transport())
@@ -942,6 +941,24 @@ mod tests {
             case: "turned off while the API answers one person: the queued one asks nothing",
             people: &["ada@miskatonic.test", "west@arkham.test"],
             api: Reply::Status(500),
+            hold: true,
+            steps: &[Step::Ask { repo: true }, Step::TurnOff],
+            asked: &[Host::Api],
+            end: End::RetryNow,
+            ..NOTHING_FOUND
+        },
+        Lookup {
+            case: "turned off while the API lists the head: the default branch is not listed",
+            hold: true,
+            steps: &[Step::Ask { repo: true }, Step::TurnOff],
+            asked: &[Host::Api],
+            end: End::RetryNow,
+            ..NOTHING_FOUND
+        },
+        Lookup {
+            case: "turned off while a token is rejected: the API is not asked again without it",
+            api: Reply::Status(401),
+            rejected_token: true,
             hold: true,
             steps: &[Step::Ask { repo: true }, Step::TurnOff],
             asked: &[Host::Api],

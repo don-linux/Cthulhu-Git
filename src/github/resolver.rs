@@ -113,11 +113,18 @@ impl AvatarResolver {
 
     /// URLs to try in order. May block on the GitHub API; `now` is Unix seconds.
     pub fn candidates(&mut self, query: &AvatarQuery<'_>, now: u64) -> Vec<String> {
-        self.resolve(query, now).urls
+        self.resolve(query, now, &|| true).urls
     }
 
     /// [`Self::candidates`], with whether the answer may improve later.
-    pub fn resolve(&mut self, query: &AvatarQuery<'_>, now: u64) -> Candidates {
+    /// `may_ask` is checked before each request to the API: one lookup can
+    /// send several, and a `false` leaves the answer provisional.
+    pub fn resolve(
+        &mut self,
+        query: &AvatarQuery<'_>,
+        now: u64,
+        may_ask: &dyn Fn() -> bool,
+    ) -> Candidates {
         let mut urls = Vec::new();
         let mut push = |url: String| {
             if !urls.contains(&url) {
@@ -133,7 +140,7 @@ impl AvatarResolver {
         direct.into_iter().for_each(&mut push);
         let mut provisional = false;
         if !had_direct && let Some(context) = query.repo {
-            match self.ask_api(context, query.emails, query.authored, now) {
+            match self.ask_api(context, query.emails, query.authored, now, may_ask) {
                 Answer::Found(url) => push(url),
                 Answer::Settled => {}
                 Answer::Later => provisional = true,
@@ -159,6 +166,7 @@ impl AvatarResolver {
         emails: &[String],
         authored: Option<&str>,
         now: u64,
+        may_ask: &dyn Fn() -> bool,
     ) -> Answer {
         let Some(primary) = emails.first() else {
             return Answer::Settled;
@@ -175,10 +183,15 @@ impl AvatarResolver {
         }
 
         if !self.state(repo).warmed {
-            let mut listed = self.ask(repo, Some(&context.head), 100, now);
+            let Some(mut listed) = self.ask(repo, Some(&context.head), 100, now, may_ask) else {
+                return Answer::Later;
+            };
             if matches!(listed, Err(ApiError::UnknownCommit)) {
                 // The newest commit was never pushed: list the default branch.
-                listed = self.ask(repo, None, 100, now);
+                let Some(default_branch) = self.ask(repo, None, 100, now, may_ask) else {
+                    return Answer::Later;
+                };
+                listed = default_branch;
             }
             let state = self.state(repo);
             state.warm_attempts = state.warm_attempts.saturating_add(1);
@@ -212,13 +225,13 @@ impl AvatarResolver {
         if self.paused(now) {
             return Answer::Later;
         }
-        let accounts = match self.ask(repo, Some(authored), 1, now) {
-            Ok(accounts) => accounts,
-            Err(ApiError::UnknownCommit | ApiError::NotFound | ApiError::Forbidden) => {
+        let accounts = match self.ask(repo, Some(authored), 1, now, may_ask) {
+            Some(Ok(accounts)) => accounts,
+            Some(Err(ApiError::UnknownCommit | ApiError::NotFound | ApiError::Forbidden)) => {
                 self.state(repo).asked.insert(primary.clone());
                 return Answer::Settled;
             }
-            Err(_) => return Answer::Later,
+            Some(Err(_)) | None => return Answer::Later,
         };
         self.state(repo).asked.insert(primary.clone());
         self.learn(repo, &accounts);
@@ -284,13 +297,18 @@ impl AvatarResolver {
         until.min(now.saturating_add(MAX_PAUSE_SECS))
     }
 
+    /// `None` when `may_ask` stopped a request before it went out.
     fn ask(
         &mut self,
         repo: &GitHubRepo,
         sha: Option<&str>,
         per_page: u32,
         now: u64,
-    ) -> Result<CommitAccounts, ApiError> {
+        may_ask: &dyn Fn() -> bool,
+    ) -> Option<Result<CommitAccounts, ApiError>> {
+        if !may_ask() {
+            return None;
+        }
         let mut result = commit_accounts(
             self.transport.as_ref(),
             self.token.as_ref(),
@@ -302,6 +320,9 @@ impl AvatarResolver {
         if matches!(result, Err(ApiError::Unauthorized)) && self.token.is_some() {
             self.token = None;
             self.status.token_rejected = true;
+            if !may_ask() {
+                return None;
+            }
             result = commit_accounts(self.transport.as_ref(), None, repo, sha, per_page, now);
         }
         match &result {
@@ -319,7 +340,7 @@ impl AvatarResolver {
             }
             Err(_) => {}
         }
-        result.map(|(accounts, _)| accounts)
+        Some(result.map(|(accounts, _)| accounts))
     }
 }
 
@@ -375,7 +396,7 @@ mod tests {
             repo: Some(&context()),
             authored,
         };
-        resolver.resolve(&query, now)
+        resolver.resolve(&query, now, &|| true)
     }
 
     fn list_url(per_page: u32, sha: Option<&str>) -> String {
@@ -568,6 +589,7 @@ mod tests {
                 authored: None,
             },
             NOW,
+            &|| true,
         );
         assert!(
             !settled.provisional,
