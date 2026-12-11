@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -19,6 +19,7 @@ use cthulhu_git::github::{
     ApiStatus, AvatarQuery, AvatarResolver, FetchError, HttpError, HttpResponse, MAX_BODY,
     RepoContext, Token, Transport, UreqTransport, fetch_image, sha256_hex,
 };
+use cthulhu_git::settings::write_atomically;
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{
     Align2, Color32, ColorImage, Context, CornerRadius, FontId, Painter, Pos2, Rect, TextureHandle,
@@ -468,26 +469,7 @@ impl DiskCache {
 
     fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         fs::create_dir_all(&self.dir)?;
-        // Same sequence as `Settings::save_to`: a temp name that keeps the
-        // real extension, unlink a planted symlink, then `create_new` so a
-        // symlink recreated in the gap fails instead of truncating its target.
-        let tmp = temporary_cache_path(path);
-        if fs::symlink_metadata(&tmp).is_ok() {
-            fs::remove_file(&tmp)?;
-        }
-        let written = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .and_then(|mut file| {
-                file.write_all(bytes)?;
-                file.sync_all()
-            });
-        if let Err(error) = written.and_then(|()| fs::rename(&tmp, path)) {
-            let _ = fs::remove_file(&tmp);
-            return Err(error);
-        }
-        Ok(())
+        write_atomically(path, &temporary_cache_path(path), bytes)
     }
 
     fn clear_misses(&self) {

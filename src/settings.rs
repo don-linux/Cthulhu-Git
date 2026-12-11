@@ -237,8 +237,7 @@ impl Settings {
     }
 
     /// Writes a temporary file next to `path` and renames it over `path`, so
-    /// a crash never leaves a half-written file. `std::fs::rename` replaces
-    /// the destination on Linux, macOS and Windows alike.
+    /// a crash never leaves a half-written file.
     pub fn save_to(&self, path: &Path) -> Result<(), SettingsError> {
         // One temp name per process. Serializing saves keeps two threads from
         // truncating that same file and publishing a mix of both documents.
@@ -260,24 +259,7 @@ impl Settings {
 
         // The process id keeps two running instances from sharing a temp file.
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        // `create_new` fails on a symlink instead of following it. Unlink first
-        // so a planted temp symlink cannot truncate a file outside this directory.
-        if fs::symlink_metadata(&tmp).is_ok() {
-            fs::remove_file(&tmp).map_err(fail)?;
-        }
-        let written = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .and_then(|mut file| {
-                file.write_all(&json)?;
-                file.sync_all()
-            });
-        if let Err(error) = written.and_then(|()| fs::rename(&tmp, path)) {
-            let _ = fs::remove_file(&tmp);
-            return Err(fail(error));
-        }
-        Ok(())
+        write_atomically(path, &tmp, &json).map_err(fail)
     }
 
     /// Makes `root` the repository reopened on launch and the first recent one.
@@ -403,6 +385,30 @@ fn truncate_to_bytes(text: &str, max: usize) -> String {
 fn save_lock() -> &'static Mutex<()> {
     static LOCK: Mutex<()> = Mutex::new(());
     &LOCK
+}
+
+/// Writes `bytes` to `tmp`, then renames it over `path`, so a crash never
+/// leaves a half-written file. `std::fs::rename` replaces the destination on
+/// Linux, macOS and Windows alike.
+pub fn write_atomically(path: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+    // `create_new` fails on a symlink instead of following it. Unlink first
+    // so a planted temp symlink cannot truncate a file outside this directory.
+    if fs::symlink_metadata(tmp).is_ok() {
+        fs::remove_file(tmp)?;
+    }
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        });
+    if let Err(error) = written.and_then(|()| fs::rename(tmp, path)) {
+        let _ = fs::remove_file(tmp);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
