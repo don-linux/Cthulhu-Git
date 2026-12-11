@@ -14,7 +14,6 @@
 )]
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "linux"))]
 use std::process::Stdio;
@@ -483,6 +482,8 @@ pub fn strip_acls(path: &Path) {
 /// shell keeps the group and this process can leave it.
 #[cfg(unix)]
 pub fn become_setsid_sleeper(pid_file: &Path) {
+    use std::io::Write;
+
     if let Err(error) = rustix::process::setsid() {
         eprintln!("setsid failed: {error}");
         std::process::exit(1);
