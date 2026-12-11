@@ -915,51 +915,45 @@ mod tests {
         assert_eq!(keychain.load(), Ok(None));
     }
 
+    /// A save that misses its deadline keeps nothing: one held inside `set`
+    /// has its late write reverted, and one queued behind it never writes.
     #[test]
-    fn a_timed_out_save_discards_the_late_write() {
-        let store = Prompted::holding(Some(OLD));
-        let keychain = Arc::new(Keychain::new(store.clone()));
-        let result = late_save(&store, &keychain);
-        assert!(
-            matches!(result, Err(TokenError::Locked(_))),
-            "a held set_password must surface the locked timeout, got {result:?}"
-        );
-        store.release();
-        let stored = keychain.load().expect("load");
-        assert_eq!(
-            stored.as_ref().map(Token::expose),
-            Some(OLD),
-            "the generation that timed out must not keep the password it wrote late"
-        );
-        let log = &store.shelf().log;
-        let late = log.iter().position(|call| *call == format!("set {NEW}"));
-        let back = log.iter().rposition(|call| *call == format!("set {OLD}"));
-        assert!(
-            late.is_some_and(|late| back.is_some_and(|back| back > late)),
-            "the late set must land and then be reverted, log={log:?}"
-        );
-    }
-
-    #[test]
-    fn a_save_that_timed_out_in_the_queue_never_reaches_the_keychain() {
+    fn a_timed_out_save_never_keeps_its_token() {
         const QUEUED: &str = "ghp_queuedtokenvalue_abcdefghij";
-        let store = Prompted::holding(Some(OLD));
-        let keychain = Arc::new(Keychain::new(store.clone()));
-        let first = late_save(&store, &keychain);
-        assert!(matches!(first, Err(TokenError::Locked(_))), "{first:?}");
-        // The worker is still inside the held set, so this save waits in the
-        // queue until its own deadline passes.
-        let queued = Token::parse(QUEUED).expect("plausible token");
-        let result = keychain.finish(Kind::Save(queued), Duration::from_millis(200));
-        assert!(matches!(result, Err(TokenError::Locked(_))), "{result:?}");
-        store.release();
-        let stored = keychain.load().expect("load");
-        assert_eq!(stored.as_ref().map(Token::expose), Some(OLD));
-        let log = store.shelf().log.clone();
-        assert!(
-            !log.contains(&format!("set {QUEUED}")),
-            "a save whose deadline passed before it started must not write, log={log:?}"
-        );
+        for queued in [false, true] {
+            let store = Prompted::holding(Some(OLD));
+            let keychain = Arc::new(Keychain::new(store.clone()));
+            let result = late_save(&store, &keychain);
+            assert!(
+                matches!(result, Err(TokenError::Locked(_))),
+                "queued {queued}: a held set_password must surface the locked timeout, got {result:?}"
+            );
+            if queued {
+                // The worker is still inside the held set, so this save waits
+                // in the queue until its own deadline passes.
+                let token = Token::parse(QUEUED).expect("plausible token");
+                let result = keychain.finish(Kind::Save(token), Duration::from_millis(200));
+                assert!(matches!(result, Err(TokenError::Locked(_))), "{result:?}");
+            }
+            store.release();
+            let stored = keychain.load().expect("load");
+            assert_eq!(
+                stored.as_ref().map(Token::expose),
+                Some(OLD),
+                "queued {queued}: the generation that timed out must not keep the password it wrote late"
+            );
+            let log = &store.shelf().log;
+            let late = log.iter().position(|call| *call == format!("set {NEW}"));
+            let back = log.iter().rposition(|call| *call == format!("set {OLD}"));
+            assert!(
+                late.is_some_and(|late| back.is_some_and(|back| back > late)),
+                "queued {queued}: the late set must land and then be reverted, log={log:?}"
+            );
+            assert!(
+                !log.contains(&format!("set {QUEUED}")),
+                "a save whose deadline passed before it started must not write, log={log:?}"
+            );
+        }
     }
 
     /// A keychain whose current value cannot be read, and that counts writes.
