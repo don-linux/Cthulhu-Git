@@ -393,7 +393,7 @@ pub(super) fn describe_action(action: &Action) -> String {
         Action::Pull => "Pull".to_owned(),
         Action::Checkout(name) => format!("Checkout({name})"),
         Action::Reload => "Reload".to_owned(),
-        Action::SetHistoryColumns(_) => "SetHistoryColumns".to_owned(),
+        Action::SetHistoryColumns(columns) => format!("SetHistoryColumns({columns:?})"),
         Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
     }
 }
