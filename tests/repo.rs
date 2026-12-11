@@ -208,8 +208,8 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
 fn a_half_finished_merge_or_rebase_opens_and_does_not_move() {
     // (the command that stops halfway, what it leaves in .git)
     let cases = [
-        (["merge", "other"], "MERGE_HEAD"),
-        (["rebase", "other"], "rebase-merge"),
+        (["merge", "--no-edit", "other"], "MERGE_HEAD"),
+        (["rebase", "--merge", "other"], "rebase-merge"),
     ];
     for case @ (stop, marker) in cases {
         let local = Fixture::with_commit().clone_local();
