@@ -10,8 +10,8 @@ use cthulhu_git::git::{Branch, CommitFile, CommitStats, GraphBranch, Head, Perso
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{
-    self, Align, Button, Color32, CursorIcon, FontSelection, Frame, Label, Layout, Margin, Pos2,
-    Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, WidgetText, containers::menu::MenuButton,
+    self, Align, Button, Color32, CursorIcon, Frame, Label, Layout, Margin, Pos2, Rect, RichText,
+    ScrollArea, Sense, Stroke, Ui, Vec2, WidgetText, containers::menu::MenuButton,
 };
 
 use super::avatars::{self, AvatarService};
@@ -821,18 +821,7 @@ fn sidebar_text(ui: &mut Ui, text: impl Into<WidgetText>) {
 /// `clickable` makes the line a click target and turns text selection off, so
 /// the click is the action.
 fn place_sidebar_text(ui: &mut Ui, text: impl Into<WidgetText>, clickable: bool) -> egui::Response {
-    let width = ui.available_width().max(0.0);
-    let mut job = std::sync::Arc::unwrap_or_clone(text.into().into_layout_job(
-        ui.style(),
-        FontSelection::Default,
-        ui.text_valign(),
-    ));
-    job.wrap.max_width = width;
-    job.wrap.break_anywhere = true;
-    job.wrap.max_rows = usize::MAX;
-    job.wrap.overflow_character = None;
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    let mut label = Label::new(galley);
+    let mut label = Label::new(hover::fitting_galley(ui, text));
     if clickable {
         label = label.selectable(false).sense(Sense::click());
     }

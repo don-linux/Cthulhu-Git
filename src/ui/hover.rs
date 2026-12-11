@@ -402,9 +402,13 @@ fn fitting_link(ui: &mut Ui, text: RichText, url: &str) {
     ui.hyperlink_to(galley, url);
 }
 
-fn fitting_galley(ui: &mut Ui, text: RichText) -> std::sync::Arc<egui::Galley> {
+/// `text` laid out to break anywhere inside `ui`'s width.
+pub(super) fn fitting_galley(
+    ui: &mut Ui,
+    text: impl Into<WidgetText>,
+) -> std::sync::Arc<egui::Galley> {
     let width = ui.available_width().max(0.0);
-    let mut job = std::sync::Arc::unwrap_or_clone(WidgetText::from(text).into_layout_job(
+    let mut job = std::sync::Arc::unwrap_or_clone(text.into().into_layout_job(
         ui.style(),
         FontSelection::Default,
         ui.text_valign(),
