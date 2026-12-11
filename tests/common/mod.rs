@@ -16,13 +16,17 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 #[cfg(not(target_os = "linux"))]
 use std::process::Stdio;
+use std::process::{Command, Output};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cthulhu_git::git::{
+    Branch, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph, RepoInfo, branch_graph,
+    branches, graph_tips, head_commit_oid, inspect,
+};
 use tempfile::TempDir;
 
 /// Inherited `GIT_*` variables a child git must still see. Everything else
@@ -116,30 +120,40 @@ pub fn isolate(command: &mut Command, scratch: &Path) {
         .arg(hooks_arg);
 }
 
-/// `git init` on `main` through [`isolate`], then a local `core.autocrlf=false`
-/// so later commands that do not pass `-c` still stay on LF. `symbolic-ref`
-/// names the branch because `init -b` needs git 2.28 and the client supports
-/// 2.15.
+/// [`init_main`] in a new `repo` folder under `scratch`.
 pub fn init_repo(git: &Path, scratch: &Path) -> PathBuf {
     let root = scratch.join("repo");
     fs::create_dir_all(&root).unwrap_or_else(|error| panic!("repo dir: {error}"));
-    run_isolated(git, scratch, &root, &["init"]);
+    init_main(git, scratch, &root, &["init"]);
+    root
+}
+
+/// `git init`, with the options in `init`, in `cwd` through [`isolate`]; then
+/// `HEAD` on `main` and a local `core.autocrlf=false` so later commands that
+/// do not pass `-c` still stay on LF. `symbolic-ref` names the branch because
+/// `init -b` needs git 2.28 and the client supports 2.15.
+pub fn init_main(git: &Path, scratch: &Path, cwd: &Path, init: &[&str]) {
+    run_isolated(git, scratch, cwd, init);
     run_isolated(
         git,
         scratch,
-        &root,
+        cwd,
         &["symbolic-ref", "HEAD", "refs/heads/main"],
     );
     run_isolated(
         git,
         scratch,
-        &root,
+        cwd,
         &["config", "--local", "core.autocrlf", "false"],
     );
-    root
 }
 
 fn run_isolated(git: &Path, scratch: &Path, cwd: &Path, args: &[&str]) {
+    git_output(git_command(git, scratch, cwd).args(args), args);
+}
+
+/// `git` started in `cwd` through [`isolate`]. The caller adds the subcommand.
+pub fn git_command(git: &Path, scratch: &Path, cwd: &Path) -> Command {
     #[expect(
         clippy::disallowed_methods,
         reason = "this program is not git; repository commands are built in git::exec"
@@ -147,7 +161,13 @@ fn run_isolated(git: &Path, scratch: &Path, cwd: &Path, args: &[&str]) {
     let mut command = Command::new(git);
     command.current_dir(cwd);
     isolate(&mut command, scratch);
-    command.args(args);
+    command
+}
+
+/// Runs `command`, which runs git `args`, and returns its output. A git that
+/// fails panics with its stderr.
+#[track_caller]
+pub fn git_output(command: &mut Command, args: &[&str]) -> Output {
     let output = command
         .output()
         .unwrap_or_else(|error| panic!("run git {args:?}: {error}"));
@@ -156,6 +176,102 @@ fn run_isolated(git: &Path, scratch: &Path, cwd: &Path, args: &[&str]) {
         "git {args:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    output
+}
+
+/// The stdout of a git that succeeded, without surrounding whitespace.
+pub fn trimmed_stdout(output: Output) -> String {
+    String::from_utf8(output.stdout)
+        .expect("utf8")
+        .trim()
+        .to_owned()
+}
+
+/// A repository folder inside its own scratch directory, and the hermetic
+/// git the tests run there. [`isolate`] writes its empty config files to the
+/// scratch directory, outside the repository.
+pub struct TempRepo {
+    pub tmp: TempDir,
+    pub root: PathBuf,
+    pub git: Git,
+}
+
+impl TempRepo {
+    /// An empty folder `name` in a new scratch directory named with `prefix`.
+    pub fn in_scratch(prefix: &str, name: impl AsRef<Path>) -> Self {
+        let tmp = scratch(prefix);
+        let root = tmp.path().join(name);
+        fs::create_dir(&root)
+            .unwrap_or_else(|error| panic!("repo dir {}: {error}", root.display()));
+        Self {
+            tmp,
+            root,
+            git: hermetic_git(),
+        }
+    }
+
+    /// [`init_main`] in the folder with the options in `init`, and commit
+    /// signing off. Product git strips `GIT_CONFIG_GLOBAL` and reads `HOME`;
+    /// local config beats the values a hostile gitconfig there would apply.
+    pub fn on_main(self, init: &[&str]) -> Self {
+        let (git, scratch) = (&self.git.path, self.tmp.path());
+        init_main(git, scratch, &self.root, init);
+        let signing = ["config", "--local", "commit.gpgsign", "false"];
+        run_isolated(git, scratch, &self.root, &signing);
+        self
+    }
+}
+
+/// Graph tips for the sidebar rows in `listed` that `checked` switches on,
+/// and for detached `HEAD` at `detached`.
+pub fn sidebar_tips(
+    listed: &[Branch],
+    checked: fn(&Branch) -> bool,
+    detached: Option<&str>,
+) -> Vec<GraphTip> {
+    let candidates: Vec<GraphCandidate<'_>> = listed
+        .iter()
+        .map(|branch| GraphCandidate {
+            name: &branch.name,
+            oid: branch.oid.as_deref(),
+            current: branch.current,
+            committer_time: branch.committer_time,
+            checked: checked(branch),
+        })
+        .collect();
+    graph_tips(&candidates, detached)
+}
+
+/// The commits the window paints when it opens a repository: the
+/// checked-out branch, or detached `HEAD`. An unborn branch asks git for
+/// nothing.
+pub fn opened_history(
+    git: &Git,
+    root: &Path,
+    head: &Head,
+    limit: usize,
+) -> Result<HistoryGraph, GitError> {
+    if matches!(head, Head::Unborn(_)) {
+        return branch_graph(git, root, &[], limit);
+    }
+    let listed = branches(git, root, head)?;
+    let detached = match head {
+        Head::Detached { .. } => Some(head_commit_oid(git, root)?),
+        _ => None,
+    };
+    let tips = sidebar_tips(&listed, |branch| branch.current, detached.as_deref());
+    branch_graph(git, root, &tips, limit)
+}
+
+/// Opens `target` with the hermetic git, as a child re-executed under a
+/// hostile environment does, and checks that it found `root` on `branch`.
+#[track_caller]
+pub fn assert_opens(target: &Path, root: &Path, branch: &str) -> (Git, RepoInfo) {
+    let git = hermetic_git();
+    let info = inspect(&git, target).expect("inspect target");
+    assert_eq!(info.root, root);
+    assert_eq!(info.head, Head::Branch(branch.to_owned()));
+    (git, info)
 }
 
 /// Polls every 20ms until `pid` is dead or `budget` elapses.

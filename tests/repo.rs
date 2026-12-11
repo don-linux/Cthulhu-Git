@@ -8,33 +8,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cthulhu_git::git::{
-    CommitFile, CommitStats, DiffKind, Divergence, Git, GitError, GraphCandidate, GraphTip, Head,
-    HistoryGraph, Person, Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches,
-    commit_hover, file_diff, glance, graph_tips, head_commit_oid, inspect, latest_commit,
-    pull_ff_only, remotes, switch_branch,
+    Branch, CommitFile, CommitStats, DiffKind, Divergence, GitError, Head, HistoryGraph, Person,
+    Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover, file_diff,
+    glance, head_commit_oid, inspect, latest_commit, pull_ff_only, remotes, switch_branch,
 };
-use tempfile::TempDir;
 
-struct Fixture {
-    tmp: TempDir,
-    root: PathBuf,
-    git: Git,
-}
+type Fixture = common::TempRepo;
 
 impl Fixture {
     fn new() -> Self {
-        let git = common::hermetic_git();
-        let tmp = TempDir::with_prefix("cthulhu-repo-").expect("temp dir");
-        let root = tmp.path().join("cthulhu-demo");
-        fs::create_dir(&root).expect("repo dir");
-        Self { tmp, root, git }
+        Self::in_scratch("cthulhu-repo-", "cthulhu-demo")
     }
 
     fn init() -> Self {
-        let fixture = Self::new();
-        fixture.git(&["init"]);
-        fixture.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
-        fixture
+        Self::new().on_main(&["init"])
     }
 
     fn with_commit() -> Self {
@@ -53,53 +40,25 @@ impl Fixture {
 
     /// `git args` in this repository, isolated from the user's config.
     fn command(&self, args: &[&str]) -> Command {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut command = Command::new(&self.git.path);
-        command
-            .current_dir(&self.root)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE");
-        without_user_git_config(&mut command, self.tmp.path());
+        let mut command = common::git_command(&self.git.path, self.tmp.path(), &self.root);
         command.args(args);
         command
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = self.command(args).output().expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("utf8")
-            .trim()
-            .to_owned()
+        common::trimmed_stdout(common::git_output(&mut self.command(args), args))
     }
 
     /// A clone of this repository, with `main` tracking it.
     fn clone_local(&self) -> Self {
-        let tmp = TempDir::with_prefix("cthulhu-pull-").expect("temp dir");
-        let root = tmp.path().join("local");
+        let local = Self::in_scratch("cthulhu-pull-", "local");
         let origin = self.root.to_str().expect("utf8 origin");
-        let local = root.to_str().expect("utf8 local");
-        let cloned = self
-            .command(&["clone", "--", origin, local])
-            .output()
-            .expect("clone");
-        assert!(
-            cloned.status.success(),
-            "clone failed: {}",
-            String::from_utf8_lossy(&cloned.stderr)
-        );
-        let local = Self {
-            tmp,
-            root,
-            git: self.git.clone(),
-        };
+        self.git(&[
+            "clone",
+            "--",
+            origin,
+            local.root.to_str().expect("utf8 local"),
+        ]);
         // Without an identity a pull that merged or rebased would stop before writing anything, and pass.
         local.git(&["config", "user.name", "cthulhu"]);
         local.git(&["config", "user.email", "cthulhu@example.invalid"]);
@@ -118,57 +77,30 @@ impl Fixture {
         self.inspect_at(&self.root).expect("inspect")
     }
 
+    /// What the window reads first when it opens this repository.
+    fn open_branches(&self) -> (RepoInfo, Vec<Branch>) {
+        let info = self.inspect();
+        let listed = branches(&self.git, &info.root, &info.head).expect("branches");
+        (info, listed)
+    }
+
     fn commit(&self, message: &str) {
         self.git(&["commit", "--allow-empty", "-m", message]);
     }
 
     fn commit_at(&self, message: &str, date: &str) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut command = Command::new(&self.git.path);
-        command
-            .current_dir(&self.root)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE");
-        without_user_git_config(&mut command, self.tmp.path());
+        let args = ["commit", "--allow-empty", "-m", message];
+        let mut command = self.command(&args);
         command
             .env("GIT_AUTHOR_DATE", date)
-            .env("GIT_COMMITTER_DATE", date)
-            .args(["commit", "--allow-empty", "-m", message]);
-        let output = command.output().expect("run git");
-        assert!(
-            output.status.success(),
-            "commit {message:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+            .env("GIT_COMMITTER_DATE", date);
+        common::git_output(&mut command, &args);
     }
 
     fn history(&self, limit: usize) -> HistoryGraph {
         let info = self.inspect();
-        let listed = branches(&self.git, &info.root, &info.head).expect("branches");
-        let candidates: Vec<GraphCandidate<'_>> = listed
-            .iter()
-            .map(|branch| GraphCandidate {
-                name: &branch.name,
-                oid: branch.oid.as_deref(),
-                current: branch.current,
-                committer_time: branch.committer_time,
-                checked: branch.current,
-            })
-            .collect();
-        let detached = match &info.head {
-            Head::Detached { .. } => Some(head_commit_oid(&self.git, &info.root).expect("head")),
-            _ => None,
-        };
-        let tips = graph_tips(&candidates, detached.as_deref());
-        branch_graph(&self.git, &info.root, &tips, limit).expect("graph")
+        common::opened_history(&self.git, &info.root, &info.head, limit).expect("history")
     }
-}
-
-fn without_user_git_config(command: &mut Command, scratch: &Path) {
-    common::isolate(command, scratch);
 }
 
 #[test]
@@ -224,8 +156,7 @@ fn a_half_finished_merge_or_rebase_opens_and_does_not_move() {
         assert!(local.root.join(".git").join(marker).exists(), "{case:?}");
         let head = local.git(&["rev-parse", "HEAD"]);
 
-        let info = local.inspect();
-        branches(&local.git, &info.root, &info.head).expect("branches");
+        let (info, _) = local.open_branches();
         latest_commit(&local.git, &info.root, &info.head).expect("latest commit");
         assert!(!local.history(10).rows.is_empty(), "{case:?}: no history");
         for (command, result) in [
@@ -410,8 +341,7 @@ fn empty_repository_has_empty_history() {
 #[test]
 fn unborn_repository_lists_its_branch_and_has_no_commit_detail() {
     let fixture = Fixture::init();
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = fixture.open_branches();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "main");
     assert!(listed[0].current);
@@ -433,8 +363,7 @@ fn branches_report_commit_counts_and_ahead_behind() {
     fixture.commit("Second\n\nThe body is not part of the summary.");
     fixture.git(&["branch", "--set-upstream-to=main"]);
 
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = fixture.open_branches();
     assert_eq!(listed.len(), 2);
 
     let feature = &listed[0];
@@ -496,8 +425,7 @@ fn graph_and_latest_commit_read_co_author_trailers() {
     );
 
     let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
-    let graph = branch_graph(&fixture.git, &info.root, &tips_of(&listed), 10).expect("graph");
+    let graph = fixture.history(10);
     let sealed = graph
         .rows
         .iter()
@@ -669,17 +597,14 @@ fn graph_authors_follow_the_mailmap() {
         ".mailmap",
         "Great Old One <great@rlyeh.test> cthulhu <cthulhu@example.invalid>\n",
     );
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
-    let graph = branch_graph(&fixture.git, &info.root, &tips_of(&listed), 10).expect("graph");
+    let graph = fixture.history(10);
     assert_eq!(graph.rows[0].author.name, "Great Old One");
     assert_eq!(graph.rows[0].author.email, "great@rlyeh.test");
     // The recorded address stays as an alias, for avatars and for folding.
     assert_eq!(graph.rows[0].author.aliases, ["cthulhu@example.invalid"]);
 
     fixture.commit("Rise\n\nCo-authored-by: cthulhu <cthulhu@example.invalid>");
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
-    let graph = branch_graph(&fixture.git, &info.root, &tips_of(&listed), 10).expect("graph");
+    let graph = fixture.history(10);
     let risen = graph
         .rows
         .iter()
@@ -692,20 +617,6 @@ fn graph_authors_follow_the_mailmap() {
     );
 }
 
-fn tips_of(listed: &[cthulhu_git::git::Branch]) -> Vec<GraphTip> {
-    let candidates: Vec<GraphCandidate<'_>> = listed
-        .iter()
-        .map(|branch| GraphCandidate {
-            name: branch.name.as_str(),
-            oid: branch.oid.as_deref(),
-            current: branch.current,
-            committer_time: branch.committer_time,
-            checked: true,
-        })
-        .collect();
-    graph_tips(&candidates, None)
-}
-
 #[test]
 fn graph_shows_where_a_branch_leaves_main() {
     let fixture = Fixture::init();
@@ -715,9 +626,8 @@ fn graph_shows_where_a_branch_leaves_main() {
     fixture.git(&["checkout", "main"]);
     fixture.commit_at("On main", "2020-01-03T00:00:00");
 
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
-    let tips = tips_of(&listed);
+    let (info, listed) = fixture.open_branches();
+    let tips = common::sidebar_tips(&listed, |_| true, None);
     let graph = branch_graph(&fixture.git, &info.root, &tips, 100).expect("graph");
 
     let main = graph
@@ -774,8 +684,7 @@ fn a_newer_feature_joins_main_instead_of_taking_its_lane() {
     fixture.commit_at("On feature", "2020-01-03T00:00:00");
     fixture.git(&["checkout", "main"]);
 
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = fixture.open_branches();
     let feature_time = listed
         .iter()
         .find(|branch| branch.name == "feature")
@@ -786,7 +695,7 @@ fn a_newer_feature_joins_main_instead_of_taking_its_lane() {
         .and_then(|branch| branch.committer_time);
     assert!(feature_time > main_time);
 
-    let tips = tips_of(&listed);
+    let tips = common::sidebar_tips(&listed, |_| true, None);
     assert!(
         tips.iter()
             .any(|tip| tip.name == "main" && tip.principal && tip.color == 0)
@@ -825,22 +734,11 @@ fn detached_head_stays_on_the_graph() {
     fixture.commit("Second");
     fixture.git(&["checkout", "--detach", "HEAD~1"]);
 
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = fixture.open_branches();
     assert!(listed.iter().all(|branch| !branch.current));
     let head = head_commit_oid(&fixture.git, &info.root).expect("head oid");
     assert_eq!(head, fixture.git(&["rev-parse", "HEAD"]));
-    let candidates: Vec<GraphCandidate<'_>> = listed
-        .iter()
-        .map(|branch| GraphCandidate {
-            name: branch.name.as_str(),
-            oid: branch.oid.as_deref(),
-            current: branch.current,
-            committer_time: branch.committer_time,
-            checked: true,
-        })
-        .collect();
-    let tips = graph_tips(&candidates, Some(head.as_str()));
+    let tips = common::sidebar_tips(&listed, |_| true, Some(&head));
     // main is still checked, so it keeps the blue lane. Detached HEAD stays
     // on the graph beside it.
     assert!(
@@ -915,10 +813,9 @@ fn child_inspects_target_from_env() {
         "parent must set GIT_DIR"
     );
 
-    let git = common::hermetic_git();
-    let info = inspect(&git, Path::new(&target)).expect("inspect target");
-    assert_eq!(info.root, dunce::canonicalize(&target).expect("canonical"));
-    assert_eq!(info.head, Head::Branch("feature/necronomicon".to_owned()));
+    let target = Path::new(&target);
+    let root = dunce::canonicalize(target).expect("canonical");
+    common::assert_opens(target, &root, "feature/necronomicon");
 }
 
 #[test]
@@ -978,8 +875,7 @@ fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
     // `git branch HEAD` refuses the name. The ref can still exist.
     repo.git(&["update-ref", "refs/heads/HEAD", "HEAD"]);
 
-    let info = repo.inspect();
-    let listed = branches(&repo.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = repo.open_branches();
     let names: Vec<&str> = listed.iter().map(|branch| branch.name.as_str()).collect();
     assert!(names.contains(&"main"), "{names:?}");
     assert!(names.contains(&"v1"), "{names:?}");
@@ -1023,16 +919,9 @@ fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
         ("branch.main.merge", "refs/heads/main"),
         ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
     ] {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut command = Command::new(&origin.git.path);
-        command.current_dir(&bare);
-        without_user_git_config(&mut command, origin.tmp.path());
-        command.args(["config", key, value]);
-        let output = command.output().expect("config");
-        assert!(output.status.success(), "{key}");
+        let args = ["config", key, value];
+        let mut command = common::git_command(&origin.git.path, origin.tmp.path(), &bare);
+        common::git_output(command.args(args), &args);
     }
     let marker = origin.tmp.path().join("hook-ran");
     let hook = bare.join("hooks/reference-transaction");
