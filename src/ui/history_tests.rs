@@ -2323,18 +2323,32 @@ fn estuary_commit() -> OpenedRepo {
 
 const RENAMED_HEADING: &str = "notes/seal.txt (was notes/old-seal.txt)";
 
+/// Rests on the history row's author until the card names the co-author.
+fn hover_row_author(harness: &mut Harness<'_, Screen>, case: &str) {
+    let author_title = header_title(harness, "Author");
+    let row_author = label_rects(harness, "Ada Lovelace")
+        .into_iter()
+        .find(|rect| (rect.left() - author_title.left()).abs() < 80.0)
+        .unwrap_or_else(|| panic!("{case}: no history author"));
+    hover_until(harness, row_author.center(), "Co-author");
+}
+
+/// The author card can cover the sidebar. Leave it, then click View changes.
+fn open_changes(harness: &mut Harness<'_, Screen>) {
+    move_pointer(harness, egui::pos2(8.0, 8.0));
+    harness.step();
+    let button = harness.get_by_label("View changes").rect().center();
+    click_at(harness, button);
+    settle(harness);
+}
+
 #[test]
 fn view_changes_shows_tags_and_a_colored_diff() {
     let mut harness = history_window(estuary_commit(), true);
     harness.get_by_label("v1,0");
     harness.get_by_label("1 file changed");
-    let author_title = header_title(&harness, "Author");
-    let row_author = label_rects(&harness, "Ada Lovelace")
-        .into_iter()
-        .find(|rect| (rect.left() - author_title.left()).abs() < 80.0)
-        .expect("history author");
     let sidebar_branches = label_rects(&harness, "main").len();
-    hover_until(&mut harness, row_author.center(), "Co-author");
+    hover_row_author(&mut harness, "egui's fonts");
     assert!(
         label_rects(&harness, "v1,0").len() >= 2,
         "the tag should be on the sidebar and the card\n{}",
@@ -2346,12 +2360,7 @@ fn view_changes_shows_tags_and_a_colored_diff() {
         "the card should name the commit's branch\n{}",
         labels(&harness)
     );
-    // The author card can cover the sidebar. Leave it before clicking.
-    move_pointer(&mut harness, egui::pos2(8.0, 8.0));
-    harness.step();
-    let button = harness.get_by_label("View changes").rect().center();
-    click_at(&mut harness, button);
-    settle(&mut harness);
+    open_changes(&mut harness);
     assert!(
         !label_rects(&harness, RENAMED_HEADING).is_empty(),
         "the file list did not open\n{}",
@@ -2385,23 +2394,14 @@ fn every_interface_face_draws_the_repository() {
         let mut screen = screen(repo, HistoryColumns::default(), true, true);
         screen.face = Some(face.id);
         let mut harness = harness(egui::vec2(1800.0, HEIGHT), screen);
-        let author_title = header_title(&harness, "Author");
-        let row_author = label_rects(&harness, "Ada Lovelace")
-            .into_iter()
-            .find(|rect| (rect.left() - author_title.left()).abs() < 80.0)
-            .unwrap_or_else(|| panic!("{}: no history author", face.id));
-        hover_until(&mut harness, row_author.center(), "Co-author");
+        hover_row_author(&mut harness, face.id);
         assert!(
             harness.query_by_label_contains("#12").is_some(),
             "{}: the card has no issue link\n{}",
             face.id,
             labels(&harness)
         );
-        move_pointer(&mut harness, egui::pos2(8.0, 8.0));
-        harness.step();
-        let button = harness.get_by_label("View changes").rect().center();
-        click_at(&mut harness, button);
-        settle(&mut harness);
+        open_changes(&mut harness);
         harness.get_by_label(RENAMED_HEADING);
     }
 }
