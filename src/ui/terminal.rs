@@ -2427,79 +2427,44 @@ mod tests {
         assert!(!should_signal(std::process::id()));
     }
 
+    /// (shell, the job it starts). A job started with `set -m` leaves its
+    /// parent and has its own process group, so it is neither a descendant of
+    /// the shell nor in the shell's group: only the sweep of the shell's
+    /// session reaches it.
     #[cfg(target_os = "linux")]
     #[test]
-    fn stop_session_kills_a_background_job_that_ignores_hup() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let sleeper = dir.path().join("sleeper");
-        let leader_file = dir.path().join("leader");
-        let script = format!(
-            "trap '' HUP; sleep 30 & echo $! > '{}'; echo $$ > '{}'; wait",
-            sleeper.display(),
-            leader_file.display()
-        );
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut child = std::process::Command::new("setsid")
-            .args(["/bin/sh", "-c", &script])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("setsid");
-        let leader = wait_for_pid(&leader_file);
-        let sleep_pid = wait_for_pid(&sleeper);
-        stop_session(leader);
-        let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(1)
-            && (process_is_running(sleep_pid) || process_is_running(leader))
-        {
-            thread::sleep(Duration::from_millis(20));
+    fn stop_session_kills_jobs_that_ignore_hup() {
+        let cases = [
+            ("/bin/sh", r#"sleep 30 & echo $! > "$1""#),
+            ("bash", r#"(set -m; sleep 30 & echo $! > "$1")"#),
+        ];
+        for case @ (shell, job) in cases {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let sleeper = dir.path().join("sleeper");
+            let leader_file = dir.path().join("leader");
+            let script = format!(r#"trap '' HUP; {job}; echo $$ > "$2"; wait"#);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
+            let mut child = spawn_silent(
+                std::process::Command::new("setsid")
+                    .args([shell, "-c", &script, "sh"])
+                    .args([&sleeper, &leader_file]),
+            );
+            let leader = wait_for_pid(&leader_file, None);
+            let sleep_pid = wait_for_pid(&sleeper, None);
+            stop_session(leader);
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(1)
+                && (process_is_running(sleep_pid) || process_is_running(leader))
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!process_is_running(sleep_pid), "{case:?}: the job survived");
+            assert!(!process_is_running(leader), "{case:?}: the leader survived");
+            let _ = child.wait();
         }
-        assert!(!process_is_running(sleep_pid), "background sleep survived");
-        assert!(!process_is_running(leader), "session leader survived");
-        let _ = child.wait();
-    }
-
-    /// A job that leaves its parent and has its own process group is neither a
-    /// descendant of the shell nor in the shell's group, so only the sweep of
-    /// the shell's session reaches it. `set -m` gives the job its own group.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn stop_session_kills_a_job_whose_parent_is_gone() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let sleeper = dir.path().join("sleeper");
-        let leader_file = dir.path().join("leader");
-        let script = format!(
-            "trap '' HUP; (set -m; sleep 30 & echo $! > '{}'); echo $$ > '{}'; wait",
-            sleeper.display(),
-            leader_file.display()
-        );
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut child = std::process::Command::new("setsid")
-            .args(["bash", "-c", &script])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("setsid");
-        let leader = wait_for_pid(&leader_file);
-        let sleep_pid = wait_for_pid(&sleeper);
-        stop_session(leader);
-        let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(1) && process_is_running(sleep_pid) {
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            !process_is_running(sleep_pid),
-            "a job that left its parent survived the session sweep"
-        );
-        let _ = child.wait();
     }
 
     #[cfg(unix)]
@@ -2603,8 +2568,7 @@ mod tests {
     fn the_strip_learns_when_the_shell_loop_ends_without_an_exit() {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let ctx = egui::Context::default();
-        let (mut session, closer) =
-            ShellSession::spawn(dir.path(), &ctx, &test_metrics(), plain_sh()).expect("shell");
+        let (mut session, closer) = spawn_plain_sh(dir.path(), &ctx);
         let _ = session.io.send(Msg::Shutdown);
         closer.run();
         assert!(
@@ -2618,8 +2582,7 @@ mod tests {
     fn close_all_stops_the_shell_before_it_returns() {
         let dir = tempfile::tempdir().expect("temp dir");
         let ctx = egui::Context::default();
-        let (session, closer) =
-            ShellSession::spawn(dir.path(), &ctx, &test_metrics(), plain_sh()).expect("shell");
+        let (session, closer) = spawn_plain_sh(dir.path(), &ctx);
         let pid = session.pid;
         let closed = thread::spawn(move || closer.run());
         let started = std::time::Instant::now();
@@ -2645,11 +2608,7 @@ mod tests {
         let control = dir.path().join("control");
         let escaped = dir.path().join("escaped");
         let ctx = egui::Context::default();
-        let metrics = test_metrics();
-        let (session, closer) = match ShellSession::spawn(dir.path(), &ctx, &metrics, plain_sh()) {
-            Ok(started) => started,
-            Err(error) => panic!("{error}"),
-        };
+        let (session, closer) = spawn_plain_sh(dir.path(), &ctx);
         let closed = thread::spawn(move || closer.run());
 
         wait_for_shell_output(&session);
@@ -2661,8 +2620,8 @@ mod tests {
             .replace("@@ESCAPED@@", &escaped.display().to_string());
         session.write(program.as_bytes());
 
-        let control_pid = wait_for_shell_pid(&control, &session);
-        let escaped_pid = wait_for_shell_pid(&escaped, &session);
+        let control_pid = wait_for_pid(&control, Some(&session));
+        let escaped_pid = wait_for_pid(&escaped, Some(&session));
         assert!(
             process_is_running(control_pid),
             "control sleep was not alive"
@@ -2713,6 +2672,12 @@ mod tests {
             program: "/usr/bin/env".to_owned(),
             args: args.map(str::to_owned).to_vec(),
         }
+    }
+
+    #[cfg(unix)]
+    fn spawn_plain_sh(dir: &Path, ctx: &egui::Context) -> (ShellSession, Closer) {
+        ShellSession::spawn(dir, ctx, &test_metrics(), plain_sh())
+            .unwrap_or_else(|error| panic!("{error}"))
     }
 
     #[cfg(unix)]
@@ -2779,26 +2744,6 @@ END
     }
 
     #[cfg(target_os = "linux")]
-    fn wait_for_shell_pid(path: &Path, session: &ShellSession) -> u32 {
-        let started = std::time::Instant::now();
-        loop {
-            if let Ok(text) = std::fs::read_to_string(path)
-                && let Ok(pid) = text.trim().parse::<u32>()
-                && pid > 1
-            {
-                return pid;
-            }
-            assert!(
-                started.elapsed() <= Duration::from_secs(2),
-                "pid file {} was not written\n{}",
-                path.display(),
-                screen_text(session)
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    #[cfg(target_os = "linux")]
     fn parent_pid(pid: u32) -> Option<u32> {
         let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
         let line = text.lines().find(|line| line.starts_with("PPid:"))?;
@@ -2823,6 +2768,17 @@ END
         false
     }
 
+    /// No stdio, so the child holds no pipe of the test runner.
+    #[cfg(target_os = "linux")]
+    fn spawn_silent(command: &mut std::process::Command) -> std::process::Child {
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn")
+    }
+
     #[cfg(target_os = "linux")]
     fn process_is_running(pid: u32) -> bool {
         let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
@@ -2835,8 +2791,9 @@ END
         matches!(state, "R" | "S" | "D" | "T")
     }
 
+    /// The pid written to `path`. A failure shows the shell's screen, if any.
     #[cfg(target_os = "linux")]
-    fn wait_for_pid(path: &Path) -> u32 {
+    fn wait_for_pid(path: &Path, session: Option<&ShellSession>) -> u32 {
         let started = std::time::Instant::now();
         loop {
             if let Ok(text) = std::fs::read_to_string(path)
@@ -2847,8 +2804,9 @@ END
             }
             assert!(
                 started.elapsed() <= Duration::from_secs(2),
-                "pid file {} was not written",
-                path.display()
+                "pid file {} was not written\n{}",
+                path.display(),
+                session.map_or_default(screen_text)
             );
             thread::sleep(Duration::from_millis(10));
         }
@@ -3176,11 +3134,7 @@ END
         let dir = tempfile::TempDir::new().expect("temp dir");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let (mut session, closer) =
-            match ShellSession::spawn(dir.path(), &ctx, &metrics, plain_sh()) {
-                Ok(started) => started,
-                Err(error) => panic!("{error}"),
-            };
+        let (mut session, closer) = spawn_plain_sh(dir.path(), &ctx);
         let closed = thread::spawn(move || closer.run());
         session.write(b"exit\n");
         let started = std::time::Instant::now();
@@ -3223,20 +3177,13 @@ END
             clippy::disallowed_methods,
             reason = "this program is not git; repository commands are built in git::exec"
         )]
-        let mut recycled = std::process::Command::new("/bin/sleep")
-            .arg("600")
-            .process_group(0)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("sleep");
+        let mut recycled = spawn_silent(
+            std::process::Command::new("/bin/sleep")
+                .arg("600")
+                .process_group(0),
+        );
         let ctx = egui::Context::default();
-        let (session, mut closer) =
-            match ShellSession::spawn(dir.path(), &ctx, &test_metrics(), plain_sh()) {
-                Ok(started) => started,
-                Err(error) => panic!("{error}"),
-            };
+        let (session, mut closer) = spawn_plain_sh(dir.path(), &ctx);
         wait_for_shell_output(&session);
         session.write(b"exit\r");
         closer.pid = recycled.id();
@@ -3295,17 +3242,20 @@ END
             thread::sleep(Duration::from_millis(10));
         }
         let inside = Pos2::new(320.0, 200.0);
-        harness.hover_at(inside);
-        for pressed in [true, false] {
-            harness.event(Event::PointerButton {
-                pos: inside,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
+        let click = |harness: &mut egui_kittest::Harness<'_, Option<Terminal>>| {
+            harness.hover_at(inside);
+            for pressed in [true, false] {
+                harness.event(Event::PointerButton {
+                    pos: inside,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                harness.step();
+            }
             harness.step();
-        }
-        harness.step();
+        };
+        click(&mut harness);
         let focused = |harness: &egui_kittest::Harness<'_, Option<Terminal>>| {
             harness
                 .ctx
@@ -3340,17 +3290,7 @@ END
                 harness.ctx.memory(eframe::egui::Memory::focused).is_some(),
                 "{modifiers:?}+Tab dropped focus instead of moving it"
             );
-            harness.hover_at(inside);
-            for pressed in [true, false] {
-                harness.event(Event::PointerButton {
-                    pos: inside,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                });
-                harness.step();
-            }
-            harness.step();
+            click(&mut harness);
         }
     }
 
