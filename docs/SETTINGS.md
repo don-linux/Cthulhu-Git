@@ -36,7 +36,8 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/settings.rs` | `Settings` | The saved fields (serde, `#[serde(default)]`) |
 | `src/settings.rs` | `Settings::default_path` | Per-OS location (via `directories::ProjectDirs`) |
 | `src/settings.rs` | `Settings::load_from` | Read + parse; dedupes and caps recents |
-| `src/settings.rs` | `Settings::save_to` | Atomic write |
+| `src/settings.rs` | `Settings::save_to` | Atomic write, one save at a time per process |
+| `src/settings.rs` | `write_atomically` | The temp-file-and-rename write, shared with the avatar cache: a planted temp symlink is removed, the temp file is created with `create_new` and synced before the rename |
 | `src/settings.rs` | `remember_repository`, `forget_last_repository`, `forget_recent` | Last and recent repositories. `forget_recent` is the × on a Home card; it also stops reopening that repository on launch |
 | `src/settings.rs` | `set_ui_font` | Stores the sanitized interface face id (trimmed, hidden characters stripped, at most 128 bytes); a blank name or one with an interior newline clears it |
 | `src/settings.rs` | `set_terminal_font` | The same for the terminal face id |
