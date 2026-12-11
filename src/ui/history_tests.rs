@@ -970,10 +970,7 @@ fn a_thousand_commits_show_the_cap_and_only_the_rows_in_view() {
         .collect();
     let repo = opened("bulk-history", &commits, true);
     let row = row_text(&repo);
-    let mut harness = harness(
-        egui::vec2(1400.0, HEIGHT),
-        screen(repo, HistoryColumns::default(), false, false),
-    );
+    let mut harness = history_window(repo, false);
     assert!(
         harness
             .query_by_label_contains("Commit history (1000+)")
@@ -1523,10 +1520,7 @@ fn click_branch(harness: &mut Harness<'_, Screen>, name: &str) {
 #[test]
 fn clicking_a_branch_tag_lights_only_that_branch() {
     let repo = opened_graph("lane-glow", fork_graph());
-    let mut harness = harness(
-        egui::vec2(1400.0, HEIGHT),
-        screen(repo, HistoryColumns::default(), false, false),
-    );
+    let mut harness = history_window(repo, false);
     assert!(lit_tags(&harness).is_empty(), "lit before any click");
     for (click, lit) in [
         ("main", Some("main")),
@@ -1637,28 +1631,44 @@ fn a_lit_lane_asks_for_frames_only_while_it_is_visible_and_focused() {
     );
 }
 
-fn two_commits() -> (OpenedRepo, String, String) {
-    let newer = "a".repeat(40);
-    let older = "b".repeat(40);
-    let repo = opened(
+const NEWER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OLDER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// [`NEWER`] on top of [`OLDER`].
+fn two_commits() -> OpenedRepo {
+    opened(
         "pick-commit",
         &[
             FixtureCommit {
-                oid: newer.clone(),
+                oid: NEWER.to_owned(),
                 summary: "newer estuary note".to_owned(),
             },
             FixtureCommit {
-                oid: older.clone(),
+                oid: OLDER.to_owned(),
                 summary: "older estuary note".to_owned(),
             },
         ],
         false,
-    );
-    (repo, newer, older)
+    )
 }
 
-fn history_window() -> egui::Vec2 {
-    egui::vec2(1400.0, HEIGHT)
+/// The window most history tests open.
+const HISTORY_WINDOW: egui::Vec2 = egui::Vec2::new(1400.0, HEIGHT);
+
+/// `repo` on [`HISTORY_WINDOW`] with the branch sidebar closed.
+fn history_window(repo: OpenedRepo, detail_open: bool) -> Harness<'static, Screen> {
+    harness(
+        HISTORY_WINDOW,
+        screen(repo, HistoryColumns::default(), false, detail_open),
+    )
+}
+
+/// The GitHub repository the history links to.
+fn ada_notes() -> GitHubRepo {
+    GitHubRepo {
+        owner: "ada".to_owned(),
+        name: "notes".to_owned(),
+    }
 }
 
 /// One frame later the sidebar and the row fill show the click.
@@ -1676,11 +1686,11 @@ fn header_title(harness: &Harness<'_, Screen>, name: &str) -> egui::Rect {
         )
 }
 
-/// Right-hand padding of the hash column, past the glyphs.
-fn hash_padding(harness: &Harness<'_, Screen>, short_oid: &str) -> Pos2 {
+/// Right-hand padding of `oid`'s hash cell, past the glyphs.
+fn hash_padding(harness: &Harness<'_, Screen>, oid: &str) -> Pos2 {
     let hash = header_title(harness, "Commit Hash");
     let message = header_title(harness, "Commit Message");
-    let text = content_rect(harness, short_oid, hash, None);
+    let text = content_rect(harness, short_oid(oid), hash, None);
     let column_right = message.left() - super::history::CELL_PAD;
     let x = column_right - 2.0;
     assert!(
@@ -1770,23 +1780,35 @@ fn copied_notice(oid: &str) -> String {
     format!("Copied {}", short_oid(oid))
 }
 
+/// Picks [`NEWER`] by the padding of its hash cell. A single click copies
+/// nothing, and one frame later the sidebar shows the commit.
+fn select_newer(harness: &mut Harness<'_, Screen>) -> Pos2 {
+    let at = hash_padding(harness, NEWER);
+    click_at(harness, at);
+    assert!(
+        copied_texts(harness).is_empty(),
+        "a single hash click copied {:?}",
+        copied_texts(harness)
+    );
+    settle(harness);
+    assert_selected(harness, NEWER);
+    at
+}
+
+/// Picks [`OLDER`] by its message.
+fn select_older(harness: &mut Harness<'_, Screen>) -> Pos2 {
+    let message = harness.get_by_label("older estuary note").rect().center();
+    click_at(harness, message);
+    settle(harness);
+    assert_selected(harness, OLDER);
+    message
+}
+
 #[test]
 fn clicking_hash_padding_selects_that_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
+    let mut harness = history_window(two_commits(), true);
     let before = harness.state().actions.len();
-    click_at(&mut harness, at);
-    assert!(
-        copied_texts(&harness).is_empty(),
-        "a single hash click copied {:?}",
-        copied_texts(&harness)
-    );
-    settle(&mut harness);
-    assert_selected(&harness, &newer);
+    select_newer(&mut harness);
     assert_eq!(
         detail_toggles(&harness.state().actions[before..]),
         0,
@@ -1796,20 +1818,11 @@ fn clicking_hash_padding_selects_that_commit() {
 
 #[test]
 fn clicking_another_message_switches_the_selected_commit() {
-    let (repo, newer, older) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    settle(&mut harness);
-    let message = harness.get_by_label("older estuary note").rect().center();
-    click_at(&mut harness, message);
-    settle(&mut harness);
-    assert_selected(&harness, &older);
+    let mut harness = history_window(two_commits(), true);
+    select_newer(&mut harness);
+    let message = select_older(&mut harness);
     assert!(
-        harness.query_by_label(&newer).is_none(),
+        harness.query_by_label(NEWER).is_none(),
         "the sidebar kept the previous commit"
     );
     assert!(
@@ -1837,15 +1850,7 @@ fn arrow_keys_walk_the_selection_past_the_visible_rows() {
                 summary: format!("row-{index:02}"),
             })
             .collect();
-        let mut harness = harness(
-            history_window(),
-            screen(
-                opened("arrow-history", &commits, false),
-                HistoryColumns::default(),
-                false,
-                true,
-            ),
-        );
+        let mut harness = history_window(opened("arrow-history", &commits, false), true);
         harness.run_steps(2);
         harness.get_by_role_and_label(Role::Cell, &label(0)).focus();
         settle(&mut harness);
@@ -1890,18 +1895,12 @@ fn arrow_keys_walk_the_selection_past_the_visible_rows() {
 
 #[test]
 fn clicking_the_graph_leaves_the_selected_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let hash = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, hash);
-    settle(&mut harness);
+    let mut harness = history_window(two_commits(), true);
+    let hash = select_newer(&mut harness);
     let graph = graph_point(&harness, hash.y);
     click_at(&mut harness, graph);
     settle(&mut harness);
-    assert_selected(&harness, &newer);
+    assert_selected(&harness, NEWER);
     assert!(
         lit_tags(&harness).is_empty(),
         "clicking the graph lit a branch"
@@ -1910,21 +1909,15 @@ fn clicking_the_graph_leaves_the_selected_commit() {
 
 #[test]
 fn clicking_the_author_returns_to_the_latest_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    settle(&mut harness);
+    let mut harness = history_window(two_commits(), true);
+    select_newer(&mut harness);
     let author = header_title(&harness, "Author");
     let at = content_rect(&harness, "Ada Lovelace", author, None).center();
     click_at(&mut harness, at);
     settle(&mut harness);
     assert_latest(&harness);
     // The author card stays open under the pointer and repeats this hash.
-    let shown = harness.query_all_by_label(&newer).count();
+    let shown = harness.query_all_by_label(NEWER).count();
     assert!(
         (1..=2).contains(&shown),
         "the latest hash should be on the sidebar, found {shown}"
@@ -1933,15 +1926,8 @@ fn clicking_the_author_returns_to_the_latest_commit() {
 
 #[test]
 fn clicking_the_branch_tag_returns_to_the_latest_commit() {
-    let (repo, newer, older) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let message = harness.get_by_label("older estuary note").rect().center();
-    click_at(&mut harness, message);
-    settle(&mut harness);
-    assert_selected(&harness, &older);
+    let mut harness = history_window(two_commits(), true);
+    select_older(&mut harness);
     // Beside the short tag, still in the branch column, nothing is clicked.
     let headers = header_row(&harness);
     let tag = chip_rect(&harness, "main", header_title(&harness, "Branch"), None);
@@ -1953,14 +1939,14 @@ fn clicking_the_branch_tag_returns_to_the_latest_commit() {
     );
     click_at(&mut harness, beside);
     settle(&mut harness);
-    assert_selected(&harness, &older);
+    assert_selected(&harness, OLDER);
     assert!(
         lit_tags(&harness).is_empty(),
         "a click beside the tag lit it"
     );
     click_branch(&mut harness, "main");
     assert_latest(&harness);
-    harness.get_by_label(&newer);
+    harness.get_by_label(NEWER);
     assert_eq!(
         lit_tags(&harness),
         ["main"],
@@ -1972,18 +1958,14 @@ fn clicking_the_branch_tag_returns_to_the_latest_commit() {
 /// closed by hand closed, and stays chosen.
 #[test]
 fn selecting_a_commit_opens_a_closed_detail_sidebar() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, false),
-    );
+    let mut harness = history_window(two_commits(), false);
     assert!(harness.query_by_label("Latest commit").is_none());
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
+    let at = hash_padding(&harness, NEWER);
     let before = harness.state().actions.len();
     click_at(&mut harness, at);
     assert_eq!(detail_toggles(&harness.state().actions[before..]), 1);
     settle(&mut harness);
-    assert_selected(&harness, &newer);
+    assert_selected(&harness, NEWER);
 
     harness.state_mut().detail_open = false;
     let before = harness.state().actions.len();
@@ -2038,10 +2020,7 @@ impl Transport for AdasCommit {
 #[test]
 fn a_co_author_is_not_given_the_authors_picture() {
     let mut repo = one_commit("field notes from the estuary");
-    repo.github = Some(GitHubRepo {
-        owner: "ada".to_owned(),
-        name: "notes".to_owned(),
-    });
+    repo.github = Some(ada_notes());
     repo.graph.rows[0].co_authors = vec![person("Grace Hopper", "grace@example.invalid")];
     let (sender, asked) = mpsc::channel();
     let transport = AdasCommit {
@@ -2050,7 +2029,7 @@ fn a_co_author_is_not_given_the_authors_picture() {
     };
     let mut screen = screen(repo, HistoryColumns::default(), false, false);
     screen.avatars = AvatarService::with_transport(Arc::new(transport), None, true);
-    let mut harness = harness(history_window(), screen);
+    let mut harness = harness(HISTORY_WINDOW, screen);
     harness.step();
     // One listing, Ada's picture, and Gravatar for Grace.
     let mut hosts: Vec<String> = (0..3)
@@ -2074,18 +2053,15 @@ fn a_co_author_is_not_given_the_authors_picture() {
 
 #[test]
 fn selected_commit_shows_the_hover_details() {
-    let (mut repo, newer, _) = two_commits();
-    repo.github = Some(GitHubRepo {
-        owner: "ada".to_owned(),
-        name: "notes".to_owned(),
-    });
+    let mut repo = two_commits();
+    repo.github = Some(ada_notes());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs()
         .cast_signed();
     repo.hover.store_ready(CommitHover {
-        oid: newer.clone(),
+        oid: NEWER.to_owned(),
         author: person("Ada Lovelace", "ada@example.invalid"),
         co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
         authored_unix: now,
@@ -2099,14 +2075,8 @@ fn selected_commit_shows_the_hover_details() {
         }),
         tags: Vec::new(),
     });
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    settle(&mut harness);
-    assert_selected(&harness, &newer);
+    let mut harness = history_window(repo, true);
+    select_newer(&mut harness);
     harness.get_by_label("just now · 2024-05-01 09:30");
     harness.get_by_label("2 files changed");
     harness.get_by_label("4 insertions(+)");
@@ -2134,18 +2104,14 @@ fn selected_commit_shows_the_hover_details() {
 
 #[test]
 fn double_clicking_the_hash_copies_it_and_keeps_the_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
+    let mut harness = history_window(two_commits(), true);
+    let at = hash_padding(&harness, NEWER);
     let before = harness.state().actions.len();
     double_click_at(&mut harness, at);
-    assert_eq!(copied_texts(&harness), vec![newer.clone()]);
+    assert_eq!(copied_texts(&harness), [NEWER]);
     settle(&mut harness);
-    assert_selected(&harness, &newer);
-    harness.get_by_label(&copied_notice(&newer));
+    assert_selected(&harness, NEWER);
+    harness.get_by_label(&copied_notice(NEWER));
     assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
     assert!(
         !harness.state().actions[before..]
@@ -2161,18 +2127,14 @@ fn double_clicking_the_hash_copies_it_and_keeps_the_commit() {
         copied_texts(&harness)
     );
     settle(&mut harness);
-    assert_selected(&harness, &newer);
+    assert_selected(&harness, NEWER);
     assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
-    harness.get_by_label(&copied_notice(&newer));
+    harness.get_by_label(&copied_notice(NEWER));
 }
 
 #[test]
 fn double_clicking_the_message_does_not_copy_the_hash() {
-    let (repo, _, older) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
+    let mut harness = history_window(two_commits(), true);
     let message = harness.get_by_label("older estuary note").rect().center();
     double_click_at(&mut harness, message);
     assert!(
@@ -2181,38 +2143,28 @@ fn double_clicking_the_message_does_not_copy_the_hash() {
         copied_texts(&harness)
     );
     settle(&mut harness);
-    assert_selected(&harness, &older);
+    assert_selected(&harness, OLDER);
     assert!(harness.query_by_label_contains("Copied ").is_none());
 }
 
 #[test]
 fn the_sidebar_hash_copies_and_its_github_mark_opens_the_commit() {
-    let (mut repo, newer, _) = two_commits();
-    repo.github = Some(GitHubRepo {
-        owner: "ada".to_owned(),
-        name: "notes".to_owned(),
-    });
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    assert_eq!(copied_texts(&harness), Vec::<String>::new());
-    settle(&mut harness);
-    assert_selected(&harness, &newer);
+    let mut repo = two_commits();
+    repo.github = Some(ada_notes());
+    let mut harness = history_window(repo, true);
+    select_newer(&mut harness);
     assert!(
         harness.query_by_label("Copy").is_none(),
         "the sidebar hash still has a copy button\n{}",
         labels(&harness)
     );
     harness.get_by_label("Open on GitHub");
-    let hash = harness.get_by_label(&newer).rect().center();
+    let hash = harness.get_by_label(NEWER).rect().center();
     click_at(&mut harness, hash);
-    assert_eq!(copied_texts(&harness), vec![newer.clone()]);
+    assert_eq!(copied_texts(&harness), [NEWER]);
     settle(&mut harness);
-    harness.get_by_label(&copied_notice(&newer));
-    assert_selected(&harness, &newer);
+    harness.get_by_label(&copied_notice(NEWER));
+    assert_selected(&harness, NEWER);
 
     // A plain click on the mark opens the commit where a link click would.
     let mark = harness
@@ -2233,7 +2185,7 @@ fn the_sidebar_hash_copies_and_its_github_mark_opens_the_commit() {
     assert_eq!(
         opened,
         [(
-            format!("https://github.com/ada/notes/commit/{newer}"),
+            format!("https://github.com/ada/notes/commit/{NEWER}"),
             false
         )]
     );
@@ -2286,14 +2238,11 @@ fn clicking_the_author_card_hash_copies_it() {
         ),
     ];
     for (case, message, co_authors, tags, last_line) in cases {
-        let (mut repo, _, older) = two_commits();
-        repo.github = Some(GitHubRepo {
-            owner: "ada".to_owned(),
-            name: "notes".to_owned(),
-        });
+        let mut repo = two_commits();
+        repo.github = Some(ada_notes());
         if let Some(message) = message {
             repo.hover.store_ready(CommitHover {
-                oid: older.clone(),
+                oid: OLDER.to_owned(),
                 author: person("Ada Lovelace", "ada@example.invalid"),
                 co_authors,
                 authored_unix: 1_700_000_000,
@@ -2304,15 +2253,12 @@ fn clicking_the_author_card_hash_copies_it() {
                 tags,
             });
         }
-        let mut harness = harness(
-            history_window(),
-            screen(repo, HistoryColumns::default(), false, false),
-        );
+        let mut harness = history_window(repo, false);
         let message = harness.get_by_label("older estuary note").rect();
         let author = header_title(&harness, "Author");
         let at = content_rect(&harness, "Ada Lovelace", author, Some(message.center().y)).center();
-        hover_until(&mut harness, at, &older);
-        let window = egui::Rect::from_min_size(Pos2::ZERO, history_window());
+        hover_until(&mut harness, at, OLDER);
+        let window = egui::Rect::from_min_size(Pos2::ZERO, HISTORY_WINDOW);
         if let Some(last_line) = last_line {
             let first = harness.get_by_label("squashed change 1").rect();
             wheel(&mut harness, first.center(), egui::vec2(0.0, -4000.0));
@@ -2335,7 +2281,7 @@ fn clicking_the_author_card_hash_copies_it() {
             "{case}: the author card still has a copy button\n{}",
             labels(&harness)
         );
-        let hashes = label_rects(&harness, &older);
+        let hashes = label_rects(&harness, OLDER);
         assert_eq!(
             hashes.len(),
             1,
@@ -2345,13 +2291,13 @@ fn clicking_the_author_card_hash_copies_it() {
         click_at(&mut harness, hashes[0].center());
         assert_eq!(
             copied_texts(&harness),
-            vec![older.clone()],
+            [OLDER],
             "{case}: clicked {:?}\nlabels:\n{}",
             hashes[0],
             labels(&harness)
         );
         settle(&mut harness);
-        harness.get_by_label(&copied_notice(&older));
+        harness.get_by_label(&copied_notice(OLDER));
     }
 }
 
@@ -2409,11 +2355,7 @@ const RENAMED_HEADING: &str = "notes/seal.txt (was notes/old-seal.txt)";
 
 #[test]
 fn view_changes_shows_tags_and_a_colored_diff() {
-    let repo = estuary_commit();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
+    let mut harness = history_window(estuary_commit(), true);
     harness.get_by_label("v1,0");
     harness.get_by_label("1 file changed");
     let author_title = header_title(&harness, "Author");
@@ -2469,10 +2411,7 @@ fn view_changes_shows_tags_and_a_colored_diff() {
 fn every_interface_face_draws_the_repository() {
     for face in UI_FACES {
         let mut repo = estuary_commit();
-        repo.github = Some(GitHubRepo {
-            owner: "ada".to_owned(),
-            name: "notes".to_owned(),
-        });
+        repo.github = Some(ada_notes());
         let mut screen = screen(repo, HistoryColumns::default(), true, true);
         screen.face = Some(face.id);
         let mut harness = harness(egui::vec2(1800.0, HEIGHT), screen);
