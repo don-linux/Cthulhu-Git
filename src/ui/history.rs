@@ -1713,8 +1713,10 @@ mod tests {
         );
         assert!((later.width[Column::Message.index()] - MESSAGE_MIN).abs() < 0.01);
         assert_eq!(share_for(600.0, MESSAGE_MIN, 1000.0), 600);
-        // On a panel that fits the minimum, the saved share is the one on screen.
+        // On a panel that fits the minimum, even exactly, the saved share is
+        // the one on screen.
         assert_eq!(share_for(MESSAGE_MIN, MESSAGE_MIN, 1660.0), 169);
+        assert_eq!(share_for(MESSAGE_MIN, MESSAGE_MIN, MESSAGE_MIN), 1000);
     }
 
     #[test]

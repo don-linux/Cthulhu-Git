@@ -1190,6 +1190,30 @@ fn long_cells_stay_inside_their_columns() {
         "the long summary was not elided (accessibility width {:.1})",
         message_cell.width()
     );
+    // The hash column's minimum is its twelve digits and their padding, so
+    // even at that minimum none of them is cut.
+    let hash = painted_text(&harness, &row.short_oid);
+    assert!(
+        hash.len() == 1 && !hash[0].elided,
+        "the hash is cut at its minimum column (elided: {:?})",
+        hash.iter()
+            .map(|painted| painted.elided)
+            .collect::<Vec<_>>()
+    );
+    // A title wider than its column is cut at the column's edge.
+    for title in TITLES {
+        let clip = sole_clip(&harness, title);
+        let edge = harness
+            .get_by_label(&format!("Resize {title}"))
+            .rect()
+            .center()
+            .x;
+        assert!(
+            clip.right() <= edge + TOL,
+            "{title:?} is drawn up to {:.2}, past its column edge at {edge:.2}",
+            clip.right()
+        );
+    }
     // One tag for four branches, three avatars for nine people.
     assert_eq!(painted_counts(&harness), ["+3", "+6"]);
     // No picture loads in a test: the three avatars are initials.
@@ -1386,6 +1410,50 @@ fn opening_history_stays_inside_the_minimum_window() {
     );
 
     assert_opening_line_inside_panel(&loading, MIN_WINDOW);
+}
+
+/// A table with fewer commits than the repository has says which branches
+/// it leaves out.
+#[test]
+fn the_history_says_which_branches_it_does_not_follow() {
+    type Setup = fn(&mut OpenedRepo);
+    const CASES: [(&str, Setup, &str); 3] = [
+        (
+            "every branch unchecked",
+            |repo| {
+                repo.graph = HistoryGraph::default();
+                repo.branches[0].checked = false;
+            },
+            "No branches selected.",
+        ),
+        (
+            "a detached HEAD with every branch unchecked",
+            |repo| {
+                repo.graph = HistoryGraph::default();
+                repo.branches[0].checked = false;
+                repo.detached_oid = repo.branches[0].branch.oid.clone();
+            },
+            "No commits yet.",
+        ),
+        (
+            "more checked branches than the history follows",
+            |repo| repo.graph.tips_left_out = 3,
+            "uncheck some to follow the other 3 checked branches.",
+        ),
+    ];
+    for (case, setup, says) in CASES {
+        let mut repo = one_commit(case);
+        setup(&mut repo);
+        let harness = harness(
+            egui::vec2(1280.0, HEIGHT),
+            screen(repo, HistoryColumns::default(), true, false),
+        );
+        assert!(
+            harness.query_by_label_contains(says).is_some(),
+            "{case:?}: the history does not say {says:?}\n{}",
+            labels(&harness)
+        );
+    }
 }
 
 #[test]
