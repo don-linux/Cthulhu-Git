@@ -459,6 +459,27 @@ mod tests {
         dir.path().join("nested").join(FILE_NAME)
     }
 
+    /// A settings file holding `json`, in a folder that lives as long as the
+    /// returned `TempDir`.
+    fn settings_file(json: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new().expect("temp dir");
+        let path = settings_path(&dir);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(&path, json).expect("write");
+        (dir, path)
+    }
+
+    fn reload(settings: &Settings, path: &Path) -> Settings {
+        settings.save_to(path).expect("save");
+        Settings::load_from(path).expect("load")
+    }
+
+    /// The JSON that saving `settings` writes.
+    fn saved_json(settings: &Settings, path: &Path) -> serde_json::Value {
+        settings.save_to(path).expect("save");
+        serde_json::from_slice(&fs::read(path).expect("read")).expect("json")
+    }
+
     #[test]
     fn missing_and_unknown_fields_are_tolerated() {
         let dir = TempDir::new().expect("temp dir");
@@ -479,60 +500,45 @@ mod tests {
         );
     }
 
+    /// A file older than these flags shows both sidebars, hides the terminal,
+    /// draws avatars and does not look for a token. A saved value loads back.
     #[test]
-    fn history_sidebar_shows_unless_saved_hidden() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        fs::write(&path, r#"{ "recent_repositories": [] }"#).expect("write");
-        assert!(
-            !Settings::load_from(&path)
-                .expect("load")
-                .history_sidebar_hidden
-        );
-
-        let settings = Settings {
-            history_sidebar_hidden: true,
-            ..Settings::default()
-        };
-        settings.save_to(&path).expect("save");
-        assert!(
-            Settings::load_from(&path)
-                .expect("load")
-                .history_sidebar_hidden
-        );
-    }
-
-    #[test]
-    fn detail_sidebar_shows_unless_saved_hidden() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        fs::write(&path, r#"{ "recent_repositories": [] }"#).expect("write");
-        assert!(
-            !Settings::load_from(&path)
-                .expect("load")
-                .detail_sidebar_hidden
-        );
-
-        let settings = Settings {
-            detail_sidebar_hidden: true,
-            ..Settings::default()
-        };
-        settings.save_to(&path).expect("save");
-        assert!(
-            Settings::load_from(&path)
-                .expect("load")
-                .detail_sidebar_hidden
-        );
+    fn missing_flags_take_their_defaults_and_saved_ones_load_back() {
+        /// The field a row reads and writes.
+        type Flag = fn(&mut Settings) -> &mut bool;
+        let flags: [(&str, bool, Flag); 5] = [
+            ("history sidebar hidden", false, |settings| {
+                &mut settings.history_sidebar_hidden
+            }),
+            ("detail sidebar hidden", false, |settings| {
+                &mut settings.detail_sidebar_hidden
+            }),
+            ("terminal hidden", true, |settings| {
+                &mut settings.terminal_hidden
+            }),
+            ("author avatars", true, |settings| {
+                &mut settings.author_avatars
+            }),
+            ("token in the keyring", false, |settings| {
+                &mut settings.github_token_in_keyring
+            }),
+        ];
+        let (_dir, path) = settings_file(r#"{ "recent_repositories": [] }"#);
+        let mut older = Settings::load_from(&path).expect("load");
+        assert_eq!(older.history_columns, HistoryColumns::default());
+        for (case, default, flag) in flags {
+            assert_eq!(*flag(&mut older), default, "{case:?} in an older file");
+            for saved in [false, true, false] {
+                let mut settings = Settings::default();
+                *flag(&mut settings) = saved;
+                assert_eq!(*flag(&mut reload(&settings, &path)), saved, "{case:?}");
+            }
+        }
     }
 
     #[test]
     fn terminal_font_trims_and_old_files_keep_the_default() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        fs::write(&path, r#"{ "theme": "abyss" }"#).expect("write");
+        let (_dir, path) = settings_file(r#"{ "theme": "abyss" }"#);
         assert_eq!(
             Settings::load_from(&path).expect("old file").terminal_font,
             None
@@ -542,8 +548,7 @@ mod tests {
             terminal_font: Some("JetBrains Mono".to_owned()),
             ..Settings::default()
         };
-        settings.save_to(&path).expect("save");
-        assert_eq!(Settings::load_from(&path).expect("load"), settings);
+        assert_eq!(reload(&settings, &path), settings);
 
         for (json, expected) in [
             (r#"{ "terminal_font": "  Fira Code  " }"#, Some("Fira Code")),
@@ -566,19 +571,13 @@ mod tests {
             terminal_font: Some("  Fira Code  ".to_owned()),
             ..Settings::default()
         };
-        padded.save_to(&path).expect("save");
-        let value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
-        assert_eq!(value["terminal_font"], "Fira Code");
+        assert_eq!(saved_json(&padded, &path)["terminal_font"], "Fira Code");
 
         let blank = Settings {
             terminal_font: Some("   ".to_owned()),
             ..Settings::default()
         };
-        blank.save_to(&path).expect("save blank");
-        let value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
-        assert!(value["terminal_font"].is_null());
+        assert!(saved_json(&blank, &path)["terminal_font"].is_null());
         assert_eq!(
             Settings::load_from(&path).expect("load").terminal_font,
             None
@@ -591,34 +590,41 @@ mod tests {
         assert_eq!(settings.terminal_font.as_deref(), Some("IBM Plex Mono"));
     }
 
+    /// A font field of the wrong type or with a hostile name costs only itself.
     #[test]
     fn bad_font_field_keeps_the_theme() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-
-        fs::write(&path, r#"{"ui_font": 1, "theme": "abyss"}"#).expect("write");
-        let loaded = Settings::load_from(&path).expect("load");
-        assert_eq!(loaded.theme.as_deref(), Some("abyss"));
-        assert_eq!(loaded.ui_font, None);
-
-        fs::write(
-            &path,
-            r#"{"terminal_font": [], "theme": "abyss", "recent_repositories": ["/src/rlyeh"]}"#,
-        )
-        .expect("write");
-        let loaded = Settings::load_from(&path).expect("load");
-        assert_eq!(loaded.theme.as_deref(), Some("abyss"));
-        assert_eq!(loaded.terminal_font, None);
-        assert_eq!(
-            loaded.recent_repositories,
-            vec![PathBuf::from("/src/rlyeh")]
-        );
-
-        fs::write(&path, r#"{"ui_font": "Comic Sans", "theme": "abyss"}"#).expect("write");
-        let loaded = Settings::load_from(&path).expect("load");
-        assert_eq!(loaded.ui_font.as_deref(), Some("Comic Sans"));
-        assert_eq!(loaded.theme.as_deref(), Some("abyss"));
+        /// A file, then its fonts and recent repositories once loaded.
+        type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, &'a [&'a str]);
+        let rows: [Row; 4] = [
+            (r#"{"ui_font": 1, "theme": "abyss"}"#, None, None, &[]),
+            (
+                r#"{"terminal_font": [], "theme": "abyss", "recent_repositories": ["/src/rlyeh"]}"#,
+                None,
+                None,
+                &["/src/rlyeh"],
+            ),
+            (
+                r#"{"ui_font": "Comic Sans", "theme": "abyss"}"#,
+                Some("Comic Sans"),
+                None,
+                &[],
+            ),
+            (
+                "{\"ui_font\":\"obel\\nmono\",\"terminal_font\":\"\\u202EFira\",\"theme\":\"abyss\"}\n",
+                None,
+                Some("Fira"),
+                &[],
+            ),
+        ];
+        for (json, ui_font, terminal_font, recent) in rows {
+            let (_dir, path) = settings_file(json);
+            let loaded = Settings::load_from(&path).expect(json);
+            assert_eq!(loaded.theme.as_deref(), Some("abyss"), "{json}");
+            assert_eq!(loaded.ui_font.as_deref(), ui_font, "{json}");
+            assert_eq!(loaded.terminal_font.as_deref(), terminal_font, "{json}");
+            let recent: Vec<PathBuf> = recent.iter().map(PathBuf::from).collect();
+            assert_eq!(loaded.recent_repositories, recent, "{json}");
+        }
     }
 
     #[test]
@@ -628,15 +634,13 @@ mod tests {
         let mut settings = Settings::default();
         settings.set_ui_font(Some("  obel-mono \n".to_owned()));
         settings.set_terminal_font(Some("  Fira Code \n".to_owned()));
-        settings.save_to(&path).expect("save");
+        let value = saved_json(&settings, &path);
+        assert_eq!(value["ui_font"], "obel-mono");
+        assert_eq!(value["terminal_font"], "Fira Code");
 
         let loaded = Settings::load_from(&path).expect("load");
         assert_eq!(loaded.ui_font.as_deref(), Some("obel-mono"));
         assert_eq!(loaded.terminal_font.as_deref(), Some("Fira Code"));
-        let value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
-        assert_eq!(value["ui_font"], "obel-mono");
-        assert_eq!(value["terminal_font"], "Fira Code");
     }
 
     #[test]
@@ -672,56 +676,12 @@ mod tests {
         // Assigned without the setter, so only `save_to` can cut it.
         settings.ui_font = Some(huge);
         settings.set_terminal_font(Some("meslo\u{202E}".to_owned()));
-        settings.save_to(&path).expect("save");
+        let loaded = reload(&settings, &path);
         let text = fs::read_to_string(&path).expect("read");
         assert!(!text.contains(&"a".repeat(200)));
         assert!(!text.contains('\u{202E}'));
-        let loaded = Settings::load_from(&path).expect("load");
         assert_eq!(loaded.ui_font.as_deref(), Some("a".repeat(128).as_str()));
         assert_eq!(loaded.terminal_font.as_deref(), Some("meslo"));
-
-        fs::write(
-            &path,
-            "{\"ui_font\":\"obel\\nmono\",\"terminal_font\":\"\\u202EFira\",\"theme\":\"abyss\"}\n",
-        )
-        .expect("write");
-        let loaded = Settings::load_from(&path).expect("load");
-        assert_eq!(loaded.theme.as_deref(), Some("abyss"));
-        assert_eq!(loaded.ui_font, None);
-        assert_eq!(loaded.terminal_font.as_deref(), Some("Fira"));
-    }
-
-    #[test]
-    fn terminal_stays_hidden_unless_saved_open() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        fs::write(&path, r#"{ "recent_repositories": [] }"#).expect("write");
-        assert!(Settings::load_from(&path).expect("load").terminal_hidden);
-
-        for hidden in [false, true, false] {
-            let settings = Settings {
-                terminal_hidden: hidden,
-                ..Settings::default()
-            };
-            settings.save_to(&path).expect("save");
-            assert_eq!(
-                Settings::load_from(&path).expect("load").terminal_hidden,
-                hidden
-            );
-        }
-    }
-
-    #[test]
-    fn older_files_get_the_history_and_avatar_defaults() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        fs::write(&path, r#"{ "theme": "abyss", "terminal_hidden": false }"#).expect("write");
-        let loaded = Settings::load_from(&path).expect("load");
-        assert_eq!(loaded.history_columns, HistoryColumns::default());
-        assert!(loaded.author_avatars);
-        assert!(!loaded.github_token_in_keyring);
     }
 
     #[test]
@@ -740,8 +700,7 @@ mod tests {
             github_token_in_keyring: true,
             ..Settings::default()
         };
-        settings.save_to(&path).expect("save");
-        assert_eq!(Settings::load_from(&path).expect("load"), settings);
+        assert_eq!(reload(&settings, &path), settings);
         let text = fs::read_to_string(&path).expect("read");
         assert!(
             !text.contains("token\":"),
@@ -751,17 +710,12 @@ mod tests {
 
     #[test]
     fn a_bad_column_keeps_only_its_own_default() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         let defaults = HistoryColumns::default();
-        fs::write(
-            &path,
+        let (_dir, path) = settings_file(
             r#"{ "theme": "abyss", "author_avatars": false, "github_token_in_keyring": true,
                  "history_columns": { "branch": 0, "graph": 5000, "hash": "wide",
                  "message": -3, "author": 250, "future_column": 7 } }"#,
-        )
-        .expect("write");
+        );
         let loaded = Settings::load_from(&path).expect("load");
         assert_eq!(
             loaded.history_columns,
@@ -812,10 +766,10 @@ mod tests {
             },
             ..Settings::default()
         };
-        out_of_range.save_to(&path).expect("save");
-        let value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
-        assert_eq!(value["history_columns"]["message"], defaults.message);
+        assert_eq!(
+            saved_json(&out_of_range, &path)["history_columns"]["message"],
+            defaults.message
+        );
     }
 
     #[test]
@@ -846,18 +800,12 @@ mod tests {
 
     #[test]
     fn loading_dedupes_and_caps_hand_edited_recents() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
         let mut recents: Vec<String> = (0..20).map(|index| format!("/repo-{index}")).collect();
         recents.insert(1, "/repo-0".to_owned());
         // A trailing slash names the same folder.
         recents.insert(3, "/repo-1/".to_owned());
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        fs::write(
-            &path,
-            serde_json::json!({ "recent_repositories": recents }).to_string(),
-        )
-        .expect("write");
+        let (_dir, path) =
+            settings_file(&serde_json::json!({ "recent_repositories": recents }).to_string());
 
         let loaded = Settings::load_from(&path).expect("load");
         assert_eq!(loaded.recent_repositories.len(), MAX_RECENT_REPOSITORIES);
@@ -870,19 +818,30 @@ mod tests {
     #[test]
     fn forgetting_the_last_repository_or_a_recent() {
         let mut settings = Settings::default();
-        settings.remember_repository(Path::new("/a"));
-        settings.forget_last_repository();
-        assert_eq!(settings.last_repository, None);
-        assert_eq!(settings.recent_repositories, [PathBuf::from("/a")]);
-
-        settings.remember_repository(Path::new("/b"));
-        settings.forget_recent(Path::new("/b"));
-        assert_eq!(settings.last_repository, None);
-        assert_eq!(settings.recent_repositories, [PathBuf::from("/a")]);
-        settings.remember_repository(Path::new("/b"));
-        settings.forget_recent(Path::new("/a"));
-        assert_eq!(settings.last_repository.as_deref(), Some(Path::new("/b")));
-        assert_eq!(settings.recent_repositories, [PathBuf::from("/b")]);
+        // Each step remembers a root, then forgets the last repository (`None`)
+        // or a recent one. Then: the root reopened on launch, and the recents.
+        for (remember, forget, last, recent) in [
+            ("/a", None, None, "/a"),
+            ("/b", Some("/b"), None, "/a"),
+            ("/b", Some("/a"), Some("/b"), "/b"),
+        ] {
+            settings.remember_repository(Path::new(remember));
+            match forget {
+                Some(root) => settings.forget_recent(Path::new(root)),
+                None => settings.forget_last_repository(),
+            }
+            let step = (remember, forget);
+            assert_eq!(
+                settings.last_repository.as_deref(),
+                last.map(Path::new),
+                "{step:?}"
+            );
+            assert_eq!(
+                settings.recent_repositories,
+                [PathBuf::from(recent)],
+                "{step:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
