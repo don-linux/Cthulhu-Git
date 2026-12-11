@@ -6,6 +6,7 @@ Map of the settings logic. Update this file when you change it.
 
 ```text
 startup   Settings::default_path() -> Settings::load_from(path)
+          no home folder -> defaults, never saved, and the window says so
           missing file -> defaults; unreadable/invalid -> defaults, and nothing is saved
           that session, so the file is left as it is; Home and every Settings page
           say why on a line nothing clears (CthulhuApp::settings_unread)
@@ -19,7 +20,8 @@ font      ui_font and terminal_font are ids of faces compiled into the app
           a missing or unknown ui_font uses Ubuntu
           a missing or unknown terminal_font uses Meslo LGS NF
           terminal_font "builtin" keeps the monospace shipped with the app
-          the Terminal page shows one prompt line from a 240-point preview shell and ignores input; the preview is not saved
+          while a repository is open, the Terminal page shows the prompt block (up to 8 lines)
+          of a 32-row preview shell started there; it ignores input and is not saved
           catalog and licenses: docs/FONTS.md
 ```
 
@@ -36,17 +38,17 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/settings.rs` | `Settings::load_from` | Read + parse; dedupes and caps recents |
 | `src/settings.rs` | `Settings::save_to` | Atomic write |
 | `src/settings.rs` | `remember_repository`, `forget_last_repository`, `forget_recent` | Last and recent repositories. `forget_recent` is the × on a Home card; it also stops reopening that repository on launch |
-| `src/settings.rs` | `set_ui_font` | Trims the interface face id; a blank name clears it |
-| `src/settings.rs` | `set_terminal_font` | Trims the terminal face id; a blank name clears it |
-| `src/ui/settings.rs` | `show` | Settings sidebar and the Appearance, Terminal, History and GitHub Auth pages |
-| `src/ui/mod.rs` | `CthulhuApp::font_preview` | A 240-point preview shell on the Terminal page, clipped to one prompt line. Ignores pointer and keyboard. Dropped when settings closes. Not saved |
+| `src/settings.rs` | `set_ui_font` | Stores the sanitized interface face id (trimmed, hidden characters stripped, at most 128 bytes); a blank name or one with an interior newline clears it |
+| `src/settings.rs` | `set_terminal_font` | The same for the terminal face id |
+| `src/ui/settings.rs` | `show` | Settings sidebar and the Appearance, Terminal, History, GitHub Auth and About pages |
+| `src/ui/mod.rs` | `CthulhuApp::font_preview` | A 32-row preview shell on the Terminal page, started in the open repository; the page draws its prompt block, up to 8 lines. Ignores pointer and keyboard. Dropped when settings closes. Not saved |
 | `src/ui/fonts.rs` | `FontService` | Registers the bundled interface and terminal faces |
 | `src/ui/mod.rs` | `Action::SetUiFont` | Stores the interface face id and saves |
 | `src/ui/mod.rs` | `Action::SetTerminalFont` | Stores the terminal face id and saves |
 | `src/settings.rs` | `MAX_RECENT_REPOSITORIES` | Recent list size (10) |
 | `src/settings.rs` | `SettingsError` | Read / parse / write errors shown to the user |
 | `src/ui/mod.rs` | `CthulhuApp::new` | Loads settings, applies the theme, picks the startup screen |
-| `src/ui/mod.rs` | `CthulhuApp::poll_opening` | Remembers a repository on success; forgets `last_repository` when it fails to open |
+| `src/ui/mod.rs` | `CthulhuApp::poll_opening`, `finish_open` | Remembers a repository on success; forgets `last_repository` only when the folder is gone or no longer holds a repository (`git::still_holds_a_repository`) |
 | `src/ui/mod.rs` | `CthulhuApp::ui`, `Action::ToggleBranchesSidebar`, `Action::ToggleDetailSidebar` | Flips `history_sidebar_hidden` or `detail_sidebar_hidden` when the repository view asks |
 | `src/ui/mod.rs` | `CthulhuApp::ui`, `Action::ToggleTerminal` | Flips `terminal_hidden` when the repository view asks. Showing the terminal also opens the right sidebar |
 | `src/settings.rs` | `HistoryColumns`, `HistoryColumns::normalized` | Width of each history column, validated field by field |
@@ -55,7 +57,7 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/ui/mod.rs` | `Action::SetAuthorAvatars` | Stores `author_avatars`, switches the avatar service, saves |
 | `src/ui/github_auth.rs` | `GitHubAuth`, `Change::InKeychain` | Reads, saves and removes the GitHub token in the system keychain on a worker thread; reports `InKeychain` so the app stores `github_token_in_keyring`. A failed save leaves the flag alone, so a token saved earlier is still read next launch |
 | `src/ui/mod.rs` | `CthulhuApp::poll_github` | Applies `InKeychain` (saves only when the flag changes) and hands the token to the avatar service |
-| `src/github/token.rs` | `load_token`, `save_token`, `delete_token` | The keychain entry. A stored value that is not a token is an error, not "nothing stored" |
+| `src/github/token.rs` | `Keychain::load`, `Keychain::save`, `Keychain::delete`, `SystemKeychain` | The keychain entry, on one worker thread. A stored value that is not a token is an error, not "nothing stored" |
 | `src/settings.rs` | `lenient_columns`, `lenient_per_mille` | Per-field validation of `history_columns`; `180.0` reads as 180 |
 | `src/ui/settings.rs` | `history_page`, `github_page` | The History and GitHub Auth pages |
 | `src/ui/mod.rs` | `CthulhuApp::update_settings` | The only caller of `save_to`. Rereads the file, applies the change, saves and adopts the result |
@@ -115,6 +117,11 @@ closed resets the zoom and the layout, and leaves `settings.json` alone.
 | `author_avatars` | Download author pictures from GitHub and Gravatar (Settings → History). Off draws initials and sends nothing | `true` |
 | `github_token_in_keyring` | A GitHub token was saved in the system keychain (Settings → GitHub Auth), so it is read at startup. The token itself is never written to this file. `false` means the keychain is never asked, so a user without a token never sees a keychain prompt | `false` |
 
+A font field that is not a string counts as `null`, and
+`recent_repositories: null` as `[]`. Any other field of the wrong type makes
+the file invalid: the app runs on the defaults, says so, and does not write
+the file that session. Font ids are matched without regard to case.
+
 Only repository roots are stored, never subfolders. Paths that are not valid
 Unicode are not stored (JSON strings are UTF-8).
 
@@ -146,7 +153,7 @@ Deleting the folder is safe.
    type needs a `Default` (older files lack the field and must still load).
 2. Read it where needed (usually `CthulhuApp::new` in `src/ui/mod.rs`).
 3. Where it changes: `self.update_settings(|settings| settings.field = value)`.
-4. Add a test in `src/settings.rs` (round trip, and loading a file without it).
+4. Add a row to the round-trip and older-file tests in `src/settings.rs`.
 5. Add it to the Fields table above.
 
 ## Rules

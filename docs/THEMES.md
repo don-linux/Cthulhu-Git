@@ -14,7 +14,8 @@ settings.json "theme": "dark"
 A theme is only data: a `Palette` of named color roles. `apply` is the only
 code that touches `egui::Visuals`. Views do not pick theme colors with
 `Color32` literals; `Color32::PLACEHOLDER`, `Color32::TRANSPARENT`, the white
-tint of an avatar texture and the terminal's ANSI colors are the exceptions.
+tint of an avatar texture, the backdrop behind the **View changes** modal and
+the terminal's ANSI colors are the exceptions.
 
 ## Where things are
 
@@ -30,15 +31,15 @@ tint of an avatar texture and the terminal's ANSI colors are the exceptions.
 | `src/ui/theme/mod.rs` | `current` | The active theme, for views |
 | `src/ui/theme/dark.rs` | `THEME` | The dark theme (the only one today) |
 | `src/ui/mod.rs` | `CthulhuApp::new` | Applies the saved theme at startup |
-| `src/ui/widgets.rs`, `home.rs`, `repo_view.rs`, `settings.rs` | `theme::current(..).palette` | Where views read colors |
-| `src/ui/history.rs`, `hover.rs`, `avatars.rs`, `terminal.rs` | `&Palette` | Read the palette their callers pass |
+| `src/ui/widgets.rs`, `home.rs`, `repo_view.rs`, `settings.rs`, `terminal.rs` | `theme::current(..).palette` | Where views read colors |
+| `src/ui/history.rs`, `hover.rs`, `avatars.rs`, `changes.rs`, `terminal.rs` | `&Palette` | Read the palette their callers pass |
 
 ## Palette roles
 
 | Role | Paints |
 | ---- | ------ |
 | `background` | Window and panels |
-| `surface` | Cards, list rows, buttons at rest, top bar |
+| `surface` | Cards, list rows, buttons at rest, top and bottom bars |
 | `surface_hover` | Hovered buttons and rows |
 | `surface_active` | Pressed buttons, open headers |
 | `input_background` | Text fields, scroll wells |
@@ -47,7 +48,7 @@ tint of an avatar texture and the terminal's ANSI colors are the exceptions.
 | `text_muted` | Field labels, paths, hints, history column titles |
 | `accent` | Primary button, hover and focus outlines, links |
 | `on_accent` | Text on `accent` |
-| `selection` | Selected text background |
+| `selection` | Selected text background, the selected history row |
 | `hash` | Commit hashes |
 | `graph` | Commit-graph lanes. Index 0 is the principal branch (`#3794FF` in the dark theme); the rest cycle when there are more lanes than colors. The same hues, faded over `background`, fill the branch-name labels, so a label reads the same on a selected row, and a translucent stroke of the same hue joins a label to its commit. Author initials (when there is no avatar) use one of these hues, chosen from the address |
 | `warning` | Detached HEAD, a rejected GitHub token, the rate-limit pause on GitHub Auth, and tag chips on a commit |
@@ -61,7 +62,8 @@ tint of an avatar texture and the terminal's ANSI colors are the exceptions.
 
 1. Copy `src/ui/theme/dark.rs` to `src/ui/theme/<name>.rs` and change `id`, `name`, `dark` and the colors.
 2. Declare it in `src/ui/theme/mod.rs` (`mod <name>;`) and add `<name>::THEME` to `THEMES`.
-3. `cargo test` checks that ids are unique and the default is registered.
+3. Keep ids unique by hand. `cargo test` checks that an unknown id falls back to
+   the default and that `apply` installs the palette.
 
 To make it the default, point `DEFAULT_THEME` at it. To switch at run time
 (future picker): `theme::apply(ctx, theme)`, then save `settings.theme =
