@@ -4,158 +4,44 @@
 //! -p` of the file that was clicked, so a large commit does not pull every
 //! diff up front. egui draws only the visible lines.
 
-use super::task::{Stopped, Task};
-use std::collections::HashMap;
+use super::task::Task;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
-use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git, GitError};
+use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git};
 use eframe::egui::{
     self, Align, Color32, FontId, FontSelection, Frame, Label, Layout, Margin, RichText,
     ScrollArea, Sense, Stroke, TextStyle, Ui, Vec2,
     text::{LayoutJob, TextFormat},
 };
 
-use super::hover::RETRY_FAILED;
+use super::hover::{Cached, Reads};
 use super::theme::Palette;
 use super::widgets;
 
 const LIST_WIDTH: f32 = 280.0;
 const MODAL_BACKDROP_ALPHA: u8 = 160;
-/// Patches kept after the modal closes, so returning to a file does not ask git again.
-const MAX_ENTRIES: usize = 256;
 
-enum State {
-    Loading,
-    Ready(Box<FileDiff>),
-    /// The message, and when the read failed: it is asked again after
-    /// [`RETRY_FAILED`], or after a sync that worked.
-    Failed(String, Instant),
-}
-
-enum CachedPatch<'a> {
-    Pending,
-    Ready(&'a FileDiff),
-    Failed(&'a str),
-}
-
-struct Inflight {
-    oid: String,
-    path: String,
-    task: Task<Result<FileDiff, GitError>>,
-}
-
-/// Patches already read, and the one `git show -p` in flight.
-#[derive(Default)]
-pub struct DiffCache {
-    entries: HashMap<(String, String), State>,
-    order: Vec<(String, String)>,
-    inflight: Option<Inflight>,
-    /// Asked for while another read was running. Only the newest is kept.
-    /// The third field is the pre-image path of a rename.
-    wanted: Option<(String, String, Option<String>)>,
-}
+/// Patches already read, and the one `git show -p` in flight. A request
+/// carries the pre-image path of a rename.
+pub type DiffCache = Reads<(String, String), FileDiff, Option<String>>;
 
 impl DiffCache {
     pub fn poll(&mut self, ctx: &egui::Context, root: &Path) {
-        if let Some(inflight) = &self.inflight
-            && let Some(result) = inflight.task.poll()
-        {
-            let state = match result {
-                Ok(Ok(diff)) => State::Ready(Box::new(diff)),
-                Ok(Err(error)) => State::Failed(error.to_string(), Instant::now()),
-                Err(Stopped) => {
-                    State::Failed("The diff stopped unexpectedly.".to_owned(), Instant::now())
-                }
-            };
-            let key = (inflight.oid.clone(), inflight.path.clone());
-            self.inflight = None;
-            self.insert(key, state);
-        }
-        if self.inflight.is_none()
-            && let Some((oid, path, previous)) = self.wanted.take()
-        {
-            self.start(ctx, root, oid, path, previous);
-        }
-    }
-
-    fn insert(&mut self, key: (String, String), state: State) {
-        if !self.entries.contains_key(&key) {
-            self.order.push(key.clone());
-        }
-        self.entries.insert(key, state);
-        while self.order.len() > MAX_ENTRIES {
-            let old = self.order.remove(0);
-            self.entries.remove(&old);
-        }
-    }
-
-    /// Starts a read unless this file is already stored or in flight.
-    ///
-    /// Asking again moves the key to the recent end. The diff pane asks for
-    /// the file on screen every frame, so that patch is not the one dropped.
-    pub fn request(&mut self, oid: &str, path: &str, previous: Option<&str>) {
-        let key = (oid.to_owned(), path.to_owned());
-        if self.entries.get(&key).is_some_and(
-            |state| !matches!(state, State::Failed(_, at) if at.elapsed() >= RETRY_FAILED),
-        ) {
-            self.touch(&key);
-            return;
-        }
-        let busy = self
-            .inflight
-            .as_ref()
-            .is_some_and(|inflight| inflight.oid == oid && inflight.path == path);
-        if busy {
-            return;
-        }
-        self.wanted = Some((oid.to_owned(), path.to_owned(), previous.map(str::to_owned)));
-    }
-
-    /// Drops every failed read, the same as the hover cache does.
-    pub fn forget_failures(&mut self) {
-        self.entries
-            .retain(|_, state| !matches!(state, State::Failed(..)));
-        self.order.retain(|key| self.entries.contains_key(key));
-    }
-
-    fn touch(&mut self, key: &(String, String)) {
-        if let Some(index) = self.order.iter().position(|stored| stored == key) {
-            let stored = self.order.remove(index);
-            self.order.push(stored);
-        }
-    }
-
-    fn start(
-        &mut self,
-        ctx: &egui::Context,
-        root: &Path,
-        oid: String,
-        path: String,
-        previous: Option<String>,
-    ) {
-        let root: PathBuf = root.to_path_buf();
-        let worker_oid = oid.clone();
-        let worker_path = path.clone();
-        let task = Task::spawn(ctx, move || {
-            Git::discover().and_then(|git| {
-                git::file_diff(&git, &root, &worker_oid, &worker_path, previous.as_deref())
+        self.advance("The diff stopped unexpectedly.", |(oid, path), previous| {
+            let root: PathBuf = root.to_path_buf();
+            let (oid, path) = (oid.clone(), path.clone());
+            Task::spawn(ctx, move || {
+                Git::discover()
+                    .and_then(|git| git::file_diff(&git, &root, &oid, &path, previous.as_deref()))
             })
         });
-        // Same as the hover cache: the order is recorded when the entry is
-        // created. A finished read finds the key present and would not queue it.
-        self.insert((oid.clone(), path.clone()), State::Loading);
-        self.inflight = Some(Inflight { oid, path, task });
     }
 
-    fn cached(&self, oid: &str, path: &str) -> Option<CachedPatch<'_>> {
-        self.entries
-            .get(&(oid.to_owned(), path.to_owned()))
-            .map(|state| match state {
-                State::Loading => CachedPatch::Pending,
-                State::Ready(diff) => CachedPatch::Ready(diff),
-                State::Failed(message, _) => CachedPatch::Failed(message),
-            })
+    pub fn request(&mut self, oid: &str, path: &str, previous: Option<&str>) {
+        self.want(
+            (oid.to_owned(), path.to_owned()),
+            previous.map(str::to_owned),
+        );
     }
 
     /// Stores a finished patch so a test can draw the diff without `git show`.
@@ -163,7 +49,7 @@ impl DiffCache {
     pub(super) fn store_ready(&mut self, oid: &str, path: &str, diff: FileDiff) {
         self.insert(
             (oid.to_owned(), path.to_owned()),
-            State::Ready(Box::new(diff)),
+            super::hover::State::Ready(Box::new(diff)),
         );
     }
 }
@@ -372,12 +258,12 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
                 .selectable(false),
         );
         ui.add_space(6.0);
-        match diffs.cached(&changes.oid, file.diff_path()) {
-            Some(CachedPatch::Ready(diff)) => paint_diff(ui, diff, palette),
-            Some(CachedPatch::Failed(message)) => {
+        match diffs.cached(&(changes.oid.clone(), file.diff_path().to_owned())) {
+            Some(Cached::Ready(diff)) => paint_diff(ui, diff, palette),
+            Some(Cached::Failed(message)) => {
                 ui.label(RichText::new(message).color(palette.error));
             }
-            Some(CachedPatch::Pending) | None => {
+            Some(Cached::Pending) | None => {
                 ui.label(RichText::new("Loading…").color(palette.text_muted));
             }
         }
@@ -496,9 +382,6 @@ fn text_format(color: Color32, font_id: FontId) -> TextFormat {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
-    use std::time::{Duration, Instant};
-
     use egui_kittest::kittest::Queryable;
 
     use super::*;
@@ -528,36 +411,6 @@ mod tests {
                 harness.query_by_label(text).is_some(),
                 "{text:?} is not on screen"
             );
-        }
-    }
-
-    /// Same hole as the hover cache: a loading patch was stored without an
-    /// order entry, so the cap never dropped a finished read.
-    /// Same rows as the hover cache's.
-    #[test]
-    fn a_failed_patch_is_asked_again_after_a_good_sync_or_a_while() {
-        let now = Instant::now();
-        let long_ago = now
-            .checked_sub(RETRY_FAILED + Duration::from_secs(1))
-            .expect("the clock is past the retry delay");
-        let failed = |at| State::Failed(String::new(), at);
-        // (stored state, a good sync first, asked again)
-        let cases = [
-            (failed(now), false, false),
-            (failed(long_ago), false, true),
-            (failed(now), true, true),
-            (State::Loading, true, false),
-        ];
-        for (index, (state, synced, asked)) in cases.into_iter().enumerate() {
-            let mut cache = DiffCache::default();
-            let key = ("a".repeat(40), "README.md".to_owned());
-            cache.insert(key.clone(), state);
-            if synced {
-                cache.forget_failures();
-            }
-            cache.request(&key.0, &key.1, None);
-            assert_eq!(cache.wanted.is_some(), asked, "case {index}");
-            assert_eq!(cache.order.len(), cache.entries.len(), "case {index}");
         }
     }
 
@@ -684,33 +537,5 @@ mod tests {
         let added = line(DiffKind::Added, None, Some(7));
         let job = line_job(&added, &palette, FontId::monospace(12.0), 3);
         assert_eq!(job.text, "      7 +x");
-    }
-
-    #[test]
-    fn the_cache_forgets_the_patch_asked_for_longest_ago() {
-        let ctx = egui::Context::default();
-        let root = Path::new("/no/such/cthulhu-repo");
-        let mut cache = DiffCache::default();
-        let oid = |index: usize| format!("{index:040x}");
-        let key = |index: usize| (oid(index), "README.md".to_owned());
-        for index in 0..=MAX_ENTRIES {
-            cache.request(&oid(index), "README.md", None);
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while cache.inflight.is_some() || cache.wanted.is_some() {
-                assert!(Instant::now() < deadline, "{} never finished", oid(index));
-                cache.poll(&ctx, root);
-                thread::sleep(Duration::from_millis(1));
-            }
-            cache.request(&oid(0), "README.md", None);
-        }
-        assert_eq!(cache.entries.len(), MAX_ENTRIES);
-        assert!(
-            cache.entries.contains_key(&key(0)),
-            "the patch on screen was dropped"
-        );
-        assert!(
-            !cache.entries.contains_key(&key(1)),
-            "the oldest read is still kept"
-        );
     }
 }

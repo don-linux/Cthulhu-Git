@@ -5,7 +5,9 @@
 //! The details come from one `git show` per commit, run on a worker thread
 //! the first time that commit's card opens.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,93 +28,114 @@ use super::widgets;
 const CARD_WIDTH: f32 = 440.0;
 const AUTHOR_AVATAR: f32 = 40.0;
 const CO_AUTHOR_AVATAR: f32 = 22.0;
-/// Hovered commits whose details are kept, so the cache cannot grow without bound.
+/// Reads each cache keeps, so it cannot grow without bound. Going back to a
+/// commit, or to a file of one, does not ask git again.
 const MAX_ENTRIES: usize = 256;
 /// A failed read is asked again once this has passed: the cause, such as a
 /// git that was busy or an object not fetched yet, may be gone.
-pub(super) const RETRY_FAILED: Duration = Duration::from_secs(5);
+const RETRY_FAILED: Duration = Duration::from_secs(5);
 
-enum State {
+pub(super) enum State<V> {
     Loading,
-    Ready(Box<CommitHover>),
+    Ready(Box<V>),
     /// The message, and when the read failed: it is asked again after
     /// [`RETRY_FAILED`], or after a sync that worked.
     Failed(String, Instant),
 }
 
-/// What [`HoverCache::cached`] found for one commit.
-pub(super) enum CachedCommit<'a> {
+/// What [`Reads::cached`] found for one key.
+pub(super) enum Cached<'a, V> {
     Pending,
-    Ready(&'a CommitHover),
+    Ready(&'a V),
     Failed(&'a str),
 }
 
-/// Details already read, and the one `git show` in flight.
-#[derive(Default)]
-pub struct HoverCache {
-    entries: HashMap<String, State>,
-    order: Vec<String>,
-    inflight: Option<(String, Task<Result<CommitHover, GitError>>)>,
+pub(super) type CachedCommit<'a> = Cached<'a, CommitHover>;
+
+/// Reads already done, the one git read in flight, and the newest asked for
+/// while it runs. `W` is what a request carries besides its key.
+pub struct Reads<K, V, W> {
+    entries: HashMap<K, State<V>>,
+    order: Vec<K>,
+    inflight: Option<(K, Task<Result<V, GitError>>)>,
     /// Asked for while another read was running. Only the newest is kept.
-    wanted: Option<String>,
+    wanted: Option<(K, W)>,
 }
 
-impl HoverCache {
-    /// Collects a finished read and starts the next one.
-    pub fn poll(&mut self, ctx: &Context, root: &Path) {
-        if let Some((oid, task)) = &self.inflight
+impl<K, V, W> Default for Reads<K, V, W> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: Vec::new(),
+            inflight: None,
+            wanted: None,
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
+    /// Collects a finished read and starts the next one with `start`.
+    /// `stopped` is the message for a worker that ended without an answer.
+    pub(super) fn advance(
+        &mut self,
+        stopped: &str,
+        start: impl FnOnce(&K, W) -> Task<Result<V, GitError>>,
+    ) {
+        if let Some((key, task)) = &self.inflight
             && let Some(result) = task.poll()
         {
             let state = match result {
-                Ok(Ok(hover)) => State::Ready(Box::new(hover)),
+                Ok(Ok(value)) => State::Ready(Box::new(value)),
                 Ok(Err(error)) => State::Failed(error.to_string(), Instant::now()),
-                Err(Stopped) => State::Failed(
-                    "The commit details stopped unexpectedly.".to_owned(),
-                    Instant::now(),
-                ),
+                Err(Stopped) => State::Failed(stopped.to_owned(), Instant::now()),
             };
-            let oid = oid.clone();
+            let key = key.clone();
             self.inflight = None;
-            self.insert(oid, state);
+            self.insert(key, state);
         }
         if self.inflight.is_none()
-            && let Some(oid) = self.wanted.take()
+            && let Some((key, carried)) = self.wanted.take()
         {
-            self.start(ctx, root, oid);
+            let task = start(&key, carried);
+            // Record the key when the read starts. Recording it only when the
+            // read finishes finds the key already present and never queues it,
+            // so the cap never drops anything.
+            self.insert(key.clone(), State::Loading);
+            self.inflight = Some((key, task));
         }
     }
 
-    fn insert(&mut self, oid: String, state: State) {
-        if !self.entries.contains_key(&oid) {
-            self.order.push(oid.clone());
+    pub(super) fn insert(&mut self, key: K, state: State<V>) {
+        if !self.entries.contains_key(&key) {
+            self.order.push(key.clone());
         }
-        self.entries.insert(oid, state);
+        self.entries.insert(key, state);
         while self.order.len() > MAX_ENTRIES {
             let old = self.order.remove(0);
             self.entries.remove(&old);
         }
     }
 
-    /// Starts a read unless this commit is already stored or in flight.
+    /// Starts a read unless `key` is already stored or in flight.
     ///
-    /// Asking again moves the key to the recent end of the order. The card
-    /// and the sidebar ask for the commit on screen every frame, so that one
-    /// is not the entry the cap drops.
-    pub(super) fn request(&mut self, oid: &str) {
-        if self.entries.get(oid).is_some_and(
+    /// Asking again moves the key to the recent end of the order. The screen
+    /// asks for what it shows every frame, so that is not the entry the cap
+    /// drops.
+    pub(super) fn want(&mut self, key: K, carried: W) {
+        if self.entries.get(&key).is_some_and(
             |state| !matches!(state, State::Failed(_, at) if at.elapsed() >= RETRY_FAILED),
         ) {
-            self.touch(oid);
+            self.touch(&key);
             return;
         }
         let busy_with_it = self
             .inflight
             .as_ref()
-            .is_some_and(|(inflight, _)| inflight == oid);
+            .is_some_and(|(inflight, _)| *inflight == key);
         if busy_with_it {
             return;
         }
-        self.wanted = Some(oid.to_owned());
+        self.wanted = Some((key, carried));
     }
 
     /// Drops every failed read, so the next request asks git again. A sync
@@ -123,33 +146,43 @@ impl HoverCache {
         self.order.retain(|key| self.entries.contains_key(key));
     }
 
-    fn touch(&mut self, oid: &str) {
-        if let Some(index) = self.order.iter().position(|key| key == oid) {
-            let key = self.order.remove(index);
-            self.order.push(key);
+    fn touch(&mut self, key: &K) {
+        if let Some(index) = self.order.iter().position(|stored| stored == key) {
+            let stored = self.order.remove(index);
+            self.order.push(stored);
         }
     }
 
-    fn start(&mut self, ctx: &Context, root: &Path, oid: String) {
-        let root: PathBuf = root.to_path_buf();
-        let worker_oid = oid.clone();
-        let task = Task::spawn(ctx, move || {
-            Git::discover().and_then(|git| git::commit_hover(&git, &root, &worker_oid))
+    /// The read for `key`, when one has been asked for.
+    pub(super) fn cached<Q>(&self, key: &Q) -> Option<Cached<'_, V>>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        self.entries.get(key).map(|state| match state {
+            State::Loading => Cached::Pending,
+            State::Ready(value) => Cached::Ready(value.as_ref()),
+            State::Failed(message, _) => Cached::Failed(message),
+        })
+    }
+}
+
+/// Details already read, and the one `git show` in flight.
+pub type HoverCache = Reads<String, CommitHover, ()>;
+
+impl HoverCache {
+    pub fn poll(&mut self, ctx: &Context, root: &Path) {
+        self.advance("The commit details stopped unexpectedly.", |oid, ()| {
+            let root: PathBuf = root.to_path_buf();
+            let oid = oid.clone();
+            Task::spawn(ctx, move || {
+                Git::discover().and_then(|git| git::commit_hover(&git, &root, &oid))
+            })
         });
-        // Record the key when the read starts. Recording it only when the
-        // read finishes finds the key already present and never queues it,
-        // so the cap never drops anything.
-        self.insert(oid.clone(), State::Loading);
-        self.inflight = Some((oid, task));
     }
 
-    /// The read for `oid`, when one has been asked for.
-    pub(super) fn cached(&self, oid: &str) -> Option<CachedCommit<'_>> {
-        self.entries.get(oid).map(|state| match state {
-            State::Loading => CachedCommit::Pending,
-            State::Ready(hover) => CachedCommit::Ready(hover),
-            State::Failed(message, _) => CachedCommit::Failed(message),
-        })
+    pub(super) fn request(&mut self, oid: &str) {
+        self.want(oid.to_owned(), ());
     }
 
     /// Stores a finished read so a test can draw the sidebar without `git show`.
@@ -872,6 +905,6 @@ mod tests {
         assert_eq!(cache.wanted, None);
         cache.request(&"b".repeat(40));
         cache.request(&"c".repeat(40));
-        assert_eq!(cache.wanted, Some("c".repeat(40)));
+        assert_eq!(cache.wanted, Some(("c".repeat(40), ())));
     }
 }
