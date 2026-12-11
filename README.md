@@ -150,7 +150,8 @@ and the token is sent only to `api.github.com`. Without a token, the GitHub
 API allows 60 requests an hour; one listing answers up to 100 commits, and
 pictures are cached for a week, so the limit is rarely reached. At the limit
 the app waits until `x-ratelimit-reset` (a minute for a secondary limit
-without `retry-after`, ten minutes when no time is given) and draws initials;
+without `retry-after`, ten minutes when no time is given, never more than a
+day) and draws initials;
 that wait is not remembered as "no avatar".
 
 **GitHub Auth (optional).** Settings → GitHub Auth takes a read-only token for

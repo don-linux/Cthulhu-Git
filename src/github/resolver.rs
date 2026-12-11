@@ -16,6 +16,9 @@ use super::token::Token;
 
 /// Minimum wait after a rate-limit answer without a reset time.
 const DEFAULT_PAUSE_SECS: u64 = 600;
+/// The longest wait a reset time can ask for: the header comes from the
+/// network, and a reset years away would stop the API until a restart.
+const MAX_PAUSE_SECS: u64 = 24 * 60 * 60;
 /// A listing that failed for a passing reason (a timeout, a 500) is tried
 /// again for the next person, this many times in all.
 const WARM_ATTEMPTS: u8 = 3;
@@ -288,7 +291,6 @@ impl AvatarResolver {
     }
 
     fn pause_until(now: u64, until: Option<u64>) -> u64 {
-        const MAX_PAUSE_SECS: u64 = 24 * 60 * 60;
         let until = until.unwrap_or(now.saturating_add(DEFAULT_PAUSE_SECS));
         until.min(now.saturating_add(MAX_PAUSE_SECS))
     }
@@ -569,29 +571,46 @@ mod tests {
 
     #[test]
     fn a_paused_api_is_provisional_and_says_when_to_retry() {
-        let (fake, mut resolver) = resolver();
-        fake.reply(
-            &list_url(100, Some("aaa111")),
-            429,
-            &[("retry-after", "120")],
-            b"{}",
-        );
-        let answer = ask(&mut resolver, "someone@example.com", Some("ddd444"), NOW);
-        assert!(answer.provisional);
-        assert_eq!(answer.retry_at, Some(NOW + 120));
-        let settled = resolver.resolve(
-            &AvatarQuery {
-                emails: &emails(&["someone@example.com"]),
-                repo: None,
-                authored: None,
-            },
-            NOW,
-            &|| true,
-        );
-        assert!(
-            !settled.provisional,
-            "without a repository there is nothing to wait for"
-        );
+        type Headers = &'static [(&'static str, &'static str)];
+        // (case, status, headers, when to retry)
+        const CASES: &[(&str, u16, Headers, u64)] = &[
+            ("retry-after", 429, &[("retry-after", "120")], NOW + 120),
+            (
+                "no time given",
+                403,
+                &[("x-ratelimit-remaining", "0")],
+                NOW + DEFAULT_PAUSE_SECS,
+            ),
+            (
+                "a reset years away",
+                403,
+                &[
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", "4000000000"),
+                ],
+                NOW + MAX_PAUSE_SECS,
+            ),
+        ];
+        for case @ &(_, status, headers, retry_at) in CASES {
+            let (fake, mut resolver) = resolver();
+            fake.reply(&list_url(100, Some("aaa111")), status, headers, b"{}");
+            let answer = ask(&mut resolver, "someone@example.com", Some("ddd444"), NOW);
+            assert!(answer.provisional, "{case:?}");
+            assert_eq!(answer.retry_at, Some(retry_at), "{case:?}");
+            let settled = resolver.resolve(
+                &AvatarQuery {
+                    emails: &emails(&["someone@example.com"]),
+                    repo: None,
+                    authored: None,
+                },
+                NOW,
+                &|| true,
+            );
+            assert!(
+                !settled.provisional,
+                "{case:?}: without a repository there is nothing to wait for"
+            );
+        }
     }
 
     #[test]
