@@ -395,12 +395,16 @@ fn parse_parents(bytes: &[u8]) -> Option<Vec<String>> {
 /// from it that no selected branch claimed, uses the principal color. Each
 /// other selected branch keeps the color of its own first-parent chain.
 pub fn layout_graph(commits: &[GraphCommit], tips: &[GraphTip]) -> HistoryGraph {
-    let trunk = trunk_oids(commits, tips);
+    let mut by_oid: HashMap<&str, &GraphCommit> = HashMap::new();
+    for commit in commits {
+        by_oid.insert(commit.oid.as_str(), commit);
+    }
+    let trunk = trunk_oids(&by_oid, tips);
     let spine_color = tips
         .iter()
         .find(|tip| tip.principal)
         .map_or(0, |tip| tip.color);
-    let colors = commit_colors(commits, tips, &trunk, spine_color);
+    let colors = commit_colors(commits, &by_oid, tips, &trunk, spine_color);
     let mut remaining: HashSet<String> = commits.iter().map(|commit| commit.oid.clone()).collect();
     let mut lanes: Vec<Lane> = Vec::new();
     let mut rows = Vec::with_capacity(commits.len());
@@ -446,7 +450,7 @@ fn row_span(row: &GraphRow) -> usize {
     max.saturating_add(1)
 }
 
-fn trunk_oids(commits: &[GraphCommit], tips: &[GraphTip]) -> HashSet<String> {
+fn trunk_oids(by_oid: &HashMap<&str, &GraphCommit>, tips: &[GraphTip]) -> HashSet<String> {
     let Some(start) = tips
         .iter()
         .find(|tip| tip.principal)
@@ -454,10 +458,6 @@ fn trunk_oids(commits: &[GraphCommit], tips: &[GraphTip]) -> HashSet<String> {
     else {
         return HashSet::new();
     };
-    let mut by_oid: HashMap<&str, &GraphCommit> = HashMap::new();
-    for commit in commits {
-        by_oid.insert(commit.oid.as_str(), commit);
-    }
     if !by_oid.contains_key(start) {
         return HashSet::new();
     }
@@ -755,14 +755,11 @@ fn tip_labels(tips: &[GraphTip], oid: &str) -> Vec<GraphBranch> {
 /// of the newest child that names it as a parent.
 fn commit_colors(
     commits: &[GraphCommit],
+    by_oid: &HashMap<&str, &GraphCommit>,
     tips: &[GraphTip],
     trunk: &HashSet<String>,
     spine_color: usize,
 ) -> HashMap<String, usize> {
-    let mut by_oid: HashMap<&str, &GraphCommit> = HashMap::new();
-    for commit in commits {
-        by_oid.insert(commit.oid.as_str(), commit);
-    }
     let mut colors: HashMap<String, usize> = HashMap::new();
     for oid in trunk {
         colors.insert(oid.clone(), spine_color);
