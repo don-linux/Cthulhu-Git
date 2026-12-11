@@ -27,6 +27,14 @@ use super::terminal::Terminal;
 use super::theme;
 use super::{Action, ListedBranch, OpenedRepo, SyncKind};
 
+// Shared with the integration tests and the library's unit tests, which a
+// unit test of the binary cannot reach any other way.
+#[path = "../../tests/common/mod.rs"]
+pub(super) mod harness;
+#[cfg(target_os = "linux")]
+#[path = "../../tests/common/spawn.rs"]
+pub(super) mod spawn;
+
 pub(super) const WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
 
 pub(super) const PIXELS_PER_POINT: f32 = 2.0;

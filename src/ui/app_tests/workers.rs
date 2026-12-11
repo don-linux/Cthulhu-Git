@@ -15,6 +15,7 @@ use eframe::egui;
 use super::*;
 use crate::ui::SyncKind;
 use crate::ui::terminal::Terminal;
+use crate::ui::test_support::harness::child;
 use crate::ui::test_support::{click_labeled, quota_temp_root};
 
 const CHILD_ENV: &str = "CTHULHU_UI_APP_CHILD";
@@ -67,14 +68,7 @@ fn assert_child_ok(output: &Output, marker: &str) {
     for line in stdout.lines().filter(|line| line.starts_with("FINDING ")) {
         println!("{line}");
     }
-    assert!(
-        output.status.success(),
-        "{marker} child failed:\n{stdout}\n{stderr}"
-    );
-    assert!(
-        stdout.contains("1 passed"),
-        "{marker} child did not run:\n{stdout}\n{stderr}"
-    );
+    child::assert_child_ok(output, marker);
     assert!(
         stdout.contains(marker),
         "{marker} missing from child stdout:\n{stdout}\n{stderr}"

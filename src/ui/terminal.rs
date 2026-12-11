@@ -2236,6 +2236,9 @@ mod tests {
     #[cfg(unix)]
     use egui_kittest::kittest::Queryable;
 
+    #[cfg(target_os = "linux")]
+    use crate::ui::test_support::spawn::spawn_silent;
+
     /// Each side keeps its minimum while there is room for both, and below
     /// that they share the column.
     #[test]
@@ -2512,14 +2515,7 @@ mod tests {
             .current_dir(dir.path())
             .output()
             .expect("spawn child test");
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "child failed:\n{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "child did not run:\n{stdout}\n{stderr}"
-        );
+        crate::ui::test_support::harness::child::assert_child_ok(&output, "relative shell");
     }
 
     /// Re-exec target for [`relative_shell_does_not_execute_a_planted_binary`].
@@ -2766,17 +2762,6 @@ END
             current = parent;
         }
         false
-    }
-
-    /// No stdio, so the child holds no pipe of the test runner.
-    #[cfg(target_os = "linux")]
-    fn spawn_silent(command: &mut std::process::Command) -> std::process::Child {
-        command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn")
     }
 
     #[cfg(target_os = "linux")]

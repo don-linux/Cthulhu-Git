@@ -793,13 +793,7 @@ fn inherited_git_dir_does_not_redirect_inspection() {
         .output()
         .expect("spawn child test");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "child failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(stdout.contains("1 passed"), "child did not run:\n{stdout}");
+    common::child::assert_child_ok(&output, "inherited GIT_DIR");
 }
 
 #[test]

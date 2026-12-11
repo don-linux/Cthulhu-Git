@@ -298,19 +298,14 @@ fn platform_fallbacks() -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/common/discover_inputs.rs"]
+mod test_inputs;
+
+#[cfg(test)]
 mod tests {
+    use super::test_inputs::inputs;
     use super::*;
     use tempfile::TempDir;
-
-    fn inputs(path_dirs: &[&Path], fallbacks: Vec<PathBuf>) -> DiscoverInputs {
-        DiscoverInputs {
-            override_path: None,
-            path_var: Some(env::join_paths(path_dirs).expect("joinable PATH")),
-            exe_name: "git",
-            fallbacks,
-            skip_paths: Vec::new(),
-        }
-    }
 
     #[test]
     fn missing_override_is_reported_before_searching() {

@@ -10,9 +10,6 @@
 //! graph is a second worker and is not part of that wait; a load still in
 //! flight keeps repainting, so the graph cases wait on that separately.
 
-#[path = "../../tests/common/mod.rs"]
-mod harness;
-
 use std::cmp::Ordering;
 use std::fs;
 #[cfg(unix)]
@@ -32,7 +29,7 @@ use tempfile::TempDir;
 
 use super::test_support::{
     PIXELS_PER_POINT, WINDOW_SIZE, assert_text, button_dump, button_label, buttons_labeled,
-    count_text, temp_dir, visible_text,
+    count_text, harness, temp_dir, visible_text,
 };
 use super::{CthulhuApp, Screen};
 

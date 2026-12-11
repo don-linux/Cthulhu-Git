@@ -29,6 +29,8 @@ use cthulhu_git::git::{
 };
 use tempfile::TempDir;
 
+pub mod child;
+
 /// Inherited `GIT_*` variables a child git must still see. Everything else
 /// under that prefix is stripped so the runner's environment cannot redirect
 /// hooks, config, or the exec path.
@@ -272,6 +274,21 @@ pub fn assert_opens(target: &Path, root: &Path, branch: &str) -> (Git, RepoInfo)
     assert_eq!(info.root, root);
     assert_eq!(info.head, Head::Branch(branch.to_owned()));
     (git, info)
+}
+
+/// Reads the pid a fake git recorded in `path` and waits for it to die.
+pub fn assert_recorded_pid_is_dead(path: &Path) {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("missing pid file {}: {error}", path.display()));
+    let pid: u32 = text
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("pid in {}: {text:?}", path.display()));
+    assert!(pid > 1, "refusing to treat pid {pid} as the grandchild");
+    assert!(
+        wait_dead(pid, Duration::from_secs(2)),
+        "grandchild pid {pid} is still alive after the git that spawned it was stopped"
+    );
 }
 
 /// Polls every 20ms until `pid` is dead or `budget` elapses.

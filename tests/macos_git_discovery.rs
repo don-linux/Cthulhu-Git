@@ -12,6 +12,10 @@ use cthulhu_git::git::{Git, GitError, GitVersion};
 use tempfile::TempDir;
 
 #[cfg(unix)]
+#[path = "common/child.rs"]
+mod child;
+
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 #[cfg(unix)]
 use std::path::Path;
@@ -98,16 +102,7 @@ fn reexec_lazy(preset: Option<&str>) {
         }
     }
     let output = command.output().expect("spawn child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "preset {preset:?} child failed:\n{stdout}\n{stderr}"
-    );
-    assert!(
-        stdout.contains("1 passed"),
-        "preset {preset:?} child did not run:\n{stdout}\n{stderr}"
-    );
+    child::assert_child_ok(&output, &format!("preset {preset:?}"));
 }
 
 #[cfg(unix)]

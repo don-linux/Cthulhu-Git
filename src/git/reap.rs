@@ -226,6 +226,11 @@ fn snapshot_ppids() -> HashMap<u32, u32> {
 // only under a bare `cfg(test)`.
 #[cfg(test)]
 #[cfg(unix)]
+#[path = "../../tests/common/spawn.rs"]
+mod spawn;
+
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::os::unix::process::CommandExt;
     use std::os::unix::process::ExitStatusExt;
@@ -238,14 +243,11 @@ mod tests {
             clippy::disallowed_methods,
             reason = "this program is not git; repository commands are built in git::exec"
         )]
-        std::process::Command::new("sleep")
-            .arg("600")
-            .process_group(i32::try_from(group).expect("pgid"))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("sleep")
+        super::spawn::spawn_silent(
+            std::process::Command::new("sleep")
+                .arg("600")
+                .process_group(i32::try_from(group).expect("pgid")),
+        )
     }
 
     /// `None` when `child` is still running after two seconds. It is then

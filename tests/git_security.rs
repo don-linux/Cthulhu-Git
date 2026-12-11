@@ -256,20 +256,6 @@ fn assert_git_itself_runs_it(fixture: &Fixture, marker: &Path, args: &[&str]) {
     );
 }
 
-fn assert_recorded_pid_is_dead(path: &Path) {
-    let text = fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("missing pid file {}: {error}", path.display()));
-    let pid: u32 = text
-        .trim()
-        .parse()
-        .unwrap_or_else(|_| panic!("pid in {}: {text:?}", path.display()));
-    assert!(pid > 1, "refusing to treat pid {pid} as the grandchild");
-    assert!(
-        common::wait_dead(pid, Duration::from_secs(2)),
-        "grandchild pid {pid} is still alive after the git that spawned it was stopped"
-    );
-}
-
 fn brief_error(error: &GitError) -> String {
     let rendered = format!("{error:?}");
     if rendered.len() > 600 {
@@ -376,16 +362,12 @@ fn assert_child_opens(check: &ChildCheck<'_>) {
     }
 
     let output = command.output().expect("spawn child test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "child failed:\n{stdout}\n{stderr}");
-    assert!(
-        stdout.contains("1 passed"),
-        "child did not run:\n{stdout}\n{stderr}"
-    );
+    common::child::assert_child_ok(&output, CHILD_TEST);
     assert!(
         sentinel.is_file(),
-        "child returned without checking the repository:\n{stdout}\n{stderr}"
+        "child returned without checking the repository:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -694,7 +676,7 @@ fn a_huge_rev_parse_output_is_refused_not_used_as_a_root() {
             info.root.as_os_str().len()
         ),
         Err(GitError::OutputLimit { .. }) => {
-            assert_recorded_pid_is_dead(&sidecar(&fake, ".producer"));
+            common::assert_recorded_pid_is_dead(&sidecar(&fake, ".producer"));
         }
         Err(error) => panic!(
             "32MiB rev-parse stdout must be refused with a typed output-limit error before it is used as a path; got {}",
@@ -727,7 +709,7 @@ fn a_finished_git_returns_while_a_grandchild_holds_stdout() {
             panic!("git thread ended without a result");
         }
     }
-    assert_recorded_pid_is_dead(&writer);
+    common::assert_recorded_pid_is_dead(&writer);
     drop(tmp);
 }
 

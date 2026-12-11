@@ -9,6 +9,10 @@
 
 #[path = "common/mod.rs"]
 mod common;
+#[path = "common/discover_inputs.rs"]
+mod discover_inputs;
+
+use discover_inputs::inputs;
 
 use std::env;
 use std::ffi::OsString;
@@ -75,16 +79,6 @@ fn fake(dir: &Path, name: &str, version: &str) -> PathBuf {
 
 fn temp() -> TempDir {
     TempDir::with_prefix("cthulhu-discover-").expect("temp dir")
-}
-
-fn inputs(path_dirs: &[&Path], fallbacks: Vec<PathBuf>) -> DiscoverInputs {
-    DiscoverInputs {
-        override_path: None,
-        path_var: Some(env::join_paths(path_dirs).expect("joinable PATH")),
-        exe_name: "git",
-        fallbacks,
-        skip_paths: Vec::new(),
-    }
 }
 
 #[test]
@@ -211,19 +205,6 @@ fn simulated_windows_layout_uses_git_exe_and_fallbacks() {
     assert_eq!(git.version.numbers(), (2, 43, 0));
 }
 
-fn assert_child_ok(output: &std::process::Output, label: &str) {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "{label} child failed:\n{stdout}\n{stderr}"
-    );
-    assert!(
-        stdout.contains("1 passed"),
-        "{label} child did not run:\n{stdout}\n{stderr}"
-    );
-}
-
 fn child_path(path_git_dir: &Path) -> OsString {
     let mut path = OsString::from(path_git_dir);
     path.push(":/usr/bin:/bin");
@@ -268,7 +249,7 @@ fn a_relative_override_runs_the_git_in_the_start_directory() {
 
     for relative in ["git", "./git"] {
         let output = reexec_child(relative, &cwd, &path_dir);
-        assert_child_ok(&output, &format!("CTHULHU_GIT={relative}"));
+        common::child::assert_child_ok(&output, &format!("CTHULHU_GIT={relative}"));
     }
 }
 
@@ -311,20 +292,6 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn assert_recorded_pid_is_dead(path: &Path) {
-    let text = fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("missing pid file {}: {error}", path.display()));
-    let pid: u32 = text
-        .trim()
-        .parse()
-        .unwrap_or_else(|_| panic!("pid in {}: {text:?}", path.display()));
-    assert!(pid > 1, "refusing to treat pid {pid} as the grandchild");
-    assert!(
-        common::wait_dead(pid, Duration::from_secs(2)),
-        "grandchild pid {pid} is still alive after the git that spawned it was stopped"
-    );
-}
-
 #[test]
 #[ignore = "re-exec target: setsid and sleep, started by the setsid fake git"]
 fn harness_setsid_sleeper() {
@@ -365,7 +332,7 @@ fn a_timed_out_version_probe_stops_its_setsid_grandchild() {
             panic!("discovery thread ended without a result");
         }
     }
-    assert_recorded_pid_is_dead(&recorded);
+    common::assert_recorded_pid_is_dead(&recorded);
 }
 
 #[test]
@@ -391,7 +358,7 @@ fn a_silent_git_on_path_is_skipped_for_the_next_one() {
                 path, fast_path,
                 "discover_with should use the later git that answers --version promptly"
             );
-            assert_recorded_pid_is_dead(&sidecar(&slow, ".sleeper"));
+            common::assert_recorded_pid_is_dead(&sidecar(&slow, ".sleeper"));
         }
         Ok(Err(error)) => panic!("discover_with failed: {error}"),
         Err(mpsc::RecvTimeoutError::Timeout) => panic!(
