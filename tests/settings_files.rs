@@ -355,52 +355,49 @@ fn concurrent_saves_never_publish_torn_json() {
     seed.remember_repository(Path::new("/seed"));
     seed.save_to(&path).expect("seed");
 
-    let start = Barrier::new(2);
+    // One writer saves big documents and the other small ones, so a temp
+    // file shared between them would publish a mix of both.
+    let writers: [fn(&mut Settings, usize); 2] = [
+        |settings, iteration| {
+            for slot in 0..MAX_RECENT_REPOSITORIES {
+                settings.remember_repository(&PathBuf::from(format!(
+                    "/thread-a/iteration-{iteration}/slot-{slot}-{}",
+                    "n".repeat(8192)
+                )));
+            }
+        },
+        |settings, iteration| settings.remember_repository(Path::new(&format!("/b{iteration}"))),
+    ];
+    let start = Barrier::new(writers.len());
     let finished = AtomicUsize::new(0);
     let torn = Mutex::new(None);
     thread::scope(|scope| {
         scope.spawn(|| {
             loop {
                 note_if_torn(&path, &torn);
-                if finished.load(Ordering::Acquire) >= 2 {
+                if finished.load(Ordering::Acquire) >= writers.len() {
                     break;
                 }
             }
             note_if_torn(&path, &torn);
         });
-        scope.spawn(|| {
-            let _done = Finish(&finished);
-            start.wait();
-            for _burst in 0..BURSTS {
-                if torn.lock().expect("torn lock").is_some() {
-                    break;
-                }
-                for iteration in 0..50 {
-                    let mut settings = Settings::default();
-                    for slot in 0..MAX_RECENT_REPOSITORIES {
-                        settings.remember_repository(&PathBuf::from(format!(
-                            "/thread-a/iteration-{iteration}/slot-{slot}-{}",
-                            "n".repeat(8192)
-                        )));
+        for fill in writers {
+            let (path, start, finished, torn) = (&path, &start, &finished, &torn);
+            scope.spawn(move || {
+                let _done = Finish(finished);
+                start.wait();
+                for _burst in 0..BURSTS {
+                    if torn.lock().expect("torn lock").is_some() {
+                        break;
                     }
-                    let _ = settings.save_to(&path);
+                    for iteration in 0..50 {
+                        let mut settings = Settings::default();
+                        fill(&mut settings, iteration);
+                        let _ = settings.save_to(path);
+                    }
                 }
-            }
-        });
-        scope.spawn(|| {
-            let _done = Finish(&finished);
-            start.wait();
-            for _burst in 0..BURSTS {
-                if torn.lock().expect("torn lock").is_some() {
-                    break;
-                }
-                for iteration in 0..50 {
-                    let mut settings = Settings::default();
-                    settings.remember_repository(Path::new(&format!("/b{iteration}")));
-                    let _ = settings.save_to(&path);
-                }
-            }
-        });
+            });
+        }
     });
 
     let observed = torn.lock().expect("torn lock").clone();
