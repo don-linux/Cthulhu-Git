@@ -339,6 +339,43 @@ mod tests {
     }
 
     #[test]
+    fn a_read_error_is_not_a_short_body() {
+        use std::io::{ErrorKind, Read};
+
+        /// Fails once with its kind, then reads as empty.
+        struct FailOnce(Option<ErrorKind>);
+        impl Read for FailOnce {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                self.0.take().map_or(Ok(0), |kind| Err(kind.into()))
+            }
+        }
+        // (case, the error between two bytes, what the read gives). A signal
+        // is retried; any other error ends the body with its own kind.
+        let cases = [
+            ("a signal", ErrorKind::Interrupted, Ok(b"xy".to_vec())),
+            (
+                "a reset",
+                ErrorKind::ConnectionReset,
+                Err(HttpError::Connect),
+            ),
+            (
+                "a socket timeout",
+                ErrorKind::TimedOut,
+                Err(HttpError::TimedOut),
+            ),
+            (
+                "a non-blocking timeout",
+                ErrorKind::WouldBlock,
+                Err(HttpError::TimedOut),
+            ),
+        ];
+        for case @ (_, kind, read) in &cases {
+            let mut reader = (&b"x"[..]).chain(FailOnce(Some(*kind))).chain(&b"y"[..]);
+            assert_eq!(&read_capped(&mut reader, 64), read, "{case:?}");
+        }
+    }
+
+    #[test]
     fn bodies_are_capped_after_decompression() {
         let big = vec![0u8; 10_000];
         assert_eq!(

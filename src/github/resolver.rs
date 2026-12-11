@@ -441,10 +441,27 @@ mod tests {
             urls[0],
             "https://avatars.githubusercontent.com/u/194445529?v=4&s=96"
         );
-        // GitHub already said this address has no account: no second request.
-        let urls = ask(&mut resolver, "ghost@example.com", Some("bbb222"), NOW).urls;
-        assert_eq!(urls.len(), 1);
-        assert!(urls[0].starts_with("https://gravatar.com/"));
+        // What the listing said about an address answers for a commit it did
+        // not list, with no second request. (case, email, first URL, URLs)
+        let cases = [
+            (
+                "a linked address",
+                "fernando@example.com",
+                "https://avatars.githubusercontent.com/u/194445529?v=4&s=96",
+                2,
+            ),
+            (
+                "an address with no account",
+                "ghost@example.com",
+                "https://gravatar.com/",
+                1,
+            ),
+        ];
+        for case @ (_, email, first, count) in cases {
+            let urls = ask(&mut resolver, email, Some("ccc333"), NOW).urls;
+            assert!(urls[0].starts_with(first), "{case:?}: {urls:?}");
+            assert_eq!(urls.len(), count, "{case:?}: {urls:?}");
+        }
         assert_eq!(fake.urls().len(), 1);
         assert_eq!(
             resolver.status().rate.and_then(|rate| rate.remaining),

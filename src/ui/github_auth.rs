@@ -536,6 +536,46 @@ pub(crate) mod tests {
     /// A save that timed out is not kept either: the keychain worker puts the
     /// previous value back if the write lands late.
     #[test]
+    fn a_failed_check_says_why() {
+        let ctx = Context::default();
+        let cases = [
+            (
+                ApiError::Unauthorized,
+                "GitHub rejected this token. It may be expired or revoked.",
+            ),
+            (
+                ApiError::RateLimited { until: None },
+                "Could not check the token: GitHub's rate limit was reached.",
+            ),
+            (
+                ApiError::Status(502),
+                "Could not check the token: GitHub answered 502.",
+            ),
+            (
+                ApiError::Http(github::HttpError::TimedOut),
+                "Could not check the token: the request timed out.",
+            ),
+        ];
+        for case @ (error, shown) in &cases {
+            let (sender, receiver) = mpsc::channel();
+            sender
+                .send(Outcome::Verified(Err(error.clone())))
+                .expect("send");
+            let mut auth = GitHubAuth {
+                task: Some(receiver),
+                ..offline()
+            };
+            auth.poll(&ctx);
+            assert_eq!(
+                auth.notice(),
+                Some(&Notice::Error((*shown).to_owned())),
+                "{case:?}"
+            );
+            assert_eq!(auth.user(), None, "{case:?}");
+        }
+    }
+
+    #[test]
     fn a_failed_save_says_the_token_is_not_saved_and_keeps_the_flag() {
         let ctx = Context::default();
         for error in [
