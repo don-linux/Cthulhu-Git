@@ -634,7 +634,9 @@ const NOTICE_NOT_UTF8: &str =
 ///
 /// `--no-textconv` and `--no-ext-diff` are required here: `git show -p`
 /// otherwise runs the repository's textconv and external diff commands.
-/// `--root` keeps a root commit's patch under `log.showRoot=false`.
+/// `-M`, as in [`commit_hover`], pairs a rename the list shows into one
+/// patch whatever `diff.renames` says. `--root` keeps a root commit's patch
+/// under `log.showRoot=false`.
 pub fn file_diff(
     git: &Git,
     root: &Path,
@@ -657,13 +659,17 @@ pub fn file_diff(
             "the previous path is empty",
         ));
     }
-    let specs: Vec<String> = std::iter::once(path)
-        .chain(previous)
-        .flat_map(|path| {
-            [
-                format!(":(literal){path}"),
-                format!(":(exclude,literal){path}/"),
-            ]
+    // A rename across the boundary (`util` to `util/util`) keeps the folder
+    // open: excluding it would drop the rename's other side. A file added in
+    // that folder by the same commit then shows too.
+    let sides: Vec<&str> = std::iter::once(path).chain(previous).collect();
+    let specs: Vec<String> = sides
+        .iter()
+        .flat_map(|side| {
+            let folder = format!("{side}/");
+            let other_inside = sides.iter().any(|other| other.starts_with(&folder));
+            std::iter::once(format!(":(literal){side}"))
+                .chain((!other_inside).then(|| format!(":(exclude,literal){folder}")))
         })
         .collect();
     let mut args = vec![
@@ -673,6 +679,7 @@ pub fn file_diff(
         "--no-textconv",
         "--no-ext-diff",
         "--format=",
+        "-M",
         "-m",
         "--first-parent",
         "--root",

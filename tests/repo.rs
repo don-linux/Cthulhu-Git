@@ -950,14 +950,30 @@ fn a_file_patch_holds_only_that_files_lines() {
     repo.git(&["add", "fx/y"]);
     repo.git(&["commit", "-m", "folder"]);
     let foldered = repo.git(&["rev-parse", "HEAD"]);
-    // With copies on, git lists a copy as a rename of its source unless told
-    // to look for renames only.
-    repo.git(&["config", "diff.renames", "copies"]);
     let forty = (1..=40)
         .map(|line| line.to_string())
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
+    repo.write("mv", &forty);
+    repo.git(&["add", "mv"]);
+    repo.git(&["commit", "-m", "file to move"]);
+    repo.git(&["rm", "-q", "mv"]);
+    repo.write("mv/mv", &forty.replace("\n40\n", "\nforty\n"));
+    repo.git(&["add", "mv/mv"]);
+    repo.git(&["commit", "-m", "into its own folder"]);
+    let moved_in = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("big", &forty);
+    repo.git(&["add", "big"]);
+    repo.git(&["commit", "-m", "big file"]);
+    repo.git(&["mv", "big", "moved"]);
+    repo.write("moved", &forty.replace("\n20\n", "\ntwenty\n"));
+    repo.git(&["add", "moved"]);
+    repo.git(&["commit", "-m", "rename big"]);
+    let renamed_big = repo.git(&["rev-parse", "HEAD"]);
+    // With copies on, git lists a copy as a rename of its source unless told
+    // to look for renames only.
+    repo.git(&["config", "diff.renames", "copies"]);
     repo.write("base", &forty);
     repo.git(&["add", "base"]);
     repo.git(&["commit", "-m", "base"]);
@@ -974,10 +990,24 @@ fn a_file_patch_holds_only_that_files_lines() {
         .find(|file| file.path == "clone")
         .expect("clone is listed")
         .previous;
+    repo.git(&["config", "diff.renames", "false"]);
+    let moved_previous = commit_hover(&repo.git, &info.root, &renamed_big)
+        .expect("hover")
+        .files
+        .into_iter()
+        .find(|file| file.path == "moved")
+        .expect("moved is listed")
+        .previous;
+    assert_eq!(
+        moved_previous.as_deref(),
+        Some("big"),
+        "the hover lists a rename whatever diff.renames says"
+    );
 
     let cases = [
         (
             "the new path alone is a brand new file",
+            "copies",
             &renamed,
             "new.txt",
             None,
@@ -986,6 +1016,7 @@ fn a_file_patch_holds_only_that_files_lines() {
         ),
         (
             "a rename includes the old path",
+            "copies",
             &renamed,
             "new.txt",
             Some("old.txt"),
@@ -994,6 +1025,7 @@ fn a_file_patch_holds_only_that_files_lines() {
         ),
         (
             "a file a folder replaced",
+            "copies",
             &foldered,
             "fx",
             None,
@@ -1002,6 +1034,7 @@ fn a_file_patch_holds_only_that_files_lines() {
         ),
         (
             "a file in the folder that replaced a file",
+            "copies",
             &foldered,
             "fx/y",
             None,
@@ -1010,14 +1043,34 @@ fn a_file_patch_holds_only_that_files_lines() {
         ),
         (
             "a copy, with the previous path the hover listed",
+            "copies",
             &copied,
             "clone",
             clone_previous.as_deref(),
             (DiffKind::Added, "40"),
             (DiffKind::Added, "extra"),
         ),
+        (
+            "a file renamed into a folder of its own name",
+            "copies",
+            &moved_in,
+            "mv/mv",
+            Some("mv"),
+            (DiffKind::Added, "forty"),
+            (DiffKind::Removed, "1"),
+        ),
+        (
+            "a rename the hover listed, with renames off in the config",
+            "false",
+            &renamed_big,
+            "moved",
+            moved_previous.as_deref(),
+            (DiffKind::Added, "twenty"),
+            (DiffKind::Removed, "1"),
+        ),
     ];
-    for (case, oid, path, previous, shown, hidden) in cases {
+    for (case, renames, oid, path, previous, shown, hidden) in cases {
+        repo.git(&["config", "diff.renames", renames]);
         let diff = file_diff(&repo.git, &info.root, oid, path, previous).expect(case);
         let has = |(kind, text): (DiffKind, &str)| {
             diff.lines
