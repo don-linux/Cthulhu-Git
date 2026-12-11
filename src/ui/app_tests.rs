@@ -551,7 +551,8 @@ fn home_reads_the_cards_again_when_it_comes_back() {
 }
 
 /// While a folder opens, nothing starts a second open or a command: Home's
-/// button is off, Fetch waits, and the settings' folder button says why.
+/// button is off, the branch menu waits, and the settings' folder button
+/// says why.
 #[test]
 fn an_opening_folder_holds_every_screen() {
     let config = AppSettings::new();
@@ -578,11 +579,15 @@ fn an_opening_folder_holds_every_screen() {
         harness.step();
         match screen {
             "repository" => {
-                click_labeled(&harness, "Fetch");
-                harness.step();
+                // The branch button at the bottom: a switch started now would
+                // run on after the folder lands.
+                let branch = buttons_labeled(&harness, "main")
+                    .into_iter()
+                    .max_by(|a, b| a.rect().center().y.total_cmp(&b.rect().center().y))
+                    .expect("the branch button");
                 assert!(
-                    harness.state().sync_job.is_none(),
-                    "{screen}: Fetch ran while a folder opened"
+                    branch.accesskit_node().is_disabled(),
+                    "{screen}: the branch menu is open to a switch"
                 );
             }
             "settings" => {
