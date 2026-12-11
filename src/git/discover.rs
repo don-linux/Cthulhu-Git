@@ -655,22 +655,29 @@ mod tests {
         assert!(found.searched.is_empty(), "{:?}", found.searched);
     }
 
+    /// Some Windows launchers quote a `PATH` element that has a space. It is
+    /// searched for `git.exe` only: `git.cmd` next to it needs a shell to run.
     #[test]
-    fn quoted_absolute_path_entry_is_unquoted_and_searched() {
+    fn quoted_path_entry_is_unquoted_and_searched_for_git_exe_only() {
         let tmp = TempDir::with_prefix("cthulhu-quoted-").expect("temp dir");
-        let dir = tmp.path().join("Program Files");
-        let git = touch_executable(&dir, "git");
+        let dir = tmp.path().join("Program Files").join("Git").join("cmd");
+        let git = touch_executable(&dir, "git.exe");
+        touch_executable(&dir, "git.cmd");
         let quoted = format!("\"{}\"", dir.display());
         assert!(!Path::new(&quoted).is_absolute());
 
-        let inputs = DiscoverInputs {
-            override_path: None,
-            path_var: Some(OsString::from(quoted)),
-            exe_name: "git",
-            fallbacks: Vec::new(),
-            skip_paths: Vec::new(),
-        };
-        assert_eq!(find_git_in(&inputs).existing, vec![git]);
+        let mut inputs = inputs(&[], Vec::new());
+        inputs.path_var = Some(OsString::from(quoted));
+        inputs.exe_name = "git.exe";
+        let found = find_git_in(&inputs);
+        assert_eq!(found.existing, vec![git]);
+        assert!(
+            found.searched.iter().all(|path| path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))),
+            "git.cmd was searched: {:?}",
+            found.searched
+        );
     }
 
     #[test]
@@ -718,37 +725,6 @@ mod tests {
         assert!(
             full.iter().any(|path| path.starts_with(&program_files)),
             "ProgramFiles must stay in the table: {full:?}"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn quoted_path_element_and_git_cmd_lose_to_git_exe() {
-        use std::fs;
-
-        let tmp = TempDir::with_prefix("cthulhu-win-git-").expect("temp dir");
-        let dir = tmp.path().join("Program Files").join("Git").join("cmd");
-        fs::create_dir_all(&dir).expect("dir");
-        fs::write(dir.join("git.cmd"), b"@echo off\r\n").expect("git.cmd");
-        fs::write(dir.join("git.exe"), b"").expect("git.exe");
-        let quoted = format!("\"{}\"", dir.display());
-        assert!(!Path::new(&quoted).is_absolute());
-
-        let inputs = DiscoverInputs {
-            override_path: None,
-            path_var: Some(OsString::from(quoted)),
-            exe_name: "git.exe",
-            fallbacks: Vec::new(),
-            skip_paths: Vec::new(),
-        };
-        let found = find_git_in(&inputs);
-        assert_eq!(found.existing, vec![dir.join("git.exe")]);
-        assert!(
-            found.searched.iter().all(|path| path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))),
-            "git.cmd was searched: {:?}",
-            found.searched
         );
     }
 }
