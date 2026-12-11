@@ -740,21 +740,8 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
         if !in_hunk {
             continue;
         }
-        let Some(prefix) = line.chars().next() else {
-            // `diff.suppressBlankEmpty` prints a blank context line with no
-            // leading space. `git apply` reads that line as context.
-            lines.push(DiffLine {
-                kind: DiffKind::Context,
-                old: (old_no > 0).then_some(old_no),
-                new: (new_no > 0).then_some(new_no),
-                text: String::new(),
-            });
-            old_no = old_no.saturating_add(1);
-            new_no = new_no.saturating_add(1);
-            continue;
-        };
-        match prefix {
-            '+' => {
+        match line.chars().next() {
+            Some('+') => {
                 lines.push(DiffLine {
                     kind: DiffKind::Added,
                     old: None,
@@ -763,7 +750,7 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
                 });
                 new_no = new_no.saturating_add(1);
             }
-            '-' => {
+            Some('-') => {
                 lines.push(DiffLine {
                     kind: DiffKind::Removed,
                     old: (old_no > 0).then_some(old_no),
@@ -772,17 +759,19 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
                 });
                 old_no = old_no.saturating_add(1);
             }
-            ' ' => {
+            // `diff.suppressBlankEmpty` prints a blank context line with no
+            // leading space. `git apply` reads that line as context.
+            Some(' ') | None => {
                 lines.push(DiffLine {
                     kind: DiffKind::Context,
                     old: (old_no > 0).then_some(old_no),
                     new: (new_no > 0).then_some(new_no),
-                    text: line[1..].to_owned(),
+                    text: line.get(1..).unwrap_or_default().to_owned(),
                 });
                 old_no = old_no.saturating_add(1);
                 new_no = new_no.saturating_add(1);
             }
-            '\\' => lines.push(DiffLine {
+            Some('\\') => lines.push(DiffLine {
                 kind: DiffKind::Meta,
                 old: None,
                 new: None,
