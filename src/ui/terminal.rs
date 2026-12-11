@@ -971,7 +971,7 @@ fn session_of(pid: u32) -> Option<i32> {
     }
     // No session sweep off Linux. On macOS `ps -o sess` prints a kernel
     // pointer that XNU leaves at 0 for every process, so it tells no session
-    // apart. A failed read of our own session used to sweep that 0.
+    // apart, and a sweep of that 0 would reach every process.
     #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;

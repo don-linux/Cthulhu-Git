@@ -428,8 +428,8 @@ pub fn show(
         .inner;
 
     // The crest moves every 16 ms. Ask only while one of its lanes was drawn
-    // and the window has the keyboard: a lit branch scrolled away, or the
-    // app in the background, used to repaint the whole UI forever.
+    // and the window has the keyboard, so a lit branch scrolled away, or the
+    // app in the background, does not repaint the whole UI forever.
     if lane_seen && ui.input(|input| input.focused) {
         ui.ctx().request_repaint_after(GLOW_FRAME);
     }

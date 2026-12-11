@@ -350,7 +350,7 @@ mod tests {
         assert!(parse_refs(&line("feature", "main", "[behind 1, ahead 2]")).is_none());
         assert!(parse_refs(&line_with_oid("feature", "not-hex", "main", "", "1")).is_none());
         assert!(parse_refs(&line_with_oid("feature", OID, "", "", "yesterday")).is_none());
-        // A record from before the committer time was added is no longer complete.
+        // A record without the committer time is incomplete.
         assert!(
             parse_refs(b"feature\x1f4b825dc642cb6eb9a060e54bf8d69288fbee4904\x1f\x1f\n").is_none()
         );

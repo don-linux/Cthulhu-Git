@@ -108,7 +108,6 @@ pub struct GraphTrace {
 }
 
 /// A lane is either holding the principal column open, or waiting for one commit.
-/// Both at once used to be representable.
 #[derive(Clone)]
 enum Lane {
     Placeholder { color: usize },

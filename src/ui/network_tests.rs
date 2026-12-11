@@ -2,8 +2,7 @@
 //! without the network or the real keychain.
 //!
 //! Nothing here constructs [`AvatarService::new`](avatars::AvatarService::new), [`UreqTransport`](cthulhu_git::github::UreqTransport),
-//! or calls the keychain (`load_token`, `save_token`, `delete_token`,
-//! `GitHubAuth::load`, `save_draft`, `remove`).
+//! or the system keychain: `GitHubAuth` gets `memory_keychain()`.
 
 use std::cell::RefCell;
 use std::io::Cursor;
