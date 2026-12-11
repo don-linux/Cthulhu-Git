@@ -6,7 +6,9 @@
 //! (a menu that checks out another local branch), fetch and pull, and the
 //! terminal toggle at the right end.
 
-use cthulhu_git::git::{Branch, CommitFile, CommitStats, GraphBranch, Head, Person, Upstream};
+use cthulhu_git::git::{
+    Branch, CommitFile, CommitStats, Divergence, GraphBranch, Head, Person, Upstream,
+};
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{
@@ -17,6 +19,7 @@ use eframe::egui::{
 use super::avatars::{self, AvatarService};
 use super::changes;
 use super::history;
+use super::home;
 use super::hover::{self, CachedCommit};
 use super::icons::{self, Icon};
 use super::terminal;
@@ -474,12 +477,10 @@ fn branch_metrics(branch: &Branch) -> String {
             behind,
             ..
         } => {
-            let relation = match (*ahead, *behind) {
-                (0, 0) => "in sync".to_owned(),
-                (ahead, 0) => format!("{ahead} ahead"),
-                (0, behind) => format!("{behind} behind"),
-                (ahead, behind) => format!("{ahead} ahead, {behind} behind"),
-            };
+            let relation = home::upstream_line(Divergence {
+                ahead: *ahead,
+                behind: *behind,
+            });
             if name.is_empty() {
                 format!("{commits} · {relation}")
             } else {

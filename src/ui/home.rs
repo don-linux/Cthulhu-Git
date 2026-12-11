@@ -452,7 +452,9 @@ fn muted_small(text: &str, color: Color32) -> RichText {
     RichText::new(text).small().color(color)
 }
 
-fn upstream_line(divergence: Divergence) -> String {
+/// Where a branch stands against its upstream, as the cards and the branch
+/// list say it.
+pub(super) fn upstream_line(divergence: Divergence) -> String {
     match (divergence.ahead, divergence.behind) {
         (0, 0) => "in sync".to_owned(),
         (ahead, 0) => format!("{ahead} ahead"),
