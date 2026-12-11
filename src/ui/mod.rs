@@ -1211,9 +1211,10 @@ impl CthulhuApp {
                 self.graph_generation = self.graph_generation.wrapping_add(1);
                 self.graph_load = None;
             }
+            // A load in flight is kept: dropping it would let a branch checked
+            // again start a second `git log` beside it. `poll_graph` drops its
+            // result unless that selection is back by then.
             Next::Clear => {
-                self.graph_generation = self.graph_generation.wrapping_add(1);
-                self.graph_load = None;
                 if let Screen::Repo(repo) = &mut self.screen {
                     repo.graph = HistoryGraph::default();
                     repo.graph_selection.clear();

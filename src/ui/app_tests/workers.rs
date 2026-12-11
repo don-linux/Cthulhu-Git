@@ -1094,8 +1094,9 @@ fn child_launch_shows_the_window_while_a_slow_open_runs() {
     println!("CHILD_OK slow_launch");
 }
 
-/// A failed open and a new selection both leave the history log in flight
-/// alone, and the graph that loads afterwards keeps the open's banner.
+/// A failed open, a new selection and taking away the last branch all leave
+/// the history log in flight alone, and the graph that loads afterwards keeps
+/// the open's banner.
 #[test]
 fn the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
     let fake = FakeGit::install();
@@ -1131,51 +1132,15 @@ fn child_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
     assert!(failed_open.is_some(), "the failed open said nothing");
 
     // Checking a second branch while the first log runs waits for it.
-    {
-        let Screen::Repo(repo) = &mut harness.state_mut().screen else {
-            panic!("expected the repository screen");
-        };
-        let feature = repo
-            .branches
-            .iter_mut()
-            .find(|listed| listed.branch.name == "feature")
-            .expect("feature branch");
-        feature.checked = true;
-    }
-    for _ in 0..OPEN_ATTEMPTS {
-        harness.step();
-        thread::sleep(Duration::from_millis(100));
-        let hits = history_hits(&link);
-        if hits.iter().all(|hit| hit.finished) {
-            break;
-        }
-        assert_eq!(
-            hits.len(),
-            1,
-            "a second history log started while the first ran: {hits:?}"
-        );
-    }
+    check_branch(&mut harness, "feature", true);
+    one_log_at_a_time(&mut harness, &link);
 
     // The selection asked for last is the one the graph ends on.
-    for _ in 0..OPEN_ATTEMPTS {
-        harness.step();
-        let Screen::Repo(repo) = &harness.state().screen else {
-            panic!("expected the repository screen");
-        };
-        if repo.graph_selection.len() == 2 {
-            break;
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    let Screen::Repo(repo) = &harness.state().screen else {
-        panic!("expected the repository screen");
-    };
-    let names: Vec<_> = repo
-        .graph_selection
-        .iter()
-        .map(|tip| tip.name.as_str())
-        .collect();
-    assert_eq!(names, ["main", "feature"], "the last selection was lost");
+    wait_for_graph(
+        &mut harness,
+        &["main", "feature"],
+        "the last selection was lost",
+    );
     assert_eq!(
         harness.state().error,
         failed_open,
@@ -1183,7 +1148,74 @@ fn child_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
     );
     settle_history(&mut harness, &link);
     assert_eq!(history_hits(&link).len(), 2, "{:?}", history_hits(&link));
+
+    // Taking away the last branch while a log runs keeps that log: checking
+    // the branch again waits for it instead of starting a second one.
+    check_branch(&mut harness, "feature", false);
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        if history_hits(&link).len() == 3 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(history_hits(&link).len(), 3, "{:?}", history_hits(&link));
+    for checked in [false, true] {
+        check_branch(&mut harness, "main", checked);
+        harness.step();
+    }
+    one_log_at_a_time(&mut harness, &link);
+    wait_for_graph(&mut harness, &["main"], "the branch checked again was lost");
     println!("CHILD_OK new_selection_waits");
+}
+
+fn check_branch(harness: &mut Harness<'_, CthulhuApp>, name: &str, checked: bool) {
+    let Screen::Repo(repo) = &mut harness.state_mut().screen else {
+        panic!("expected the repository screen");
+    };
+    repo.branches
+        .iter_mut()
+        .find(|listed| listed.branch.name == name)
+        .unwrap_or_else(|| panic!("{name} is not listed"))
+        .checked = checked;
+}
+
+/// Steps until every history log has finished, failing if two run at once.
+fn one_log_at_a_time(harness: &mut Harness<'_, CthulhuApp>, link: &Path) {
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        thread::sleep(Duration::from_millis(100));
+        let hits = history_hits(link);
+        let running = hits.iter().filter(|hit| !hit.finished).count();
+        assert!(
+            running <= 1,
+            "a second history log started while the first ran: {hits:?}"
+        );
+        if running == 0 {
+            return;
+        }
+    }
+    panic!("the history log never finished: {:?}", history_hits(link));
+}
+
+fn wait_for_graph(harness: &mut Harness<'_, CthulhuApp>, expected: &[&str], lost: &str) {
+    let names = |harness: &Harness<'_, CthulhuApp>| {
+        let Screen::Repo(repo) = &harness.state().screen else {
+            panic!("expected the repository screen");
+        };
+        repo.graph_selection
+            .iter()
+            .map(|tip| tip.name.clone())
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        if names(harness) == expected {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(names(harness), expected, "{lost}");
 }
 
 fn assert_second_repo_without_first(harness: &Harness<'_, CthulhuApp>) {
