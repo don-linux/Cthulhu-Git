@@ -20,6 +20,9 @@ mod sync;
 mod author_tests;
 #[cfg(test)]
 mod proptest_tests;
+#[cfg(test)]
+#[path = "../../tests/common/executable.rs"]
+mod test_executable;
 
 pub use branches::{Branch, Upstream, branches};
 pub(crate) use discover::is_executable;

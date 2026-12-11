@@ -14,9 +14,12 @@ use tempfile::TempDir;
 #[cfg(unix)]
 #[path = "common/child.rs"]
 mod child;
+#[cfg(unix)]
+#[path = "common/executable.rs"]
+mod executable;
 
 #[cfg(unix)]
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 #[cfg(unix)]
 use std::path::Path;
 #[cfg(unix)]
@@ -49,10 +52,7 @@ fn sample_git(path: PathBuf) -> Git {
 #[cfg(unix)]
 fn write_script(dir: &Path) -> PathBuf {
     let path = dir.join("fake-git.sh");
-    fs::write(&path, SCRIPT).expect("write fake git script");
-    let mut permissions = fs::metadata(&path).expect("script metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&path, permissions).expect("chmod fake git script");
+    executable::write_executable(&path, SCRIPT);
     path
 }
 

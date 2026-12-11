@@ -30,6 +30,9 @@ use cthulhu_git::git::{
 use tempfile::TempDir;
 
 pub mod child;
+pub mod executable;
+
+pub use executable::write_executable;
 
 /// Inherited `GIT_*` variables a child git must still see. Everything else
 /// under that prefix is stripped so the runner's environment cannot redirect
@@ -387,13 +390,10 @@ pub fn sh_quote(path: &Path) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// One executable per `name` under `CARGO_TARGET_TMPDIR`, mode `0755`.
+/// One executable per `name` under `CARGO_TARGET_TMPDIR`, mode `0755`,
+/// installed by [`write_executable`].
 ///
-/// The body is POSIX `sh`. A missing shebang is given `#!/bin/sh`. The file
-/// is published with a rename so a concurrent exec keeps the previous inode
-/// (`ETXTBSY`). nextest runs each test in its own process, and every one
-/// stages its copy in a file of its own: a shared staging name is truncated
-/// or renamed away by another test while this one still writes it.
+/// The body is POSIX `sh`. A missing shebang is given `#!/bin/sh`.
 pub fn shared_script(name: &str, body: &str) -> PathBuf {
     static SCRIPTS: OnceLock<Mutex<std::collections::HashMap<String, PathBuf>>> = OnceLock::new();
     let scripts = SCRIPTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
@@ -410,21 +410,7 @@ pub fn shared_script(name: &str, body: &str) -> PathBuf {
     } else {
         format!("#!/bin/sh\n{body}")
     };
-    let mut staged = tempfile::Builder::new()
-        .prefix(name)
-        .suffix(".tmp")
-        .tempfile_in(root)
-        .unwrap_or_else(|error| panic!("stage {name}: {error}"));
-    staged
-        .write_all(text.as_bytes())
-        .unwrap_or_else(|error| panic!("write {name}: {error}"));
-    let _ = staged.as_file().sync_all();
-    // Closed before the rename: running a file still open for writing fails.
-    let staged = staged.into_temp_path();
-    set_executable(&staged);
-    staged
-        .persist(&path)
-        .unwrap_or_else(|error| panic!("install {}: {error}", path.display()));
+    write_executable(&path, &text);
     guard.insert(name.to_owned(), path.clone());
     path
 }
@@ -454,33 +440,6 @@ pub fn hermetic_git() -> cthulhu_git::git::Git {
         path: shared_script("cthulhu-hermetic-git.sh", &body),
         version: git.version,
     }
-}
-
-/// Writes `body` to `path` with mode `0755`. The script is staged next to
-/// `path`, closed and renamed into place, as [`shared_script`] does: running
-/// a file still open for writing fails with `ETXTBSY`.
-pub fn write_executable(path: &Path, body: &str) {
-    let parent = path.parent().expect("script directory");
-    fs::create_dir_all(parent).expect("script directory");
-    let mut staged = tempfile::NamedTempFile::new_in(parent).expect("stage script");
-    staged.write_all(body.as_bytes()).expect("write script");
-    let staged = staged.into_temp_path();
-    set_executable(&staged);
-    staged
-        .persist(path)
-        .unwrap_or_else(|error| panic!("install {}: {error}", path.display()));
-}
-
-#[cfg(unix)]
-fn set_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .unwrap_or_else(|error| panic!("chmod {}: {error}", path.display()));
-}
-
-#[cfg(not(unix))]
-fn set_executable(path: &Path) {
-    let _ = path;
 }
 
 /// Drops ACLs that would grant access despite a mode of `000` or `0555`.

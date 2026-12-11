@@ -827,7 +827,6 @@ fn finish_github_task(harness: &mut Harness<'_, ()>, github: &RefCell<GitHubAuth
 #[cfg(unix)]
 #[test]
 fn the_github_buttons_follow_the_field_the_token_and_the_running_task() {
-    use std::os::unix::fs::PermissionsExt;
     type Step = fn(&mut Harness<'static, ()>, &RefCell<GitHubAuth>);
     const FROM_ENV: &str = "ghp_fromtheenvironmentvalueXXXXXXXXXXXXX";
     const FROM_GH: &str = "ghp_fromgithubclivalueXXXXXXXXXXXXXXXXXX";
@@ -836,15 +835,13 @@ fn the_github_buttons_follow_the_field_the_token_and_the_running_task() {
     // while the buttons are read.
     let gate = bin.path().join("gate");
     let gh = bin.path().join("gh");
-    std::fs::write(
+    crate::ui::test_support::harness::write_executable(
         &gh,
-        format!(
+        &format!(
             "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nprintf {FROM_GH}\n",
             gate.display()
         ),
-    )
-    .expect("gh");
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let path = bin.path().as_os_str().to_owned();
     let auth = GitHubAuth::new(
         std::sync::Arc::new(avatars::Offline),

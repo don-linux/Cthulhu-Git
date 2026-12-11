@@ -2473,15 +2473,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn relative_shell_does_not_execute_a_planted_binary() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::TempDir::new().expect("temp dir");
         let marker = dir.path().join("marker");
         let planted = dir.path().join("sh");
         let script = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
-        std::fs::write(&planted, script).expect("write planted shell");
-        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod planted shell");
+        crate::ui::test_support::harness::write_executable(&planted, &script);
         // Control: run from its folder, the planted sh leaves the marker, so
         // a missing marker below means the terminal did not run it.
         #[expect(

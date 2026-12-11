@@ -428,22 +428,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn switch_keeps_running_past_the_one_minute_limit() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::TempDir::new().expect("temp");
         let root = dir.path().join("repo");
         std::fs::create_dir(&root).expect("repo");
         let pidfile = dir.path().join("pid");
         let script = dir.path().join("git");
-        std::fs::write(
+        crate::git::test_executable::write_executable(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\necho $$ > '{}'\nexec sleep 180\n",
                 pidfile.display()
             ),
-        )
-        .expect("script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        );
         let git = Git {
             path: script,
             version: super::super::exec::GitVersion {

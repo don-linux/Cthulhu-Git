@@ -305,6 +305,7 @@ mod test_inputs;
 mod tests {
     use super::test_inputs::inputs;
     use super::*;
+    use crate::git::test_executable::write_executable;
     use tempfile::TempDir;
 
     #[test]
@@ -339,7 +340,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let name = if cfg!(windows) { "git.exe" } else { "git" };
         let program = dir.join(name);
-        fs_write_executable(&program);
+        write_executable(&program, "#!/bin/sh\nprintf '%s\\n' 'git version 2.43.0'\n");
 
         let relative = PathBuf::from("target/cthulhu-override-rel").join(name);
         assert!(relative.is_relative(), "{}", relative.display());
@@ -377,15 +378,6 @@ mod tests {
     impl Drop for RemoveDir<'_> {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(self.0);
-        }
-    }
-
-    fn fs_write_executable(path: &Path) {
-        std::fs::write(path, b"#!/bin/sh\nprintf '%s\\n' 'git version 2.43.0'\n").expect("write");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
     }
 
@@ -451,11 +443,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_version_probe_that_times_out_is_not_a_missing_git() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::with_prefix("cthulhu-slow-git-").expect("temp dir");
         let program = dir.path().join("git");
-        std::fs::write(&program, b"#!/bin/sh\nsleep 30\n").expect("write");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        write_executable(&program, "#!/bin/sh\nsleep 30\n");
         let error = discover_with(&inputs(&[dir.path()], Vec::new())).expect_err("slow git");
         match error {
             GitError::NoAnswer(paths) => assert_eq!(paths, vec![program]),

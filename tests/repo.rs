@@ -897,7 +897,6 @@ fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
 #[test]
 fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
     use cthulhu_git::git::fetch;
-    use std::os::unix::fs::PermissionsExt;
 
     let origin = Fixture::with_commit();
     let bare = origin.tmp.path().join("vendored.git");
@@ -919,8 +918,7 @@ fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
     }
     let marker = origin.tmp.path().join("hook-ran");
     let hook = bare.join("hooks/reference-transaction");
-    fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).expect("hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+    common::write_executable(&hook, &format!("#!/bin/sh\ntouch {}\n", marker.display()));
 
     let refused = fetch(&origin.git, &bare, "main");
     assert!(

@@ -554,10 +554,7 @@ fn a_switch_shows_where_head_landed_and_what_git_said() {
         run_git(&repo.root, &["branch", "other"]);
         if case == "hook" {
             let hook = repo.root.join(".git/hooks/post-checkout");
-            fs::write(&hook, "#!/bin/sh\necho 'lfs hook failed' >&2\nexit 1\n").expect("hook");
-            // Git for Windows runs a hook that starts with `#!` whatever its mode.
-            #[cfg(unix)]
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod hook");
+            harness::write_executable(&hook, "#!/bin/sh\necho 'lfs hook failed' >&2\nexit 1\n");
         } else {
             run_git(&repo.root, &["checkout", "--detach", "HEAD"]);
             repo.empty_commit("stray");
