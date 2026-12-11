@@ -1188,6 +1188,41 @@ mod tests {
     }
 
     #[test]
+    fn output_over_the_cap_is_cut_at_the_cap_and_flagged() {
+        // (limit, the chunks the reader hands out, bytes kept, exceeded)
+        const CASES: &[(usize, &[usize], usize, bool)] = &[
+            (10, &[], 0, false),
+            (10, &[4], 4, false),
+            (10, &[10], 10, false),
+            (10, &[4, 6], 10, false),
+            (10, &[10, 1], 10, true),
+            (10, &[4, 4, 4], 10, true),
+            (10, &[11], 10, true),
+            (0, &[1], 0, true),
+        ];
+        struct Chunks(std::iter::Copied<std::slice::Iter<'static, usize>>);
+        impl Read for Chunks {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let Some(size) = self.0.next() else {
+                    return Ok(0);
+                };
+                buf[..size].fill(b'x');
+                Ok(size)
+            }
+        }
+        for &(limit, chunks, kept, exceeded) in CASES {
+            let flag = AtomicBool::new(false);
+            let reader = Chunks(chunks.iter().copied());
+            let read = read_capped(reader, limit, &flag);
+            let case = format!("limit {limit}, chunks {chunks:?}");
+            assert_eq!(read.bytes.len(), kept, "{case}");
+            assert_eq!(read.exceeded, exceeded, "{case}");
+            assert_eq!(flag.load(Ordering::Relaxed), exceeded, "{case}");
+            assert!(read.error.is_none(), "{case}");
+        }
+    }
+
+    #[test]
     fn kept_git_variables_are_ssh_and_askpass_only() {
         for cleared in [
             "GIT_DIR",
