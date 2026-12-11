@@ -863,9 +863,15 @@ mod tests {
         let home = tempfile::TempDir::new().expect("temp home");
         let git = super::super::exec::Git::discover().expect("git");
         // An empty HOME keeps the config and hooks of whoever runs the tests
-        // out, on every git version (GIT_CONFIG_GLOBAL needs 2.32).
+        // out, on every git version (GIT_CONFIG_GLOBAL needs 2.32), and an
+        // inherited GIT_DIR or GIT_WORK_TREE must not move the repository.
         let git_command = |args: &[&str]| {
             let mut command = Command::new(&git.path);
+            for (name, _) in std::env::vars_os() {
+                if name.to_str().is_some_and(|name| name.starts_with("GIT_")) {
+                    command.env_remove(name);
+                }
+            }
             command
                 .current_dir(dir.path())
                 .env("HOME", home.path())

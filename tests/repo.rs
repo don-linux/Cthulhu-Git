@@ -1028,7 +1028,9 @@ fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
             reason = "this program is not git; repository commands are built in git::exec"
         )]
         let mut command = Command::new(&origin.git.path);
-        command.current_dir(&bare).args(["config", key, value]);
+        command.current_dir(&bare);
+        without_user_git_config(&mut command, origin.tmp.path());
+        command.args(["config", key, value]);
         let output = command.output().expect("config");
         assert!(output.status.success(), "{key}");
     }
