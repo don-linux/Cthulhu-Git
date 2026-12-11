@@ -20,7 +20,7 @@ use super::test_support::{
     describe_actions, hover_tooltip, label_rect, listed_branch, opened, repo_at, seed_latest_hover,
     show_repo, temp_dir, top_bar_buttons, ui_harness, visible_text,
 };
-use super::{Action, ListedBranch, OpenedRepo, SyncKind};
+use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind};
 
 fn bottom_bar_buttons<State>(harness: &Harness<'_, State>) -> Vec<egui::Rect> {
     bar_buttons(harness, false)
@@ -280,14 +280,6 @@ fn collect_text(clip: egui::Rect, shape: &egui::Shape, found: &mut Vec<PaintedTe
             });
         }
         _ => {}
-    }
-}
-
-fn sync_name(kind: SyncKind) -> &'static str {
-    match kind {
-        SyncKind::Fetch => "fetch",
-        SyncKind::Pull => "pull",
-        SyncKind::Checkout => "checkout",
     }
 }
 
@@ -861,60 +853,97 @@ fn detached_and_unborn_heads_still_list_other_branches() {
 }
 
 #[test]
-fn nothing_leaves_or_switches_the_repository_while_fetch_pull_or_checkout_runs() {
-    for kind in [SyncKind::Fetch, SyncKind::Pull, SyncKind::Checkout] {
+fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
+    const FETCH_WAIT: &str = "Wait for the fetch to finish.";
+    const PULL_WAIT: &str = "Wait for the pull to finish.";
+    const SWITCH_WAIT: &str = "Wait for the branch switch to finish.";
+    // Controls: 0 Home, 1 folder, 3 branch menu, 4 Fetch, 5 Pull. Home and the
+    // folder would leave the repository; the others say what runs. Home stays
+    // while a folder opens: that open lands on Home as well.
+    /// The controls that wait, each with its tip.
+    type Blocked = &'static [(usize, &'static str)];
+    let cases: [(&str, Option<SyncKind>, bool, Blocked); 4] = [
+        (
+            "fetch",
+            Some(SyncKind::Fetch),
+            false,
+            &[
+                (0, FETCH_WAIT),
+                (1, FETCH_WAIT),
+                (3, "Fetching…"),
+                (4, "Fetching…"),
+                (5, "Fetching…"),
+            ],
+        ),
+        (
+            "pull",
+            Some(SyncKind::Pull),
+            false,
+            &[
+                (0, PULL_WAIT),
+                (1, PULL_WAIT),
+                (3, "Pulling…"),
+                (4, "Pulling…"),
+                (5, "Pulling…"),
+            ],
+        ),
+        (
+            "checkout",
+            Some(SyncKind::Checkout),
+            false,
+            &[
+                (0, SWITCH_WAIT),
+                (1, SWITCH_WAIT),
+                (3, "Switching…"),
+                (4, "Switching…"),
+                (5, "Switching…"),
+            ],
+        ),
+        (
+            "a folder opening",
+            None,
+            true,
+            &[
+                (1, FOLDER_BUSY),
+                (3, FOLDER_BUSY),
+                (4, FOLDER_BUSY),
+                (5, FOLDER_BUSY),
+            ],
+        ),
+    ];
+    for (case, syncing, busy, blocked) in cases {
         let repo = repo_at(
             "syncing",
             Head::Branch("main".to_owned()),
             vec![listed_branch("main", true), listed_branch("feature", false)],
         );
         let mut drive = closed_repo(repo);
-        drive.syncing = Some(kind);
+        drive.syncing = syncing;
+        drive.busy = busy;
         let (mut harness, _drive, actions) = drive_repo(drive);
         assert!(
             buttons_labeled(&harness, "feature").is_empty(),
-            "{} listed feature before a click\n{}",
-            sync_name(kind),
+            "{case:?}: feature listed before a click\n{}",
             button_dump(&harness)
         );
-        let running = match kind {
-            SyncKind::Fetch => "Fetching…",
-            SyncKind::Pull => "Pulling…",
-            SyncKind::Checkout => "Switching…",
-        };
-        let wait = match kind {
-            SyncKind::Fetch => "Wait for the fetch to finish.",
-            SyncKind::Pull => "Wait for the pull to finish.",
-            SyncKind::Checkout => "Wait for the branch switch to finish.",
-        };
-        // Home and the folder would leave the repository; the branch menu,
-        // Fetch and Pull say what runs. The pointer rests on the empty bar
-        // between them, so the tip of one does not count as already on
-        // screen for the next.
+        // The pointer rests on the empty bar between controls, so the tip of
+        // one does not count as already on screen for the next.
         let row = bottom_bar_buttons(&harness);
         let empty = egui::pos2(row[5].right().midpoint(row[6].left()), row[5].center().y);
-        for (index, tip) in [
-            (0, wait),
-            (1, wait),
-            (3, running),
-            (4, running),
-            (5, running),
-        ] {
+        for &(index, tip) in blocked {
             harness.hover_at(empty);
             harness.step();
             harness.step();
             assert_eq!(
                 hover_tooltip(&mut harness, row[index]),
                 tip,
-                "{} control {index}",
-                sync_name(kind)
+                "{case:?}: control {index}"
             );
             button_covering(&harness, row[index]).click();
             harness.step();
             assert!(
                 actions.borrow().is_empty(),
-                "{} control {index} emitted {}",
-                sync_name(kind),
+                "{case:?}: control {index} emitted {}",
                 describe_actions(&actions.borrow())
             );
         }
@@ -922,8 +951,7 @@ fn nothing_leaves_or_switches_the_repository_while_fetch_pull_or_checkout_runs()
             let nodes = bottom_row_nodes(&harness);
             assert!(
                 nodes[3].accesskit_node().is_disabled(),
-                "{} branch button is enabled",
-                sync_name(kind)
+                "{case:?}: the branch button is enabled"
             );
             nodes[3].click();
         }
@@ -931,8 +959,7 @@ fn nothing_leaves_or_switches_the_repository_while_fetch_pull_or_checkout_runs()
         assert_no_checkout(&actions.borrow());
         assert!(
             buttons_labeled(&harness, "feature").is_empty(),
-            "{} opened the menu\n{}",
-            sync_name(kind),
+            "{case:?}: the menu opened\n{}",
             button_dump(&harness)
         );
     }

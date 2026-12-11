@@ -25,7 +25,7 @@ use super::icons::{self, Icon};
 use super::terminal;
 use super::theme::{self, Palette};
 use super::widgets;
-use super::{Action, ListedBranch, OpenedRepo, SyncKind};
+use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind};
 
 const LANE_DOT: f32 = 8.0;
 /// Each sidebar's default share of the window, so the history keeps a fair
@@ -106,6 +106,11 @@ pub fn show(
                             false,
                             "Switching…",
                         ),
+                        // The folder being opened replaces this repository when
+                        // it lands, and a command started now would run on.
+                        None if state.busy => {
+                            (false, false, FOLDER_BUSY, FOLDER_BUSY, false, FOLDER_BUSY)
+                        }
                         None => (
                             offer.fetch_branch.is_some(),
                             offer.pull,
