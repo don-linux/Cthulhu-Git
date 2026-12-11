@@ -981,22 +981,9 @@ fn session_of(pid: u32) -> Option<i32> {
 
 #[cfg(target_os = "linux")]
 fn processes_in_session(session: i32) -> Vec<u32> {
-    let mut pids = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return pids;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        if session_of(pid) == Some(session) {
-            pids.push(pid);
-        }
-    }
-    pids
+    cthulhu_git::git::proc_pids()
+        .filter(|&pid| session_of(pid) == Some(session))
+        .collect()
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]

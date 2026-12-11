@@ -152,27 +152,24 @@ fn is_descendant(start: u32, root: u32, ppids: &HashMap<u32, u32>) -> bool {
     false
 }
 
+/// The pids listed in `/proc`. Lazy, so a caller reads each process right
+/// after its entry is listed, not after the whole directory.
+#[cfg(target_os = "linux")]
+pub fn proc_pids() -> impl Iterator<Item = u32> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok()?.parse().ok())
+}
+
 /// `comm` in `/proc/<pid>/stat` can contain parentheses, so the parent pid is
 /// the `PPid:` line of `status` instead.
 #[cfg(target_os = "linux")]
 fn snapshot_ppids() -> HashMap<u32, u32> {
-    let mut ppids = HashMap::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return ppids;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        let Some(ppid) = ppid_from_status(pid) else {
-            continue;
-        };
-        ppids.insert(pid, ppid);
-    }
-    ppids
+    proc_pids()
+        .filter_map(|pid| Some((pid, ppid_from_status(pid)?)))
+        .collect()
 }
 
 #[cfg(target_os = "linux")]

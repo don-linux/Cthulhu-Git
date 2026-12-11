@@ -37,6 +37,8 @@ pub use log::{
     CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, Person,
     SHORT_OID_LEN, commit_hover, email_key, file_diff, latest_commit, parse_co_authors, short_oid,
 };
+#[cfg(target_os = "linux")]
+pub use reap::proc_pids;
 pub use reap::reap_process_tree;
 pub use remotes::{Remote, remotes};
 pub use repo::{Head, RepoInfo, inspect, still_holds_a_repository};
