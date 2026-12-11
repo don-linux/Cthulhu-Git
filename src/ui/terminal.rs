@@ -1193,7 +1193,7 @@ pub fn show(
 
     adopt_starting(terminal);
     if terminal.is_none() {
-        *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics));
+        *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics, user_shell));
         adopt_starting(terminal);
     }
     if matches!(terminal, Some(Terminal::Starting(_))) {
@@ -1284,7 +1284,7 @@ pub fn show(
         Some(Terminal::Starting(_)) | None => {}
     }
     if restart {
-        *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics));
+        *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics, user_shell));
     }
     left
 }
@@ -1315,7 +1315,14 @@ fn user_shell() -> Result<ShellArgv, String> {
     )
 }
 
-fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
+/// `shell` runs on the worker: the app passes [`user_shell`], which reads
+/// `/etc/passwd`.
+fn begin_shell(
+    ctx: &egui::Context,
+    cwd: &Path,
+    metrics: &Metrics,
+    shell: impl FnOnce() -> Result<ShellArgv, String> + Send + 'static,
+) -> Terminal {
     if let Err(message) = ensure_cwd(cwd) {
         return Terminal::Exited { message };
     }
@@ -1323,8 +1330,7 @@ fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
     let ctx = ctx.clone();
     let cwd = cwd.to_path_buf();
     let metrics = metrics.clone();
-    let started =
-        move || user_shell().and_then(|argv| ShellSession::spawn(&cwd, &ctx, &metrics, argv));
+    let started = move || shell().and_then(|argv| ShellSession::spawn(&cwd, &ctx, &metrics, argv));
     thread::spawn(move || match started() {
         Ok((session, closer)) => {
             // A dropped receiver means the repository closed first. Drop the
@@ -3436,6 +3442,12 @@ END
                     let metrics = metrics(ui, strip.rect);
                     strip.cell = Vec2::new(metrics.cell_w, metrics.cell_h);
                     let palette = super::super::theme::DEFAULT_THEME.palette;
+                    // Not the developer's shell: zsh with no startup file
+                    // drops the first key typed before its prompt is up.
+                    if strip.terminal.is_none() {
+                        let shell = || Ok(plain_sh());
+                        strip.terminal = Some(begin_shell(ui.ctx(), &cwd, &metrics, shell));
+                    }
                     show(ui, &mut strip.terminal, &cwd, strip.view_id, &palette, true);
                 },
                 strip,
