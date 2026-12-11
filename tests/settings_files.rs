@@ -53,6 +53,13 @@ fn pid_temp_path(path: &Path) -> PathBuf {
     path.with_extension(format!("json.{}.tmp", std::process::id()))
 }
 
+#[cfg(unix)]
+fn plant_symlink(target: &Path, link: &Path) {
+    fs::create_dir_all(link.parent().expect("parent")).expect("parent");
+    symlink(target, link).expect("symlink");
+    assert_eq!(fs::read_link(link).expect("readlink"), target);
+}
+
 #[track_caller]
 fn assert_parse(error: &SettingsError) {
     assert!(matches!(error, SettingsError::Parse(..)), "{error:?}");
@@ -204,84 +211,72 @@ fn a_corrupt_or_mistyped_file_is_a_parse_error_left_as_is() {
     }
 }
 
-/// Contract for a `settings.json` that is a symlink:
-/// `save_to` may replace the symlink (rename does not follow links) but must
-/// not write through it. A target outside the config directory keeps its
-/// original bytes, the save succeeds, and `load_from` on the settings path
-/// returns the settings that were just saved.
-#[cfg(unix)]
+/// Whatever a save finds at the settings path or at its
+/// `settings.json.<pid>.tmp`, it creates the folders, replaces that entry and
+/// leaves only `settings.json`, which loads what was saved. A symlink is
+/// replaced, never written through (rename does not follow links), so a
+/// target outside the config directory keeps its bytes.
 #[test]
-fn saving_replaces_a_settings_symlink_without_writing_through_it() {
-    let config = temp_dir();
+fn a_save_replaces_what_it_finds_without_writing_through_it() {
+    /// Plants something before the save, given the settings path and the target.
+    type Plant = fn(&Path, &Path);
     let outside = temp_dir();
-    let path = config.path().join(FILE_NAME);
     let target = outside.path().join("precious.txt");
     let original = b"precious-outside-target\n";
     assert!(target.is_absolute());
-    assert!(!target.starts_with(config.path()));
     fs::write(&target, original).expect("target");
-    symlink(&target, &path).expect("symlink");
-    assert_eq!(fs::read_link(&path).expect("readlink"), target);
-
-    let mut settings = Settings {
-        theme: Some("abyss".to_owned()),
-        ..Settings::default()
-    };
-    settings.remember_repository(Path::new("/src/rlyeh"));
-
-    let result = settings.save_to(&path);
     assert_eq!(
-        fs::read(&target).expect("target after save"),
-        original,
-        "save_to must not modify a symlink target outside the config directory"
+        pid_temp_path(Path::new(FILE_NAME)),
+        Path::new(&format!("settings.json.{}.tmp", std::process::id()))
     );
-    result.expect("save replaces the settings symlink");
-    assert_eq!(Settings::load_from(&path).expect("load"), settings);
-}
+    let rows: &[(&str, Plant)] = &[
+        ("nothing, not even the folder", |_, _| {}),
+        ("an older settings file", |path, _| write_bytes(path, b"{}")),
+        ("a stale temp file", |path, _| {
+            write_bytes(&pid_temp_path(path), b"STALE-TEMP-NOT-JSON");
+        }),
+        #[cfg(unix)]
+        ("a symlink at the settings path", |path, target| {
+            plant_symlink(target, path);
+        }),
+        #[cfg(unix)]
+        ("a symlink at the temp path", |path, target| {
+            plant_symlink(target, &pid_temp_path(path));
+        }),
+    ];
+    for (case, plant) in rows {
+        let config = temp_dir();
+        let path = settings_path(&config);
+        assert!(!target.starts_with(config.path()));
+        plant(&path, &target);
+        let mut settings = Settings {
+            theme: Some("abyss".to_owned()),
+            ..Settings::default()
+        };
+        settings.remember_repository(Path::new("/src/rlyeh"));
 
-/// A stale `settings.json.<pid>.tmp` that points outside the config directory
-/// must not be opened with follow-and-truncate. Save still replaces that
-/// temp entry, leaves no temp file, and the settings path loads the new value.
-#[cfg(unix)]
-#[test]
-fn saving_never_follows_a_planted_temp_symlink() {
-    let config = temp_dir();
-    let outside = temp_dir();
-    let path = config.path().join(FILE_NAME);
-    let target = outside.path().join("precious.txt");
-    let original = b"precious-outside-target\n";
-    assert!(target.is_absolute());
-    assert!(!target.starts_with(config.path()));
-    fs::write(&target, original).expect("target");
-
-    let tmp = pid_temp_path(&path);
-    assert_eq!(
-        tmp.file_name().and_then(|name| name.to_str()),
-        Some(format!("settings.json.{}.tmp", std::process::id())).as_deref()
-    );
-    symlink(&target, &tmp).expect("temp symlink");
-    assert!(
-        fs::symlink_metadata(&tmp)
-            .expect("temp meta")
-            .file_type()
-            .is_symlink()
-    );
-
-    let mut settings = Settings {
-        theme: Some("abyss".to_owned()),
-        ..Settings::default()
-    };
-    settings.remember_repository(Path::new("/src/rlyeh"));
-
-    let result = settings.save_to(&path);
-    assert_eq!(
-        fs::read(&target).expect("target after save"),
-        original,
-        "save_to followed the temp symlink and modified a file outside the config directory"
-    );
-    result.expect("stale temp symlink is replaced and save succeeds");
-    assert!(!tmp.exists(), "temp path must not remain");
-    assert_eq!(Settings::load_from(&path).expect("load"), settings);
+        let result = settings.save_to(&path);
+        assert_eq!(
+            fs::read(&target).expect("target after save"),
+            original,
+            "{case:?}: save_to modified a symlink target outside the config directory"
+        );
+        result.unwrap_or_else(|error| panic!("{case:?}: {error}"));
+        assert!(
+            !pid_temp_path(&path).exists(),
+            "{case:?}: temp path must not remain"
+        );
+        assert_eq!(
+            entry_names(path.parent().expect("parent")),
+            vec![FILE_NAME.to_owned()],
+            "{case:?}"
+        );
+        assert_eq!(
+            Settings::load_from(&path).expect("load"),
+            settings,
+            "{case:?}"
+        );
+    }
 }
 
 #[test]
@@ -347,26 +342,6 @@ fn a_read_only_folder_is_a_write_error() {
         !pid_temp_path(&path).exists(),
         "failed save must not leave a temp file"
     );
-}
-
-#[test]
-fn a_stale_temp_file_does_not_block_a_save() {
-    let dir = temp_dir();
-    let path = settings_path(&dir);
-    let parent = path.parent().expect("parent");
-    fs::create_dir_all(parent).expect("parent");
-    let tmp = pid_temp_path(&path);
-    fs::write(&tmp, b"STALE-TEMP-NOT-JSON").expect("stale temp");
-
-    let mut settings = Settings::default();
-    settings.remember_repository(Path::new("/src/rlyeh"));
-    settings
-        .save_to(&path)
-        .expect("save over a stale temp file");
-
-    assert!(!tmp.exists(), "temp file must not remain");
-    assert_eq!(entry_names(parent), vec![FILE_NAME.to_owned()]);
-    assert_eq!(Settings::load_from(&path).expect("load"), settings);
 }
 
 #[test]

@@ -460,27 +460,6 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_creates_folders_and_leaves_no_temp_file() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        let mut settings = Settings {
-            theme: Some("abyss".to_owned()),
-            ..Settings::default()
-        };
-        settings.remember_repository(Path::new("/src/rlyeh"));
-
-        settings.save_to(&path).expect("save");
-        settings.save_to(&path).expect("save over an existing file");
-
-        assert_eq!(Settings::load_from(&path).expect("load"), settings);
-        let files: Vec<_> = fs::read_dir(path.parent().expect("parent"))
-            .expect("read dir")
-            .map(|entry| entry.expect("entry").file_name())
-            .collect();
-        assert_eq!(files, [FILE_NAME]);
-    }
-
-    #[test]
     fn missing_and_unknown_fields_are_tolerated() {
         let dir = TempDir::new().expect("temp dir");
         let path = settings_path(&dir);
