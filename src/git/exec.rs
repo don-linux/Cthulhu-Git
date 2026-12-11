@@ -462,28 +462,9 @@ fn read_capped(mut reader: impl Read, limit: usize, exceeded_flag: &AtomicBool) 
     let mut bytes = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
+        // A full buffer still reads once more: EOF there is output exactly at
+        // the limit, and any byte is past it.
         let room = limit.saturating_sub(bytes.len());
-        if room == 0 {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(_) => {
-                    exceeded_flag.store(true, Ordering::Relaxed);
-                    return CappedRead {
-                        bytes,
-                        exceeded: true,
-                        error: None,
-                    };
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    return CappedRead {
-                        bytes,
-                        exceeded: false,
-                        error: Some(error),
-                    };
-                }
-            }
-        }
         let read = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
