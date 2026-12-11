@@ -47,6 +47,7 @@ printf 'git version %s\n' "$version"
 
 const CHILD_CWD_VAR: &str = "CTHULHU_DISCOVER_CHILD_CWD";
 const CHILD_PATH_GIT_VAR: &str = "CTHULHU_DISCOVER_CHILD_PATH_GIT";
+const CHILD_OVERRIDE_VAR: &str = "CTHULHU_DISCOVER_CHILD_OVERRIDE";
 
 fn shared_script() -> &'static Path {
     static SCRIPT_PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -123,29 +124,30 @@ fn override_takes_priority_over_path() {
     assert_eq!(git.version.raw, "2.30.1");
 }
 
+/// (what the pinned git answers, the error discovery returns).
 #[test]
-fn too_old_override_is_rejected() {
+fn an_override_without_a_usable_version_is_rejected() {
+    type Expected = fn(&GitError) -> bool;
+    assert_eq!(GitVersion::parse("this is not git version output\n"), None);
+    assert_eq!(GitVersion::parse("\u{fffd}\n"), None);
+    let cases: [(&str, Expected); 3] = [
+        (
+            "2.14.1",
+            |error| matches!(error, GitError::TooOld(version) if version.numbers() == (2, 14, 1)),
+        ),
+        ("broken", |error| matches!(error, GitError::Command { .. })),
+        ("garbage", |error| {
+            matches!(error, GitError::Rejected { .. })
+        }),
+    ];
     let tmp = temp();
-    let pinned = fake(tmp.path(), "git", "2.14.1");
-    let mut inputs = inputs(&[], Vec::new());
-    inputs.override_path = Some(pinned.into());
-
-    let error = discover_with(&inputs).expect_err("too old");
-    assert!(
-        matches!(&error, GitError::TooOld(version) if version.numbers() == (2, 14, 1)),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn broken_override_reports_the_failure() {
-    let tmp = temp();
-    let pinned = fake(tmp.path(), "git", "broken");
-    let mut inputs = inputs(&[], Vec::new());
-    inputs.override_path = Some(pinned.into());
-
-    let error = discover_with(&inputs).expect_err("broken");
-    assert!(matches!(&error, GitError::Command { .. }), "{error:?}");
+    for (answer, expected) in cases {
+        let pinned = fake(&tmp.path().join(answer), "git", answer);
+        let mut inputs = inputs(&[], Vec::new());
+        inputs.override_path = Some(pinned.into());
+        let error = discover_with(&inputs).expect_err(answer);
+        assert!(expected(&error), "{answer}: {error:?}");
+    }
 }
 
 #[test]
@@ -228,7 +230,7 @@ fn child_path(path_git_dir: &Path) -> OsString {
     path
 }
 
-fn reexec_child(test_name: &str, cwd: &Path, path_git_dir: &Path) -> std::process::Output {
+fn reexec_child(relative: &str, cwd: &Path, path_git_dir: &Path) -> std::process::Output {
     #[expect(
         clippy::disallowed_methods,
         reason = "this program is not git; repository commands are built in git::exec"
@@ -236,11 +238,12 @@ fn reexec_child(test_name: &str, cwd: &Path, path_git_dir: &Path) -> std::proces
     Command::new(env::current_exe().expect("test binary"))
         .args([
             "--exact",
-            test_name,
+            "child_relative_override_runs_the_git_in_the_start_directory",
             "--include-ignored",
             "--nocapture",
             "--test-threads=1",
         ])
+        .env(CHILD_OVERRIDE_VAR, relative)
         .env(CHILD_CWD_VAR, cwd)
         .env(CHILD_PATH_GIT_VAR, path_git_dir)
         // `Command::new("git")` searches the process PATH, not DiscoverInputs.
@@ -252,42 +255,37 @@ fn reexec_child(test_name: &str, cwd: &Path, path_git_dir: &Path) -> std::proces
         .expect("spawn child test")
 }
 
-/// Bare `git` has no slash. Discovery anchors it to the directory it runs in,
-/// so the executable there (`2.43.0`) wins over a different git on PATH, and
-/// the stored program is absolute.
+/// Bare `git` has no slash. Discovery anchors it, like `./git`, to the
+/// directory it runs in, so the executable there (`2.43.0`) wins over a
+/// different git on PATH, and the stored program is absolute.
 #[test]
-fn a_bare_override_runs_the_git_in_the_start_directory() {
+fn a_relative_override_runs_the_git_in_the_start_directory() {
     let tmp = temp();
     let cwd = tmp.path().join("cwd");
     let path_dir = tmp.path().join("path");
     fake(&cwd, "git", "2.43.0");
     fake(&path_dir, "git", "2.40.0");
 
-    let output = reexec_child(
-        "child_bare_override_runs_the_git_in_the_start_directory",
-        &cwd,
-        &path_dir,
-    );
-    assert_child_ok(&output, "bare relative override");
+    for relative in ["git", "./git"] {
+        let output = reexec_child(relative, &cwd, &path_dir);
+        assert_child_ok(&output, &format!("CTHULHU_GIT={relative}"));
+    }
 }
 
 #[test]
-#[ignore = "helper run by a_bare_override_runs_the_git_in_the_start_directory; chdir is not allowed in the parent test process"]
-fn child_bare_override_runs_the_git_in_the_start_directory() {
+#[ignore = "helper run by a_relative_override_runs_the_git_in_the_start_directory; chdir is not allowed in the parent test process"]
+fn child_relative_override_runs_the_git_in_the_start_directory() {
     let Some(cwd) = env::var_os(CHILD_CWD_VAR) else {
         return;
     };
     let path_dir = env::var_os(CHILD_PATH_GIT_VAR).expect("PATH git dir");
+    let relative = env::var_os(CHILD_OVERRIDE_VAR).expect("relative override");
     env::set_current_dir(&cwd).expect("chdir");
 
-    let git = discover_with(&DiscoverInputs {
-        override_path: Some(OsString::from("git")),
-        path_var: Some(path_dir),
-        exe_name: "git",
-        fallbacks: Vec::new(),
-        skip_paths: Vec::new(),
-    })
-    .expect("bare relative override");
+    let mut inputs = inputs(&[], Vec::new());
+    inputs.override_path = Some(relative.clone());
+    inputs.path_var = Some(path_dir);
+    let git = discover_with(&inputs).expect("relative override");
 
     assert!(
         git.path.is_absolute(),
@@ -296,58 +294,14 @@ fn child_bare_override_runs_the_git_in_the_start_directory() {
     );
     assert_eq!(
         dunce::canonicalize(&git.path).expect("canon stored"),
-        dunce::canonicalize(Path::new("git")).expect("canon cwd git")
+        dunce::canonicalize(Path::new(&relative)).expect("canon cwd git")
     );
     assert_eq!(
         git.version.raw,
         "2.43.0",
-        "bare CTHULHU_GIT=git must run the git in the directory where it was discovered (2.43.0), not the different git on PATH (2.40.0); got {} from {}",
+        "CTHULHU_GIT={relative:?} must run the git in the directory where it was discovered (2.43.0), not the different git on PATH (2.40.0); got {} from {}",
         git.version.raw,
         git.path.display()
-    );
-}
-
-/// A relative override that contains a slash is anchored to the directory
-/// where discovery runs, then stored absolute.
-#[test]
-fn a_relative_override_runs_the_git_under_the_start_directory() {
-    let tmp = temp();
-    let cwd = tmp.path().join("cwd");
-    let path_dir = tmp.path().join("path");
-    fake(&cwd, "git", "2.43.0");
-    fake(&path_dir, "git", "2.40.0");
-
-    let output = reexec_child(
-        "child_relative_override_runs_the_git_under_the_start_directory",
-        &cwd,
-        &path_dir,
-    );
-    assert_child_ok(&output, "slash relative override");
-}
-
-#[test]
-#[ignore = "helper run by a_relative_override_runs_the_git_under_the_start_directory; chdir is not allowed in the parent test process"]
-fn child_relative_override_runs_the_git_under_the_start_directory() {
-    let Some(cwd) = env::var_os(CHILD_CWD_VAR) else {
-        return;
-    };
-    let path_dir = env::var_os(CHILD_PATH_GIT_VAR).expect("PATH git dir");
-    env::set_current_dir(&cwd).expect("chdir");
-
-    let git = discover_with(&DiscoverInputs {
-        override_path: Some(OsString::from("./git")),
-        path_var: Some(path_dir),
-        exe_name: "git",
-        fallbacks: Vec::new(),
-        skip_paths: Vec::new(),
-    })
-    .expect("slash relative override");
-
-    assert_eq!(git.version.raw, "2.43.0", "{git:?}");
-    assert!(git.path.is_absolute(), "{}", git.path.display());
-    assert_eq!(
-        dunce::canonicalize(&git.path).expect("canon stored"),
-        dunce::canonicalize(Path::new("./git")).expect("canon cwd git")
     );
 }
 
@@ -448,20 +402,4 @@ fn a_silent_git_on_path_is_skipped_for_the_next_one() {
         }
     }
     drop(tmp);
-}
-
-#[test]
-fn garbage_version_output_is_rejected() {
-    assert_eq!(GitVersion::parse("this is not git version output\n"), None);
-    assert_eq!(GitVersion::parse("\u{fffd}\n"), None);
-
-    let tmp = temp();
-    let pinned = fake(tmp.path(), "git", "garbage");
-    let mut inputs = inputs(&[], Vec::new());
-    inputs.override_path = Some(pinned.into());
-    let error = discover_with(&inputs).expect_err("garbage stdout must be an error");
-    assert!(
-        matches!(error, GitError::Rejected { .. }),
-        "garbage stdout must be Rejected, not a panic or another variant: {error:?}"
-    );
 }
