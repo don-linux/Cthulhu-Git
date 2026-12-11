@@ -554,6 +554,28 @@ mod tests {
         }
     }
 
+    /// A desktop launcher can start the app with no `PATH` at all; the
+    /// distribution's git is still found where packages install it.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn without_a_path_the_distribution_git_is_still_found() {
+        let found = discover_with(&DiscoverInputs {
+            override_path: None,
+            path_var: None,
+            exe_name: "git",
+            fallbacks: platform_fallbacks(),
+            skip_paths: Vec::new(),
+        })
+        .expect("git in /usr/bin or /usr/local/bin");
+        assert!(
+            ["/usr/bin/git", "/usr/local/bin/git"]
+                .iter()
+                .any(|known| found.path == Path::new(known)),
+            "{}",
+            found.path.display()
+        );
+    }
+
     #[test]
     fn from_env_skips_usr_bin_git_only_on_macos() {
         let skips = path_skips_from_env();
