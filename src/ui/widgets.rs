@@ -118,14 +118,19 @@ pub fn secondary_button(ui: &mut Ui, text: &str, icon: Option<Icon>, enabled: bo
 /// Scrolls the control that Tab just focused into view. egui does this for a
 /// `TextEdit` only, so Tab could move the focus below a scroll area's edge.
 /// Call it last inside a scroll area's contents. A control already in view,
-/// or one focused by a click, does not move.
+/// one focused by a click, or one outside this scroll area does not move.
 pub fn reveal_focus(ui: &Ui) {
     let Some(id) = ui.memory(egui::Memory::focused) else {
         return;
     };
+    // The contents reach past the visible part, under the bars around it. A
+    // control of this scroll area is clipped to that part, or hidden; a bar's
+    // control is seen outside it.
     if let Some(response) = ui.ctx().read_response(id)
         && response.gained_focus()
         && ui.min_rect().intersects(response.rect)
+        && (!response.interact_rect.is_positive()
+            || ui.clip_rect().contains_rect(response.interact_rect))
     {
         response.scroll_to_me(None);
     }
@@ -277,7 +282,7 @@ mod tests {
     use cthulhu_git::git::{CommitFile, Head, Person};
     use eframe::egui;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{self, Queryable};
+    use egui_kittest::kittest::{self, NodeT, Queryable};
 
     use crate::ui::home::tests::idle_home;
     use crate::ui::test_support::{
@@ -314,6 +319,14 @@ mod tests {
 
     /// egui scrolls a focused text field into view, and nothing else. Tab
     /// through every control: each one, once focused, is inside the window.
+    /// Where each node is drawn, by its id in the accessibility tree.
+    fn node_rects(harness: &Harness<'_, ()>) -> HashMap<egui::accesskit::NodeId, egui::Rect> {
+        harness
+            .query_all(kittest::by().predicate(|node| node.bounding_box().is_some()))
+            .map(|node| (node.accesskit_node().locate().0, node.rect()))
+            .collect()
+    }
+
     #[test]
     fn tab_keeps_the_focused_control_in_the_window() {
         let files: Vec<_> = (1..=60)
@@ -383,6 +396,30 @@ mod tests {
             );
         });
 
+        // The branch menu lists more than its 60% of the window's height.
+        let mut menu_branches = vec![listed_branch("main", true)];
+        menu_branches
+            .extend((1..60).map(|index| listed_branch(&format!("topic-{index:02}"), false)));
+        let mut menu_repo = repo_at("menu", Head::Branch("main".to_owned()), menu_branches);
+        let mut menu = Harness::builder()
+            .with_size(egui::Vec2::new(1600.0, 400.0))
+            .with_pixels_per_point(PIXELS_PER_POINT)
+            .build_ui(move |ui| {
+                let _ = show_repo(ui, &mut menu_repo, false, false, false);
+            });
+        menu.step();
+        let branch_button = menu
+            .query_all_by_role_and_label(egui::accesskit::Role::Button, "main")
+            .max_by(|one, other| one.rect().center().y.total_cmp(&other.rect().center().y))
+            .expect("the branch button");
+        branch_button.click();
+        menu.step();
+        menu.step();
+        assert!(
+            menu.query_all_by_label("topic-59").next().is_some(),
+            "the branch menu did not open"
+        );
+
         let cases = [
             ("Settings", settings),
             ("Home with 12 recents", home(WINDOW_SIZE)),
@@ -392,6 +429,7 @@ mod tests {
             ),
             ("60 branches and a commit by 8 people", repository),
             ("a commit of 60 files", modal),
+            ("the branch menu with 60 branches", menu),
         ];
         for (case, mut harness) in cases {
             harness.step();
@@ -406,6 +444,7 @@ mod tests {
             assert!(below > 0, "{case}: every control starts in view");
             let mut seen = Vec::new();
             for press in 1..=200 {
+                let before = node_rects(&harness);
                 harness.key_press(egui::Key::Tab);
                 harness.step();
                 harness.step();
@@ -417,23 +456,53 @@ mod tests {
                     break;
                 }
                 seen.push(id);
-                // The scroll is animated: give it half a second of frames.
-                let rect = |harness: &Harness<'_, ()>| {
-                    harness
-                        .ctx
-                        .read_response(id)
-                        .map_or(egui::Rect::NOTHING, |response| response.rect)
+                // A control focused where it stands scrolls nothing else: no
+                // node is carried off at its own size.
+                let after = node_rects(&harness);
+                let focused = harness
+                    .query_all(kittest::by().predicate(|_| true))
+                    .find(egui_kittest::Node::is_focused)
+                    .map(|node| node.accesskit_node().locate().0);
+                if let Some(focused) = focused
+                    && before.contains_key(&focused)
+                    && before.get(&focused) == after.get(&focused)
+                {
+                    let moved = before
+                        .iter()
+                        .filter(|(node, rect)| {
+                            after
+                                .get(node)
+                                .is_some_and(|now| now.min != rect.min && now.size() == rect.size())
+                        })
+                        .count();
+                    assert_eq!(
+                        moved, 0,
+                        "{case}: Tab {press} focused a control in place and scrolled {moved} others"
+                    );
+                }
+                // In the window, and not cut by the top or bottom edge of its
+                // list. The scroll is animated: give it half a second of frames.
+                let shown = |harness: &Harness<'_, ()>| {
+                    harness.ctx.read_response(id).is_some_and(|response| {
+                        let (whole, seen) = (response.rect, response.interact_rect);
+                        window.contains_rect(whole)
+                            && seen.min.y <= whole.min.y + 0.5
+                            && seen.max.y >= whole.max.y - 0.5
+                    })
                 };
                 for _ in 0..30 {
-                    if window.contains_rect(rect(&harness)) {
+                    if shown(&harness) {
                         break;
                     }
                     harness.step();
                 }
                 assert!(
-                    window.contains_rect(rect(&harness)),
-                    "{case}: Tab {press} focused a control at {:?}, outside {window:?}",
-                    rect(&harness)
+                    shown(&harness),
+                    "{case}: Tab {press} focused a control showing {:?}, outside {window:?} or cut by its list's edge",
+                    harness
+                        .ctx
+                        .read_response(id)
+                        .map(|response| response.interact_rect)
                 );
             }
         }

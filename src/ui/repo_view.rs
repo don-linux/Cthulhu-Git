@@ -970,6 +970,7 @@ fn pick_branch(ui: &mut Ui, repo: &OpenedRepo) -> Option<String> {
                     chosen = Some(listed.branch.name.clone());
                 }
             }
+            widgets::reveal_focus(ui);
         });
     chosen
 }
