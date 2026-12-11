@@ -1464,23 +1464,28 @@ fn fork_graph() -> HistoryGraph {
             commit(2, "mid main", &[4]),
             commit(4, "base", &[]),
         ],
-        &[
-            GraphTip {
-                name: "main".to_owned(),
-                oid: format!("{:040x}", 1),
-                color: 0,
-                principal: true,
-                current: true,
-            },
-            GraphTip {
-                name: "feature".to_owned(),
-                oid: format!("{:040x}", 3),
-                color: 3,
-                principal: false,
-                current: false,
-            },
-        ],
+        &main_and_feature(3),
     )
+}
+
+/// `main` on commit 1, current, and `feature` on its own color at `feature`.
+fn main_and_feature(feature: u32) -> [GraphTip; 2] {
+    [
+        GraphTip {
+            name: "main".to_owned(),
+            oid: format!("{:040x}", 1),
+            color: 0,
+            principal: true,
+            current: true,
+        },
+        GraphTip {
+            name: "feature".to_owned(),
+            oid: format!("{feature:040x}"),
+            color: 3,
+            principal: false,
+            current: false,
+        },
+    ]
 }
 
 fn history_chip_center(harness: &Harness<'_, Screen>, name: &str) -> Pos2 {
@@ -1562,25 +1567,7 @@ fn feature_above_a_long_main() -> HistoryGraph {
         commits.push(commit(id, "on main", Some(id + 1)));
     }
     commits.push(commit(30, "root", None));
-    layout_graph(
-        &commits,
-        &[
-            GraphTip {
-                name: "main".to_owned(),
-                oid: format!("{:040x}", 1),
-                color: 0,
-                principal: true,
-                current: true,
-            },
-            GraphTip {
-                name: "feature".to_owned(),
-                oid: format!("{:040x}", 100),
-                color: 3,
-                principal: false,
-                current: false,
-            },
-        ],
-    )
+    layout_graph(&commits, &main_and_feature(100))
 }
 
 #[test]
