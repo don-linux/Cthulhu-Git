@@ -77,17 +77,7 @@ fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, Git
 const GLANCE_FORMAT: &str = "--format=%ad%x1f%s";
 
 fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
-    if stdout.is_empty() {
-        return None;
-    }
-    let mut record = stdout.to_vec();
-    if record.last() == Some(&b'\n') {
-        record.pop();
-        if record.last() == Some(&b'\r') {
-            record.pop();
-        }
-    }
-    let parts = log::split_fields(&record, 2)?;
+    let parts = log::split_fields(log::trim_record_end(stdout), 2)?;
     let when = parts[0];
     let subject = parts[1];
     if !is_local_stamp(when) {
@@ -116,33 +106,19 @@ fn is_local_stamp(stamp: &[u8]) -> bool {
 }
 
 fn parse_divergence(stdout: &[u8]) -> Option<Divergence> {
-    let mut record = stdout.to_vec();
-    if record.last() == Some(&b'\n') {
-        record.pop();
-        if record.last() == Some(&b'\r') {
-            record.pop();
-        }
-    }
+    let record = log::trim_record_end(stdout);
     if record.is_empty() || record.contains(&b'\n') || record.contains(&b'\r') {
         return None;
     }
-    let text = std::str::from_utf8(&record).ok()?;
+    let text = std::str::from_utf8(record).ok()?;
     let (ahead, behind) = text.split_once('\t')?;
     if ahead.is_empty() || behind.is_empty() || behind.contains('\t') {
         return None;
     }
     Some(Divergence {
-        ahead: count(ahead)?,
-        behind: count(behind)?,
+        ahead: log::count(ahead)?,
+        behind: log::count(behind)?,
     })
-}
-
-/// Digits only. `str::parse` accepts `+5`, which is not a count git prints.
-fn count(text: &str) -> Option<u64> {
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
 }
 
 #[cfg(test)]

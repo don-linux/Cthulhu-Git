@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::exec::{Git, GitError};
-use super::log::{Person, UTF8_OUTPUT, author_and_co_authors};
+use super::log::{Person, UTF8_OUTPUT, author_and_co_authors, single_value};
 
 /// Between the subject and the trailer block: a different byte from the
 /// field separator, so a unit separator in either one stays put.
@@ -153,26 +153,15 @@ struct ExtraParent {
 pub fn head_commit_oid(git: &Git, root: &Path) -> Result<String, GitError> {
     let args = ["rev-parse", "--verify", "HEAD"];
     let output = git.require_ok(root, &args)?;
-    parse_oid(&output.stdout).ok_or_else(|| {
-        super::exec::rejected(
-            &format!("git {}", args.join(" ")),
-            "unrecognized rev-parse output",
-        )
-    })
-}
-
-fn parse_oid(stdout: &[u8]) -> Option<String> {
-    let mut bytes = stdout.to_vec();
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_hexdigit) {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    single_value(&output.stdout)
+        .filter(|oid| is_oid(oid))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            super::exec::rejected(
+                &format!("git {}", args.join(" ")),
+                "unrecognized rev-parse output",
+            )
+        })
 }
 
 /// Checked branches, in sidebar order, plus detached `HEAD`.

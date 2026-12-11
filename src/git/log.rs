@@ -25,6 +25,30 @@ pub(crate) fn split_fields(record: &[u8], count: usize) -> Option<Vec<&[u8]>> {
     Some(fields)
 }
 
+/// `stdout` without the newline git ends a record with, and the CR before
+/// that newline. A CR or LF anywhere else stays in the record.
+pub(crate) fn trim_record_end(stdout: &[u8]) -> &[u8] {
+    match stdout.strip_suffix(b"\n") {
+        Some(record) => record.strip_suffix(b"\r").unwrap_or(record),
+        None => stdout,
+    }
+}
+
+/// The one value a plumbing command prints, without a trailing LF and then
+/// without a trailing CR. `None` when the value is not UTF-8.
+pub(crate) fn single_value(stdout: &[u8]) -> Option<&str> {
+    let value = stdout.strip_suffix(b"\n").unwrap_or(stdout);
+    std::str::from_utf8(value.strip_suffix(b"\r").unwrap_or(value)).ok()
+}
+
+/// Digits only. `str::parse` accepts `+5`, which is not a count git prints.
+pub(crate) fn count(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// The author after and before `.mailmap`, written `%aN<%aE>%an<%ae>` and
 /// followed by a [`FIELD_SEPARATOR`], then the bytes after that separator.
 /// git ends a name at its first `<` and an address at its first `>`, so
@@ -264,18 +288,7 @@ pub(crate) fn head_commit<T>(
 /// the fixed fields, the first record separator ends the trailer block, and
 /// the rest is the message, so separators inside the message are kept.
 pub(crate) fn parse_commit_detail(stdout: &[u8]) -> Option<CommitDetail> {
-    if stdout.is_empty() {
-        return None;
-    }
-    let mut record = stdout.to_vec();
-    if record.last() == Some(&b'\n') {
-        record.pop();
-        if record.last() == Some(&b'\r') {
-            record.pop();
-        }
-    }
-
-    let parts = split_fields(&record, 2)?;
+    let parts = split_fields(trim_record_end(stdout), 2)?;
     let oid = parts[0];
     let (identity, rest) = split_idents(parts[1])?;
     let parts = split_fields(rest, 2)?;

@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use super::exec::{Git, GitError};
+use super::log::{self, count};
 use super::repo::Head;
 
 const FIELD_SEPARATOR: u8 = 0x1f;
@@ -110,17 +111,7 @@ fn commit_count(git: &Git, root: &Path, oid: &str) -> Result<u64, GitError> {
 }
 
 fn parse_count(stdout: &[u8]) -> Option<u64> {
-    let mut bytes = stdout.to_vec();
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    std::str::from_utf8(&bytes).ok()?.parse().ok()
+    log::single_value(stdout).and_then(count)
 }
 
 /// `name SEP oid SEP upstream SEP upstream-ref SEP track SEP committer-time`,
@@ -223,14 +214,6 @@ fn parse_ahead_behind(track: &str) -> Option<(u64, u64)> {
         return None;
     }
     Some((0, count(behind)?))
-}
-
-/// Digits only. `str::parse` accepts `+5`, which is not a count git prints.
-fn count(text: &str) -> Option<u64> {
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
 }
 
 fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
