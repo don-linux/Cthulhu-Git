@@ -53,6 +53,36 @@ pub enum HostOs {
     Windows,
 }
 
+/// Why the shell could not start or be stopped. The strip shows it.
+#[derive(Debug, thiserror::Error)]
+pub enum TerminalError {
+    #[error("Could not find PowerShell.")]
+    NoPowerShell,
+    #[cfg(any(windows, test))]
+    #[error("SystemRoot is unset or not absolute.")]
+    NoSystemRoot,
+    #[cfg(any(windows, test))]
+    #[error("taskkill is not at {0}.")]
+    NoTaskkill(String),
+    #[cfg(windows)]
+    #[error("Could not run {program}: {reason}")]
+    Taskkill { program: String, reason: io::Error },
+    #[cfg(windows)]
+    #[error("taskkill exited with {0}")]
+    TaskkillFailed(std::process::ExitStatus),
+    #[cfg(unix)]
+    #[error("Cannot enter {}: {reason}", .path.display())]
+    CannotEnter {
+        path: PathBuf,
+        reason: rustix::io::Errno,
+    },
+    #[cfg(not(unix))]
+    #[error("Cannot enter {}.", .0.display())]
+    NotAFolder(PathBuf),
+    #[error("Could not start the shell: {0}")]
+    Spawn(io::Error),
+}
+
 /// Program and arguments for the PTY child.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellArgv {
@@ -75,7 +105,7 @@ pub fn shell_argv(
     shell: Option<&OsStr>,
     passwd_shell: Option<&str>,
     unset: &[&str],
-) -> Result<ShellArgv, String> {
+) -> Result<ShellArgv, TerminalError> {
     let argv = bare_shell(host, shell, passwd_shell)?;
     if host == HostOs::Windows || unset.is_empty() {
         // Windows `tty::Options.env` cannot drop inherited names.
@@ -105,7 +135,7 @@ fn bare_shell(
     host: HostOs,
     shell: Option<&OsStr>,
     passwd_shell: Option<&str>,
-) -> Result<ShellArgv, String> {
+) -> Result<ShellArgv, TerminalError> {
     if host == HostOs::Windows {
         // `Command` searches the working directory before `PATH`. A bare
         // `powershell.exe` would run a binary planted in the repository.
@@ -184,7 +214,7 @@ fn windows_shell_argv(
     system_root: Option<&str>,
     _comspec: Option<&str>,
     exists: impl Fn(&str) -> bool,
-) -> Result<ShellArgv, String> {
+) -> Result<ShellArgv, TerminalError> {
     let candidates = [
         program_files.map(|root| windows_join(root, r"PowerShell\7\pwsh.exe")),
         system_root
@@ -198,7 +228,7 @@ fn windows_shell_argv(
             });
         }
     }
-    Err("Could not find PowerShell.".to_owned())
+    Err(TerminalError::NoPowerShell)
 }
 
 /// alacritty builds the ConPTY command line by pasting the program in
@@ -231,15 +261,15 @@ fn windows_path_is_absolute(path: &str) -> bool {
 fn windows_taskkill_path(
     system_root: Option<&str>,
     exists: impl Fn(&str) -> bool,
-) -> Result<String, String> {
+) -> Result<String, TerminalError> {
     let Some(root) = system_root.filter(|root| windows_path_is_absolute(root)) else {
-        return Err("SystemRoot is unset or not absolute.".to_owned());
+        return Err(TerminalError::NoSystemRoot);
     };
     let path = windows_join(root, r"System32\taskkill.exe");
     if windows_path_is_absolute(&path) && exists(&path) {
         Ok(path)
     } else {
-        Err(format!("taskkill is not at {path}."))
+        Err(TerminalError::NoTaskkill(path))
     }
 }
 
@@ -316,18 +346,22 @@ fn passwd_shell() -> Option<String> {
     None
 }
 
-fn ensure_cwd(path: &Path) -> Result<(), String> {
+fn ensure_cwd(path: &Path) -> Result<(), TerminalError> {
     #[cfg(unix)]
     {
-        rustix::fs::access(path, rustix::fs::Access::EXEC_OK)
-            .map_err(|error| format!("Cannot enter {}: {error}", path.display()))
+        rustix::fs::access(path, rustix::fs::Access::EXEC_OK).map_err(|reason| {
+            TerminalError::CannotEnter {
+                path: path.to_path_buf(),
+                reason,
+            }
+        })
     }
     #[cfg(not(unix))]
     {
         if path.is_dir() {
             Ok(())
         } else {
-            Err(format!("Cannot enter {}.", path.display()))
+            Err(TerminalError::NotAFolder(path.to_path_buf()))
         }
     }
 }
@@ -460,7 +494,7 @@ pub enum Terminal {
 }
 
 pub(crate) struct StartingShell {
-    rx: Receiver<Result<ShellSession, String>>,
+    rx: Receiver<Result<ShellSession, TerminalError>>,
 }
 
 /// What the keyboard and the pointer leave for later frames.
@@ -618,7 +652,7 @@ impl ShellSession {
         ctx: &egui::Context,
         metrics: &Metrics,
         argv: ShellArgv,
-    ) -> Result<(Self, Closer), String> {
+    ) -> Result<(Self, Closer), TerminalError> {
         let (tx, notices) = mpsc::channel();
         let reaped = Arc::new(AtomicBool::new(false));
         let bridge = Bridge {
@@ -647,11 +681,11 @@ impl ShellSession {
             ..tty::Options::default()
         };
         let size = window_size(metrics, ctx.pixels_per_point());
-        let pty = tty::new(&options, size, 0).map_err(|error| spawn_error(&error))?;
+        let pty = tty::new(&options, size, 0).map_err(TerminalError::Spawn)?;
         let pid = pty_pid(&pty);
         let notices_tx = bridge.tx.clone();
         let event_loop = EventLoop::new(Arc::clone(&term), bridge, pty, false, false)
-            .map_err(|error| spawn_error(&error))?;
+            .map_err(TerminalError::Spawn)?;
         let io = event_loop.channel();
         let join = event_loop.spawn();
         let (stopped_tx, stopped) = mpsc::channel();
@@ -740,10 +774,6 @@ fn term_config() -> TermConfig {
         osc52: Osc52::Disabled,
         ..TermConfig::default()
     }
-}
-
-fn spawn_error(error: &io::Error) -> String {
-    format!("Could not start the shell: {error}")
 }
 
 fn window_size(metrics: &Metrics, pixels_per_point: f32) -> WindowSize {
@@ -975,7 +1005,7 @@ fn processes_in_session(_session: i32) -> Vec<u32> {
 }
 
 #[cfg(windows)]
-fn kill_process_tree(pid: u32) -> Result<(), String> {
+fn kill_process_tree(pid: u32) -> Result<(), TerminalError> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if pid <= 1 {
@@ -996,11 +1026,14 @@ fn kill_process_tree(pid: u32) -> Result<(), String> {
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .status()
-        .map_err(|error| format!("Could not run {program}: {error}"))?;
+        .map_err(|reason| TerminalError::Taskkill {
+            program: program.clone(),
+            reason,
+        })?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("taskkill exited with {status}"))
+        Err(TerminalError::TaskkillFailed(status))
     }
 }
 
@@ -1059,7 +1092,11 @@ fn adopt_starting(terminal: &mut Option<Terminal>) {
     };
     match starting.rx.try_recv() {
         Ok(Ok(session)) => *terminal = Some(Terminal::Live(session)),
-        Ok(Err(message)) => *terminal = Some(Terminal::Exited { message }),
+        Ok(Err(error)) => {
+            *terminal = Some(Terminal::Exited {
+                message: error.to_string(),
+            });
+        }
         Err(TryRecvError::Empty) => {}
         Err(TryRecvError::Disconnected) => {
             *terminal = Some(Terminal::Exited {
@@ -1304,7 +1341,7 @@ fn leave_direction(ui: &mut Ui) -> Option<FocusDirection> {
 }
 
 /// The user's shell, from `SHELL` and the passwd entry of this process.
-fn user_shell() -> Result<ShellArgv, String> {
+fn user_shell() -> Result<ShellArgv, TerminalError> {
     let unset = vars_to_unset(std::env::vars_os());
     let unset_refs: Vec<&str> = unset.iter().map(String::as_str).collect();
     shell_argv(
@@ -1321,10 +1358,12 @@ fn begin_shell(
     ctx: &egui::Context,
     cwd: &Path,
     metrics: &Metrics,
-    shell: impl FnOnce() -> Result<ShellArgv, String> + Send + 'static,
+    shell: impl FnOnce() -> Result<ShellArgv, TerminalError> + Send + 'static,
 ) -> Terminal {
-    if let Err(message) = ensure_cwd(cwd) {
-        return Terminal::Exited { message };
+    if let Err(error) = ensure_cwd(cwd) {
+        return Terminal::Exited {
+            message: error.to_string(),
+        };
     }
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
@@ -2356,7 +2395,7 @@ mod tests {
         }
     }
 
-    fn assert_windows_shell(argv: Result<ShellArgv, String>) {
+    fn assert_windows_shell(argv: Result<ShellArgv, TerminalError>) {
         match argv {
             Ok(argv) => {
                 assert!(
@@ -2367,7 +2406,7 @@ mod tests {
                 assert_eq!(argv.args, ["-NoLogo"]);
                 assert_ne!(argv.program, "powershell.exe");
             }
-            Err(error) => assert!(error.contains("PowerShell"), "{error}"),
+            Err(error) => assert!(matches!(error, TerminalError::NoPowerShell), "{error}"),
         }
     }
 
@@ -2831,7 +2870,7 @@ END
     #[test]
     fn missing_cwd_is_not_a_usable_shell_directory() {
         let missing = std::env::temp_dir().join("cthulhu-missing-cwd-does-not-exist");
-        let error = ensure_cwd(&missing).expect_err("missing");
+        let error = ensure_cwd(&missing).expect_err("missing").to_string();
         assert!(error.contains("Cannot enter"), "{error}");
     }
 
