@@ -167,6 +167,32 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
     }
 }
 
+/// A repository whose history is `graph`, its newest row the latest commit.
+pub(super) fn opened_graph(name: &str, graph: cthulhu_git::git::HistoryGraph) -> OpenedRepo {
+    let mut repo = opened(
+        name,
+        &[FixtureCommit {
+            oid: graph
+                .rows
+                .first()
+                .map_or_else(|| "0".repeat(40), |row| row.oid.clone()),
+            summary: "placeholder".to_owned(),
+        }],
+        false,
+    );
+    if let Some(row) = graph.rows.first() {
+        repo.latest = Some(CommitDetail {
+            oid: row.oid.clone(),
+            author: row.author.clone(),
+            co_authors: row.co_authors.clone(),
+            authored_at: "2026-01-01 00:00".to_owned(),
+            message: row.summary.clone(),
+        });
+    }
+    repo.graph = graph;
+    repo
+}
+
 /// The repository screen with avatars off, so nothing reaches the network.
 pub(super) fn show_repo(
     ui: &mut egui::Ui,

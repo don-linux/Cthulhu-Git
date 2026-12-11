@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
-    CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, GraphBranch,
-    GraphCommit, GraphRow, GraphTip, HistoryGraph, Person, SHORT_OID_LEN, layout_graph,
+    CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, GraphBranch, GraphCommit,
+    GraphRow, GraphTip, HistoryGraph, Person, SHORT_OID_LEN, layout_graph,
 };
 use cthulhu_git::github::{GitHubRepo, HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::HistoryColumns;
@@ -21,7 +21,7 @@ use egui_kittest::{Harness, HarnessBuilder};
 use super::avatars::AvatarService;
 use super::fonts::{FontService, UI_FACES};
 use super::repo_view::{self, ViewState};
-use super::test_support::{FixtureCommit, describe_action, describe_actions, opened};
+use super::test_support::{FixtureCommit, describe_action, describe_actions, opened, opened_graph};
 use super::theme;
 use super::{Action, OpenedRepo};
 
@@ -135,31 +135,6 @@ fn person(name: &str, email: &str) -> Person {
 
 fn short_oid(oid: &str) -> &str {
     &oid[..oid.len().min(SHORT_OID_LEN)]
-}
-
-fn opened_graph(name: &str, graph: HistoryGraph) -> OpenedRepo {
-    let mut repo = opened(
-        name,
-        &[FixtureCommit {
-            oid: graph
-                .rows
-                .first()
-                .map_or_else(|| "0".repeat(40), |row| row.oid.clone()),
-            summary: "placeholder".to_owned(),
-        }],
-        false,
-    );
-    if let Some(row) = graph.rows.first() {
-        repo.latest = Some(CommitDetail {
-            oid: row.oid.clone(),
-            author: row.author.clone(),
-            co_authors: row.co_authors.clone(),
-            authored_at: "2026-01-01 00:00".to_owned(),
-            message: row.summary.clone(),
-        });
-    }
-    repo.graph = graph;
-    repo
 }
 
 /// Branch list and latest commit are already known; the graph has no rows.

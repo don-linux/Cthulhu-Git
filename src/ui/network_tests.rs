@@ -1,7 +1,7 @@
 //! Extra cases for avatars, the hover cache and the GitHub Auth page, all
 //! without the network or the real keychain.
 //!
-//! Nothing here constructs [`AvatarService::new`], [`UreqTransport`](cthulhu_git::github::UreqTransport),
+//! Nothing here constructs [`AvatarService::new`](avatars::AvatarService::new), [`UreqTransport`](cthulhu_git::github::UreqTransport),
 //! or calls the keychain (`load_token`, `save_token`, `delete_token`,
 //! `GitHubAuth::load`, `save_draft`, `remove`).
 
@@ -13,11 +13,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use cthulhu_git::git::{
-    Branch, CommitDetail, GraphCommit, GraphTip, Head, Person, RepoInfo, Upstream, layout_graph,
-};
+use cthulhu_git::git::{GraphCommit, GraphTip, Person, layout_graph};
 use cthulhu_git::github::ApiStatus;
-use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::output::OutputCommand;
 use eframe::egui::{self, ColorImage};
@@ -28,14 +25,13 @@ use proptest::prelude::*;
 use proptest::string::string_regex;
 use proptest::test_runner::FileFailurePersistence;
 
-use super::avatars::{self, AvatarService};
+use super::avatars;
 use super::github_auth::{GitHubAuth, Stored};
-use super::hover::{self, HoverCache, Segment};
-use super::repo_view;
+use super::hover::{self, Segment};
 use super::settings::{self, AboutInfo, SettingsView};
-use super::test_support::{assert_exact, describe_actions};
+use super::test_support::{assert_exact, describe_actions, opened_graph, show_repo};
 use super::theme;
-use super::{Action, ListedBranch, OpenedRepo};
+use super::{Action, OpenedRepo};
 
 const DAY_SECS: i64 = 24 * 60 * 60;
 /// `ghp_` plus 36 characters: the shape of a classic personal access token.
@@ -1245,61 +1241,39 @@ fn about_puts_the_copyright_opposite_copy_version_info() {
     );
 }
 
+/// Its directory does not exist, so the card shows loading or git's error.
 fn hover_repo() -> OpenedRepo {
     let oid = "ab".repeat(20);
-    let author = Person::new(HOVER_AUTHOR, "ada@miskatonic.test");
-    let coauthor = Person::new(HOVER_COAUTHOR, "west@arkham.test");
     let commits = [GraphCommit {
         oid: oid.clone(),
         summary: HOVER_SUMMARY.to_owned(),
         parents: Vec::new(),
-        author: author.clone(),
-        co_authors: vec![coauthor.clone()],
+        author: Person::new(HOVER_AUTHOR, "ada@miskatonic.test"),
+        co_authors: vec![Person::new(HOVER_COAUTHOR, "west@arkham.test")],
     }];
-    let tips = vec![GraphTip {
+    let tips = [GraphTip {
         name: "main".to_owned(),
-        oid: oid.clone(),
+        oid,
         color: 0,
         principal: true,
         current: true,
     }];
-    let graph = layout_graph(&commits, &tips);
-    OpenedRepo {
-        info: RepoInfo {
-            root: PathBuf::from("/cthulhu-agent-network-missing/repo"),
-            name: "missing-repo".to_owned(),
-            head: Head::Branch("main".to_owned()),
-        },
-        graph,
-        graph_selection: tips.clone(),
-        graph_requested: tips,
-        history_failure: None,
-        detached_oid: None,
-        branches: vec![ListedBranch {
-            branch: Branch {
-                name: "main".to_owned(),
-                oid: Some(oid.clone()),
-                committer_time: Some(1_700_000_000),
-                commit_count: 1,
-                upstream: Upstream::None,
-                current: true,
-            },
-            checked: true,
-        }],
-        latest: Some(CommitDetail {
-            oid,
-            author,
-            co_authors: vec![coauthor],
-            authored_at: "2026-01-01 00:00".to_owned(),
-            message: HOVER_SUMMARY.to_owned(),
-        }),
-        view_id: egui::Id::unique("agent-network-hover"),
-        terminal: None,
-        github: None,
-        hover: HoverCache::default(),
-        diffs: super::changes::DiffCache::default(),
-        changes: None,
+    let mut repo = opened_graph("missing-repo", layout_graph(&commits, &tips));
+    repo.info.root = PathBuf::from("/cthulhu-agent-network-missing/repo");
+    repo
+}
+
+/// Rests the pointer on the leftmost cell named `label` long enough for a
+/// card to open.
+fn hover_leftmost(harness: &mut Harness<'_, ()>, label: &str, what: &str) {
+    {
+        let cell = harness
+            .query_all_by_label(label)
+            .min_by(|left, right| left.rect().left().total_cmp(&right.rect().left()))
+            .unwrap_or_else(|| panic!("{what} cell missing\n{}", label_dump(harness)));
+        cell.hover();
     }
+    harness.run_steps(60);
 }
 
 fn hover_is_loading_or_error(text: &str) -> bool {
@@ -1326,38 +1300,11 @@ fn history_hover_card_names_the_author_and_coauthor() {
         .with_pixels_per_point(1.0)
         .build_ui(move |ui| {
             theme::apply(ui.ctx(), theme::DEFAULT_THEME);
-            let _ = repo_view::show(
-                ui,
-                &mut repo,
-                &repo_view::ViewState {
-                    error: None,
-                    branches_open: false,
-                    detail_open: false,
-                    terminal_open: false,
-                    syncing: None,
-                    columns: HistoryColumns::default(),
-                    history_loading: false,
-                    busy: false,
-                },
-                &mut AvatarService::disabled(),
-            );
+            let _ = show_repo(ui, &mut repo, false, false, false);
         });
 
     let author_label = format!("{HOVER_AUTHOR}, {HOVER_COAUTHOR}");
-    {
-        let cells: Vec<_> = harness.query_all_by_label(HOVER_SUMMARY).collect();
-        assert!(
-            !cells.is_empty(),
-            "message cell missing\n{}",
-            label_dump(&harness)
-        );
-        let cell = cells
-            .into_iter()
-            .min_by(|left, right| left.rect().left().total_cmp(&right.rect().left()))
-            .expect("message cell");
-        cell.hover();
-    }
-    harness.run_steps(60);
+    hover_leftmost(&mut harness, HOVER_SUMMARY, "message");
 
     let message_hover = label_dump(&harness);
     assert!(
@@ -1365,20 +1312,7 @@ fn history_hover_card_names_the_author_and_coauthor() {
         "message hover opened the card\n{message_hover}"
     );
 
-    {
-        let cells: Vec<_> = harness.query_all_by_label(&author_label).collect();
-        assert!(
-            !cells.is_empty(),
-            "author cell missing\n{}",
-            label_dump(&harness)
-        );
-        let cell = cells
-            .into_iter()
-            .min_by(|left, right| left.rect().left().total_cmp(&right.rect().left()))
-            .expect("author cell");
-        cell.hover();
-    }
-    harness.run_steps(60);
+    hover_leftmost(&mut harness, &author_label, "author");
 
     let text = label_dump(&harness);
     assert!(text.contains(HOVER_AUTHOR), "{text}");
