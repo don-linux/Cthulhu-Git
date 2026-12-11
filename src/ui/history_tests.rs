@@ -48,11 +48,11 @@ struct Screen {
     fonts: FontService,
 }
 
-struct RowText<'a> {
-    summary: &'a str,
-    short_oid: &'a str,
-    author: &'a str,
-    branch: &'a str,
+struct RowText {
+    summary: String,
+    short_oid: String,
+    author: String,
+    branch: String,
 }
 
 struct Edge {
@@ -167,24 +167,22 @@ fn one_commit(summary: &str) -> OpenedRepo {
     )
 }
 
-fn row_text(repo: &OpenedRepo) -> (String, String, String, String) {
+fn row_text(repo: &OpenedRepo) -> RowText {
     let row = &repo.graph.rows[0];
-    let branch = row
-        .branches
-        .iter()
-        .map(|branch| branch.name.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let author = std::iter::once(row.author.name.as_str())
-        .chain(row.co_authors.iter().map(|person| person.name.as_str()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    (
-        row.summary.clone(),
-        short_oid(&row.oid).to_owned(),
-        author,
-        branch,
-    )
+    RowText {
+        summary: row.summary.clone(),
+        short_oid: short_oid(&row.oid).to_owned(),
+        author: std::iter::once(row.author.name.as_str())
+            .chain(row.co_authors.iter().map(|person| person.name.as_str()))
+            .collect::<Vec<_>>()
+            .join(", "),
+        branch: row
+            .branches
+            .iter()
+            .map(|branch| branch.name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
 }
 
 fn message_min() -> f32 {
@@ -264,12 +262,12 @@ fn header_names(headers: &[(&'static str, egui::Rect)]) -> String {
         .join(" ")
 }
 
-fn column_text<'a>(title: &str, row: &RowText<'a>) -> Option<&'a str> {
+fn column_text<'a>(title: &str, row: &'a RowText) -> Option<&'a str> {
     match title {
-        "Branch" => Some(row.branch),
-        "Commit Hash" => Some(row.short_oid),
-        "Commit Message" => Some(row.summary),
-        "Author" => Some(row.author),
+        "Branch" => Some(&row.branch),
+        "Commit Hash" => Some(&row.short_oid),
+        "Commit Message" => Some(&row.summary),
+        "Author" => Some(&row.author),
         _ => None,
     }
 }
@@ -350,7 +348,7 @@ fn nearest_cell(
 fn aligned_edges(
     harness: &Harness<'_, Screen>,
     case: &str,
-    row: &RowText<'_>,
+    row: &RowText,
     prefix: bool,
     author_off_screen: bool,
 ) -> Vec<Edge> {
@@ -440,8 +438,8 @@ fn aligned_edges(
         headers.iter().find(|(name, _)| *name == "Graph"),
         headers.iter().find(|(name, _)| *name == "Commit Hash"),
     ) {
-        let chip = chip_rect(harness, row.branch, branch.1, row_y);
-        let hash_cell = content_rect(harness, row.short_oid, hash.1, row_y);
+        let chip = chip_rect(harness, &row.branch, branch.1, row_y);
+        let hash_cell = content_rect(harness, &row.short_oid, hash.1, row_y);
         let graph_column_left = graph.1.left() - super::history::CELL_PAD;
         assert!(
             chip.right() <= graph_column_left + TOL,
@@ -655,13 +653,7 @@ fn titles_line_up_with_their_cells_at_several_widths() {
         for branches_open in [false, true] {
             for detail_open in [false, true] {
                 let repo = one_commit(summary);
-                let (summary, short_oid, author, branch) = row_text(&repo);
-                let row = RowText {
-                    summary: &summary,
-                    short_oid: &short_oid,
-                    author: &author,
-                    branch: &branch,
-                };
+                let row = row_text(&repo);
                 let harness = harness(
                     size,
                     screen(repo, HistoryColumns::default(), branches_open, detail_open),
@@ -689,19 +681,12 @@ fn titles_line_up_with_their_cells_at_several_widths() {
     }
 }
 
+/// Both sidebars on a 900px window force the minimums past the panel, so the
+/// table can actually scroll sideways.
 #[test]
-fn titles_stay_aligned_after_the_history_scrolls_right() {
-    let summary = "field notes from the estuary";
-    let repo = one_commit(summary);
-    let (summary, short_oid, author, branch) = row_text(&repo);
-    let row = RowText {
-        summary: &summary,
-        short_oid: &short_oid,
-        author: &author,
-        branch: &branch,
-    };
-    // Both sidebars on a 900px window force the minimums past the panel,
-    // so the table can actually scroll sideways.
+fn titles_stay_aligned_while_the_history_scrolls_right() {
+    let repo = one_commit("field notes from the estuary");
+    let row = row_text(&repo);
     let mut harness = harness(
         egui::vec2(900.0, HEIGHT),
         screen(repo, HistoryColumns::default(), true, true),
@@ -709,37 +694,16 @@ fn titles_stay_aligned_after_the_history_scrolls_right() {
     let before = aligned_edges(&harness, "before scroll", &row, true, true);
     let at = pointer_over_history(&harness, HEIGHT);
     wheel(&mut harness, at, egui::vec2(-80.0, 0.0));
-    // The wheel is consumed while the rows of this frame are already placed.
-    // One more frame paints the rows at the offset the header just adopted.
-    move_pointer(&mut harness, Pos2::new(2.0, 2.0));
-    harness.step();
-    let after = aligned_edges(&harness, "after scroll", &row, false, false);
-    assert_scrolled_together(&before, &after, true);
-}
-
-#[test]
-fn titles_match_cells_on_the_frame_the_wheel_is_applied() {
-    let summary = "field notes from the estuary";
-    let repo = one_commit(summary);
-    let (summary, short_oid, author, branch) = row_text(&repo);
-    let row = RowText {
-        summary: &summary,
-        short_oid: &short_oid,
-        author: &author,
-        branch: &branch,
-    };
-    let mut harness = harness(
-        egui::vec2(900.0, HEIGHT),
-        screen(repo, HistoryColumns::default(), true, true),
-    );
-    let before = aligned_edges(&harness, "before wheel frame", &row, true, false);
-    let at = pointer_over_history(&harness, HEIGHT);
-    wheel(&mut harness, at, egui::vec2(-80.0, 0.0));
     // The wheel changes the scroll offset after the rows are placed, and the
     // header uses that same placement. Titles and cells must still agree on
     // this frame; the movement shows up on the next one.
     let during = aligned_edges(&harness, "wheel frame", &row, false, false);
     assert_scrolled_together(&before, &during, false);
+    // One more frame paints the rows at the offset the header just adopted.
+    move_pointer(&mut harness, Pos2::new(2.0, 2.0));
+    harness.step();
+    let after = aligned_edges(&harness, "after scroll", &row, false, false);
+    assert_scrolled_together(&before, &after, true);
 }
 
 #[test]
@@ -1004,8 +968,10 @@ fn double_clicking_a_divider_resets_only_that_column() {
     );
 }
 
+/// Only the rows in view exist as widgets, before and after the table
+/// scrolls.
 #[test]
-fn a_thousand_commits_show_the_cap_and_aligned_rows() {
+fn a_thousand_commits_show_the_cap_and_only_the_rows_in_view() {
     let commits: Vec<FixtureCommit> = (0..1000)
         .map(|index| FixtureCommit {
             oid: format!("{index:040x}"),
@@ -1013,14 +979,8 @@ fn a_thousand_commits_show_the_cap_and_aligned_rows() {
         })
         .collect();
     let repo = opened("bulk-history", &commits, true);
-    let (summary, short_oid, author, branch) = row_text(&repo);
-    let row = RowText {
-        summary: &summary,
-        short_oid: &short_oid,
-        author: &author,
-        branch: &branch,
-    };
-    let harness = harness(
+    let row = row_text(&repo);
+    let mut harness = harness(
         egui::vec2(1400.0, HEIGHT),
         screen(repo, HistoryColumns::default(), false, false),
     );
@@ -1043,21 +1003,7 @@ fn a_thousand_commits_show_the_cap_and_aligned_rows() {
     assert!(harness.query_by_label("row-0000").is_some());
     assert!(harness.query_by_label("row-0400").is_none());
     assert!(harness.query_by_label("row-0999").is_none());
-}
 
-#[test]
-fn scrolling_a_thousand_commits_shows_the_rows_under_the_viewport() {
-    let commits: Vec<FixtureCommit> = (0..1000)
-        .map(|index| FixtureCommit {
-            oid: format!("{index:040x}"),
-            summary: format!("row-{index:04}"),
-        })
-        .collect();
-    let repo = opened("bulk-history-scrolled", &commits, true);
-    let mut harness = harness(
-        egui::vec2(1400.0, HEIGHT),
-        screen(repo, HistoryColumns::default(), false, false),
-    );
     harness.run_steps(2);
     let at = Pos2::new(505.0, HEIGHT / 2.0);
     move_pointer(&mut harness, at);
@@ -1139,13 +1085,7 @@ fn long_cells_stay_inside_their_columns() {
         tips_left_out: 0,
     };
     let repo = opened_graph("long-cells", graph);
-    let (summary, short_oid, author_label, branch_label) = row_text(&repo);
-    let row = RowText {
-        summary: &summary,
-        short_oid: &short_oid,
-        author: &author_label,
-        branch: &branch_label,
-    };
+    let row = row_text(&repo);
     // Shares of 20 sit under every minimum, so each column is as narrow as
     // it is allowed to be and the long text has to be elided.
     let columns = HistoryColumns {
@@ -1179,7 +1119,7 @@ fn long_cells_stay_inside_their_columns() {
     let author_edge = harness.get_by_label("Resize Author").rect().center().x;
     let row_y = content_rect(
         &harness,
-        &summary,
+        &row.summary,
         headers
             .iter()
             .find(|(name, _)| *name == "Commit Message")
@@ -1192,7 +1132,7 @@ fn long_cells_stay_inside_their_columns() {
 
     let chip = chip_rect(
         &harness,
-        &branch_label,
+        &row.branch,
         headers
             .iter()
             .find(|(name, _)| *name == "Branch")
@@ -1202,7 +1142,7 @@ fn long_cells_stay_inside_their_columns() {
     );
     let hash_cell = content_rect(
         &harness,
-        &short_oid,
+        &row.short_oid,
         headers
             .iter()
             .find(|(name, _)| *name == "Commit Hash")
@@ -1212,7 +1152,7 @@ fn long_cells_stay_inside_their_columns() {
     );
     let message_cell = content_rect(
         &harness,
-        &summary,
+        &row.summary,
         headers
             .iter()
             .find(|(name, _)| *name == "Commit Message")
@@ -1222,7 +1162,7 @@ fn long_cells_stay_inside_their_columns() {
     );
     let author_cell = content_rect(
         &harness,
-        &author_label,
+        &row.author,
         headers
             .iter()
             .find(|(name, _)| *name == "Author")
@@ -1266,7 +1206,7 @@ fn long_cells_stay_inside_their_columns() {
     // One tag for four branches, three avatars for nine people.
     assert_eq!(painted_counts(&harness), ["+3", "+6"]);
     let more = &painted_text(&harness, "+6")[0];
-    let names = painted_text(&harness, &author_label);
+    let names = painted_text(&harness, &row.author);
     assert_eq!(names.len(), 1, "the names are not painted once");
     assert!(
         names[0].bounds.left() >= more.bounds.right(),
