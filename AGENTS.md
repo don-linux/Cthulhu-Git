@@ -113,6 +113,9 @@ change, not in the test.
   repository's config, which the client reads.
 - Fixtures run on the declared minimum, git 2.15: `git init` plus
   `symbolic-ref HEAD`, never `init -b`, and `checkout`, never `switch`.
+- A script a test runs (a fake git or `gh`, a hook, a shell) is planted with
+  `write_executable` (`tests/common/executable.rs`). Written by the test
+  process itself, it fails now and then with `ETXTBSY` under `cargo test`.
 - Integration fixtures live in `tests/common/mod.rs` and `tests/repo.rs`, UI
   fixtures shared by several screens in `src/ui/test_support.rs`. A suite is
   named for what it tests, never for the technique.
