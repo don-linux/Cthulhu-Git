@@ -900,10 +900,17 @@ mod tests {
         }
     }
 
-    fn spine(name: &str, oid: &str, color: usize) -> GraphTip {
-        let mut tip = tip(name, oid, color);
-        tip.principal = true;
-        tip
+    /// `commits` laid out with `main` at `main_oid` as the principal tip,
+    /// in color 0, ahead of `others`. No layout may break a lane between
+    /// one row and the next.
+    #[track_caller]
+    fn on_main(commits: &[GraphCommit], main_oid: &str, others: &[GraphTip]) -> HistoryGraph {
+        let mut tips = vec![tip("main", main_oid, 0)];
+        tips[0].principal = true;
+        tips.extend_from_slice(others);
+        let graph = layout_graph(commits, &tips);
+        assert!(connected(&graph.rows));
+        graph
     }
 
     fn connected(rows: &[GraphRow]) -> bool {
@@ -982,8 +989,7 @@ mod tests {
             commit("b", "second", &["c"]),
             commit("c", "first", &[]),
         ];
-        let graph = layout_graph(&commits, &[spine("main", "a", 0)]);
-        assert!(connected(&graph.rows));
+        let graph = on_main(&commits, "a", &[]);
         assert_eq!(graph.columns, 1);
         assert!(graph.rows.iter().all(|row| row.commit_lane == 0));
         assert_eq!(graph.rows[0].branches[0].name, "main");
@@ -1015,37 +1021,206 @@ mod tests {
         );
     }
 
+    /// One history laid out with `main` at `main` and `tips` selected.
+    struct Layout {
+        what: &'static str,
+        main: &'static str,
+        /// Selected besides `main`: (branch name, tip oid, color).
+        tips: &'static [(&'static str, &'static str, usize)],
+        /// Newest first: (oid, also the summary, parents, lane, color).
+        rows: &'static [(&'static str, &'static [&'static str], usize, usize)],
+        columns: usize,
+        /// Traces the layout must draw: (row oid, from lane, to lane, color).
+        traces: &'static [(&'static str, Option<usize>, Option<usize>, usize)],
+    }
+
+    /// Every selected branch runs in its own lane and color beside the
+    /// principal spine, meets it where the histories meet, and labels the
+    /// row of its tip. Only selected branches lend a color.
     #[test]
-    fn diverging_branches_meet_at_their_parent() {
-        // main is newer, so it is drawn first and keeps the left lane.
-        let commits = vec![
-            commit("main", "on main", &["base"]),
-            commit("feature", "on feature", &["base"]),
-            commit("base", "base", &[]),
+    fn selected_branches_keep_their_lanes_and_colors() {
+        let cases = [
+            Layout {
+                what: "main is newer, so it is drawn first and keeps the left lane",
+                main: "main",
+                tips: &[("feature", "feature", 3)],
+                rows: &[
+                    ("main", &["base"], 0, 0),
+                    ("feature", &["base"], 1, 3),
+                    ("base", &[], 0, 0),
+                ],
+                columns: 2,
+                traces: &[("feature", None, Some(0), 3)],
+            },
+            Layout {
+                what: "feature is newer, so it is listed first; main still owns lane 0",
+                main: "main",
+                tips: &[("feature", "feature", 1)],
+                rows: &[
+                    ("feature", &["base"], 1, 1),
+                    ("main", &["base"], 0, 0),
+                    ("base", &[], 0, 0),
+                ],
+                columns: 2,
+                traces: &[("base", Some(1), None, 1)],
+            },
+            Layout {
+                what: "a merged branch returns to the principal lane",
+                main: "merge",
+                tips: &[("feature", "feature", 1)],
+                rows: &[
+                    ("merge", &["mainline", "feature"], 0, 0),
+                    ("mainline", &["base"], 0, 0),
+                    ("feature", &["base"], 1, 1),
+                    ("base", &[], 0, 0),
+                ],
+                columns: 2,
+                traces: &[("feature", None, Some(0), 1)],
+            },
+            Layout {
+                what: "two side branches join the same principal commit",
+                main: "main",
+                tips: &[("feature", "feature", 1), ("topic", "topic", 2)],
+                rows: &[
+                    ("feature", &["base"], 1, 1),
+                    ("topic", &["base"], 2, 2),
+                    ("main", &["base"], 0, 0),
+                    ("base", &[], 0, 0),
+                ],
+                columns: 3,
+                traces: &[("base", Some(1), None, 1), ("base", Some(2), None, 2)],
+            },
+            Layout {
+                what: "a branch grown from another selected one colors only its own commits",
+                main: "main",
+                tips: &[("feature", "feature", 1), ("topic", "topic", 2)],
+                rows: &[
+                    ("feature", &["topic"], 1, 1),
+                    ("topic", &["base"], 1, 2),
+                    ("main", &["base"], 0, 0),
+                    ("base", &[], 0, 0),
+                ],
+                columns: 2,
+                traces: &[],
+            },
+            Layout {
+                what: "a branch already on the spine only adds its label",
+                main: "main",
+                tips: &[("old", "old", 2)],
+                rows: &[
+                    ("main", &["old"], 0, 0),
+                    ("old", &["base"], 0, 0),
+                    ("base", &[], 0, 0),
+                ],
+                columns: 1,
+                traces: &[],
+            },
+            Layout {
+                what: "two branches on one commit share the dot",
+                main: "a",
+                tips: &[("feature", "a", 4)],
+                rows: &[("a", &[], 0, 0)],
+                columns: 1,
+                traces: &[],
+            },
+            Layout {
+                what: "merged history is one color when only the principal is selected",
+                main: "m",
+                tips: &[],
+                rows: &[
+                    ("m", &["a", "b"], 0, 0),
+                    ("a", &["c"], 0, 0),
+                    ("b", &["c"], 1, 0),
+                    ("c", &[], 0, 0),
+                ],
+                columns: 2,
+                traces: &[],
+            },
+            Layout {
+                what: "a selected branch keeps its color through two merges",
+                main: "m2",
+                tips: &[("feature", "f2", 1)],
+                rows: &[
+                    ("m2", &["m1", "f2"], 0, 0),
+                    ("f2", &["f1"], 1, 1),
+                    ("m1", &["base", "f1"], 0, 0),
+                    ("f1", &["base"], 1, 1),
+                    ("base", &[], 0, 0),
+                ],
+                columns: 2,
+                traces: &[("m2", None, Some(1), 1), ("m1", None, Some(1), 1)],
+            },
+            Layout {
+                what: "an unselected branch merged into a selected one inherits its color",
+                main: "main",
+                tips: &[("feature", "feature", 1)],
+                rows: &[
+                    ("feature", &["merge"], 1, 1),
+                    ("main", &["base"], 0, 0),
+                    ("merge", &["fline", "side"], 1, 1),
+                    ("side", &["base"], 2, 1),
+                    ("fline", &["base"], 1, 1),
+                    ("base", &[], 0, 0),
+                ],
+                columns: 3,
+                // main's lane still crosses the side row, in the principal color.
+                traces: &[("side", None, Some(0), 1), ("side", Some(0), Some(0), 0)],
+            },
         ];
-        let graph = layout_graph(
-            &commits,
-            &[spine("main", "main", 0), tip("feature", "feature", 3)],
-        );
-        assert!(connected(&graph.rows));
-        assert_eq!(graph.columns, 2);
-
-        let main = &graph.rows[0];
-        assert_eq!(main.commit_lane, 0);
-        assert_eq!(main.commit_color, 0);
-        assert_eq!(main.branches[0].name, "main");
-
-        let feature = &graph.rows[1];
-        assert_eq!(feature.commit_lane, 1);
-        assert_eq!(feature.commit_color, 3);
-        assert!(feature.traces.iter().any(|trace| {
-            trace.from_lane.is_none() && trace.to_lane == Some(0) && trace.color == 3
-        }));
-
-        let base = &graph.rows[2];
-        assert_eq!(base.summary, "base");
-        assert_eq!(base.commit_lane, 0);
-        assert_eq!(base.branches, []);
+        for case in cases {
+            let what = case.what;
+            let commits: Vec<GraphCommit> = case
+                .rows
+                .iter()
+                .map(|(oid, parents, ..)| commit(oid, oid, parents))
+                .collect();
+            let others: Vec<GraphTip> = case
+                .tips
+                .iter()
+                .map(|(name, oid, color)| tip(name, oid, *color))
+                .collect();
+            let graph = on_main(&commits, case.main, &others);
+            assert_eq!(graph.columns, case.columns, "{what}");
+            assert_eq!(graph.rows.len(), case.rows.len(), "{what}");
+            let selected: Vec<(&str, &str, usize)> = std::iter::once(("main", case.main, 0))
+                .chain(case.tips.iter().copied())
+                .collect();
+            for (row, &(oid, _, lane, color)) in graph.rows.iter().zip(case.rows) {
+                let shown = (row.summary.as_str(), row.commit_lane, row.commit_color);
+                assert_eq!(shown, (oid, lane, color), "{what}");
+                let labels: Vec<(&str, usize)> = row
+                    .branches
+                    .iter()
+                    .map(|branch| (branch.name.as_str(), branch.color))
+                    .collect();
+                let tipped: Vec<(&str, usize)> = selected
+                    .iter()
+                    .filter(|(_, tip, _)| *tip == oid)
+                    .map(|&(name, _, color)| (name, color))
+                    .collect();
+                assert_eq!(labels, tipped, "{what}: labels of {oid}");
+                assert!(
+                    row.traces
+                        .iter()
+                        .all(|trace| selected.iter().any(|tip| tip.2 == trace.color)),
+                    "{what}: {oid} draws a color no selected branch has: {:?}",
+                    row.traces
+                );
+            }
+            for &(oid, from_lane, to_lane, color) in case.traces {
+                let trace = GraphTrace {
+                    from_lane,
+                    to_lane,
+                    color,
+                };
+                let row = row_named(&graph, oid);
+                assert!(
+                    row.traces.contains(&trace),
+                    "{what}: {oid} lacks {trace:?} in {:?}",
+                    row.traces
+                );
+            }
+        }
     }
 
     #[test]
@@ -1057,8 +1232,7 @@ mod tests {
             commit("d", "side", &["c"]),
             commit("c", "base", &[]),
         ];
-        let graph = layout_graph(&commits, &[spine("main", "m", 0)]);
-        assert!(connected(&graph.rows));
+        let graph = on_main(&commits, "m", &[]);
         assert!(graph.columns >= 3);
 
         let merge = &graph.rows[0];
@@ -1085,146 +1259,10 @@ mod tests {
     }
 
     #[test]
-    fn two_branches_on_one_commit_share_the_dot() {
-        let graph = layout_graph(
-            &[commit("a", "shared", &[])],
-            &[spine("main", "a", 0), tip("feature", "a", 4)],
-        );
-        assert_eq!(graph.columns, 1);
-        assert_eq!(graph.rows[0].commit_color, 0);
-        assert_eq!(
-            graph.rows[0]
-                .branches
-                .iter()
-                .map(|branch| branch.name.as_str())
-                .collect::<Vec<_>>(),
-            ["main", "feature"]
-        );
-        assert_eq!(graph.rows[0].branches[1].color, 4);
-    }
-
-    #[test]
     fn a_parent_outside_the_list_does_not_leave_a_dangling_lane() {
-        let graph = layout_graph(
-            &[commit("a", "tip", &["missing"])],
-            &[spine("main", "a", 0)],
-        );
+        let graph = on_main(&[commit("a", "tip", &["missing"])], "a", &[]);
         assert_eq!(graph.columns, 1);
         assert_eq!(graph.rows[0].traces, []);
-    }
-
-    #[test]
-    fn a_newer_branch_stays_beside_the_principal_spine() {
-        // feature is newer, so it is listed first. main still owns lane 0.
-        let commits = vec![
-            commit("feature", "on feature", &["base"]),
-            commit("main", "on main", &["base"]),
-            commit("base", "base", &[]),
-        ];
-        let graph = layout_graph(
-            &commits,
-            &[spine("main", "main", 0), tip("feature", "feature", 1)],
-        );
-        assert!(connected(&graph.rows));
-        assert_eq!(graph.columns, 2);
-        assert_eq!(graph.rows[0].commit_lane, 1);
-        assert_eq!(graph.rows[0].commit_color, 1);
-        assert_eq!(graph.rows[1].commit_lane, 0);
-        assert_eq!(graph.rows[1].commit_color, 0);
-
-        let base = &graph.rows[2];
-        assert_eq!(base.commit_lane, 0);
-        assert_eq!(base.commit_color, 0);
-        assert!(base.traces.iter().any(|trace| {
-            trace.from_lane == Some(1) && trace.to_lane.is_none() && trace.color == 1
-        }));
-    }
-
-    #[test]
-    fn a_merged_branch_returns_to_the_principal_lane() {
-        let commits = vec![
-            commit("merge", "merge", &["mainline", "feature"]),
-            commit("mainline", "on main", &["base"]),
-            commit("feature", "on feature", &["base"]),
-            commit("base", "base", &[]),
-        ];
-        let graph = layout_graph(
-            &commits,
-            &[spine("main", "merge", 0), tip("feature", "feature", 1)],
-        );
-        assert!(connected(&graph.rows));
-        assert_eq!(graph.rows[0].commit_lane, 0);
-        assert_eq!(graph.rows[0].commit_color, 0);
-
-        let feature = graph
-            .rows
-            .iter()
-            .find(|row| row.summary == "on feature")
-            .expect("feature");
-        assert_eq!(feature.commit_lane, 1);
-        assert_eq!(feature.commit_color, 1);
-        assert!(feature.traces.iter().any(|trace| {
-            trace.from_lane.is_none() && trace.to_lane == Some(0) && trace.color == 1
-        }));
-
-        let base = graph
-            .rows
-            .iter()
-            .find(|row| row.summary == "base")
-            .expect("base");
-        assert_eq!(base.commit_lane, 0);
-        assert_eq!(base.commit_color, 0);
-    }
-
-    #[test]
-    fn two_side_branches_join_the_same_principal_commit() {
-        let commits = vec![
-            commit("feature", "feature", &["base"]),
-            commit("topic", "topic", &["base"]),
-            commit("main", "main", &["base"]),
-            commit("base", "base", &[]),
-        ];
-        let graph = layout_graph(
-            &commits,
-            &[
-                spine("main", "main", 0),
-                tip("feature", "feature", 1),
-                tip("topic", "topic", 2),
-            ],
-        );
-        assert!(connected(&graph.rows));
-        assert_eq!(row_named(&graph, "main").commit_lane, 0);
-        assert_eq!(row_named(&graph, "feature").commit_lane, 1);
-        assert_eq!(row_named(&graph, "topic").commit_lane, 2);
-        let base = row_named(&graph, "base");
-        assert_eq!(base.commit_color, 0);
-        assert!(
-            base.traces
-                .iter()
-                .any(|trace| trace.from_lane == Some(1) && trace.to_lane.is_none())
-        );
-        assert!(
-            base.traces
-                .iter()
-                .any(|trace| trace.from_lane == Some(2) && trace.to_lane.is_none())
-        );
-    }
-
-    #[test]
-    fn a_branch_already_on_the_spine_only_adds_its_label() {
-        let commits = vec![
-            commit("main", "tip", &["old"]),
-            commit("old", "old", &["base"]),
-            commit("base", "base", &[]),
-        ];
-        let graph = layout_graph(&commits, &[spine("main", "main", 0), tip("old", "old", 2)]);
-        assert!(connected(&graph.rows));
-        assert_eq!(graph.columns, 1);
-        let old = row_named(&graph, "old");
-        assert_eq!(old.commit_lane, 0);
-        assert_eq!(old.commit_color, 0);
-        assert_eq!(old.branches[0].name, "old");
-        assert_eq!(old.branches[0].color, 2);
     }
 
     #[test]
@@ -1235,11 +1273,7 @@ mod tests {
             commit("other-base", "other base", &[]),
             commit("main-base", "main base", &[]),
         ];
-        let graph = layout_graph(
-            &commits,
-            &[spine("main", "main", 0), tip("other", "other", 1)],
-        );
-        assert!(connected(&graph.rows));
+        let graph = on_main(&commits, "main", &[tip("other", "other", 1)]);
         assert_eq!(row_named(&graph, "main tip").commit_lane, 0);
         assert_eq!(row_named(&graph, "other tip").commit_lane, 1);
         assert!(graph.rows.iter().all(|row| {
@@ -1254,111 +1288,10 @@ mod tests {
     }
 
     #[test]
-    fn merged_history_is_one_color_when_only_the_principal_is_selected() {
-        let commits = vec![
-            commit("m", "merge", &["a", "b"]),
-            commit("a", "left", &["c"]),
-            commit("b", "right", &["c"]),
-            commit("c", "base", &[]),
-        ];
-        let graph = layout_graph(&commits, &[spine("main", "m", 0)]);
-        assert!(connected(&graph.rows));
-        assert!(graph.rows.iter().all(|row| row.commit_color == 0));
-        assert!(
-            graph
-                .rows
-                .iter()
-                .all(|row| row.traces.iter().all(|trace| trace.color == 0))
-        );
-    }
-
-    #[test]
-    fn a_selected_branch_keeps_its_color_through_two_merges() {
-        let commits = vec![
-            commit("m2", "merge again", &["m1", "f2"]),
-            commit("f2", "feature again", &["f1"]),
-            commit("m1", "merge", &["base", "f1"]),
-            commit("f1", "feature", &["base"]),
-            commit("base", "base", &[]),
-        ];
-        let graph = layout_graph(&commits, &[spine("main", "m2", 0), tip("feature", "f2", 1)]);
-        assert!(connected(&graph.rows));
-        assert_eq!(row_named(&graph, "merge again").commit_color, 0);
-        assert_eq!(row_named(&graph, "merge").commit_color, 0);
-        assert_eq!(row_named(&graph, "base").commit_color, 0);
-        assert_eq!(row_named(&graph, "feature again").commit_color, 1);
-        assert_eq!(row_named(&graph, "feature").commit_color, 1);
-        for summary in ["merge again", "merge"] {
-            let row = row_named(&graph, summary);
-            assert!(
-                row.traces.iter().any(|trace| trace.color == 1),
-                "{summary} lost the feature color: {:?}",
-                row.traces
-            );
-        }
-    }
-
-    #[test]
-    fn an_unselected_branch_merged_into_a_selected_one_inherits_its_color() {
-        let commits = vec![
-            commit("feature", "feature", &["merge"]),
-            commit("main", "main", &["base"]),
-            commit("merge", "merge side", &["fline", "side"]),
-            commit("side", "side", &["base"]),
-            commit("fline", "feature line", &["base"]),
-            commit("base", "base", &[]),
-        ];
-        let graph = layout_graph(
-            &commits,
-            &[spine("main", "main", 0), tip("feature", "feature", 1)],
-        );
-        assert!(connected(&graph.rows));
-        assert_eq!(row_named(&graph, "feature").commit_color, 1);
-        assert_eq!(row_named(&graph, "merge side").commit_color, 1);
-        assert_eq!(row_named(&graph, "side").commit_color, 1);
-        assert_eq!(row_named(&graph, "main").commit_color, 0);
-        assert_eq!(row_named(&graph, "base").commit_color, 0);
-        let side = row_named(&graph, "side");
-        assert!(
-            side.traces.iter().any(|trace| trace.color == 1),
-            "side branch lost the feature color: {:?}",
-            side.traces
-        );
-        // main's lane still crosses this row, in the principal color.
-        assert!(side.traces.iter().any(|trace| trace.color == 0));
-    }
-
-    #[test]
-    fn a_branch_based_on_another_selected_branch_only_colors_its_own_commits() {
-        let commits = vec![
-            commit("feature", "feature", &["topic"]),
-            commit("topic", "topic", &["base"]),
-            commit("main", "main", &["base"]),
-            commit("base", "base", &[]),
-        ];
-        let graph = layout_graph(
-            &commits,
-            &[
-                spine("main", "main", 0),
-                tip("feature", "feature", 1),
-                tip("topic", "topic", 2),
-            ],
-        );
-        assert!(connected(&graph.rows));
-        assert_eq!(row_named(&graph, "feature").commit_color, 1);
-        assert_eq!(row_named(&graph, "topic").commit_color, 2);
-        assert_eq!(row_named(&graph, "main").commit_color, 0);
-        assert_eq!(row_named(&graph, "base").commit_color, 0);
-    }
-
-    #[test]
     fn the_checked_out_tip_is_marked_current_on_its_row() {
         let mut feature = tip("feature", "a", 1);
         feature.current = true;
-        let graph = layout_graph(
-            &[commit("a", "shared", &[])],
-            &[spine("main", "a", 0), feature],
-        );
+        let graph = on_main(&[commit("a", "shared", &[])], "a", &[feature]);
         let labels = &graph.rows[0].branches;
         assert!(!labels[0].current);
         assert!(labels[1].current);
@@ -1390,28 +1323,6 @@ mod tests {
     }
 
     #[test]
-    fn a_checked_main_is_principal_even_when_another_branch_is_checked_out() {
-        let branches = [
-            choice("feature", OID_A, true, Some(1), true),
-            choice("main", OID_B, false, Some(50), true),
-            choice("topic", OID_C, false, Some(40), true),
-        ];
-        let tips = graph_tips(&branches, None);
-        let principal = tips.iter().find(|tip| tip.principal).expect("principal");
-        assert_eq!(principal.name, "main");
-        assert_eq!(principal.color, 0);
-        assert!(!principal.current);
-        let feature = tips.iter().find(|tip| tip.name == "feature").unwrap();
-        assert!(feature.current);
-        assert!(!feature.principal);
-        assert_eq!(feature.color, 1);
-        assert_eq!(
-            tips.iter().find(|tip| tip.name == "topic").unwrap().color,
-            3
-        );
-    }
-
-    #[test]
     fn the_checked_out_branch_is_not_principal_just_for_being_current() {
         let branches = [
             choice("feature", OID_A, true, Some(1), true),
@@ -1426,8 +1337,9 @@ mod tests {
 
     #[test]
     fn unchecking_a_branch_does_not_recolor_the_ones_still_shown() {
-        // (name, color, principal) of each tip shown with one row unchecked.
-        let tips = |unchecked: &str| -> Vec<(String, usize, bool)> {
+        // (name, color, principal, current) of each tip shown with one row
+        // unchecked. `feature` is checked out; a checked `main` is principal.
+        let tips = |unchecked: &str| -> Vec<(String, usize, bool, bool)> {
             let branches = ["feature", "main", "topic"].map(|name| {
                 let (oid, when) = match name {
                     "feature" => (OID_A, 1),
@@ -1438,13 +1350,14 @@ mod tests {
             });
             graph_tips(&branches, None)
                 .into_iter()
-                .map(|tip| (tip.name, tip.color, tip.principal))
+                .map(|tip| (tip.name, tip.color, tip.principal, tip.current))
                 .collect()
         };
-        let row = |name: &str, color, principal| (name.to_owned(), color, principal);
-        let feature = row("feature", 1, false);
-        let main = row("main", 0, true);
-        let topic = row("topic", 3, false);
+        let row =
+            |name: &str, color, principal, current| (name.to_owned(), color, principal, current);
+        let feature = row("feature", 1, false, true);
+        let main = row("main", 0, true, false);
+        let topic = row("topic", 3, false, false);
         assert_eq!(tips(""), [feature.clone(), main.clone(), topic.clone()]);
         assert_eq!(tips("feature"), [main.clone(), topic]);
         assert_eq!(tips("topic"), [feature, main]);
