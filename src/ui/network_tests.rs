@@ -564,17 +564,33 @@ type SettingsHarness = (
     Rc<RefCell<Vec<Action>>>,
 );
 
-/// `cwd` is the open repository, where the Terminal page starts its preview shell.
+/// The interface and terminal faces the settings page is drawn with.
+type FontChoice = Rc<RefCell<(Option<String>, Option<String>)>>;
+
+/// Appearance offers interface faces only.
+fn assert_no_terminal_face(harness: &Harness<'_, ()>) {
+    assert!(
+        harness.query_by_label("Meslo LGS NF").is_none(),
+        "terminal face listed on Appearance\n{}",
+        label_dump(harness)
+    );
+}
+
+/// `cwd` is the open repository, where the Terminal page starts its preview
+/// shell. With `fonts`, the chosen faces are installed before the page draws,
+/// the way the app does each frame; without, egui keeps its own fonts.
 fn open_settings_with(
     about: AboutInfo,
     settings_writable: bool,
     github: GitHubAuth,
     cwd: Option<PathBuf>,
+    fonts: Option<FontChoice>,
 ) -> SettingsHarness {
     let github = Rc::new(RefCell::new(github));
     let github_ui = Rc::clone(&github);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let actions_ui = Rc::clone(&actions);
+    let mut fonts = fonts.map(|chosen| (chosen, super::fonts::FontService::default()));
     let mut preview = None;
     let view = SettingsView {
         author_avatars: true,
@@ -591,10 +607,18 @@ fn open_settings_with(
             theme::apply(ui.ctx(), theme::DEFAULT_THEME);
             // The app collects finished keychain and network tasks every frame.
             github_ui.borrow_mut().poll(ui.ctx());
+            let (ui_font, terminal_font) = match &mut fonts {
+                Some((chosen, service)) => {
+                    let (ui_font, terminal_font) = chosen.borrow().clone();
+                    service.sync(ui.ctx(), ui_font.as_deref(), terminal_font.as_deref());
+                    (ui_font, terminal_font)
+                }
+                None => (None, None),
+            };
             let produced = settings::show(
                 ui,
-                None,
-                None,
+                ui_font.as_deref(),
+                terminal_font.as_deref(),
                 &mut preview,
                 cwd.as_deref(),
                 &view,
@@ -606,7 +630,13 @@ fn open_settings_with(
 }
 
 fn open_settings() -> SettingsHarness {
-    open_settings_with(AboutInfo::current("2.43.0"), true, offline_auth(), None)
+    open_settings_with(
+        AboutInfo::current("2.43.0"),
+        true,
+        offline_auth(),
+        None,
+        None,
+    )
 }
 
 /// egui appends [`OutputCommand`]s across passes. A click is the suffix when
@@ -726,8 +756,13 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
 /// never reaches the keychain.
 #[test]
 fn a_saved_token_cannot_be_undone_back_into_the_field() {
-    let (mut harness, github, _actions) =
-        open_settings_with(AboutInfo::current("2.43.0"), false, offline_auth(), None);
+    let (mut harness, github, _actions) = open_settings_with(
+        AboutInfo::current("2.43.0"),
+        false,
+        offline_auth(),
+        None,
+        None,
+    );
     click_label(&mut harness, "GitHub Auth");
     password_field(&harness).click();
     harness.step();
@@ -822,7 +857,7 @@ fn the_github_buttons_follow_the_field_the_token_and_the_running_task() {
         super::github_auth::tests::memory_keychain(),
     );
     let (mut harness, github, _actions) =
-        open_settings_with(AboutInfo::current("2.43.0"), false, auth, None);
+        open_settings_with(AboutInfo::current("2.43.0"), false, auth, None, None);
     click_label(&mut harness, "GitHub Auth");
     // (case, what the user does, a token in use, GITHUB_BUTTONS enabled)
     let steps: [(&str, Step, bool, [bool; 5]); 5] = [
@@ -942,6 +977,7 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
         true,
         offline_auth(),
         None,
+        None,
     );
 
     click_label(&mut harness, "GitHub Auth");
@@ -1050,6 +1086,7 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
         true,
         offline_auth(),
         Some(repo.path().to_owned()),
+        None,
     );
     for name in [
         "Ubuntu",
@@ -1062,11 +1099,7 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
     ] {
         harness.get_by_label(name);
     }
-    assert!(
-        harness.query_by_label("Meslo LGS NF").is_none(),
-        "terminal face listed on Appearance\n{}",
-        label_dump(&harness)
-    );
+    assert_no_terminal_face(&harness);
 
     click_label(&mut harness, "Inter");
     assert_exact(&actions.borrow(), &["SetUiFont(Some(\"inter\"))"]);
@@ -1093,50 +1126,18 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
     );
 }
 
-type FontChoice = Rc<RefCell<(Option<String>, Option<String>)>>;
-
-/// Faces are installed before the page draws, the way the app does each frame.
 fn open_font_settings(
     ui_font: Option<String>,
     terminal_font: Option<String>,
 ) -> (Harness<'static, ()>, Rc<RefCell<Vec<Action>>>, FontChoice) {
     let chosen = Rc::new(RefCell::new((ui_font, terminal_font)));
-    let chosen_ui = Rc::clone(&chosen);
-    let actions = Rc::new(RefCell::new(Vec::new()));
-    let actions_ui = Rc::clone(&actions);
-    let service = Rc::new(RefCell::new(super::fonts::FontService::default()));
-    let service_ui = Rc::clone(&service);
-    let github = Rc::new(RefCell::new(offline_auth()));
-    let github_ui = Rc::clone(&github);
-    let mut preview = None;
-    let view = SettingsView {
-        author_avatars: true,
-        api_status: ApiStatus::default(),
-        busy: false,
-        syncing: None,
-        settings_unread: None,
-        about: AboutInfo::current("2.43.0"),
-    };
-    let mut harness = Harness::builder()
-        .with_size(egui::Vec2::new(1100.0, 1600.0))
-        .with_pixels_per_point(1.0)
-        .build_ui(move |ui| {
-            theme::apply(ui.ctx(), theme::DEFAULT_THEME);
-            let (ui_font, terminal_font) = chosen_ui.borrow().clone();
-            service_ui
-                .borrow_mut()
-                .sync(ui.ctx(), ui_font.as_deref(), terminal_font.as_deref());
-            let produced = settings::show(
-                ui,
-                ui_font.as_deref(),
-                terminal_font.as_deref(),
-                &mut preview,
-                None,
-                &view,
-                &mut github_ui.borrow_mut(),
-            );
-            *actions_ui.borrow_mut() = produced;
-        });
+    let (mut harness, _github, actions) = open_settings_with(
+        AboutInfo::current("2.43.0"),
+        true,
+        offline_auth(),
+        None,
+        Some(Rc::clone(&chosen)),
+    );
     // The builder already ran the pass that queues the faces.
     harness.step();
     (harness, actions, chosen)
@@ -1163,11 +1164,7 @@ fn obel_on_one_surface_does_not_change_the_other() {
     assert_exact(&actions.borrow(), &["SetUiFont(Some(\"obel-mono\"))"]);
     chosen.borrow_mut().0 = Some("obel-mono".to_owned());
     harness.step();
-    assert!(
-        harness.query_by_label("Meslo LGS NF").is_none(),
-        "terminal face listed on Appearance\n{}",
-        label_dump(&harness)
-    );
+    assert_no_terminal_face(&harness);
 
     click_label(&mut harness, "Terminal");
     assert!(
@@ -1195,11 +1192,7 @@ fn unknown_font_name_is_reported_and_does_not_pick_a_bundled_id() {
         describe_actions(&actions.borrow())
     );
     harness.get_by_label("\"JetBrains Mono\" is not bundled. The interface is using Ubuntu.");
-    assert!(
-        harness.query_by_label("Meslo LGS NF").is_none(),
-        "terminal face listed on Appearance\n{}",
-        label_dump(&harness)
-    );
+    assert_no_terminal_face(&harness);
 
     click_label(&mut harness, "Terminal");
     assert!(
