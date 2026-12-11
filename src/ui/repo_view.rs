@@ -71,13 +71,13 @@ pub fn show(
 
     // Top and bottom bars come first so they span the whole window width.
     egui::Panel::top("repo-top-bar")
-        .frame(bar_frame(&palette))
+        .frame(widgets::bar_frame(&palette))
         .show(ui, |ui| {
             top_bar(ui, repo, &palette, &mut branches_open, &mut detail_open);
         });
 
     egui::Panel::bottom("repo-bottom-bar")
-        .frame(bar_frame(&palette))
+        .frame(widgets::bar_frame(&palette))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 actions.extend(widgets::home_and_folder(ui, syncing, state.busy));
@@ -304,13 +304,6 @@ fn detail_column(
         )
     })
     .inner
-}
-
-fn bar_frame(palette: &Palette) -> Frame {
-    Frame::new()
-        .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
-        .inner_margin(Margin::symmetric(12, 6))
 }
 
 fn side_frame(palette: &Palette) -> Frame {

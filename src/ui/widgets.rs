@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align2, Button, Context, CursorIcon, Frame, Id, Margin, Order, Response, RichText,
-    ScrollArea, Stroke, Ui, Vec2,
+    self, Align2, Button, Color32, Context, CursorIcon, Frame, Id, Margin, Order, Response,
+    RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 
 use super::icons::{self, Icon};
-use super::theme;
+use super::theme::{self, Palette};
 use super::{Action, FOLDER_BUSY, SyncKind};
 
 pub const CORNER_RADIUS: u8 = 6;
@@ -129,6 +129,49 @@ pub fn reveal_focus(ui: &Ui) {
     {
         response.scroll_to_me(None);
     }
+}
+
+/// A clickable row: the active fill when `selected`, the hover fill under
+/// the pointer. `add` lays out its contents at the row's full width.
+pub fn selectable_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    id_salt: impl egui::AsIdSalt,
+    selected: bool,
+    margin: Margin,
+    add: impl FnOnce(&mut Ui),
+) -> Response {
+    ui.scope_builder(
+        UiBuilder::new().id_salt(id_salt).sense(Sense::click()),
+        |ui| {
+            let hovered = ui.response().hovered();
+            let fill = if selected {
+                palette.surface_active
+            } else if hovered {
+                palette.surface_hover
+            } else {
+                Color32::TRANSPARENT
+            };
+            Frame::new()
+                .fill(fill)
+                .corner_radius(CORNER_RADIUS)
+                .inner_margin(margin)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    add(ui);
+                });
+        },
+    )
+    .response
+    .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The chrome of the bars along the repository and the settings page.
+pub fn bar_frame(palette: &Palette) -> Frame {
+    Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.border))
+        .inner_margin(Margin::symmetric(12, 6))
 }
 
 /// Tallest an error box grows before its text scrolls.

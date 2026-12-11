@@ -137,7 +137,7 @@ pub fn show(
         .unwrap_or(Page::Appearance);
 
     egui::Panel::top("settings-top-bar")
-        .frame(bar_frame(&palette))
+        .frame(widgets::bar_frame(&palette))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 if icons::icon_button(ui, Icon::ArrowLeft, palette.text, "Back").clicked() {
@@ -422,48 +422,30 @@ fn specimen_row(
         title_font,
         sample_font,
     } = row;
-    let response = ui
-        .scope_builder(UiBuilder::new().id_salt(id).sense(Sense::click()), |ui| {
-            let hovered = ui.response().hovered();
-            let fill = if selected {
-                palette.surface_active
-            } else if hovered {
-                palette.surface_hover
-            } else {
-                Color32::TRANSPARENT
-            };
-            Frame::new()
-                .fill(fill)
-                .corner_radius(widgets::CORNER_RADIUS)
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            Label::new(RichText::new(title).font(title_font).color(palette.text))
-                                .selectable(false),
-                        );
-                        ui.add(
-                            Label::new(
-                                RichText::new(note)
-                                    .size(HELP_SIZE)
-                                    .color(palette.text_muted),
-                            )
-                            .selectable(false),
-                        );
-                    });
-                    ui.add(
-                        Label::new(
-                            RichText::new(sample)
-                                .font(sample_font)
-                                .color(palette.text_muted),
-                        )
-                        .selectable(false),
-                    );
-                });
-        })
-        .response;
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    widgets::selectable_row(ui, palette, id, selected, Margin::symmetric(12, 10), |ui| {
+        ui.horizontal(|ui| {
+            ui.add(
+                Label::new(RichText::new(title).font(title_font).color(palette.text))
+                    .selectable(false),
+            );
+            ui.add(
+                Label::new(
+                    RichText::new(note)
+                        .size(HELP_SIZE)
+                        .color(palette.text_muted),
+                )
+                .selectable(false),
+            );
+        });
+        ui.add(
+            Label::new(
+                RichText::new(sample)
+                    .font(sample_font)
+                    .color(palette.text_muted),
+            )
+            .selectable(false),
+        );
+    })
 }
 
 fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
@@ -835,46 +817,32 @@ fn preview_view_id() -> Id {
 
 fn nav_button(ui: &mut Ui, label: &str, icon: Icon, selected: bool) -> egui::Response {
     let palette = theme::current(ui.ctx()).palette;
-    let response = ui
-        .scope_builder(
-            UiBuilder::new().id_salt(label).sense(Sense::click()),
-            |ui| {
-                let hovered = ui.response().hovered();
-                let fill = if selected {
-                    palette.surface_active
-                } else if hovered {
-                    palette.surface_hover
+    widgets::selectable_row(
+        ui,
+        &palette,
+        label,
+        selected,
+        Margin::symmetric(14, 12),
+        |ui| {
+            ui.horizontal(|ui| {
+                let tint = if selected {
+                    palette.accent
                 } else {
-                    Color32::TRANSPARENT
+                    palette.text
                 };
-                Frame::new()
-                    .fill(fill)
-                    .corner_radius(widgets::CORNER_RADIUS)
-                    .inner_margin(Margin::symmetric(14, 12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let tint = if selected {
-                                palette.accent
-                            } else {
-                                palette.text
-                            };
-                            icons::icon(ui, icon, tint);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(label)
-                                        .size(NAV_LABEL_SIZE)
-                                        .color(palette.text),
-                                )
-                                .selectable(false)
-                                .truncate(),
-                            );
-                        });
-                    });
-            },
-        )
-        .response;
-    response.on_hover_cursor(CursorIcon::PointingHand)
+                icons::icon(ui, icon, tint);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(label)
+                            .size(NAV_LABEL_SIZE)
+                            .color(palette.text),
+                    )
+                    .selectable(false)
+                    .truncate(),
+                );
+            });
+        },
+    )
 }
 
 fn note(ui: &mut Ui, text: &str, color: Color32) {
@@ -883,14 +851,6 @@ fn note(ui: &mut Ui, text: &str, color: Color32) {
 
 fn page_id() -> Id {
     Id::unique("settings-page")
-}
-
-/// Same chrome as the repository bars.
-fn bar_frame(palette: &Palette) -> Frame {
-    Frame::new()
-        .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
-        .inner_margin(Margin::symmetric(12, 6))
 }
 
 fn nav_frame(palette: &Palette) -> Frame {
