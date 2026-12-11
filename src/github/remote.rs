@@ -125,13 +125,6 @@ mod tests {
         }
     }
 
-    fn remote(name: &str, url: &str) -> Remote {
-        Remote {
-            name: name.to_owned(),
-            url: url.to_owned(),
-        }
-    }
-
     #[test]
     fn parses_the_github_url_forms() {
         for url in [
@@ -182,10 +175,10 @@ mod tests {
 
     #[test]
     fn picks_upstream_then_origin_then_the_first_github_remote() {
-        let fork = remote("fork", "https://github.com/me/fork.git");
-        let origin = remote("origin", "git@github.com:me/project.git");
-        let upstream = remote("upstream", "https://github.com/team/project.git");
-        let elsewhere = remote("upstream", "https://gitlab.com/team/project.git");
+        let fork = Remote::new("fork", "https://github.com/me/fork.git");
+        let origin = Remote::new("origin", "git@github.com:me/project.git");
+        let upstream = Remote::new("upstream", "https://github.com/team/project.git");
+        let elsewhere = Remote::new("upstream", "https://gitlab.com/team/project.git");
 
         assert_eq!(
             github_repo(&[fork.clone(), origin.clone(), upstream.clone()]),

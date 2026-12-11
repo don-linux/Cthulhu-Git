@@ -9,7 +9,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::exec::{Git, GitError, classify_failure, rejected};
+use super::exec::{Git, GitError, rejected};
+use super::remotes::config_read;
 
 /// Fetch and pull talk to a network. A local read stays on the shorter limit.
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
@@ -126,16 +127,7 @@ pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
 /// Every value of `key`, in the order git reads them. Empty when the key is
 /// not set; any other failure, such as a broken config file, is an error.
 fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitError> {
-    let args = ["config", "--get-all", "-z", key];
-    let output = git.run(root, &args)?;
-    if output.status.code() == Some(1) {
-        return Ok(Vec::new());
-    }
-    if !output.status.success() {
-        return Err(classify_failure(root, &args, output.status, &output.stderr));
-    }
-    let mut values: Vec<String> = output
-        .stdout
+    let mut values: Vec<String> = config_read(git, root, &["config", "--get-all", "-z", key])?
         .split(|byte| *byte == 0)
         .map(|value| String::from_utf8_lossy(value).into_owned())
         .collect();
