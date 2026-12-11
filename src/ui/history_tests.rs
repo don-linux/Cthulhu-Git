@@ -1696,29 +1696,12 @@ fn graph_point(harness: &Harness<'_, Screen>, row_y: f32) -> Pos2 {
     Pos2::new(f32::midpoint(left, right), row_y)
 }
 
+/// Row-sized fills of the selection color.
 fn selection_rows(harness: &Harness<'_, Screen>) -> Vec<egui::Rect> {
-    let color = theme::DEFAULT_THEME.palette.selection;
-    let mut found = Vec::new();
-    for clipped in &harness.output().shapes {
-        collect_selection(&clipped.shape, color, &mut found);
-    }
-    found
-}
-
-fn collect_selection(shape: &egui::Shape, color: egui::Color32, found: &mut Vec<egui::Rect>) {
-    match shape {
-        egui::Shape::Rect(rect)
-            if rect.fill == color && rect.rect.height() >= 30.0 && rect.rect.width() >= 80.0 =>
-        {
-            found.push(rect.rect);
-        }
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_selection(shape, color, found);
-            }
-        }
-        _ => {}
-    }
+    rects_filled(harness, theme::DEFAULT_THEME.palette.selection)
+        .into_iter()
+        .filter(|rect| rect.height() >= 30.0 && rect.width() >= 80.0)
+        .collect()
 }
 
 fn assert_selected(harness: &Harness<'_, Screen>, oid: &str) {
