@@ -1038,15 +1038,19 @@ fn paint_lanes(
         graph.center().y,
     );
     let outer = DOT_OUTER.min(lane_width / 2.0 - 1.0);
+    // At the narrowest lanes the dots shrink so neighbors do not touch.
+    let inner = DOT_INNER.min(outer - 1.5).max(1.0);
+    // The halo goes under the stroke and the dot. The spark goes after them,
+    // so it sits on the line the eye follows, and the halo underneath stays
+    // the steady glow.
+    let mut halo = Mesh::default();
+    let mut spark = Mesh::default();
     if let Some(glow) = glow {
         let color = palette.graph_color(glow.color);
-        let mut mesh = Mesh::default();
-        for trace in &row.traces {
-            if trace.color != glow.color {
-                continue;
-            }
+        for trace in row.traces.iter().filter(|trace| trace.color == glow.color) {
             let (start, end) = trace_ends(graph, trace.from_lane, trace.to_lane, dot, lane_width);
-            add_glow_segment(&mut mesh, start, end, color, glow);
+            add_glow_segment(&mut halo, start, end, color, glow);
+            add_crest_segment(&mut spark, start, end, color, glow);
         }
         if row.commit_color == glow.color {
             // The commit circle is opaque, so the aura is the band outside it.
@@ -1055,7 +1059,7 @@ fn paint_lanes(
             let gap = lane_width / 2.0 - outer - 0.5;
             if gap >= 1.0 {
                 add_glow_disc(
-                    &mut mesh,
+                    &mut halo,
                     dot,
                     outer,
                     outer + GLOW_RADIUS.min(gap),
@@ -1063,10 +1067,16 @@ fn paint_lanes(
                     glow_alpha(glow.time, glow.origin + dot.y),
                 );
             }
+            // The dot's spark stays inside the colored circle, so it does not
+            // reach the next lane.
+            let lobe = crest_lobe(glow.time, glow.origin + dot.y);
+            if lobe > 0.02 {
+                add_crest_disc(&mut spark, dot, inner, color, lobe);
+            }
         }
-        if !mesh.is_empty() {
-            painter.add(mesh);
-        }
+    }
+    if !halo.is_empty() {
+        painter.add(halo);
     }
     for trace in &row.traces {
         let (start, end) = trace_ends(graph, trace.from_lane, trace.to_lane, dot, lane_width);
@@ -1078,14 +1088,10 @@ fn paint_lanes(
             Stroke::new(LANE_STROKE, palette.graph_color(trace.color)),
         );
     }
-    // At the narrowest lanes the dots shrink so neighbors do not touch.
-    let inner = DOT_INNER.min(outer - 1.5).max(1.0);
     painter.circle_filled(dot, outer, fill);
     painter.circle_filled(dot, inner, palette.graph_color(row.commit_color));
-    // After the stroke and the dot, so the spark sits on the line the eye
-    // follows. The halo underneath stays the steady glow.
-    if let Some(glow) = glow {
-        paint_crest(painter, graph, row, palette, lane_width, glow);
+    if !spark.is_empty() {
+        painter.add(spark);
     }
 }
 
@@ -1148,82 +1154,85 @@ fn glow_share(alpha: u8, share: f32) -> u8 {
     (f32::from(alpha) * share).round() as u8
 }
 
-/// A ribbon along `start`→`end`. Full alpha out to the stroke edge, since the
-/// stroke is painted on top of the center, then a falloff that clears before
-/// the next lane. Samples follow content Y, including on a diagonal.
-fn add_glow_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glow: LaneGlow) {
-    // Offset from the stroke center, and the share of this sample's alpha.
-    const STOPS: [(f32, f32); 6] = [
-        (-GLOW_RADIUS, 0.0),
-        (-GLOW_SHOULDER, GLOW_EDGE_SHARE),
-        (-LANE_STROKE / 2.0, 1.0),
-        (LANE_STROKE / 2.0, 1.0),
-        (GLOW_SHOULDER, GLOW_EDGE_SHARE),
-        (GLOW_RADIUS, 0.0),
-    ];
-    let delta = end - start;
-    let length = delta.length();
-    if length < 0.5 {
-        return;
-    }
-    let steps = (length / GLOW_SAMPLE).ceil().max(1.0) as usize;
-    let tangent = delta / length;
-    let normal = Vec2::new(-tangent.y, tangent.x);
-    let base = mesh.vertices.len() as u32;
-    let across = STOPS.len() as u32;
-    for step in 0..=steps {
-        let point = start + delta * (step as f32 / steps as f32);
-        let alpha = glow_alpha(glow.time, glow.origin + point.y);
-        for (offset, share) in STOPS {
-            mesh.colored_vertex(
-                point + normal * offset,
-                glow_color(color, glow_share(alpha, share)),
-            );
+/// Sample points every [`GLOW_SAMPLE`] along a stroke, so a light follows
+/// content Y, including on a diagonal.
+struct Ribbon {
+    start: Pos2,
+    delta: Vec2,
+    steps: usize,
+    normal: Vec2,
+}
+
+impl Ribbon {
+    /// `None` when the stroke is too short to light.
+    fn new(start: Pos2, end: Pos2) -> Option<Self> {
+        let delta = end - start;
+        let length = delta.length();
+        if length < 0.5 {
+            return None;
         }
+        let tangent = delta / length;
+        Some(Self {
+            start,
+            delta,
+            steps: (length / GLOW_SAMPLE).ceil().max(1.0) as usize,
+            normal: Vec2::new(-tangent.y, tangent.x),
+        })
     }
-    for step in 0..steps as u32 {
-        let row = base + step * across;
-        let next = row + across;
-        for index in 0..across - 1 {
-            let left = row + index;
-            let right = left + 1;
-            let next_left = next + index;
-            let next_right = next_left + 1;
-            mesh.add_triangle(left, next_left, right);
-            mesh.add_triangle(right, next_left, next_right);
+
+    fn points(&self) -> impl Iterator<Item = Pos2> + '_ {
+        (0..=self.steps).map(|step| self.start + self.delta * (step as f32 / self.steps as f32))
+    }
+
+    /// One row of vertices per point, one at each stop, joined into
+    /// triangles. A stop is an offset from the stroke center and a share of
+    /// the point's `light`; `tint` turns the two into the vertex color.
+    fn add<T: Copy>(
+        &self,
+        mesh: &mut Mesh,
+        stops: &[(f32, f32)],
+        light: impl Fn(Pos2) -> T,
+        tint: impl Fn(T, f32) -> Color32,
+    ) {
+        let base = mesh.vertices.len() as u32;
+        let across = stops.len() as u32;
+        for point in self.points() {
+            let light = light(point);
+            for &(offset, share) in stops {
+                mesh.colored_vertex(point + self.normal * offset, tint(light, share));
+            }
+        }
+        for step in 0..self.steps as u32 {
+            let row = base + step * across;
+            let next = row + across;
+            for index in 0..across - 1 {
+                let left = row + index;
+                let right = left + 1;
+                let next_left = next + index;
+                let next_right = next_left + 1;
+                mesh.add_triangle(left, next_left, right);
+                mesh.add_triangle(right, next_left, next_right);
+            }
         }
     }
 }
 
-/// Ring outside the commit dot. `inner` is the opaque circle; `outer` is where
-/// the aura fades out. `peak` is the alpha at the circle's edge.
-fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: Color32, peak: u8) {
-    const STEPS: usize = 16;
-    if outer < inner + 0.5 {
-        return;
-    }
-    let mid_radius = f32::midpoint(inner, outer);
-    let rings = [
-        (inner, peak),
-        (mid_radius, glow_share(peak, GLOW_EDGE_SHARE)),
-        (outer, 0),
-    ];
+/// Three rings of `steps` vertices around `center`, joined into two bands.
+/// A ring is a share of `radius` and its color.
+fn add_rings(mesh: &mut Mesh, center: Pos2, radius: f32, steps: usize, rings: [(f32, Color32); 3]) {
     let base = mesh.vertices.len() as u32;
-    for (radius, alpha) in rings {
-        for step in 0..STEPS {
-            let angle = step as f32 / STEPS as f32 * std::f32::consts::TAU;
+    for (scale, color) in rings {
+        for step in 0..steps {
+            let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
             let (sin, cos) = angle.sin_cos();
-            mesh.colored_vertex(
-                center + Vec2::new(cos, sin) * radius,
-                glow_color(color, alpha),
-            );
+            mesh.colored_vertex(center + Vec2::new(cos, sin) * radius * scale, color);
         }
     }
     for ring in 0..2 {
-        let inner_ring = base + ring * STEPS as u32;
-        let outer_ring = inner_ring + STEPS as u32;
-        for step in 0..STEPS {
-            let next = (step + 1) % STEPS;
+        let inner_ring = base + ring * steps as u32;
+        let outer_ring = inner_ring + steps as u32;
+        for step in 0..steps {
+            let next = (step + 1) % steps;
             let a = inner_ring + step as u32;
             let b = inner_ring + next as u32;
             let c = outer_ring + step as u32;
@@ -1234,40 +1243,50 @@ fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: C
     }
 }
 
-/// The spark on top of the stroke and the commit dot. The dot's light stays
-/// inside the colored circle, so it does not reach the next lane.
-fn paint_crest(
-    painter: &egui::Painter,
-    graph: Rect,
-    row: &GraphRow,
-    palette: &Palette,
-    lane_width: f32,
-    glow: LaneGlow,
-) {
-    let dot = Pos2::new(
-        lane_center(graph, row.commit_lane, lane_width),
-        graph.center().y,
+/// The halo along `start`→`end`. Full alpha out to the stroke edge, since the
+/// stroke is painted on top of the center, then a falloff that clears before
+/// the next lane.
+fn add_glow_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glow: LaneGlow) {
+    const STOPS: [(f32, f32); 6] = [
+        (-GLOW_RADIUS, 0.0),
+        (-GLOW_SHOULDER, GLOW_EDGE_SHARE),
+        (-LANE_STROKE / 2.0, 1.0),
+        (LANE_STROKE / 2.0, 1.0),
+        (GLOW_SHOULDER, GLOW_EDGE_SHARE),
+        (GLOW_RADIUS, 0.0),
+    ];
+    if let Some(ribbon) = Ribbon::new(start, end) {
+        ribbon.add(
+            mesh,
+            &STOPS,
+            |point| glow_alpha(glow.time, glow.origin + point.y),
+            |alpha, share| glow_color(color, glow_share(alpha, share)),
+        );
+    }
+}
+
+/// Ring outside the commit dot. `inner` is the opaque circle; `outer` is where
+/// the aura fades out. `peak` is the alpha at the circle's edge.
+fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: Color32, peak: u8) {
+    if outer < inner + 0.5 {
+        return;
+    }
+    let mid_radius = f32::midpoint(inner, outer);
+    // The radii are already in points, so they scale a unit radius.
+    add_rings(
+        mesh,
+        center,
+        1.0,
+        16,
+        [
+            (inner, glow_color(color, peak)),
+            (
+                mid_radius,
+                glow_color(color, glow_share(peak, GLOW_EDGE_SHARE)),
+            ),
+            (outer, glow_color(color, 0)),
+        ],
     );
-    let outer = DOT_OUTER.min(lane_width / 2.0 - 1.0);
-    let dot_radius = DOT_INNER.min(outer - 1.5).max(1.0);
-    let color = palette.graph_color(glow.color);
-    let mut mesh = Mesh::default();
-    for trace in &row.traces {
-        if trace.color != glow.color {
-            continue;
-        }
-        let (start, end) = trace_ends(graph, trace.from_lane, trace.to_lane, dot, lane_width);
-        add_crest_segment(&mut mesh, start, end, color, glow);
-    }
-    if row.commit_color == glow.color {
-        let lobe = crest_lobe(glow.time, glow.origin + dot.y);
-        if lobe > 0.02 {
-            add_crest_disc(&mut mesh, dot, dot_radius, color, lobe);
-        }
-    }
-    if !mesh.is_empty() {
-        painter.add(mesh);
-    }
 }
 
 fn crest_color(lane: Color32, lobe: f32, share: f32) -> Color32 {
@@ -1287,9 +1306,8 @@ fn crest_color(lane: Color32, lobe: f32, share: f32) -> Color32 {
     )
 }
 
-/// A short light along `start`→`end`, sampled so it follows a diagonal.
+/// The spark along `start`→`end`, where it reaches this stroke.
 fn add_crest_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glow: LaneGlow) {
-    // Offset from the stroke center, and the share of this sample's alpha.
     const STOPS: [(f32, f32); 5] = [
         (-GLOW_CREST_RADIUS, 0.0),
         (-LANE_STROKE / 2.0, 0.7),
@@ -1297,74 +1315,24 @@ fn add_crest_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, gl
         (LANE_STROKE / 2.0, 0.7),
         (GLOW_CREST_RADIUS, 0.0),
     ];
-    let delta = end - start;
-    let length = delta.length();
-    if length < 0.5 {
-        return;
-    }
-    let steps = (length / GLOW_SAMPLE).ceil().max(1.0) as usize;
-    let tangent = delta / length;
-    let normal = Vec2::new(-tangent.y, tangent.x);
     let lobe_at = |point: Pos2| crest_lobe(glow.time, glow.origin + point.y);
-    let crosses = (0..=steps).any(|step| {
-        let point = start + delta * (step as f32 / steps as f32);
-        lobe_at(point) > 0.02
-    });
-    if !crosses {
-        return;
-    }
-    let base = mesh.vertices.len() as u32;
-    let across = STOPS.len() as u32;
-    for step in 0..=steps {
-        let point = start + delta * (step as f32 / steps as f32);
-        let lobe = lobe_at(point);
-        for (offset, share) in STOPS {
-            mesh.colored_vertex(point + normal * offset, crest_color(color, lobe, share));
-        }
-    }
-    for step in 0..steps as u32 {
-        let row = base + step * across;
-        let next = row + across;
-        for index in 0..across - 1 {
-            let left = row + index;
-            let right = left + 1;
-            let next_left = next + index;
-            let next_right = next_left + 1;
-            mesh.add_triangle(left, next_left, right);
-            mesh.add_triangle(right, next_left, next_right);
-        }
+    if let Some(ribbon) = Ribbon::new(start, end)
+        && ribbon.points().any(|point| lobe_at(point) > 0.02)
+    {
+        ribbon.add(mesh, &STOPS, lobe_at, |lobe, share| {
+            crest_color(color, lobe, share)
+        });
     }
 }
 
 /// Soft spot on the commit dot, fading at `radius`.
 fn add_crest_disc(mesh: &mut Mesh, center: Pos2, radius: f32, color: Color32, lobe: f32) {
-    const STEPS: usize = 12;
     if radius < 0.5 {
         return;
     }
-    let rings = [(0.0, 1.0), (0.55, 0.45), (1.0, 0.0)];
-    let base = mesh.vertices.len() as u32;
-    for (scale, share) in rings {
-        let tint = crest_color(color, lobe, share);
-        for step in 0..STEPS {
-            let angle = step as f32 / STEPS as f32 * std::f32::consts::TAU;
-            let (sin, cos) = angle.sin_cos();
-            mesh.colored_vertex(center + Vec2::new(cos, sin) * radius * scale, tint);
-        }
-    }
-    for ring in 0..2 {
-        let inner_ring = base + ring * STEPS as u32;
-        let outer_ring = inner_ring + STEPS as u32;
-        for step in 0..STEPS {
-            let next = (step + 1) % STEPS;
-            let a = inner_ring + step as u32;
-            let b = inner_ring + next as u32;
-            let c = outer_ring + step as u32;
-            let d = outer_ring + next as u32;
-            mesh.add_triangle(a, c, b);
-            mesh.add_triangle(b, c, d);
-        }
-    }
+    let rings = [(0.0, 1.0), (0.55, 0.45), (1.0, 0.0)]
+        .map(|(scale, share)| (scale, crest_color(color, lobe, share)));
+    add_rings(mesh, center, radius, 12, rings);
 }
 
 fn lit_branch_id(view_id: Id) -> Id {
