@@ -128,10 +128,7 @@ fn parse_count(stdout: &[u8]) -> Option<u64> {
 /// The committer time is Unix seconds, empty when the ref has no commit.
 fn parse_refs(stdout: &[u8]) -> Option<Vec<ParsedRef>> {
     let mut refs = Vec::new();
-    for mut line in stdout.split(|byte| *byte == b'\n') {
-        if line.last() == Some(&b'\r') {
-            line = &line[..line.len() - 1];
-        }
+    for line in stdout.split(|byte| *byte == b'\n') {
         if line.is_empty() {
             continue;
         }
