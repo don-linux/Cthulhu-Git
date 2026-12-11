@@ -289,7 +289,11 @@ covered by a simulated test that runs on Linux.
 
 ## Development
 
-The checks CI runs on Linux, macOS and Windows:
+The rules for code and tests, for people and coding agents alike, are in
+[`AGENTS.md`](AGENTS.md).
+
+The checks CI runs (`cargo test` on Linux, macOS and Windows, the rest on
+Linux):
 
 ```bash
 cargo fmt --check

@@ -1,0 +1,148 @@
+# Cthulhu Git
+
+Desktop Git client in Rust (edition 2024) with egui/eframe. It runs the
+system `git` as a child process (no libgit2). One package, two crates:
+
+- **lib** (`src/lib.rs`): `git/` (process execution, parsing, graph layout),
+  `github/` (HTTPS through ureq, token in the system keychain), `settings.rs`.
+  Nothing in the lib depends on egui.
+- **bin** (`src/main.rs`, `src/ui/`): the window, built on egui.
+
+## Commands
+
+```bash
+cargo fmt --all
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo deny --locked check licenses bans sources
+cargo shear --locked
+```
+
+CI runs all of them, and `cargo test` on Linux, macOS and Windows.
+
+## Code rules
+
+- `unsafe` is forbidden (`[lints.rust]`). Edition 2024 makes `env::set_var`
+  unsafe, so code takes its environment as an argument instead of changing
+  the process's.
+- No `unwrap`/`expect` outside tests unless the failure is impossible; then
+  say why. Silence a lint with `#[expect(lint, reason = "…")]`, never a bare
+  `allow`.
+- Every git child is built in `git::exec`. `Command::new` is denied
+  everywhere else (`clippy.toml`); another program needs
+  `#[expect(clippy::disallowed_methods, reason = "…")]`.
+- Errors: one `thiserror` enum per module. Keep the messages stable: the
+  window shows them.
+- Do not add a dependency without asking. Prefer std and what `Cargo.lock`
+  already holds. Cargo skips versions published less than a week ago;
+  `.cargo/config.toml` says how to take an urgent fix.
+- Inject a dependency (settings path, HTTP transport, secret store, git,
+  shell, environment) instead of adding a test-only hook to production code.
+- Prefer deleting or merging code over adding a layer.
+- Comments explain *why*. They do not narrate history or past bugs.
+- Touching settings, fonts or themes: update `docs/SETTINGS.md`,
+  `docs/FONTS.md` and `docs/THEMES.md`.
+
+## Security invariants
+
+Each one has tests. Keep them; a change that breaks one is a bug in the
+change, not in the test.
+
+- The GitHub token is sent only to `api.github.com`, over HTTPS, and never to
+  the avatar CDN or after a redirect to another host.
+- The token never appears in a log, an error message, `settings.json` or the
+  accessibility tree, and the typed token and `gh`'s output are wiped from
+  memory before they are freed.
+- Inherited `GIT_*` variables are scrubbed from every git child, except the
+  SSH and askpass ones.
+- Repository config never runs code on a read. Every git child except
+  `git --version` gets the hardened prefix (`--no-optional-locks`,
+  `--no-pager`, `--no-replace-objects`, `core.fsmonitor` off), reads that
+  print a patch pass `--no-textconv` and `--no-ext-diff`, and fetch and pull
+  refuse a bare repository.
+- A git that does not finish is killed with its whole process group when its
+  timeout ends.
+- Git output, HTTP bodies and images are capped in size.
+- The settings file is never corrupted, never overwritten after a failed
+  load, and never written through a symlink.
+
+## Tests
+
+- Before writing a test, look for one that already covers the behavior and
+  add a row to its table: a `const` array of cases, with `{case:?}` in every
+  assertion message. Tables of cases are the house style.
+- A new test must reproduce a bug the current suite would miss. A test fails
+  when the client breaks, not when a dependency changes: do not test std,
+  serde, git itself, a derived impl, or a constant against its own literal.
+  Do not assert pixel positions or mesh vertices.
+- A rewritten test must fail with a sabotage of what its name promises and
+  pass with the real code. What a test plants must sit where the product
+  looks for it.
+- Never weaken an assertion, or `#[ignore]` a failing test, to make it pass.
+  A failing security test is a finding: fix the code. Never delete the only
+  test of a security invariant; merge it into another as a row.
+- Never touch the real keychain, the network, `Settings::default_path()`, or
+  the process environment or working directory. Inject them: settings path,
+  transport, `SecretStore`, `DiscoverInputs`, the git command's environment.
+  - `CthulhuApp::new` builds the system keychain. A test of the whole window
+    never sets `github_token_in_keyring` and never presses Save with readable
+    settings, or Remove. `GitHubAuth` tests pass `memory_keychain()`.
+  - The `gh` import still tries the fixed install paths. A test puts its fake
+    `gh` first in the `PATH` it injects, so the real `gh` never runs.
+  - A test that starts a shell passes `plain_sh()` (`env -u ENV -- /bin/sh`),
+    never the login shell of whoever runs the tests: its startup files can
+    print anything, and zsh with none drops the first key typed.
+- `unsafe` is forbidden in tests too, so `env::set_var` is unavailable. The
+  test binary re-executes itself (`--exact` with the full test path, the child
+  `#[ignore]`d with the name of its parent) only to isolate an inherited
+  environment or a working directory:
+  - an inherited `GIT_DIR` or hostile `GIT_*` variables
+    (`tests/repo.rs`, `tests/git_security.rs`);
+  - a relative `CTHULHU_GIT` resolved against the start directory, and a fake
+    git that starts its own session (`tests/discover.rs`);
+  - a parent `GIT_NO_LAZY_FETCH` value (`tests/macos_git_discovery.rs`);
+  - a relative shell path resolved against the start directory
+    (`src/ui/terminal.rs`);
+  - the window with a git named by `CTHULHU_GIT` or `PATH` and a `HOME` of its
+    own (`src/ui/app_tests/workers.rs`).
+- A fixture that runs git does not read the `~/.gitconfig`, the hooks or the
+  inherited `GIT_*` variables of whoever runs the tests. Integration fixtures
+  go through `tests/common/mod.rs` (`isolate`, `hermetic_git`); a repository
+  the window's own git opens sets its own `core.hooksPath`. What the client
+  must withstand from the user's config is tested by putting it in the
+  repository's config, which the client reads.
+- Fixtures run on the declared minimum, git 2.15: `git init` plus
+  `symbolic-ref HEAD`, never `init -b`, and `checkout`, never `switch`.
+- Integration fixtures live in `tests/common/mod.rs` and `tests/repo.rs`, UI
+  fixtures shared by several screens in `src/ui/test_support.rs`. A suite is
+  named for what it tests, never for the technique.
+- Anything that can hang waits for its condition with `recv_timeout` or a
+  bounded poll, and a fake sleeps only briefly. Never assert on wall-clock
+  speed: CI rejects `assert…elapsed()`.
+- Proptest: `prop_assert!`, 64 cases by default (`.cargo/config.toml`),
+  `PROPTEST_CASES=N` to change it.
+- egui_kittest: find widgets with `query_all_by_role_and_label` and click with
+  `click_accesskit`. `run()` stops after a few steps; use `step()` while a
+  spinner is up. A history branch tag is a toggle button, not a label.
+- A new text with an uncommon glyph is checked by the two
+  `every_interface_face_draws_*` tests, which draw it with every bundled face.
+
+### What each suite covers
+
+| Suite | Covers |
+| --- | --- |
+| `tests/git_security.rs` | Opening a repository runs nothing the repository or the inherited environment planted (filters, hooks, aliases, `include.path`, `GIT_*`), hides no history, and rejects unbounded or ambiguous output. |
+| `tests/repo.rs` | `inspect`, history, fetch, pull and switch against real temporary repositories. |
+| `tests/repo_states.rs` | Unusual repository states: worktrees, submodules, bare, shallow, SHA-256, broken `HEAD` or gitfile, odd names and subjects. |
+| `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer. |
+| `tests/macos_git_discovery.rs` | The argv and environment of a git child, the error when it cannot start, the kill when it does not end. |
+| `tests/settings_files.rs`, `src/settings.rs` | Loading and saving settings: hostile contents, symlinks, read-only folders, concurrent saves. |
+| `src/git/proptest_tests.rs`, `src/git/author_tests.rs` | Parsers that never panic: git versions, short OIDs, failure classification, the graph log and its co-author trailers. |
+| `src/github/http.rs`, `src/github/token.rs` | The host allowlist and redirects, size caps, the keychain worker and `gh` import, and where the token may go. |
+| `src/ui/network_tests.rs` | Avatars: untrusted JSON, headers, images and rate limits, through an offline transport. |
+| `src/ui/app_tests.rs`, `src/ui/app_tests/workers.rs` | The window's state machine: opening, failing, Home, settings that cannot be read, the history worker. Unix only: on Windows the settings folder does not follow `HOME`. |
+| `src/ui/repo_view_tests.rs`, `src/ui/history_tests.rs` | The repository view and the history table: columns, long text, keyboard, scrolling. |
+| `src/ui/terminal.rs` | The terminal: keys, mouse, colors, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
+
+Some things only a person can check: the folder dialog on each OS, and how
+the window looks.

@@ -75,6 +75,25 @@ jobs:
             echo "::error::assert what the code did, not how long it took"
             exit 1
           fi
+      # The repository holds the client, its tests, its packaging and the
+      # docs for users and contributors. Agent tooling, work notes, reports
+      # and tool output stay on the machine that made them.
+      - name: No work files in the repository
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if git ls-files | grep -inE '^(\.claude/|\.agents/|skills-lock\.json$|docs/plans/|docs/refactor-audit|docs/adversarial-reports/)|(^|/)findings/|adversarial|\.(log|orig|rej)$|(^|/)mutants\.out|(^|/)lcov'; then
+            echo "::error::work files are tracked; keep them out of the repository"
+            exit 1
+          fi
+          if git grep -n -i adversarial -- src tests; then
+            echo "::error::name a test or suite for what it checks"
+            exit 1
+          fi
+          if [ -e CLAUDE.md ] && [ "$(cat CLAUDE.md)" != "@AGENTS.md" ]; then
+            echo "::error::CLAUDE.md only imports AGENTS.md; write the rules there"
+            exit 1
+          fi
       - run: rustup toolchain install
       # Dependencies only (the workspace crates are not cached). Caches made
       # by a pull request are only readable from that pull request, and never
