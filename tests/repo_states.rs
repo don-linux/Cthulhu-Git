@@ -12,57 +12,27 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use cthulhu_git::git::{
-    Branch, Git, GitError, GitVersion, GraphCandidate, GraphTip, Head, HistoryGraph, RepoInfo,
-    SHORT_OID_LEN, branch_graph, branches, graph_tips, head_commit_oid, inspect, latest_commit,
-    short_oid, switch_branch,
+    Branch, Git, GitError, GitVersion, GraphTip, Head, HistoryGraph, RepoInfo, SHORT_OID_LEN,
+    branch_graph, branches, inspect, latest_commit, short_oid, switch_branch,
 };
-use tempfile::TempDir;
 
-struct Repo {
-    tmp: TempDir,
-    root: PathBuf,
-    git: Git,
-}
+type Repo = common::TempRepo;
 
 impl Repo {
     fn init_named(name: impl AsRef<OsStr>) -> Self {
-        let git = common::hermetic_git();
-        let tmp = TempDir::with_prefix("cthulhu-repo-states-").expect("temp dir");
-        let root = tmp.path().join(name.as_ref());
-        fs::create_dir(&root).expect("repo dir");
-        let repo = Self { tmp, root, git };
-        let cwd = repo.root.clone();
-        repo.run(&cwd, &["init"]);
-        repo.run(&cwd, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-        repo.localize(&cwd);
-        repo
+        Self::init_with(name.as_ref(), &["init"])
     }
 
     fn init_sha256() -> Self {
-        let git = common::hermetic_git();
-        let tmp = TempDir::with_prefix("cthulhu-repo-states-").expect("temp dir");
-        let root = tmp.path().join("sha256-demo");
-        fs::create_dir(&root).expect("repo dir");
-        let repo = Self { tmp, root, git };
-        let cwd = repo.root.clone();
-        repo.run(&cwd, &["init", "--object-format=sha256"]);
-        repo.run(&cwd, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-        repo.localize(&cwd);
-        repo
+        Self::init_with("sha256-demo".as_ref(), &["init", "--object-format=sha256"])
     }
 
     fn init_bare() -> Self {
-        let git = common::hermetic_git();
-        let tmp = TempDir::with_prefix("cthulhu-repo-states-").expect("temp dir");
-        let root = tmp.path().join("empty.git");
-        let repo = Self { tmp, root, git };
-        let cwd = repo.tmp.path().to_path_buf();
-        let spec = repo.root.to_str().expect("utf8 bare path").to_owned();
-        repo.run(&cwd, &["init", "--bare", &spec]);
-        let bare = repo.root.clone();
-        repo.run(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-        repo.localize(&bare);
-        repo
+        Self::init_with("empty.git".as_ref(), &["init", "--bare"])
+    }
+
+    fn init_with(name: &OsStr, init: &[&str]) -> Self {
+        Self::in_scratch("cthulhu-repo-states-", name).on_main(init)
     }
 
     fn with_commit() -> Self {
@@ -72,42 +42,15 @@ impl Repo {
     }
 
     fn command(&self, cwd: &Path) -> Command {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut command = Command::new(&self.git.path);
-        command
-            .current_dir(cwd)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE");
-        common::isolate(&mut command, self.tmp.path());
-        command
-    }
-
-    /// Local config beats a hostile `HOME` gitconfig for product git, which
-    /// does not see `GIT_CONFIG_GLOBAL`.
-    fn localize(&self, cwd: &Path) {
-        self.git_at(cwd, &["config", "--local", "core.autocrlf", "false"]);
-        self.git_at(cwd, &["config", "--local", "commit.gpgsign", "false"]);
+        common::git_command(&self.git.path, self.tmp.path(), cwd)
     }
 
     fn run(&self, cwd: &Path, args: &[&str]) -> std::process::Output {
-        let output = self.command(cwd).args(args).output().expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output
+        common::git_output(self.command(cwd).args(args), args)
     }
 
     fn git_at(&self, cwd: &Path, args: &[&str]) -> String {
-        let output = self.run(cwd, args);
-        String::from_utf8(output.stdout)
-            .expect("utf8")
-            .trim()
-            .to_owned()
+        common::trimmed_stdout(self.run(cwd, args))
     }
 
     fn git(&self, args: &[&str]) -> String {
@@ -115,7 +58,7 @@ impl Repo {
     }
 
     fn commit(&self, message: &str) {
-        self.git(&["commit", "--allow-empty", "-m", message]);
+        self.commit_in(&self.root, message);
     }
 
     fn commit_bytes(&self, message: &[u8]) {
@@ -126,34 +69,21 @@ impl Repo {
     }
 
     fn commit_at(&self, message: &str, unix: i64) {
+        self.git_dated(&["commit", "--allow-empty", "-m", message], unix);
+    }
+
+    /// `git args` with the author and committer date set to `unix`.
+    fn git_dated(&self, args: &[&str], unix: i64) {
         let date = format!("{unix} +0000");
-        let cwd = self.root.clone();
-        let output = self
-            .command(&cwd)
+        let mut command = self.command(&self.root);
+        command
             .env("GIT_AUTHOR_DATE", &date)
-            .env("GIT_COMMITTER_DATE", &date)
-            .args(["commit", "--allow-empty", "-m", message])
-            .output()
-            .expect("commit");
-        assert!(
-            output.status.success(),
-            "git commit failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+            .env("GIT_COMMITTER_DATE", &date);
+        common::git_output(command.args(args), args);
     }
 
     fn commit_in(&self, cwd: &Path, message: &str) {
-        let cwd = cwd.to_path_buf();
-        let output = self
-            .command(&cwd)
-            .args(["commit", "--allow-empty", "-m", message])
-            .output()
-            .expect("commit");
-        assert!(
-            output.status.success(),
-            "git commit failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        self.run(cwd, &["commit", "--allow-empty", "-m", message]);
     }
 
     fn add(&self, path: &str) {
@@ -174,32 +104,30 @@ impl Repo {
 
     fn open_history(&self, limit: usize) -> Result<HistoryGraph, GitError> {
         let info = inspect(&self.git, &self.root)?;
-        self.graph_from(&info, limit)
+        common::opened_history(&self.git, &info.root, &info.head, limit)
     }
 
-    /// The commits the window paints for this open: the checked-out branch,
-    /// or detached `HEAD`. An unborn branch asks git for nothing.
-    fn graph_from(&self, info: &RepoInfo, limit: usize) -> Result<HistoryGraph, GitError> {
-        if matches!(info.head, Head::Unborn(_)) {
-            return branch_graph(&self.git, &info.root, &[], limit);
-        }
-        let listed = branches(&self.git, &info.root, &info.head)?;
-        let candidates: Vec<GraphCandidate<'_>> = listed
-            .iter()
-            .map(|branch| GraphCandidate {
-                name: &branch.name,
-                oid: branch.oid.as_deref(),
-                current: branch.current,
-                committer_time: branch.committer_time,
-                checked: branch.current,
-            })
-            .collect();
-        let detached = match &info.head {
-            Head::Detached { .. } => Some(head_commit_oid(&self.git, &info.root)?),
-            _ => None,
-        };
-        let tips = graph_tips(&candidates, detached.as_deref());
-        branch_graph(&self.git, &info.root, &tips, limit)
+    /// Opens on `main` with `oid`, whose subject is `summary`, as its only
+    /// commit, shown under its short oid.
+    #[track_caller]
+    fn assert_single_commit(&self, oid: &str, summary: &str) -> RepoInfo {
+        let info = self.info();
+        assert_eq!(info.head, Head::Branch("main".to_owned()));
+        let hist = self.open_history(10).expect("history");
+        assert_eq!(hist.rows.len(), 1);
+        assert_eq!(hist.rows[0].oid, oid);
+        assert_eq!(hist.rows[0].summary, summary);
+        assert_eq!(short_oid(&hist.rows[0].oid), &oid[..SHORT_OID_LEN]);
+        info
+    }
+
+    /// A linked worktree at `linked` in the scratch directory, `git worktree
+    /// add` given `args` after its path.
+    fn add_linked_worktree(&self, args: &[&str]) -> PathBuf {
+        let linked = self.tmp.path().join("linked");
+        let linked_arg = linked.to_str().expect("utf8");
+        self.git(&[&["worktree", "add", linked_arg][..], args].concat());
+        linked
     }
 
     /// Drops one loose object so a later history walk cannot read it.
@@ -227,28 +155,17 @@ impl Repo {
         let path = self.tmp.path().join("commit-object");
         fs::write(&path, object).expect("write commit object");
         let file = File::open(&path).expect("open commit object");
-        let output = self
-            .command(&self.root)
-            .args([
-                "hash-object",
-                "--literally",
-                "-t",
-                "commit",
-                "-w",
-                "--stdin",
-            ])
-            .stdin(Stdio::from(file))
-            .output()
-            .expect("hash-object");
-        assert!(
-            output.status.success(),
-            "git hash-object --literally failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("utf8")
-            .trim()
-            .to_owned()
+        let args = [
+            "hash-object",
+            "--literally",
+            "-t",
+            "commit",
+            "-w",
+            "--stdin",
+        ];
+        let mut command = self.command(&self.root);
+        command.args(args).stdin(Stdio::from(file));
+        common::trimmed_stdout(common::git_output(&mut command, &args))
     }
 }
 
@@ -355,16 +272,8 @@ fn a_sha256_repository_shows_full_oids() {
     assert_eq!(oid.len(), 64, "{oid}");
     assert!(oid.chars().all(|ch| ch.is_ascii_hexdigit()), "{oid}");
 
-    let info = repo.info();
-    assert_eq!(info.head, Head::Branch("main".to_owned()));
-
-    let hist = repo.open_history(10).expect("sha256 history");
-    assert_eq!(hist.rows.len(), 1);
-    assert_eq!(hist.rows[0].oid, oid);
-    assert_eq!(hist.rows[0].oid.len(), 64);
-    assert_eq!(short_oid(&hist.rows[0].oid), &oid[..SHORT_OID_LEN]);
+    let info = repo.assert_single_commit(&oid, "hashed");
     assert_eq!(SHORT_OID_LEN, 12);
-    assert_eq!(hist.rows[0].summary, "hashed");
     let detail = latest_commit(&repo.git, &repo.root, &info.head)
         .expect("latest commit")
         .expect("sha256 branch has a commit");
@@ -374,9 +283,7 @@ fn a_sha256_repository_shows_full_oids() {
 #[test]
 fn a_linked_worktree_opens_at_its_own_root() {
     let repo = Repo::with_commit();
-    let linked = repo.tmp.path().join("linked");
-    let linked_arg = linked.to_str().expect("utf8").to_owned();
-    repo.git(&["worktree", "add", &linked_arg]);
+    let linked = repo.add_linked_worktree(&[]);
 
     let info = inspect(&repo.git, &linked).expect("inspect worktree");
     let linked_root = dunce::canonicalize(&linked).expect("canonical worktree");
@@ -393,8 +300,12 @@ fn a_submodule_opens_at_its_own_root() {
 
     let origin = super_repo.tmp.path().join("origin");
     fs::create_dir(&origin).expect("origin dir");
-    super_repo.run(&origin, &["init"]);
-    super_repo.run(&origin, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    common::init_main(
+        &super_repo.git.path,
+        super_repo.tmp.path(),
+        &origin,
+        &["init"],
+    );
     super_repo.commit_in(&origin, "module initial");
 
     let url = file_url(&origin);
@@ -561,7 +472,7 @@ fn a_shallow_clone_shows_only_its_commits() {
     );
 
     let info = inspect(&repo.git, &shallow).expect("inspect shallow");
-    let hist = repo.graph_from(&info, 10).expect("shallow history");
+    let hist = common::opened_history(&repo.git, &info.root, &info.head, 10).expect("history");
     assert_eq!(hist.rows.len(), 1);
     assert_eq!(hist.rows[0].summary, "second");
     assert!(!hist.truncated);
@@ -580,13 +491,7 @@ fn packed_refs_open_like_loose_refs() {
     let packed = fs::read_to_string(repo.root.join(".git/packed-refs")).expect("packed-refs");
     assert!(packed.contains(&oid), "{packed}");
 
-    let info = repo.info();
-    assert_eq!(info.head, Head::Branch("main".to_owned()));
-    let hist = repo.open_history(10).expect("packed-refs history");
-    assert_eq!(hist.rows.len(), 1);
-    assert_eq!(hist.rows[0].oid, oid);
-    assert_eq!(hist.rows[0].summary, "Awaken");
-    assert_eq!(short_oid(&hist.rows[0].oid), &oid[..SHORT_OID_LEN]);
+    repo.assert_single_commit(&oid, "Awaken");
 }
 
 #[cfg(unix)]
@@ -642,7 +547,7 @@ fn a_non_utf8_folder_name_opens() {
     assert_ne!(info.name, "");
     assert_eq!(info.head, Head::Unborn("main".to_owned()));
     assert_eq!(
-        repo.graph_from(&info, 5).expect("history"),
+        common::opened_history(&repo.git, &info.root, &info.head, 5).expect("history"),
         HistoryGraph::default()
     );
 }
@@ -720,19 +625,9 @@ fn a_merge_is_listed_once_in_date_order() {
     repo.add("c.txt");
     repo.commit_at("mainline", 1_000_000_200);
 
-    let date = "1000000300 +0000";
-    let cwd = repo.root.clone();
-    let output = repo
-        .command(&cwd)
-        .env("GIT_AUTHOR_DATE", date)
-        .env("GIT_COMMITTER_DATE", date)
-        .args(["merge", "--no-ff", "side", "-m", "Merge branch side"])
-        .output()
-        .expect("merge");
-    assert!(
-        output.status.success(),
-        "git merge failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+    repo.git_dated(
+        &["merge", "--no-ff", "side", "-m", "Merge branch side"],
+        1_000_000_300,
     );
 
     let hist = repo.open_history(10).expect("merge history");
@@ -936,9 +831,7 @@ fn switch_carries_an_unrelated_edit() {
 fn switch_refuses_a_branch_open_in_another_worktree() {
     let repo = Repo::with_commit();
     repo.git(&["branch", "topic"]);
-    let linked = repo.tmp.path().join("linked");
-    let linked_arg = linked.to_str().expect("utf8").to_owned();
-    repo.git(&["worktree", "add", &linked_arg, "topic"]);
+    let linked = repo.add_linked_worktree(&["topic"]);
 
     let error = switch_branch(&repo.git, &repo.root, "topic").expect_err("worktree lock");
     let stderr = assert_command_failure(error, "topic");
