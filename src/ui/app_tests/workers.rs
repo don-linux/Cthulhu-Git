@@ -6,7 +6,7 @@
 //! script.
 
 use std::ffi::OsStr;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Output;
 
@@ -484,16 +484,19 @@ exit 1
 fn shared_fake_script() -> &'static Path {
     static SCRIPT: OnceLock<PathBuf> = OnceLock::new();
     SCRIPT.get_or_init(|| {
-        let path = quota_temp_root().join("cthulhu-ui-fake-git.sh");
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("fake git script directory");
-        }
-        fs::write(&path, FAKE_GIT_SCRIPT).expect("write shared fake git");
-        let mut permissions = fs::metadata(&path)
-            .expect("fake git metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&path, permissions).expect("chmod fake git");
+        let root = quota_temp_root();
+        fs::create_dir_all(&root).expect("fake git script directory");
+        let path = root.join("cthulhu-ui-fake-git.sh");
+        // Every test process installs the script while others may be running
+        // it. Writing it in place fails with ETXTBSY; a closed copy renamed
+        // over it leaves the running file alone.
+        let mut staged = tempfile::NamedTempFile::new_in(&root).expect("stage fake git");
+        staged
+            .write_all(FAKE_GIT_SCRIPT.as_bytes())
+            .expect("write shared fake git");
+        let staged = staged.into_temp_path();
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).expect("chmod fake git");
+        staged.persist(&path).expect("install shared fake git");
         path
     })
 }
