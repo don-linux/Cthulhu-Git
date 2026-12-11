@@ -22,9 +22,8 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use cthulhu_git::git::{
-    DiscoverInputs, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph, OVERRIDE_VAR,
-    branch_graph, branches, commit_hover, discover_with, fetch, file_diff, graph_tips,
-    head_commit_oid, inspect, pull_ff_only, switch_branch,
+    DiscoverInputs, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo, branch_graph, branches,
+    commit_hover, discover_with, fetch, file_diff, inspect, pull_ff_only, switch_branch,
 };
 use tempfile::TempDir;
 
@@ -212,35 +211,24 @@ fn probe_fake(path: &Path) -> Git {
     discover_with(&inputs).unwrap_or_else(|error| panic!("probe fake git: {error}"))
 }
 
-fn poke_script(dir: &Path, file_name: &str, marker: &Path) -> PathBuf {
-    let path = dir.join(file_name);
+/// Points the repository's `key` at a script that creates the returned
+/// marker when anything runs it.
+fn plant_poke(fixture: &Fixture, key: &str, name: &str) -> PathBuf {
+    let marker = fixture.marker(name);
+    let script = fixture.tmp.path().join(format!("{name}.sh"));
     common::write_executable(
-        &path,
-        &format!("#!/bin/sh\ntouch {}\n", common::sh_quote(marker)),
+        &script,
+        &format!("#!/bin/sh\ntouch {}\n", common::sh_quote(&marker)),
     );
-    path
+    fixture.git(&["config", "--local", key, &script.display().to_string()]);
+    marker
 }
 
-/// Runs git in `root` with the same isolation as [`Fixture::git`].
+/// `git args` in `root` through [`common::isolate`], with no pager and no stdin.
 fn repo_git(git: &Git, scratch: &Path, root: &Path, args: &[&str]) -> String {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this program is not git; repository commands are built in git::exec"
-    )]
-    let mut command = Command::new(&git.path);
-    command.current_dir(root).stdin(Stdio::null());
-    common::isolate(&mut command, scratch);
-    command.arg("--no-pager").args(args);
-    let output = command.output().expect("run git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("utf8")
-        .trim()
-        .to_owned()
+    let mut command = common::git_command(&git.path, scratch, root);
+    command.stdin(Stdio::null()).arg("--no-pager").args(args);
+    common::trimmed_stdout(common::git_output(&mut command, args))
 }
 
 fn make_stat_dirty(path: &Path) {
@@ -291,30 +279,15 @@ fn brief_error(error: &GitError) -> String {
     }
 }
 
-struct Fixture {
-    tmp: TempDir,
-    root: PathBuf,
-    git: Git,
-}
+type Fixture = common::TempRepo;
 
 impl Fixture {
     fn new() -> Self {
-        let git = common::hermetic_git();
-        let tmp = TempDir::with_prefix("cthulhu-git-security-").expect("temp dir");
-        let root = tmp.path().join("hostile-repo");
-        fs::create_dir(&root).expect("repo dir");
-        Self { tmp, root, git }
+        Self::in_scratch("cthulhu-git-security-", "hostile-repo")
     }
 
     fn init() -> Self {
-        let fixture = Self::new();
-        fixture.git(&["init"]);
-        fixture.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
-        // Product git strips GIT_CONFIG_GLOBAL and reads HOME. Pin the values
-        // a hostile gitconfig would otherwise apply during checkout.
-        fixture.git(&["config", "--local", "core.autocrlf", "false"]);
-        fixture.git(&["config", "--local", "commit.gpgsign", "false"]);
-        fixture
+        Self::new().on_main(&["init"])
     }
 
     fn with_tracked_commit() -> Self {
@@ -342,24 +315,7 @@ impl Fixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut command = Command::new(&self.git.path);
-        command.current_dir(&self.root).stdin(Stdio::null());
-        common::isolate(&mut command, self.tmp.path());
-        command.arg("--no-pager").args(args);
-        let output = command.output().expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("utf8")
-            .trim()
-            .to_owned()
+        repo_git(&self.git, self.tmp.path(), &self.root, args)
     }
 
     fn canonical_root(&self) -> PathBuf {
@@ -438,7 +394,7 @@ fn open_and_keep_history(fixture: &Fixture, marker: &Path, what: &str) {
     let history = info
         .as_ref()
         .ok()
-        .and_then(|info| commits_from_head(&fixture.git, &info.root, &info.head, 10).ok());
+        .and_then(|info| common::opened_history(&fixture.git, &info.root, &info.head, 10).ok());
     assert_did_not_run(marker, what);
     let info =
         info.unwrap_or_else(|error| panic!("{what} failed while opening the repository: {error}"));
@@ -455,33 +411,16 @@ fn open_and_keep_history(fixture: &Fixture, marker: &Path, what: &str) {
     );
 }
 
-/// The commits the window paints from this open, newest first.
-fn commits_from_head(
-    git: &Git,
-    root: &Path,
-    head: &Head,
-    limit: usize,
-) -> Result<HistoryGraph, GitError> {
-    if matches!(head, Head::Unborn(_)) {
-        return branch_graph(git, root, &[], limit);
-    }
-    let listed = branches(git, root, head)?;
-    let candidates: Vec<GraphCandidate<'_>> = listed
+/// The history the window opens, one `%H %s` line per commit as
+/// `git log --format` prints them.
+fn opened_history_lines(git: &Git, info: &RepoInfo) -> String {
+    common::opened_history(git, &info.root, &info.head, 10)
+        .expect("history")
+        .rows
         .iter()
-        .map(|branch| GraphCandidate {
-            name: &branch.name,
-            oid: branch.oid.as_deref(),
-            current: branch.current,
-            committer_time: branch.committer_time,
-            checked: branch.current,
-        })
-        .collect();
-    let detached = match head {
-        Head::Detached { .. } => Some(head_commit_oid(git, root)?),
-        _ => None,
-    };
-    let tips = graph_tips(&candidates, detached.as_deref());
-    branch_graph(git, root, &tips, limit)
+        .map(|commit| format!("{} {}", commit.oid, commit.summary))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn dubious_stderr(path: &str) -> String {
@@ -575,15 +514,8 @@ fn assert_suggestion_is_shell_safe(message: &str, expected_path: &str, marker: &
 #[test]
 fn opening_never_runs_a_repo_clean_filter() {
     let fixture = Fixture::with_tracked_commit();
-    let marker = fixture.marker("clean-filter");
-    let poke = poke_script(fixture.tmp.path(), "clean-poke.sh", &marker);
+    let marker = plant_poke(&fixture, "filter.evil.clean", "clean-filter");
     fixture.write(".gitattributes", "* filter=evil\n");
-    fixture.git(&[
-        "config",
-        "--local",
-        "filter.evil.clean",
-        &poke.display().to_string(),
-    ]);
     make_stat_dirty(&fixture.root.join("tracked.txt"));
 
     let opened = inspect(&fixture.git, &fixture.root);
@@ -648,13 +580,7 @@ fn history_ignores_replace_refs_in_the_repository() {
     fixture.git(&["replace", &head, &evil]);
 
     let info = inspect(&fixture.git, &fixture.root).expect("inspect");
-    let history = commits_from_head(&fixture.git, &info.root, &info.head, 10).expect("history");
-    let got = history
-        .rows
-        .iter()
-        .map(|commit| format!("{} {}", commit.oid, commit.summary))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let got = opened_history_lines(&fixture.git, &info);
     assert_eq!(got, expected, "history did not match the real commits");
     // Control: git's own log follows the replace ref.
     assert_eq!(
@@ -720,15 +646,8 @@ fn assert_branch_graph_keeps_commit(fixture: &Fixture, marker: &Path, what: &str
 #[test]
 fn history_never_runs_a_repo_clean_filter() {
     let fixture = Fixture::with_tracked_commit();
-    let marker = fixture.marker("graph-clean-filter");
-    let poke = poke_script(fixture.tmp.path(), "graph-clean-poke.sh", &marker);
+    let marker = plant_poke(&fixture, "filter.evil.clean", "graph-clean-filter");
     fixture.write(".gitattributes", "* filter=evil\n");
-    fixture.git(&[
-        "config",
-        "--local",
-        "filter.evil.clean",
-        &poke.display().to_string(),
-    ]);
     make_stat_dirty(&fixture.root.join("tracked.txt"));
     assert_branch_graph_keeps_commit(
         &fixture,
@@ -818,10 +737,7 @@ fn set_local_config(scratch: &Path, root: &Path, git: &Git, key: &str, value: &s
 
 #[test]
 fn pull_fast_forwards_a_branch_behind_its_upstream() {
-    let origin = Fixture::init();
-    origin.write("tracked.txt", "base\n");
-    origin.git(&["add", "tracked.txt"]);
-    origin.git(&["commit", "-m", "base"]);
+    let origin = Fixture::with_tracked_commit();
 
     let local_tmp = TempDir::with_prefix("cthulhu-git-security-pull-").expect("local temp");
     let local_root = local_tmp.path().join("clone");
@@ -871,10 +787,7 @@ fn pull_fast_forwards_a_branch_behind_its_upstream() {
 
 #[test]
 fn fetch_updates_the_tracking_ref_git_names_as_upstream() {
-    let origin = Fixture::init();
-    origin.write("tracked.txt", "base\n");
-    origin.git(&["add", "tracked.txt"]);
-    origin.git(&["commit", "-m", "base"]);
+    let origin = Fixture::with_tracked_commit();
     origin.git(&["branch", "other"]);
     let local_tmp = TempDir::with_prefix("cthulhu-git-security-fetch-").expect("local temp");
     let local_root = local_tmp.path().join("clone");
@@ -920,25 +833,13 @@ fn child_opens_repo_under_hostile_git_variables() {
         "parent did not export {required}"
     );
 
-    let git = common::hermetic_git();
-    let info = inspect(&git, Path::new(&target)).expect("inspect target");
-    assert_eq!(
-        info.root,
-        PathBuf::from(env::var(CHILD_ROOT).expect("expected root"))
+    let (git, info) = common::assert_opens(
+        Path::new(&target),
+        Path::new(&env::var(CHILD_ROOT).expect("expected root")),
+        &env::var(CHILD_BRANCH).expect("expected branch"),
     );
     assert_eq!(
-        info.head,
-        Head::Branch(env::var(CHILD_BRANCH).expect("expected branch"))
-    );
-    let history = commits_from_head(&git, &info.root, &info.head, 10).expect("history");
-    let got = history
-        .rows
-        .iter()
-        .map(|commit| format!("{} {}", commit.oid, commit.summary))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_eq!(
-        got,
+        opened_history_lines(&git, &info),
         env::var(CHILD_HISTORY).expect("expected history"),
         "history did not match the real commits"
     );
@@ -1317,14 +1218,7 @@ fn switch_runs_post_checkout_and_filters_like_the_terminal() {
 fn switch_never_runs_the_repo_fsmonitor() {
     let fixture = Fixture::with_two_commits();
     fixture.git(&["branch", "other", "HEAD~1"]);
-    let marker = fixture.marker("fsmonitor-checkout");
-    let poke = poke_script(fixture.tmp.path(), "fsmonitor-checkout.sh", &marker);
-    fixture.git(&[
-        "config",
-        "--local",
-        "core.fsmonitor",
-        &poke.display().to_string(),
-    ]);
+    let marker = plant_poke(&fixture, "core.fsmonitor", "fsmonitor-checkout");
 
     switch_branch(&fixture.git, &fixture.root, "other").unwrap_or_else(|error| {
         panic!("switch failed: {error}");
