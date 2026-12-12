@@ -55,10 +55,6 @@ pub enum Change {
     InKeychain(bool),
 }
 
-/// The most characters the token field takes: a token is at most 255, and a
-/// paste may bring spaces around it.
-pub const DRAFT_CHARS: usize = 320;
-
 pub struct GitHubAuth {
     token: Option<Token>,
     stored: Stored,
@@ -89,9 +85,7 @@ impl GitHubAuth {
         Self {
             token: None,
             stored: Stored::None,
-            // Room for `DRAFT_CHARS` of any width, so typing and a fill never
-            // move the text: the chunk left behind would still hold the token.
-            draft: String::with_capacity(DRAFT_CHARS * 4),
+            draft: String::new(),
             notice: None,
             user: None,
             rate: None,
@@ -486,19 +480,9 @@ pub(crate) mod tests {
         ];
         for (case, env, from) in rows {
             let mut auth = GitHubAuth::new(Arc::new(Offline), env, memory_keychain());
-            let field = auth.draft.as_ptr();
-            // Typed before the button, a key at a time as the field adds them.
-            for key in "ghp_typed".chars() {
-                auth.draft.push(key);
-            }
             assert_eq!(auth.has_env_token(), from.is_some(), "{case:?}");
             auth.use_env();
-            assert_eq!(auth.draft, from.map_or("ghp_typed", |_| TOKEN), "{case:?}");
-            assert_eq!(
-                auth.draft.as_ptr(),
-                field,
-                "{case:?}: the field moved its text and left a copy behind"
-            );
+            assert_eq!(auth.draft, from.map_or("", |_| TOKEN), "{case:?}");
             let notice = from
                 .map(|name| Notice::Info(format!("Filled from {name}. Press Save to keep it.")));
             assert_eq!(auth.notice(), notice.as_ref(), "{case:?}");

@@ -51,8 +51,11 @@ change, not in the test.
 - The GitHub token is sent only to `api.github.com`, over HTTPS, and never to
   the avatar CDN or after a redirect to another host.
 - The token never appears in a log, an error message, `settings.json` or the
-  accessibility tree, and the typed token and `gh`'s output are wiped from
-  memory before they are freed.
+  accessibility tree. The client wipes its own copies before it frees them:
+  the typed token once saved or removed, `gh`'s output and the keychain's
+  answer. egui keeps short-lived copies of what is typed or pasted (the key
+  and paste events, the field's text each frame, its undo history), and
+  frees them without wiping.
 - Inherited `GIT_*` variables are scrubbed from every git child, except the
   SSH and askpass ones.
 - Repository config never runs code on a read. Every git child except

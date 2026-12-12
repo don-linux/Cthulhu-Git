@@ -23,7 +23,7 @@ use eframe::egui::{
 };
 
 use super::fonts::{self, Face};
-use super::github_auth::{DRAFT_CHARS, GitHubAuth, Notice, Stored, token_field_id};
+use super::github_auth::{GitHubAuth, Notice, Stored, token_field_id};
 use super::icons::{self, Icon};
 use super::terminal::{self, Terminal};
 use super::theme::{self, Palette};
@@ -660,7 +660,6 @@ fn github_page(
                     TextEdit::singleline(&mut github.draft)
                         .id(token_field_id())
                         .password(true)
-                        .char_limit(DRAFT_CHARS)
                         .hint_text("github_pat_…")
                         .font(field_font())
                         .desired_width(ui.available_width()),
