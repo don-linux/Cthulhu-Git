@@ -1275,7 +1275,8 @@ pub fn show(
                 }
                 session.resize(&metrics, ui.pixels_per_point());
                 let focused = response.has_focus();
-                left = response.lost_focus();
+                // Once: egui's `lost_focus` stays true for two frames.
+                left = !focused && ui.memory(|memory| memory.had_focus_last_frame(response.id));
                 report_focus(session, focused);
                 handle_pointer(ui, session, &response, visible, &metrics);
                 if focused {

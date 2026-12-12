@@ -641,7 +641,7 @@ impl eframe::App for CthulhuApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.poll_opening(ui.ctx(), Duration::ZERO);
         self.poll_graph();
-        self.poll_sync();
+        self.poll_sync(ui.ctx());
         self.poll_picker(ui.ctx());
         self.poll_github(ui.ctx());
         self.avatars.poll(ui.ctx());
@@ -894,6 +894,10 @@ struct SyncJob {
     /// command replaces: the command reads the repository again anyway.
     kind: Option<SyncKind>,
     receiver: Receiver<SyncOutcome>,
+    /// Another reload was asked for while this one ran. The shell may have
+    /// changed the repository after it was read, so one more starts when it
+    /// lands.
+    reread: bool,
 }
 
 /// The command's own result and the repository as it is afterwards.
@@ -1022,13 +1026,19 @@ impl CthulhuApp {
             return;
         };
         let kind = command.kind();
-        // One command per repository. A running reload gives way.
-        if self
-            .sync_job
-            .as_ref()
-            .is_some_and(|job| job.view_id == repo.view_id && job.kind.is_some())
+        // One command per repository. A running reload gives way to a
+        // command, and another reload waits for it: leaving the terminal
+        // again and again does not pile up reads.
+        if let Some(job) = &mut self.sync_job
+            && job.view_id == repo.view_id
         {
-            return;
+            if job.kind.is_some() {
+                return;
+            }
+            if kind.is_none() {
+                job.reread = true;
+                return;
+            }
         }
         let view_id = repo.view_id;
         let root = repo.info.root.clone();
@@ -1047,6 +1057,7 @@ impl CthulhuApp {
             view_id,
             kind,
             receiver,
+            reread: false,
         });
     }
 
@@ -1057,7 +1068,7 @@ impl CthulhuApp {
     /// The banner shows the command's error first, then a warning git gave
     /// while succeeding, then a failed read. A reload that read the
     /// repository leaves the banner as it was.
-    fn poll_sync(&mut self) {
+    fn poll_sync(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.sync_job else {
             return;
         };
@@ -1110,6 +1121,9 @@ impl CthulhuApp {
         };
         if job.kind.is_some() || message.is_some() {
             self.error = message;
+        }
+        if job.reread {
+            self.start_sync(ctx, SyncCommand::Reload);
         }
     }
 
@@ -1709,6 +1723,7 @@ mod settings_load_tests {
                 view_id: repo_on_screen(&app).view_id,
                 kind: None,
                 receiver,
+                reread: false,
             });
             if another_opens {
                 let second = refreshed("second", &[("trunk", true)]);
@@ -1721,7 +1736,7 @@ mod settings_load_tests {
                     refreshed: Some(Ok(reread)),
                 })
                 .expect("send");
-            app.poll_sync();
+            app.poll_sync(&egui::Context::default());
             let repo = repo_on_screen(&app);
             let names: Vec<&str> = repo
                 .branches
@@ -1765,6 +1780,7 @@ mod settings_load_tests {
                 view_id: repo_on_screen(&app).view_id,
                 kind: None,
                 receiver,
+                reread: false,
             });
             sender
                 .send(SyncOutcome {
@@ -1772,7 +1788,7 @@ mod settings_load_tests {
                     refreshed: Some(read),
                 })
                 .expect("send");
-            app.poll_sync();
+            app.poll_sync(&egui::Context::default());
             assert_eq!(app.error.as_deref(), banner, "{case:?}");
             let checked: Vec<(&str, bool)> = repo_on_screen(&app)
                 .branches
@@ -1818,6 +1834,7 @@ mod settings_load_tests {
                 view_id,
                 kind,
                 receiver: mpsc::channel().1,
+                reread: false,
             });
             // `SyncKind` has no `Debug`: the case names the row.
             assert!(app.sync_for_open_repo() == waits, "{case:?}");

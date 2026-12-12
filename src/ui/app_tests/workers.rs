@@ -254,6 +254,37 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
         "the failed hover read is still kept after a reload that worked"
     );
 
+    // Another reload waits for the one running, and starts once it lands:
+    // the shell may have changed the repository after the first read.
+    let app = harness.state_mut();
+    app.start_sync(&ctx, crate::ui::SyncCommand::Reload);
+    app.start_sync(&ctx, crate::ui::SyncCommand::Reload);
+    assert!(
+        harness
+            .state()
+            .sync_job
+            .as_ref()
+            .is_some_and(|job| job.kind.is_none() && job.reread),
+        "a second reload started beside the first"
+    );
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        if harness
+            .state()
+            .sync_job
+            .as_ref()
+            .is_some_and(|job| !job.reread)
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        kind(&harness) == Some(None),
+        "the reload asked for while the first ran did not start"
+    );
+    settle_sync(&mut harness);
+
     // A command takes the place of a running reload, and not the other way.
     let app = harness.state_mut();
     app.start_sync(&ctx, crate::ui::SyncCommand::Reload);
