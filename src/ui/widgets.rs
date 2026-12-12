@@ -294,28 +294,72 @@ mod tests {
     };
     use crate::ui::theme;
 
-    use super::{CLIPBOARD_TOAST_SECS, copy_commit_hash, show_clipboard_toast};
+    use super::{CLIPBOARD_TOAST_SECS, centered_column, copy_commit_hash, show_clipboard_toast};
 
-    /// The notice stays up for `CLIPBOARD_TOAST_SECS`, then goes.
+    /// The notice shows inside the window for `CLIPBOARD_TOAST_SECS`, then
+    /// goes. It asks for a frame by its end, so it goes even when nothing
+    /// else moves.
     #[test]
-    fn the_copied_notice_stays_its_seconds_then_goes() {
+    fn the_copied_notice_shows_in_the_window_for_its_seconds_then_goes() {
         const OID: &str = "0123456789abcdef0123456789abcdef01234567";
         const STEP: f32 = 0.25;
         let mut harness = Harness::builder()
             .with_step_dt(STEP)
             .build_ui(|ui| show_clipboard_toast(ui.ctx()));
         copy_commit_hash(&harness.ctx, OID);
+        let until = harness.ctx.input(|input| input.time) + CLIPBOARD_TOAST_SECS;
         let notice = format!("Copied {}", cthulhu_git::git::short_oid(OID));
         let last = (CLIPBOARD_TOAST_SECS / f64::from(STEP)).round() as u32;
         // egui lays a new area out unseen on its first frame.
         harness.step();
         for frame in 2..=last {
             harness.step();
-            assert_eq!(
-                harness.query_by_label(&notice).is_some(),
-                frame < last,
-                "{:.2} s after the copy",
-                f64::from(frame) * f64::from(STEP)
+            let when = format!("{:.2} s after the copy", f64::from(frame) * f64::from(STEP));
+            let shown = harness.query_by_label(&notice).map(|node| node.rect());
+            assert_eq!(shown.is_some(), frame < last, "{when}");
+            let Some(rect) = shown else {
+                continue;
+            };
+            let window = harness.ctx.content_rect();
+            assert!(
+                window.contains_rect(rect),
+                "{when}: {rect:?} is outside {window:?}"
+            );
+            let left = until - harness.ctx.input(|input| input.time);
+            let next = harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(
+                next.as_secs_f64() <= left + 1e-6,
+                "{when}: the next frame in {next:?}, the notice ends in {left} s"
+            );
+        }
+    }
+
+    /// The column takes its width, or all the room when there is less, and has
+    /// as much room on its left as on its right.
+    #[test]
+    fn a_centered_column_has_the_same_room_on_each_side() {
+        // (case, room, widest column)
+        let cases = [("more room", 600.0, 200.0), ("less room", 150.0, 200.0)];
+        for (case, room, widest) in cases {
+            let mut harness = Harness::builder()
+                .with_size(egui::Vec2::new(room, 100.0))
+                .build_ui_state(
+                    move |ui, rects: &mut (egui::Rect, egui::Rect)| {
+                        let outer = ui.available_rect_before_wrap();
+                        let column =
+                            centered_column(ui, widest, |ui| ui.available_rect_before_wrap());
+                        *rects = (outer, column);
+                    },
+                    (egui::Rect::NOTHING, egui::Rect::NOTHING),
+                );
+            harness.step();
+            let (outer, column) = *harness.state();
+            let width = widest.min(outer.width());
+            let left = column.left() - outer.left();
+            let right = outer.right() - column.right();
+            assert!(
+                (column.width() - width).abs() < 1.0 && (left - right).abs() < 1.0,
+                "{case:?}: {column:?} in {outer:?}"
             );
         }
     }
