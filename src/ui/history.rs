@@ -1819,6 +1819,12 @@ mod tests {
             dim < shoulder && shoulder < GLOW_ALPHA_PEAK,
             "the crest should fall off between the peak and the floor"
         );
+        // The band is the same on both sides of the crest.
+        assert_eq!(
+            glow_alpha(0.0, -GLOW_SIGMA),
+            shoulder,
+            "the halo behind the crest"
+        );
     }
 
     #[test]
@@ -1839,5 +1845,13 @@ mod tests {
             behind > ahead && ahead > 0.0,
             "the tail should outlast the front, ahead {ahead}, behind {behind}"
         );
+        // A quarter period later the spark has the same front and tail.
+        for offset in [36.0, -36.0] {
+            let moved = crest_lobe(GLOW_PERIOD / 4.0, GLOW_WAVELENGTH / 4.0 + offset);
+            assert!(
+                (moved - crest_lobe(0.0, offset)).abs() < 1.0e-5,
+                "{offset} from the spark after a quarter period: {moved}"
+            );
+        }
     }
 }
