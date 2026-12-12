@@ -21,7 +21,9 @@ use egui_kittest::{Harness, HarnessBuilder};
 use super::avatars::AvatarService;
 use super::fonts::{FontService, UI_FACES};
 use super::repo_view::{self, ViewState};
-use super::test_support::{FixtureCommit, describe_action, describe_actions, opened, opened_graph};
+use super::test_support::{
+    FixtureCommit, bar_buttons, describe_action, describe_actions, opened, opened_graph,
+};
 use super::theme;
 use super::{Action, OpenedRepo, changes};
 
@@ -2456,7 +2458,17 @@ fn double_clicking_the_hash_copies_it_and_keeps_the_commit() {
     assert_eq!(copied_texts(&harness), [NEWER]);
     settle(&mut harness);
     assert_selected(&harness, NEWER);
-    harness.get_by_label(&copied_notice(NEWER));
+    // The notice sits above the bottom bar, not over it.
+    let notice = harness.get_by_label(&copied_notice(NEWER)).rect();
+    let bar = bar_buttons(&harness, false);
+    let bar_top = bar
+        .iter()
+        .map(|button| button.top())
+        .fold(f32::MAX, f32::min);
+    assert!(
+        !bar.is_empty() && notice.bottom() <= bar_top,
+        "the notice at {notice:?} covers the bottom bar {bar:?}"
+    );
     assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
     assert!(
         !harness.state().actions[before..]
