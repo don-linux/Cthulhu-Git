@@ -184,15 +184,20 @@ jobs:
           test -f /usr/share/icons/hicolor/256x256/apps/cthulhu-git.png
           dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/LICENSE'
           dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/FONTS.md'
-          dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt'
           test -f /usr/share/doc/cthulhu-git/fonts/FONTS.md
-          test -f /usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
 
           rpm -qpi "$rpm"
           rpm -qpR "$rpm"
           rpm -qpl "$rpm" | grep -qx /usr/share/applications/cthulhu-git.desktop
           rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/FONTS.md
-          rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
+
+          # The binary embeds every bundled font, so both packages list each
+          # notice by hand: a font added without its line fails here.
+          while IFS= read -r -d '' licence; do
+            doc="/usr/share/doc/cthulhu-git/fonts/${licence#assets/fonts/}"
+            test -f "$doc"
+            rpm -qpl "$rpm" | grep -qx "$doc"
+          done < <(find assets/fonts -type f -name '*.txt' -print0)
 
           cd "$RUNNER_TEMP"
           rm -rf -- "$RUNNER_TEMP/squashfs-root"
