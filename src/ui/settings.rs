@@ -1028,7 +1028,7 @@ mod tests {
     /// does not scroll the page, as a drag beside it does.
     #[cfg(unix)]
     #[test]
-    fn the_shell_preview_fits_a_two_line_prompt_and_keeps_the_pointer() {
+    fn the_shell_preview_fits_the_prompt_block_and_keeps_the_pointer() {
         struct Page {
             preview: Option<Terminal>,
             cwd: std::path::PathBuf,
@@ -1046,9 +1046,13 @@ mod tests {
                 |ui, page: &mut Page| {
                     theme::apply(ui.ctx(), theme::DEFAULT_THEME);
                     let palette = theme::current(ui.ctx()).palette;
+                    // Output, the blank row Starship prints, then the prompt.
                     if page.preview.is_none() {
-                        page.preview =
-                            Some(terminal::begin_test_shell(ui, &page.cwd, "one\ntwo> "));
+                        page.preview = Some(terminal::begin_test_shell(
+                            ui,
+                            &page.cwd,
+                            "output\n\none\ntwo two two> ",
+                        ));
                     }
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         page.boxed = ui
@@ -1069,36 +1073,48 @@ mod tests {
             harness.step();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        // The box takes the line count of the frame before.
+        // The box takes the line count of the frame before. Once it fits, the
+        // preview stops asking for frames.
         harness.run_steps(2);
-
-        let boxed = harness.state().boxed;
-        let mut painted = String::new();
-        let mut rows = egui::Rect::NOTHING;
-        for clipped in &harness.output().shapes {
-            let egui::Shape::Text(text) = &clipped.shape else {
-                continue;
-            };
-            if text.galley.text().trim().is_empty() {
-                continue;
+        harness.run();
+        let check = |harness: &Harness<'_, Page>, case: &str| {
+            let boxed = harness.state().boxed;
+            let mut painted = String::new();
+            let mut rows = egui::Rect::NOTHING;
+            for clipped in &harness.output().shapes {
+                let egui::Shape::Text(text) = &clipped.shape else {
+                    continue;
+                };
+                let glyph = text.galley.rect.translate(text.pos.to_vec2());
+                if text.galley.text().trim().is_empty() || !clipped.clip_rect.intersects(glyph) {
+                    continue;
+                }
+                assert!(
+                    clipped.clip_rect.contains_rect(glyph),
+                    "{case}: {:?} at {glyph:?} is cut off by {:?} in the box {boxed:?}",
+                    text.galley.text(),
+                    clipped.clip_rect
+                );
+                painted.push_str(text.galley.text());
+                rows = rows.union(glyph);
             }
-            let glyph = text.galley.rect.translate(text.pos.to_vec2());
-            assert!(
-                clipped.clip_rect.contains_rect(glyph),
-                "{:?} at {glyph:?} is cut off by {:?} in the box {boxed:?}",
-                text.galley.text(),
-                clipped.clip_rect
+            assert_eq!(
+                painted, "onetwotwotwo>",
+                "{case}: the prompt in the box {boxed:?}"
             );
-            painted.push_str(text.galley.text());
-            rows = rows.union(glyph);
-        }
-        assert_eq!(painted, "onetwo>", "the prompt in the box {boxed:?}");
-        let above = rows.top() - boxed.top();
-        let below = boxed.bottom() - rows.bottom();
-        assert!(
-            above > 0.0 && (above - below).abs() < 1.0,
-            "room above {above}, below {below}: rows {rows:?} in the box {boxed:?}"
-        );
+            let above = rows.top() - boxed.top();
+            let below = boxed.bottom() - rows.bottom();
+            assert!(
+                above > 0.0 && (above - below).abs() < 1.0,
+                "{case}: room above {above}, below {below}: rows {rows:?} in the box {boxed:?}"
+            );
+        };
+        check(&harness, "on one line");
+        // Too narrow for the last line: it wraps, and the box grows to hold it.
+        harness.set_size(egui::Vec2::new(90.0, 400.0));
+        harness.run();
+        check(&harness, "wrapped");
+        let boxed = harness.state().boxed;
 
         // egui scrolls a page by dragging it only once it has seen a touch.
         for phase in [egui::TouchPhase::Start, egui::TouchPhase::End] {

@@ -1121,17 +1121,17 @@ pub fn preview_line_count(terminal: Option<&Terminal>) -> usize {
     prompt_span(&term).len().max(1)
 }
 
+/// A grid coordinate. A terminal taller than `i32::MAX` rows is not a real window.
+fn grid_i32(value: usize) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
 /// Screen rows of the prompt block, ending at the cursor.
 ///
 /// A blank row ends the walk upward. Starship prints one before the prompt,
 /// and a shell leaves one after command output. That blank stays out of the
 /// preview. A block longer than [`PREVIEW_MAX_LINES`] keeps the rows nearest
 /// the cursor.
-/// A grid coordinate. A terminal taller than `i32::MAX` rows is not a real window.
-fn grid_i32(value: usize) -> i32 {
-    i32::try_from(value).unwrap_or(i32::MAX)
-}
-
 fn prompt_span<T: EventListener>(term: &Term<T>) -> Range<usize> {
     let rows = term.screen_lines();
     if rows == 0 {
@@ -1248,7 +1248,7 @@ pub fn show(
             restart = exited_prompt(ui, visible, message, palette, interactive);
         }
         Some(Terminal::Live(session)) => {
-            let mut origin = visible;
+            let mut origin = visible.min;
             if interactive {
                 // Before `interact`: egui moves focus when the focused widget
                 // registers, and Tab itself belongs to the shell.
@@ -1290,16 +1290,7 @@ pub fn show(
                     let term = session.term.lock();
                     prompt_span(&term)
                 };
-                origin = Rect::from_min_size(
-                    Pos2::new(
-                        visible.min.x,
-                        visible.min.y - span.start as f32 * metrics.cell_h,
-                    ),
-                    Vec2::new(
-                        visible.width().max(1.0),
-                        metrics.rows as f32 * metrics.cell_h,
-                    ),
-                );
+                origin.y -= span.start as f32 * metrics.cell_h;
                 // A column change reflows the prompt after the box was sized.
                 let reserved = visible.height() / metrics.cell_h;
                 if (reserved - span.len() as f32).abs() > 0.5 {
@@ -1308,7 +1299,7 @@ pub fn show(
             }
             {
                 let term = session.term.lock();
-                paint(&painter, &term, origin.min, &metrics, palette);
+                paint(&painter, &term, origin, &metrics, palette);
             }
         }
         Some(Terminal::Starting(_)) | None => {}
@@ -1377,12 +1368,14 @@ fn begin_shell(
     Terminal::Starting(StartingShell { rx })
 }
 
-/// For a test of another screen: `/bin/sh` without `ENV` and with `prompt`,
-/// never the developer's shell.
+/// For a test of another screen: `/bin/sh` prints `prompt` and waits, as a
+/// shell does after its prompt. Never the developer's shell, and nothing that
+/// redraws on a resize, as readline does.
 #[cfg(all(test, unix))]
 pub(crate) fn begin_test_shell(ui: &Ui, cwd: &Path, prompt: &str) -> Terminal {
     let metrics = metrics(ui, ui.available_rect_before_wrap());
-    let args = ["-u", "ENV", "--", &format!("PS1={prompt}"), "/bin/sh"];
+    let script = r#"printf %s "$1"; exec cat"#;
+    let args = ["-u", "ENV", "--", "/bin/sh", "-c", script, "sh", prompt];
     let argv = ShellArgv {
         program: "/usr/bin/env".to_owned(),
         args: args.map(str::to_owned).to_vec(),
@@ -2250,9 +2243,7 @@ mod tests {
     use alacritty_terminal::vte::ansi::Processor;
     #[cfg(unix)]
     use egui::PointerButton::{Middle, Primary, Secondary};
-    #[cfg(unix)]
     use egui_kittest::Harness;
-    #[cfg(unix)]
     use egui_kittest::kittest::Queryable;
 
     #[cfg(target_os = "linux")]
@@ -2742,7 +2733,20 @@ END
         text
     }
 
-    #[cfg(target_os = "linux")]
+    /// Waits for `done`, five seconds at most: a bound for a hung shell, not a
+    /// speed check.
+    #[cfg(unix)]
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{what} did not come in five seconds");
+    }
+
+    #[cfg(unix)]
     fn wait_for_shell_output(session: &ShellSession) {
         let started = std::time::Instant::now();
         while !screen_text(session).chars().any(|ch| !ch.is_whitespace()) {
@@ -3271,47 +3275,219 @@ END
 
     #[test]
     fn retina_cell_pixels_are_rounded_points() {
-        let metrics = grid_metrics(80, 24, 8.4, 16.0);
+        let metrics = grid_metrics(80, 24, 8.4, 16.3);
         let one = window_size(&metrics, 1.0);
         let two = window_size(&metrics, 2.0);
-        assert_eq!(two.cell_width, 17);
+        assert_eq!((two.cell_width, two.cell_height), (17, 33));
         assert_eq!(two.num_cols, one.num_cols);
         assert_ne!(two.cell_width, one.cell_width);
         assert!(!same_window_size(one, two));
     }
 
+    /// A live shell takes a new size, and `stty` reads it. Once the shell has
+    /// gone, a resize is skipped: alacritty exits the process when
+    /// `TIOCSWINSZ` fails on a hung-up PTY. That holds before the strip has
+    /// read the exit, and after another process took the shell's pid.
     #[cfg(unix)]
     #[test]
-    fn resize_after_shell_exit_does_not_kill_the_app() {
+    fn a_shell_is_resized_only_while_it_lives() {
+        #[derive(Debug, Clone, Copy)]
+        enum Before {
+            Nothing,
+            AnExitNotYetRead,
+            AnExitAndItsPidTaken,
+        }
+        // Only the columns change, at the same scale.
+        let wider = Metrics {
+            cols: 100,
+            ..test_metrics()
+        };
+        // (what happens before the resize, the shell takes the new size)
+        let cases = [
+            (Before::Nothing, true),
+            (Before::AnExitNotYetRead, false),
+            (Before::AnExitAndItsPidTaken, false),
+        ];
+        for (case, resized) in cases {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let ctx = egui::Context::default();
+            let (mut session, closer) = spawn_plain_sh(dir.path(), &ctx);
+            let closed = thread::spawn(move || closer.run());
+            wait_for_shell_output(&session);
+            let mut taker = None;
+            match case {
+                Before::Nothing => {}
+                Before::AnExitNotYetRead => {
+                    let pid = rustix::process::Pid::from_raw(session.pid.cast_signed())
+                        .expect("the shell's pid");
+                    session.write(b"exit\r");
+                    wait_for("the shell's end", || {
+                        rustix::process::test_kill_process(pid).is_err()
+                    });
+                }
+                Before::AnExitAndItsPidTaken => {
+                    session.write(b"exit\r");
+                    wait_for("the exit notice", || session.poll(&ctx));
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "this program is not git; repository commands are built in git::exec"
+                    )]
+                    let sleep = std::process::Command::new("/bin/sleep")
+                        .arg("600")
+                        .stdin(std::process::Stdio::null())
+                        .spawn()
+                        .expect("spawn sleep");
+                    session.pid = sleep.id();
+                    taker = Some(sleep);
+                }
+            }
+            let before = session.size;
+            session.resize(&wider, 1.0);
+            let changed = !same_window_size(session.size, before);
+            if let Some(mut sleep) = taker {
+                let _ = sleep.kill();
+                let _ = sleep.wait();
+            }
+            assert_eq!(changed, resized, "{case:?}: {:?}", session.size);
+            if resized {
+                session.write(b"stty size\r");
+                wait_for("stty's answer", || screen_text(&session).contains("24 100"));
+            }
+            drop(session);
+            let _ = closed.join();
+        }
+    }
+
+    /// Only a process that runs counts: a zombie still holds its pid, but its
+    /// PTY has hung up. Init is never the shell.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_running_child_can_be_resized() {
+        let spawn = |program: &str| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
+            let mut command = std::process::Command::new(program);
+            spawn_silent(command.arg("600"))
+        };
+        let mut running = spawn("/bin/sleep");
+        let mut zombie = spawn("/bin/true");
+        // Waits for the exit and leaves the child unreaped.
+        let pid = rustix::process::Pid::from_child(&zombie);
+        let options =
+            rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
+        rustix::process::waitid(rustix::process::WaitId::Pid(pid), options).expect("waitid");
+        // (case, pid, can be resized)
+        let cases = [
+            ("a running child", running.id(), true),
+            ("a zombie", zombie.id(), false),
+            ("a pid no process has", u32::MAX, false),
+            ("init", 1, false),
+        ];
+        let answers = cases.map(|(case, pid, _)| (case, child_can_be_resized(pid)));
+        let _ = running.kill();
+        let _ = running.wait();
+        let _ = zombie.wait();
+        for ((case, _, expected), (_, answer)) in cases.into_iter().zip(answers) {
+            assert_eq!(answer, expected, "{case:?}");
+        }
+    }
+
+    /// `service` takes the shell once it has started and turns the strip into
+    /// its exit once the shell has gone.
+    #[cfg(unix)]
+    #[test]
+    fn service_adopts_the_shell_and_notices_its_exit() {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let ctx = egui::Context::default();
-        let metrics = test_metrics();
-        let (mut session, closer) = spawn_plain_sh(dir.path(), &ctx);
-        let closed = thread::spawn(move || closer.run());
-        session.write(b"exit\n");
-        let started = std::time::Instant::now();
-        let mut saw_exit = false;
-        while started.elapsed() < Duration::from_secs(3) {
-            if session.poll(&ctx) || session.child_exited || !unix_child_is_alive(session.pid) {
-                saw_exit = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
+        let shell = || Ok(plain_sh());
+        let mut terminal = Some(begin_shell(&ctx, dir.path(), &test_metrics(), shell));
+        wait_for("the live shell", || {
+            service(&ctx, &mut terminal);
+            matches!(terminal, Some(Terminal::Live(_)))
+        });
+        if let Some(Terminal::Live(session)) = &terminal {
+            session.write(b"exit\r");
         }
-        assert!(saw_exit, "shell did not exit");
-        let before = session.size;
-        let mut bigger = metrics.clone();
-        bigger.cols = 100;
-        bigger.rows = 40;
-        session.resize(&bigger, 2.0);
-        // A resize reaches TIOCSWINSZ, and alacritty exits the process when
-        // that fails on a hung-up pty.
-        assert!(
-            same_window_size(session.size, before),
-            "an exited shell was resized"
-        );
-        drop(session);
-        let _ = closed.join();
+        wait_for("the exit", || {
+            service(&ctx, &mut terminal);
+            matches!(terminal, Some(Terminal::Exited { .. }))
+        });
+    }
+
+    /// The strip of a shell that exited offers to start it again, and only a
+    /// click restarts it. The settings preview shows the message, no button.
+    #[test]
+    fn an_exited_shell_offers_a_restart_only_in_the_strip() {
+        const RESTART: &str = "Start shell again";
+        for interactive in [true, false] {
+            let mut harness = Harness::builder()
+                .with_size(Vec2::new(480.0, 240.0))
+                .build_ui_state(
+                    move |ui, restarted: &mut bool| {
+                        let palette = super::super::theme::DEFAULT_THEME.palette;
+                        let rect = ui.available_rect_before_wrap();
+                        *restarted |= exited_prompt(ui, rect, "gone", &palette, interactive);
+                    },
+                    false,
+                );
+            harness.run();
+            assert!(
+                !*harness.state(),
+                "interactive {interactive}: a restart unasked"
+            );
+            let buttons = harness.query_all_by_label(RESTART).count();
+            assert_eq!(
+                buttons,
+                usize::from(interactive),
+                "interactive {interactive}"
+            );
+            let painted = harness.output().shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "gone")
+            });
+            assert!(
+                painted,
+                "interactive {interactive}: the message is not drawn"
+            );
+            if interactive {
+                harness.get_by_label(RESTART).click_accesskit();
+                harness.run();
+                assert!(*harness.state(), "the click did not restart the shell");
+            }
+        }
+    }
+
+    /// The grid holds as many whole cells as the strip fits, and at least one.
+    #[test]
+    fn the_grid_fills_the_strip_with_whole_cells() {
+        // (case, the strip's size)
+        let cases = [
+            ("a strip", Vec2::new(640.0, 320.0)),
+            ("smaller than a cell", Vec2::new(3.0, 3.0)),
+            ("no room", Vec2::ZERO),
+        ];
+        for (case, size) in cases {
+            let mut harness = Harness::new_ui_state(
+                move |ui, found: &mut Option<Metrics>| {
+                    let rect = Rect::from_min_size(ui.max_rect().min, size);
+                    *found = Some(metrics(ui, rect));
+                },
+                None,
+            );
+            harness.step();
+            let grid = harness.state().clone().expect("metrics");
+            for (axis, cells, cell, room) in [
+                ("columns", grid.cols, grid.cell_w, size.x),
+                ("rows", grid.rows, grid.cell_h, size.y),
+            ] {
+                let used = cells as f32 * cell;
+                assert!(
+                    cells >= 1 && (cells == 1 || used <= room) && room < used + cell,
+                    "{case:?}: {cells} {axis} of {cell} in {room}"
+                );
+            }
+        }
     }
 
     /// A pid taken by another process after the shell exited is not signaled.
@@ -3488,14 +3664,19 @@ END
     #[test]
     fn prompt_span_finds_the_prompt_rows() {
         let ten_rows = ["x"; 10].join("\r\n");
+        let nine_rows = ["x"; 9].join("\r\n");
+        let below_output = format!("{ten_rows}\r\n\r\n> ");
         // (case, columns, bytes the shell printed, rows of the prompt)
-        let cases: [(&str, usize, &[u8], Range<usize>); 6] = [
+        let cases: [(&str, usize, &[u8], Range<usize>); 9] = [
             ("one line", 40, b"$ ", 0..1),
             ("two-line prompt", 40, b"\r\n~/repo on main\r\n> ", 1..3),
             ("a colored space", 40, b"\x1b[41m \x1b[0m\r\n>", 0..2),
             ("an inverse space", 40, b"\x1b[7m \x1b[0m\r\n>", 0..2),
             ("the rows nearest the cursor", 8, ten_rows.as_bytes(), 2..10),
+            ("one row past the limit", 8, nine_rows.as_bytes(), 1..9),
             ("blank line above", 40, b"hello\r\n\r\n$ ", 2..3),
+            ("a prompt below output", 40, below_output.as_bytes(), 11..12),
+            ("a mark on a space", 40, " \u{301}\r\n>".as_bytes(), 0..2),
         ];
         for (case, columns, bytes, rows) in cases {
             assert_eq!(prompt_on_screen(columns, 16, bytes), rows, "{case:?}");
