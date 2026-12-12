@@ -28,7 +28,9 @@ use super::avatars;
 use super::github_auth::{GitHubAuth, Stored};
 use super::hover::{self, Segment};
 use super::settings::{self, AboutInfo, SettingsView};
-use super::test_support::{assert_exact, describe_actions, opened_graph, show_repo};
+use super::test_support::{
+    assert_exact, buttons_labeled, describe_actions, opened_graph, show_repo,
+};
 use super::theme;
 use super::{Action, OpenedRepo};
 
@@ -579,13 +581,15 @@ fn assert_no_terminal_face(harness: &Harness<'_, ()>) {
 
 /// `cwd` is the open repository, where the Terminal page starts its preview
 /// shell. With `fonts`, the chosen faces are installed before the page draws,
-/// the way the app does each frame; without, egui keeps its own fonts.
+/// the way the app does each frame; without, egui keeps its own fonts. `api`
+/// is what the avatar lookups learned from GitHub.
 fn open_settings_with(
     about: AboutInfo,
     settings_writable: bool,
     github: GitHubAuth,
     cwd: Option<PathBuf>,
     fonts: Option<FontChoice>,
+    api: ApiStatus,
 ) -> SettingsHarness {
     let github = Rc::new(RefCell::new(github));
     let github_ui = Rc::clone(&github);
@@ -595,7 +599,7 @@ fn open_settings_with(
     let mut preview = None;
     let view = SettingsView {
         author_avatars: true,
-        api_status: ApiStatus::default(),
+        api_status: api,
         busy: false,
         syncing: None,
         settings_unread: (!settings_writable).then(|| "The settings could not be read.".to_owned()),
@@ -637,6 +641,7 @@ fn open_settings() -> SettingsHarness {
         offline_auth(),
         None,
         None,
+        ApiStatus::default(),
     )
 }
 
@@ -763,6 +768,7 @@ fn a_saved_token_cannot_be_undone_back_into_the_field() {
         offline_auth(),
         None,
         None,
+        ApiStatus::default(),
     );
     click_label(&mut harness, "GitHub Auth");
     password_field(&harness).click();
@@ -854,8 +860,14 @@ fn the_github_buttons_follow_the_field_the_token_and_the_running_task() {
         },
         super::github_auth::tests::memory_keychain(),
     );
-    let (mut harness, github, _actions) =
-        open_settings_with(AboutInfo::current("2.43.0"), false, auth, None, None);
+    let (mut harness, github, _actions) = open_settings_with(
+        AboutInfo::current("2.43.0"),
+        false,
+        auth,
+        None,
+        None,
+        ApiStatus::default(),
+    );
     click_label(&mut harness, "GitHub Auth");
     // (case, what the user does, a token in use, GITHUB_BUTTONS enabled)
     let steps: [(&str, Step, bool, [bool; 5]); 5] = [
@@ -976,6 +988,7 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
         offline_auth(),
         None,
         None,
+        ApiStatus::default(),
     );
 
     click_label(&mut harness, "GitHub Auth");
@@ -1085,6 +1098,7 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
         offline_auth(),
         Some(repo.path().to_owned()),
         None,
+        ApiStatus::default(),
     );
     for name in [
         "Ubuntu",
@@ -1135,6 +1149,7 @@ fn open_font_settings(
         offline_auth(),
         None,
         Some(Rc::clone(&chosen)),
+        ApiStatus::default(),
     );
     // The builder already ran the pass that queues the faces.
     harness.step();
@@ -1176,6 +1191,113 @@ fn obel_on_one_surface_does_not_change_the_other() {
     click_label(&mut harness, "Obel Mono");
     assert_exact(&actions.borrow(), &["SetTerminalFont(Some(\"obel-mono\"))"]);
     assert_eq!(chosen.borrow().0.as_deref(), Some("obel-mono"));
+}
+
+/// The one button named `name`: a page in the side bar or a face's row.
+fn settings_button<'a>(harness: &'a Harness<'_, ()>, name: &str) -> egui_kittest::Node<'a> {
+    let mut found = buttons_labeled(harness, name);
+    assert_eq!(
+        found.len(),
+        1,
+        "buttons named {name:?}\n{}",
+        label_dump(harness)
+    );
+    found.remove(0)
+}
+
+fn is_marked(harness: &Harness<'_, ()>, name: &str) -> bool {
+    settings_button(harness, name).accesskit_node().toggled() == Some(Toggled::True)
+}
+
+/// Each page marks its own button in the side bar, and draws its header and
+/// what it says.
+#[test]
+fn each_settings_page_marks_its_button_and_draws_its_text() {
+    const PAGES: [&str; 5] = ["Appearance", "Terminal", "History", "GitHub Auth", "About"];
+    let (mut harness, _github, _actions) = open_settings_with(
+        AboutInfo::current("2.43.0"),
+        true,
+        offline_auth(),
+        None,
+        None,
+        ApiStatus {
+            token_rejected: true,
+            ..ApiStatus::default()
+        },
+    );
+    // (case: the page, text it draws)
+    let cases: [(&str, &[&str]); 5] = [
+        (
+            "Terminal",
+            &["Typeface for the terminal only. Meslo LGS NF is the default."],
+        ),
+        (
+            "History",
+            &["Author pictures and the width of the history columns."],
+        ),
+        (
+            "GitHub Auth",
+            &[
+                "Optional. Without a token, public repositories still show avatars.",
+                "No token. Public repositories only.",
+                "GitHub rejected the token; requests continue without it.",
+            ],
+        ),
+        ("About", &["Copy version info"]),
+        (
+            "Appearance",
+            &["Typeface for the interface. Every face here is bundled with the app."],
+        ),
+    ];
+    for (case, texts) in cases {
+        settings_button(&harness, case).click();
+        // The side bar is drawn before the click changes the page.
+        harness.run_steps(2);
+        let marked: Vec<&str> = PAGES
+            .into_iter()
+            .filter(|page| is_marked(&harness, page))
+            .collect();
+        assert_eq!(marked, [case], "{case:?}");
+        for text in texts {
+            assert!(
+                harness.query_by_label(text).is_some(),
+                "{case:?}: no {text:?}\n{}",
+                label_dump(&harness)
+            );
+        }
+    }
+}
+
+/// The Terminal page marks the saved face and no other, and warns only about
+/// a face that is not bundled.
+#[test]
+fn the_terminal_page_marks_the_saved_face_and_only_it() {
+    // (case, the saved terminal font, the row marked)
+    let cases = [
+        ("nothing saved", None, "Meslo LGS NF"),
+        ("built-in", Some("builtin"), "Built-in"),
+        ("built-in in capitals", Some("BUILTIN"), "Built-in"),
+        ("another bundled face", Some("obel-mono"), "Obel Mono"),
+    ];
+    let rows: Vec<&str> = std::iter::once("Built-in")
+        .chain(super::fonts::TERMINAL_FACES.iter().map(|face| face.name))
+        .collect();
+    for (case, saved, expected) in cases {
+        let (mut harness, _actions, _chosen) = open_font_settings(None, saved.map(str::to_owned));
+        click_label(&mut harness, "Terminal");
+        harness.step();
+        let marked: Vec<&str> = rows
+            .iter()
+            .copied()
+            .filter(|row| is_marked(&harness, row))
+            .collect();
+        assert_eq!(marked, [expected], "{case:?}");
+        assert!(
+            harness.query_by_label_contains("is not bundled").is_none(),
+            "{case:?}: a bundled face is reported\n{}",
+            label_dump(&harness)
+        );
+    }
 }
 
 #[test]

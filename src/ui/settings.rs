@@ -969,6 +969,8 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use eframe::egui;
+    use egui_kittest::Harness;
     use egui_kittest::kittest::NodeT;
 
     use crate::ui::SyncKind;
@@ -977,7 +979,10 @@ mod tests {
         hover_tooltip, top_bar_buttons,
     };
 
-    use super::{connected_login, fonts, pause_minutes, stale_font, stale_terminal};
+    use super::{
+        Terminal, connected_login, fonts, pause_minutes, shell_preview, stale_font, stale_terminal,
+        terminal, theme,
+    };
 
     #[test]
     fn a_rejected_token_is_no_longer_connected() {
@@ -1016,6 +1021,130 @@ mod tests {
         let terminal = stale_terminal(Some("\u{202E}Fira Code")).expect("warning");
         assert_eq!(terminal, "Fira Code");
         assert!(!terminal.contains('\u{202E}'));
+    }
+
+    /// The box grows to the prompt: both rows of a two-line prompt show, with
+    /// the same room above and below. On a touch screen a drag on the preview
+    /// does not scroll the page, as a drag beside it does.
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_preview_fits_a_two_line_prompt_and_keeps_the_pointer() {
+        struct Page {
+            preview: Option<Terminal>,
+            cwd: std::path::PathBuf,
+            boxed: egui::Rect,
+        }
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let page = Page {
+            preview: None,
+            cwd: dir.path().to_owned(),
+            boxed: egui::Rect::NOTHING,
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::Vec2::new(640.0, 400.0))
+            .build_ui_state(
+                |ui, page: &mut Page| {
+                    theme::apply(ui.ctx(), theme::DEFAULT_THEME);
+                    let palette = theme::current(ui.ctx()).palette;
+                    if page.preview.is_none() {
+                        page.preview =
+                            Some(terminal::begin_test_shell(ui, &page.cwd, "one\ntwo> "));
+                    }
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        page.boxed = ui
+                            .scope(|ui| shell_preview(ui, &palette, &mut page.preview, &page.cwd))
+                            .response
+                            .rect;
+                        // Taller than the window, so the page scrolls.
+                        ui.add_space(2000.0);
+                    });
+                },
+                page,
+            );
+        // A bound for a hung shell, not a speed check.
+        for _ in 0..500 {
+            if terminal::preview_line_count(harness.state().preview.as_ref()) == 2 {
+                break;
+            }
+            harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // The box takes the line count of the frame before.
+        harness.run_steps(2);
+
+        let boxed = harness.state().boxed;
+        let mut painted = String::new();
+        let mut rows = egui::Rect::NOTHING;
+        for clipped in &harness.output().shapes {
+            let egui::Shape::Text(text) = &clipped.shape else {
+                continue;
+            };
+            if text.galley.text().trim().is_empty() {
+                continue;
+            }
+            let glyph = text.galley.rect.translate(text.pos.to_vec2());
+            assert!(
+                clipped.clip_rect.contains_rect(glyph),
+                "{:?} at {glyph:?} is cut off by {:?} in the box {boxed:?}",
+                text.galley.text(),
+                clipped.clip_rect
+            );
+            painted.push_str(text.galley.text());
+            rows = rows.union(glyph);
+        }
+        assert_eq!(painted, "onetwo>", "the prompt in the box {boxed:?}");
+        let above = rows.top() - boxed.top();
+        let below = boxed.bottom() - rows.bottom();
+        assert!(
+            above > 0.0 && (above - below).abs() < 1.0,
+            "room above {above}, below {below}: rows {rows:?} in the box {boxed:?}"
+        );
+
+        // egui scrolls a page by dragging it only once it has seen a touch.
+        for phase in [egui::TouchPhase::Start, egui::TouchPhase::End] {
+            harness.event(egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(1),
+                phase,
+                pos: boxed.center(),
+                force: None,
+            });
+        }
+        harness.step();
+        // (case, where the drag starts, the page scrolls)
+        let cases = [
+            ("on the preview", boxed.center(), false),
+            (
+                "below it",
+                boxed.center_bottom() + egui::vec2(0.0, 100.0),
+                true,
+            ),
+        ];
+        for (case, from, scrolls) in cases {
+            let before = harness.state().boxed.top();
+            let press = |harness: &mut Harness<'_, Page>, pos, pressed| {
+                harness.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                });
+                harness.step();
+            };
+            harness.hover_at(from);
+            harness.step();
+            press(&mut harness, from, true);
+            let mut to = from;
+            for _ in 0..4 {
+                to -= egui::vec2(0.0, 20.0);
+                harness.hover_at(to);
+                harness.step();
+            }
+            press(&mut harness, to, false);
+            harness.step();
+            let moved = before - harness.state().boxed.top();
+            assert_eq!(moved > 0.0, scrolls, "{case:?}: the page moved {moved}");
+        }
     }
 
     #[test]

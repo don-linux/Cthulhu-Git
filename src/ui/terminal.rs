@@ -325,20 +325,25 @@ fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<St
 fn passwd_shell() -> Option<String> {
     let uid = rustix::process::getuid().as_raw().to_string();
     let text = std::fs::read_to_string("/etc/passwd").ok()?;
-    for line in text.lines() {
-        let mut parts = line.splitn(7, ':');
-        let _name = parts.next()?;
-        let _password = parts.next()?;
-        let id = parts.next()?;
-        let _gid = parts.next()?;
-        let _gecos = parts.next()?;
-        let _home = parts.next()?;
-        let shell = parts.next()?;
-        if id == uid && !shell.is_empty() {
-            return Some(shell.to_owned());
+    shell_in_passwd(&text, &uid)
+}
+
+/// The shell of `uid` in the text of `/etc/passwd`. A line with fewer than
+/// seven fields, such as a NIS `+` entry, is skipped, not the end of the
+/// file. An empty shell field is no shell.
+#[cfg(unix)]
+fn shell_in_passwd(text: &str, uid: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let fields: Vec<&str> = line.splitn(7, ':').collect();
+        match fields[..] {
+            [_name, _password, id, _gid, _gecos, _home, shell]
+                if id == uid && !shell.is_empty() =>
+            {
+                Some(shell.to_owned())
+            }
+            _ => None,
         }
-    }
-    None
+    })
 }
 
 #[cfg(not(unix))]
@@ -448,28 +453,29 @@ fn term_name(alacritty_installed: bool) -> &'static str {
 }
 
 fn alacritty_terminfo_installed() -> bool {
-    terminfo_installed("alacritty")
+    terminfo_installed("alacritty", |key| std::env::var_os(key))
 }
 
 /// Same lookup as `alacritty_terminal::tty::setup_env`: `TERMINFO`, otherwise
 /// `~/.terminfo`, then `TERMINFO_DIRS`, `PREFIX`, and the system databases.
-fn terminfo_installed(name: &str) -> bool {
+/// `var` reads the environment.
+fn terminfo_installed(name: &str, var: impl Fn(&str) -> Option<OsString>) -> bool {
     let Some(first) = name.chars().next() else {
         return false;
     };
     let letter = first.to_string();
     let hex = format!("{:x}", u32::from(first));
+    let text = |key: &str| var(key).and_then(|value| value.into_string().ok());
     let mut dirs = Vec::new();
-    if let Some(dir) = std::env::var_os("TERMINFO") {
+    if let Some(dir) = var("TERMINFO") {
         dirs.push(PathBuf::from(dir));
-    } else if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-    {
+    } else if let Some(home) = var("HOME").or_else(|| var("USERPROFILE")) {
         dirs.push(PathBuf::from(home).join(".terminfo"));
     }
-    if let Ok(list) = std::env::var("TERMINFO_DIRS") {
+    if let Some(list) = text("TERMINFO_DIRS") {
         dirs.extend(list.split(':').map(PathBuf::from));
     }
-    if let Ok(prefix) = std::env::var("PREFIX") {
+    if let Some(prefix) = text("PREFIX") {
         let prefix = PathBuf::from(prefix);
         dirs.push(prefix.join("etc/terminfo"));
         dirs.push(prefix.join("lib/terminfo"));
@@ -1369,6 +1375,19 @@ fn begin_shell(
         }
     });
     Terminal::Starting(StartingShell { rx })
+}
+
+/// For a test of another screen: `/bin/sh` without `ENV` and with `prompt`,
+/// never the developer's shell.
+#[cfg(all(test, unix))]
+pub(crate) fn begin_test_shell(ui: &Ui, cwd: &Path, prompt: &str) -> Terminal {
+    let metrics = metrics(ui, ui.available_rect_before_wrap());
+    let args = ["-u", "ENV", "--", &format!("PS1={prompt}"), "/bin/sh"];
+    let argv = ShellArgv {
+        program: "/usr/bin/env".to_owned(),
+        args: args.map(str::to_owned).to_vec(),
+    };
+    begin_shell(ui.ctx(), cwd, &metrics, move || Ok(argv))
 }
 
 fn exited_prompt(
@@ -2804,6 +2823,158 @@ END
     fn term_name_prefers_alacritty_when_that_terminfo_exists() {
         assert_eq!(term_name(true), "alacritty");
         assert_eq!(term_name(false), "xterm-256color");
+    }
+
+    /// The lookup reads the environment it is given and finds an entry under
+    /// its first letter or, as macOS stores it, under that letter in hex.
+    /// `TERMINFO_DIRS` is split on `:`, which a Windows drive also holds.
+    #[cfg(unix)]
+    #[test]
+    fn terminfo_is_found_where_alacritty_looks() {
+        const NAME: &str = "cthulhu-probe";
+        // (case, variables, entries planted, found). `{}` is the scratch folder.
+        type Case = (
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            &'static [&'static str],
+            bool,
+        );
+        let cases: [Case; 9] = [
+            (
+                "TERMINFO, by letter",
+                &[("TERMINFO", "{}/ti")],
+                &["ti/c"],
+                true,
+            ),
+            (
+                "TERMINFO, in hex",
+                &[("TERMINFO", "{}/ti")],
+                &["ti/63"],
+                true,
+            ),
+            (
+                "~/.terminfo",
+                &[("HOME", "{}/home")],
+                &["home/.terminfo/c"],
+                true,
+            ),
+            (
+                "USERPROFILE without HOME",
+                &[("USERPROFILE", "{}/home")],
+                &["home/.terminfo/63"],
+                true,
+            ),
+            (
+                "TERMINFO hides ~/.terminfo",
+                &[("TERMINFO", "{}/ti"), ("HOME", "{}/home")],
+                &["home/.terminfo/c"],
+                false,
+            ),
+            (
+                "the second of TERMINFO_DIRS",
+                &[("TERMINFO_DIRS", "{}/a:{}/b")],
+                &["b/c"],
+                true,
+            ),
+            (
+                "PREFIX",
+                &[("PREFIX", "{}/p")],
+                &["p/share/terminfo/c"],
+                true,
+            ),
+            (
+                "another letter",
+                &[("TERMINFO", "{}/ti")],
+                &["ti/d", "ti/64"],
+                false,
+            ),
+            ("nothing planted", &[("TERMINFO", "{}/ti")], &[], false),
+        ];
+        for (case, vars, planted, found) in cases {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let root = dir.path().to_str().expect("a Unicode temp dir");
+            for folder in planted {
+                let folder = dir.path().join(folder);
+                std::fs::create_dir_all(&folder).expect("terminfo folder");
+                std::fs::write(folder.join(NAME), "").expect("terminfo entry");
+            }
+            let var = |key: &str| {
+                vars.iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| OsString::from(value.replace("{}", root)))
+            };
+            assert_eq!(terminfo_installed(NAME, var), found, "{case:?}");
+        }
+        assert!(!terminfo_installed("", |_| None), "an empty name");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_passwd_shell_is_the_one_on_this_users_line() {
+        const ROOT: &str = "root:x:0:0:root:/root:/bin/bash";
+        // (case, /etc/passwd, the shell of uid 1000)
+        let cases: [(&str, String, Option<&str>); 6] = [
+            (
+                "our line after root",
+                format!("{ROOT}\nada:x:1000:1000::/home/ada:/bin/zsh"),
+                Some("/bin/zsh"),
+            ),
+            ("only root", ROOT.to_owned(), None),
+            (
+                "an empty shell field",
+                "ada:x:1000:1000::/home/ada:".to_owned(),
+                None,
+            ),
+            (
+                "a NIS line before ours",
+                "+\nada:x:1000:1000::/home/ada:/bin/zsh".to_owned(),
+                Some("/bin/zsh"),
+            ),
+            (
+                "a uid that only starts the same",
+                "ada:x:10000:1000::/home/ada:/bin/zsh".to_owned(),
+                None,
+            ),
+            (
+                "a colon in the shell",
+                "ada:x:1000:1000::/home/ada:/opt/a:b/sh".to_owned(),
+                Some("/opt/a:b/sh"),
+            ),
+        ];
+        for (case, passwd, shell) in cases {
+            assert_eq!(
+                shell_in_passwd(&passwd, "1000").as_deref(),
+                shell,
+                "{case:?}"
+            );
+        }
+    }
+
+    /// The child is told what terminal it runs in, whatever `TERM` and
+    /// `COLORTERM` the app was started with.
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_is_given_the_terminal_name_and_true_color() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let ctx = egui::Context::default();
+        let (session, closer) = spawn_plain_sh(dir.path(), &ctx);
+        let closed = thread::spawn(move || closer.run());
+        session.write(b"printf '%s|%s|end\\n' \"$TERM\" \"$COLORTERM\"\n");
+        let expected = format!(
+            "{}|truecolor|end",
+            term_name(alacritty_terminfo_installed())
+        );
+        let started = std::time::Instant::now();
+        while !screen_text(&session).contains(&expected) {
+            assert!(
+                started.elapsed() <= Duration::from_secs(5),
+                "no {expected:?} on the screen\n{}",
+                screen_text(&session)
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(session);
+        let _ = closed.join();
     }
 
     #[cfg(unix)]

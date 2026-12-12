@@ -841,6 +841,23 @@ fn the_branch_menu_checks_out_another_branch_and_not_the_current_one() {
         many,
     )));
     open_branch_menu(&mut harness, "branch-01");
+    // The menu's scroll bar spans the part of the list on screen.
+    let bars: Vec<egui::Rect> = harness
+        .query_all_by_role(Role::ScrollBar)
+        .filter(|node| {
+            std::iter::successors(
+                node.accesskit_node().parent(),
+                kittest::AccessKitNode::parent,
+            )
+            .any(|parent| parent.role() == Role::Menu)
+        })
+        .map(|node| node.rect())
+        .collect();
+    let button = bottom_row_nodes(&harness)[3].rect();
+    assert!(
+        bars.len() == 1 && bars[0].top() >= 0.0 && bars[0].bottom() <= button.top() + 1.0,
+        "the menu's scroll bars {bars:?} run past the window or over its button {button:?}"
+    );
     for _ in 0..3 {
         if menu_row_ready(&harness, "branch-59") {
             break;
