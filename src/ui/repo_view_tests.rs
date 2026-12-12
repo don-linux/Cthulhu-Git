@@ -1113,8 +1113,8 @@ fn clicking_a_branch_name_checks_and_unchecks_it() {
     }
 }
 
-/// A branch drawn in the graph shows a dot of its lane's color between its
-/// checkbox and its name, and one left out shows none. The counts under the
+/// A branch drawn in the graph shows a dot of its lane's color, with a size,
+/// between its checkbox and its name, and one left out shows none. The counts under the
 /// name start where the name does.
 #[test]
 fn a_listed_branch_shows_its_lane_color_and_its_counts_under_its_name() {
@@ -1132,12 +1132,12 @@ fn a_listed_branch_shows_its_lane_color_and_its_counts_under_its_name() {
     let harness = ui_harness(|ui| {
         let _ = show_repo(ui, &mut repo, true, false, false);
     });
-    let circles: Vec<(egui::Pos2, egui::Color32)> = harness
+    let circles: Vec<(egui::Pos2, egui::Color32, f32)> = harness
         .output()
         .shapes
         .iter()
         .filter_map(|clipped| match &clipped.shape {
-            egui::Shape::Circle(circle) => Some((circle.center, circle.fill)),
+            egui::Shape::Circle(circle) => Some((circle.center, circle.fill, circle.radius)),
             _ => None,
         })
         .collect();
@@ -1149,14 +1149,16 @@ fn a_listed_branch_shows_its_lane_color_and_its_counts_under_its_name() {
     for name in ["main", "dev", "old"] {
         let (checkbox, label) = branch_row(&harness, name);
         let label = label.rect();
+        // A dot without a radius paints nothing.
         let dots: Vec<egui::Color32> = circles
             .iter()
-            .filter(|(center, _)| {
-                checkbox.y_range().contains(center.y)
+            .filter(|(center, _, radius)| {
+                *radius > 0.0
+                    && checkbox.y_range().contains(center.y)
                     && center.x > checkbox.right()
                     && center.x < label.left()
             })
-            .map(|(_, fill)| *fill)
+            .map(|(_, fill, _)| *fill)
             .collect();
         let lanes: Vec<egui::Color32> = tips
             .iter()
