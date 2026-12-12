@@ -1719,6 +1719,40 @@ mod tests {
         assert_eq!(share_for(MESSAGE_MIN, MESSAGE_MIN, MESSAGE_MIN), 1000);
     }
 
+    /// The crest keeps asking for frames while a row shows the lit branch,
+    /// by its own commit or by a line that crosses another commit's row.
+    #[test]
+    fn a_lit_branch_shows_on_a_row_by_its_dot_or_a_line() {
+        let line = |color| cthulhu_git::git::GraphTrace {
+            from_lane: Some(0),
+            to_lane: Some(0),
+            color,
+        };
+        let row = |commit_color, traces| GraphRow {
+            oid: "0".repeat(40),
+            summary: String::new(),
+            author: Person::new("Ada", "ada@example.invalid"),
+            co_authors: Vec::new(),
+            branches: Vec::new(),
+            commit_lane: 0,
+            commit_color,
+            traces,
+        };
+        let lit = 3;
+        let cases = [
+            ("a commit of the lit branch", row(lit, Vec::new()), true),
+            (
+                "a line of the lit branch past another commit",
+                row(0, vec![line(0), line(lit)]),
+                true,
+            ),
+            ("only other branches", row(0, vec![line(0), line(1)]), false),
+        ];
+        for (case, row, shows) in cases {
+            assert_eq!(row_shows_lit_lane(&row, lit), shows, "{case:?}");
+        }
+    }
+
     #[test]
     fn the_checked_out_branch_is_labeled_before_the_others() {
         let branches = [

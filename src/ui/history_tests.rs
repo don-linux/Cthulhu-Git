@@ -1591,6 +1591,90 @@ fn click_branch(harness: &mut Harness<'_, Screen>, name: &str) {
     harness.step();
 }
 
+/// What the graph column paints on one row.
+struct LaneRow {
+    clip: egui::Rect,
+    /// Centers and fills in paint order: the ring around the dot, then the dot.
+    circles: Vec<(Pos2, egui::Color32)>,
+    lines: Vec<egui::Color32>,
+    /// Meshes: the halo and the spark of a lit branch.
+    glows: usize,
+}
+
+/// The graph column's shapes, top row first. Each row's lanes are clipped
+/// to that row's graph cell, which runs between the Branch and Graph
+/// dividers.
+fn lane_rows(harness: &Harness<'_, Screen>) -> Vec<LaneRow> {
+    let left = harness.get_by_label("Resize Branch").rect().center().x;
+    let right = harness.get_by_label("Resize Graph").rect().center().x;
+    let mut rows: Vec<LaneRow> = Vec::new();
+    for clipped in &harness.output().shapes {
+        let clip = clipped.clip_rect;
+        if (clip.left() - left).abs() > TOL || (clip.right() - right).abs() > TOL {
+            continue;
+        }
+        let at = rows
+            .iter()
+            .position(|row| row.clip == clip)
+            .unwrap_or_else(|| {
+                rows.push(LaneRow {
+                    clip,
+                    circles: Vec::new(),
+                    lines: Vec::new(),
+                    glows: 0,
+                });
+                rows.len() - 1
+            });
+        let row = &mut rows[at];
+        match &clipped.shape {
+            egui::Shape::Circle(circle) => row.circles.push((circle.center, circle.fill)),
+            egui::Shape::LineSegment { stroke, .. } => row.lines.push(stroke.color),
+            egui::Shape::Mesh(_) => row.glows += 1,
+            _ => {}
+        }
+    }
+    rows.sort_by(|a, b| a.clip.top().total_cmp(&b.clip.top()));
+    rows
+}
+
+/// Each commit's dot sits in the graph column in its branch's color, and each
+/// line has the color of the branch it carries.
+#[test]
+fn the_graph_draws_each_commit_and_line_in_its_branch_color() {
+    let palette = theme::DEFAULT_THEME.palette;
+    let rows = fork_graph().rows;
+    let harness = history_window(opened_graph("lane-colors", fork_graph()), false);
+    let painted = lane_rows(&harness);
+    assert_eq!(painted.len(), rows.len(), "rows with lanes");
+    for (row, lanes) in rows.iter().zip(&painted) {
+        let case = &row.summary;
+        assert_eq!(
+            lanes.circles.last().map(|(_, fill)| *fill),
+            Some(palette.graph_color(row.commit_color)),
+            "{case:?}: the dot's color"
+        );
+        for (center, _) in &lanes.circles {
+            assert!(
+                lanes.clip.x_range().contains(center.x),
+                "{case:?}: a dot at {center:?} is outside the graph column {:?}",
+                lanes.clip
+            );
+        }
+        // A line that starts and ends on the dot has no length to draw.
+        let mut lines: Vec<_> = row
+            .traces
+            .iter()
+            .filter(|trace| trace.from_lane.is_some() || trace.to_lane.is_some())
+            .map(|trace| palette.graph_color(trace.color).to_array())
+            .collect();
+        let mut drawn: Vec<_> = lanes.lines.iter().map(|color| color.to_array()).collect();
+        lines.sort_unstable();
+        drawn.sort_unstable();
+        assert_eq!(drawn, lines, "{case:?}: the lines' colors");
+        assert_eq!(lanes.glows, 0, "{case:?}: glows with nothing lit");
+    }
+}
+
 /// A tag lights its branch, another click puts it out, and only one branch
 /// is lit at a time.
 #[test]
@@ -1598,17 +1682,27 @@ fn clicking_a_branch_tag_lights_only_that_branch() {
     let repo = opened_graph("lane-glow", fork_graph());
     let mut harness = history_window(repo, false);
     assert!(lit_tags(&harness).is_empty(), "lit before any click");
-    for (click, lit) in [
-        ("main", Some("main")),
-        ("main", None),
-        ("feature", Some("feature")),
-        ("main", Some("main")),
+    // The rows, top first, are on main, on feature, mid main and base. The
+    // feature line crosses mid main and ends on base.
+    for (click, lit, glowing) in [
+        ("main", Some("main"), [true; 4]),
+        ("main", None, [false; 4]),
+        ("feature", Some("feature"), [false, true, true, true]),
+        ("main", Some("main"), [true; 4]),
     ] {
         click_branch(&mut harness, click);
         assert_eq!(
             lit_tags(&harness),
             Vec::from_iter(lit.map(str::to_owned)),
             "after a click on {click}"
+        );
+        let glows: Vec<bool> = lane_rows(&harness)
+            .iter()
+            .map(|row| row.glows > 0)
+            .collect();
+        assert_eq!(
+            glows, glowing,
+            "after a click on {click}: the rows that glow"
         );
     }
 }
