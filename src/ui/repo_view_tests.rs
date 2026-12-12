@@ -8,19 +8,20 @@ use std::rc::Rc;
 use cthulhu_git::git::{Head, Upstream};
 use cthulhu_git::github::GitHubRepo;
 use cthulhu_git::settings::HistoryColumns;
-use eframe::egui::{self, accesskit::Role};
+use eframe::egui::{self, CursorIcon, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{self, NodeT, Queryable};
 
 use super::avatars::AvatarService;
 use super::repo_view;
+use super::terminal::Terminal;
 use super::test_support::{
     ActionLog, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text, bar_buttons,
     button_covering, button_dump, button_label, buttons_labeled, commit, describe_action,
     describe_actions, drive_settings, hover_tooltip, label_rect, listed_branch, opened, repo_at,
     seed_latest_hover, show_repo, temp_dir, top_bar_buttons, ui_harness, visible_text,
 };
-use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind};
+use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind, theme};
 
 fn bottom_bar_buttons<State>(harness: &Harness<'_, State>) -> Vec<egui::Rect> {
     bar_buttons(harness, false)
@@ -284,7 +285,7 @@ fn collect_text(clip: egui::Rect, shape: &egui::Shape, found: &mut Vec<PaintedTe
 }
 
 #[test]
-fn a_long_name_and_a_bidi_summary_stay_inside_the_minimum_window() {
+fn a_long_name_fills_the_bar_and_a_bidi_summary_stays_inside_the_minimum_window() {
     let name = "N".repeat(400);
     let summary = "port \u{202E}starboard\u{202C} side";
     let mut repo = opened(&name, &[commit(summary)], false);
@@ -300,6 +301,13 @@ fn a_long_name_and_a_bidi_summary_stay_inside_the_minimum_window() {
             && shown.top() >= first.top() - 1.0
             && shown.bottom() <= first.bottom() + 1.0,
         "the name at {shown:?} leaves the bar between {first:?} and {last:?}"
+    );
+    // Cut short, it still takes the room between them.
+    let gaps = (shown.left() - first.right(), last.left() - shown.right());
+    assert!(
+        gaps.0.max(gaps.1) < first.width(),
+        "the name at {shown:?} leaves gaps {gaps:?} beside toggles {:.2} wide",
+        first.width()
     );
     // The history scrolls sideways under its clip, and the sidebar scrolls
     // down, so the sidebar's summary must keep both sides in the window.
@@ -553,6 +561,14 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
         row[6].right() <= WINDOW_SIZE.x + 1.0,
         "terminal right {:.2} leaves the window",
         row[6].right()
+    );
+    // The long name takes the spare width: what is left before the terminal
+    // would not hold one more control.
+    let spare = row[6].left() - row[5].right();
+    assert!(
+        spare < row[5].width(),
+        "the long name leaves {spare:.2} before the terminal, more than Pull's {:.2}",
+        row[5].width()
     );
     let branch = row[3];
     let fetch_left = row[4].left();
@@ -1040,6 +1056,161 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
             buttons_labeled(&harness, "feature").is_empty(),
             "{case:?}: the menu opened\n{}",
             button_dump(&harness)
+        );
+    }
+}
+
+/// The checkbox and the name of a branch in the branches sidebar.
+fn branch_row<'a>(
+    harness: &'a Harness<'_, ()>,
+    name: &str,
+) -> (egui::Rect, egui_kittest::Node<'a>) {
+    let checkbox = harness
+        .query_all_by_role(Role::CheckBox)
+        .find(|node| node.accesskit_node().label().as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no checkbox for {name:?}\n{}", visible_text(harness)))
+        .rect();
+    let label = harness
+        .query_all_by_role(Role::Label)
+        .filter(|node| node.value().as_deref() == Some(name))
+        .find(|node| {
+            let rect = node.rect();
+            rect.left() >= checkbox.right() && checkbox.y_range().contains(rect.center().y)
+        })
+        .unwrap_or_else(|| panic!("no name beside the {name:?} checkbox"));
+    (checkbox, label)
+}
+
+/// The name beside a branch's checkbox checks it and unchecks it, and
+/// leaves the other branches alone.
+#[test]
+fn clicking_a_branch_name_checks_and_unchecks_it() {
+    let repo = repo_at(
+        "branch-names",
+        Head::Branch("main".to_owned()),
+        vec![listed_branch("main", true), listed_branch("dev", false)],
+    );
+    let mut drive = closed_repo(repo);
+    drive.branches_open = true;
+    let (mut harness, drive, _actions) = drive_repo(drive);
+    // (name clicked, then main checked, then dev checked)
+    let cases = [
+        ("dev", true, true),
+        ("dev", true, false),
+        ("main", false, false),
+    ];
+    for case @ (name, main, dev) in cases {
+        branch_row(&harness, name).1.click_accesskit();
+        harness.run();
+        let checked: Vec<bool> = drive
+            .borrow()
+            .repo
+            .branches
+            .iter()
+            .map(|listed| listed.checked)
+            .collect();
+        assert_eq!(checked, [main, dev], "{case:?}");
+    }
+}
+
+/// A branch drawn in the graph shows a dot of its lane's color between its
+/// checkbox and its name, and one left out shows none. The counts under the
+/// name start where the name does.
+#[test]
+fn a_listed_branch_shows_its_lane_color_and_its_counts_under_its_name() {
+    let palette = theme::DEFAULT_THEME.palette;
+    let branches = vec![
+        listed_branch("main", true),
+        ListedBranch {
+            checked: true,
+            ..listed_branch("dev", false)
+        },
+        listed_branch("old", false),
+    ];
+    let tips = super::selected_tips(&branches, None);
+    let mut repo = repo_at("branch-dots", Head::Branch("main".to_owned()), branches);
+    let harness = ui_harness(|ui| {
+        let _ = show_repo(ui, &mut repo, true, false, false);
+    });
+    let circles: Vec<(egui::Pos2, egui::Color32)> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Circle(circle) => Some((circle.center, circle.fill)),
+            _ => None,
+        })
+        .collect();
+    let counts: Vec<egui::Rect> = harness
+        .query_all_by_role(Role::Label)
+        .filter(|node| node.value().as_deref() == Some("1 commit · no upstream"))
+        .map(|node| node.rect())
+        .collect();
+    for name in ["main", "dev", "old"] {
+        let (checkbox, label) = branch_row(&harness, name);
+        let label = label.rect();
+        let dots: Vec<egui::Color32> = circles
+            .iter()
+            .filter(|(center, _)| {
+                checkbox.y_range().contains(center.y)
+                    && center.x > checkbox.right()
+                    && center.x < label.left()
+            })
+            .map(|(_, fill)| *fill)
+            .collect();
+        let lanes: Vec<egui::Color32> = tips
+            .iter()
+            .filter(|tip| tip.name == name)
+            .map(|tip| palette.graph_color(tip.color))
+            .collect();
+        assert_eq!(dots, lanes, "{name}: the dots beside the name");
+        let under = counts
+            .iter()
+            .filter(|rect| rect.top() >= label.bottom() - 1.0)
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap_or_else(|| panic!("{name}: no counts under the name"));
+        assert!(
+            (under.left() - label.left()).abs() <= 1.0,
+            "{name}: the counts start at {:.2}, the name at {:.2}",
+            under.left(),
+            label.left()
+        );
+    }
+}
+
+/// The divider over the terminal shows the resize cursor as soon as the
+/// pointer rests on it, before any drag.
+#[test]
+fn the_terminal_divider_shows_the_resize_cursor_under_the_pointer() {
+    let mut repo = opened("divider", &[commit("one")], false);
+    seed_latest_hover(&mut repo);
+    // A shell that has exited keeps the strip up without starting another.
+    repo.terminal = Some(Terminal::Exited {
+        message: "exit 0".to_owned(),
+    });
+    let mut harness = ui_harness(|ui| {
+        let _ = show_repo(ui, &mut repo, false, true, true);
+    });
+    let divider = harness
+        .get_by_role_and_label(Role::Splitter, "Resize the terminal")
+        .rect();
+    // (where the pointer rests, whether it shows the resize cursor)
+    let cases = [
+        ("on the divider", divider.center(), true),
+        (
+            "on the sidebar above it",
+            divider.center() - egui::vec2(0.0, 40.0),
+            false,
+        ),
+    ];
+    for case @ (_, at, resize) in cases {
+        harness.hover_at(at);
+        harness.step();
+        let cursor = harness.output().platform_output.cursor_icon;
+        assert_eq!(
+            cursor == CursorIcon::ResizeVertical,
+            resize,
+            "{case:?}: {cursor:?}"
         );
     }
 }

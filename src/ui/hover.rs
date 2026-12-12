@@ -739,10 +739,15 @@ mod tests {
                     Segment::Text(" ✓"),
                 ],
             ),
-            // An empty repository name is no repository.
+            // An empty repository name is no repository, and an empty
+            // owner no owner.
             (
                 "a/#4",
                 vec![Segment::Text("a/"), issue("#4", None, None, 4)],
+            ),
+            (
+                "see /rlyeh#5",
+                vec![Segment::Text("see /rlyeh"), issue("#5", None, None, 5)],
             ),
             (
                 "#4 #5",

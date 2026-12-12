@@ -418,7 +418,7 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
     let width = ui.available_width();
     ui.push_id(&listed.branch.name, |ui| {
         ui.set_max_width(width);
-        ui.horizontal(|ui| {
+        let name_left = ui.horizontal(|ui| {
             let checkbox = ui.add(egui::Checkbox::without_text(&mut listed.checked));
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(LANE_DOT), Sense::hover());
             if let Some(color) = lane {
@@ -449,11 +449,13 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
             if response.clicked() {
                 listed.checked = !listed.checked;
             }
+            response.rect.left()
         });
 
-        let indent = ui.spacing().icon_width + LANE_DOT + ui.spacing().item_spacing.x * 2.0;
+        // The counts start under the name. The checkbox's width comes from
+        // egui's style, so measure where the name landed.
         ui.horizontal(|ui| {
-            ui.add_space(indent);
+            ui.add_space((name_left.inner - ui.cursor().left()).max(0.0));
             ui.add(
                 Label::new(
                     RichText::new(branch_metrics(&listed.branch))

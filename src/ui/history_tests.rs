@@ -23,7 +23,7 @@ use super::fonts::{FontService, UI_FACES};
 use super::repo_view::{self, ViewState};
 use super::test_support::{FixtureCommit, describe_action, describe_actions, opened, opened_graph};
 use super::theme;
-use super::{Action, OpenedRepo};
+use super::{Action, OpenedRepo, changes};
 
 const PIXELS_PER_POINT: f32 = 1.0;
 const HEIGHT: f32 = 640.0;
@@ -2219,9 +2219,10 @@ fn clicking_the_branch_tag_returns_to_the_latest_commit() {
 
 /// A reload keeps the chosen commit while it still lists it, or while its
 /// table is empty because it has not landed yet. Any other reload sends the
-/// sidebar back to the latest commit, even once the commit is listed again.
+/// sidebar back to the latest commit, even once the commit is listed again,
+/// and closes the changes open for the chosen one.
 #[test]
-fn a_reload_keeps_the_chosen_commit_only_while_it_can_still_come_back() {
+fn a_reload_keeps_the_chosen_commit_and_its_changes_only_while_it_can_still_come_back() {
     type Reload = fn(&mut Vec<GraphRow>);
     let without_it: Reload = |rows| rows.retain(|row| row.oid != OLDER);
     // (case, the reload's rows, still loading, the commit stays chosen)
@@ -2240,6 +2241,7 @@ fn a_reload_keeps_the_chosen_commit_only_while_it_can_still_come_back() {
     for (case, reload, loading, kept) in cases {
         let mut harness = history_window(two_commits(), true);
         select_older(&mut harness);
+        open_planted_changes(&mut harness.state_mut().repo, OLDER);
         let listed = harness.state().repo.graph.rows.clone();
         reload(&mut harness.state_mut().repo.graph.rows);
         harness.state_mut().history_loading = loading;
@@ -2263,7 +2265,38 @@ fn a_reload_keeps_the_chosen_commit_only_while_it_can_still_come_back() {
             usize::from(kept),
             "{case:?}: rows filled as chosen"
         );
+        assert_eq!(
+            harness.state().repo.changes.is_some(),
+            kept,
+            "{case:?}: the changes of the chosen commit stay open"
+        );
     }
+}
+
+/// Opens the changes of `oid`, with one file whose patch is already read, so
+/// no git runs for it.
+fn open_planted_changes(repo: &mut OpenedRepo, oid: &str) {
+    let file = CommitFile {
+        path: "notes/tide.txt".to_owned(),
+        previous: None,
+        insertions: Some(1),
+        deletions: Some(0),
+    };
+    repo.diffs.store_ready(
+        oid,
+        &file.path,
+        FileDiff {
+            notice: None,
+            columns: "high tide".len(),
+            lines: vec![DiffLine {
+                kind: DiffKind::Added,
+                old: None,
+                new: Some(1),
+                text: "high tide".to_owned(),
+            }],
+        },
+    );
+    repo.changes = Some(changes::Changes::new(oid.to_owned(), vec![file]));
 }
 
 /// Only a newly chosen commit opens it: one already chosen leaves a sidebar
@@ -2710,6 +2743,20 @@ fn view_changes_shows_tags_and_a_colored_diff() {
         "the card should give the read commit's date\n{}",
         labels(&harness)
     );
+    // The commit is from 2023: both count the years since then, which takes
+    // the clock, where a missing one reads "just now".
+    for node in harness.query_all_by_label_contains(DATE) {
+        let access = node.accesskit_node();
+        let text = access
+            .label()
+            .or_else(|| access.value())
+            .unwrap_or_default();
+        assert!(
+            text.strip_suffix(DATE)
+                .is_some_and(|age| age.ends_with(" years ago")),
+            "{text:?} should say how many years ago"
+        );
+    }
     for (initials, before) in people {
         assert_eq!(
             painted_text(&harness, initials).len(),
