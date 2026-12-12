@@ -2954,22 +2954,29 @@ END
         }
     }
 
-    /// The child is told what terminal it runs in, whatever `TERM` and
-    /// `COLORTERM` the app was started with.
+    /// The child starts in the repository and is told what terminal it runs
+    /// in, whatever folder, `TERM` and `COLORTERM` the app was started with.
     #[cfg(unix)]
     #[test]
-    fn the_shell_is_given_the_terminal_name_and_true_color() {
+    fn the_shell_starts_in_the_repository_with_the_terminal_name_and_true_color() {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let ctx = egui::Context::default();
         let (session, closer) = spawn_plain_sh(dir.path(), &ctx);
         let closed = thread::spawn(move || closer.run());
-        session.write(b"printf '%s|%s|end\\n' \"$TERM\" \"$COLORTERM\"\n");
-        let expected = format!(
-            "{}|truecolor|end",
-            term_name(alacritty_terminfo_installed())
-        );
+        session.write(b"printf '%s|%s|end\\n%s|end\\n' \"$TERM\" \"$COLORTERM\" \"$(pwd -P)\"\n");
+        let folder = dir.path().canonicalize().expect("canonical temp dir");
+        let expected = [
+            format!(
+                "{}|truecolor|end",
+                term_name(alacritty_terminfo_installed())
+            ),
+            format!("{}|end", folder.display()),
+        ];
         let started = std::time::Instant::now();
-        while !screen_text(&session).contains(&expected) {
+        while !expected
+            .iter()
+            .all(|line| screen_text(&session).contains(line))
+        {
             assert!(
                 started.elapsed() <= Duration::from_secs(5),
                 "no {expected:?} on the screen\n{}",
