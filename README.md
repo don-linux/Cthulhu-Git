@@ -75,7 +75,8 @@ again, so a branch switch or a commit typed there shows up.
 content starts. Each column has its own width, saved as a share of the
 history panel, and its own minimum; drag the divider at a column's right edge
 to resize only that column, and double-click it to restore that column;
-Settings → History → *Reset all column widths* restores them all. When
+Settings → History → *Reset all column widths* restores them all. A column
+dragged down to its minimum stays at its minimum when the window grows. When
 the columns are wider than the panel, the table scrolls sideways. The Author
 column shows the author's avatar, then up to two co-authors from
 `Co-authored-by:` trailers stacked beside it (`+N` for more), then the names.

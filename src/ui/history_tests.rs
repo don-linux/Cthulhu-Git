@@ -894,20 +894,13 @@ fn dragging_below_the_minimum_keeps_the_painted_width() {
 }
 
 #[test]
-fn dragging_below_the_minimum_stores_the_minimum_share() {
+fn dragging_below_the_minimum_stores_the_smallest_share() {
     let shrink = drag_message_below_its_minimum();
-    let minimum = message_min();
-    let implied = super::history::per_mille_for(minimum, shrink.panel);
-    assert!(
-        shrink.changed.message >= implied,
-        "message per-mille {} is below the minimum width's share {implied} (min {minimum:.1}px, panel {:.1}px)",
+    assert_eq!(
         shrink.changed.message,
+        *HistoryColumns::RANGE.start(),
+        "a message column released against its minimum on a {:.1}px panel",
         shrink.panel
-    );
-    assert!(
-        shrink.changed.message < HistoryColumns::default().message,
-        "stored message {} did not shrink",
-        shrink.changed.message
     );
 }
 

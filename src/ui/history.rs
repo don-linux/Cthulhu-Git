@@ -456,13 +456,12 @@ fn divider_id(view_id: Id, index: usize) -> Id {
 }
 
 /// The share to store for a column dragged to `wanted` points. A column
-/// pushed against its minimum stores that minimum's share, so the saved
-/// width matches the one on screen. When the panel is narrower than the
-/// minimum, that share would be the whole panel or more; the smallest share
-/// is stored instead, so a wider window later does not hand the column most
-/// of the panel. The minimum holds it either way.
+/// pushed against its minimum stores the smallest share: its minimum holds
+/// it on screen, and it stays there when the window grows. Storing the
+/// minimum's share of a narrow panel would make it grow with the window,
+/// up to most of a wide one.
 fn share_for(wanted: f32, min: f32, panel: f32) -> u16 {
-    if wanted <= min + 0.5 && panel > 0.0 && min / panel * 1000.0 > 1000.0 {
+    if wanted <= min + 0.5 {
         return *HistoryColumns::RANGE.start();
     }
     per_mille_for(wanted, panel)
@@ -1697,26 +1696,62 @@ mod tests {
         assert_eq!(per_mille_for(f32::NAN, 1000.0), 20);
     }
 
+    /// Where a message column dragged to `wanted` points on a `panel` ends
+    /// up, stored and then laid out on a 2000-point panel.
     #[test]
     fn a_column_dragged_to_its_minimum_stores_the_smallest_share() {
-        // A 260-point panel cannot hold the 280-point message minimum. Saving
-        // 280/260 as 1000 would make the column fill a wider window later.
-        assert_eq!(share_for(280.0, MESSAGE_MIN, 260.0), 20);
-        let later = layout_columns(
-            2000.0,
-            &HistoryColumns {
-                message: share_for(280.0, MESSAGE_MIN, 260.0),
+        // (case, wanted, panel, stored per-mille, width on a 2000 panel)
+        const CASES: [(&str, f32, f32, u16, f32); 6] = [
+            (
+                "pushed on a panel narrower than the minimum",
+                MESSAGE_MIN,
+                260.0,
+                20,
+                MESSAGE_MIN,
+            ),
+            (
+                "pushed on a panel just wider than the minimum",
+                MESSAGE_MIN,
+                281.0,
+                20,
+                MESSAGE_MIN,
+            ),
+            (
+                "pushed on a wide panel",
+                MESSAGE_MIN,
+                1660.0,
+                20,
+                MESSAGE_MIN,
+            ),
+            (
+                "within half a point of the minimum",
+                MESSAGE_MIN + 0.5,
+                1000.0,
+                20,
+                MESSAGE_MIN,
+            ),
+            (
+                "a point past the minimum",
+                MESSAGE_MIN + 1.0,
+                1000.0,
+                281,
+                562.0,
+            ),
+            ("well past the minimum", 600.0, 1000.0, 600, 1200.0),
+        ];
+        for (case, wanted, panel, stored, later) in CASES {
+            let share = share_for(wanted, MESSAGE_MIN, panel);
+            assert_eq!(share, stored, "{case:?}");
+            let columns = HistoryColumns {
+                message: share,
                 ..HistoryColumns::default()
-            },
-            mins(1),
-            1,
-        );
-        assert!((later.width[Column::Message.index()] - MESSAGE_MIN).abs() < 0.01);
-        assert_eq!(share_for(600.0, MESSAGE_MIN, 1000.0), 600);
-        // On a panel that fits the minimum, even exactly, the saved share is
-        // the one on screen.
-        assert_eq!(share_for(MESSAGE_MIN, MESSAGE_MIN, 1660.0), 169);
-        assert_eq!(share_for(MESSAGE_MIN, MESSAGE_MIN, MESSAGE_MIN), 1000);
+            };
+            let width = layout_columns(2000.0, &columns, mins(1), 1).width[Column::Message.index()];
+            assert!(
+                (width - later).abs() < 0.01,
+                "{case:?}: {width} on a 2000 panel"
+            );
+        }
     }
 
     /// The crest keeps asking for frames while a row shows the lit branch,
