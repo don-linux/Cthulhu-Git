@@ -1305,13 +1305,23 @@ fn history_hover_card_names_the_author_and_coauthor() {
 
     hover_leftmost(&mut harness, &author_label, "author");
 
-    let text = label_dump(&harness);
+    // The read fails as soon as git starts: the folder does not exist. The
+    // card trades its loading line for git's error.
+    let mut text = label_dump(&harness);
+    for _ in 0..50 {
+        if !text.contains("Loading…") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+        harness.run_steps(2);
+        text = label_dump(&harness);
+    }
     assert!(text.contains(HOVER_AUTHOR), "{text}");
     assert!(text.contains(HOVER_COAUTHOR), "{text}");
     assert!(text.contains("Co-author"), "{text}");
     assert!(
-        hover_is_loading_or_error(&text),
-        "card showed neither loading nor an error\n{text}"
+        hover_is_loading_or_error(&text) && !text.contains("Loading…"),
+        "card did not show git's error\n{text}"
     );
     let hash_fonts = painted_fonts(&harness, &"ab".repeat(20));
     assert!(

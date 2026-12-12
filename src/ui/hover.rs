@@ -797,6 +797,73 @@ mod tests {
         }
     }
 
+    /// A plain address opens mail. Any other address is shown as text that
+    /// opens nothing, and a missing one shows nothing.
+    #[test]
+    fn a_plain_address_opens_mail_and_any_other_stays_text() {
+        const CASES: [(&str, Option<&str>); 3] = [
+            (
+                "ada.voss@miskatonic.test",
+                Some("mailto:ada.voss@miskatonic.test"),
+            ),
+            ("a@b.com?bcc=attacker@evil.test&body=see", None),
+            ("", None),
+        ];
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        for (email, url) in CASES {
+            let mut harness = egui_kittest::Harness::builder().build_ui(move |ui| {
+                email_link(ui, email, &palette);
+            });
+            let shown = format!("<{email}>");
+            if email.is_empty() {
+                assert!(
+                    harness.query_by_label_contains("<").is_none(),
+                    "{email:?}: a missing address drew something"
+                );
+                continue;
+            }
+            harness.get_by_label(&shown).click();
+            harness.step();
+            let opened: Vec<_> = harness
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::output::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(opened, Vec::from_iter(url), "{email:?}");
+        }
+    }
+
+    /// A side of the change with nothing in it is left out of the line.
+    #[test]
+    fn the_stats_line_leaves_out_an_empty_side() {
+        const CASES: [((u64, u64, u64), &str); 3] = [
+            ((1, 2, 0), "1 file changed, 2 insertions(+)"),
+            ((3, 0, 1), "3 files changed, 1 deletion(-)"),
+            ((2, 0, 0), "2 files changed"),
+        ];
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        for ((files, insertions, deletions), line) in CASES {
+            let stats = CommitStats {
+                files,
+                insertions,
+                deletions,
+            };
+            let harness = egui_kittest::Harness::builder().build_ui(move |ui| {
+                commit_stats_line(ui, stats, &palette);
+            });
+            let shown: String = harness
+                .query_all_by_role(egui::accesskit::Role::Label)
+                .filter_map(|node| node.value())
+                .collect();
+            assert_eq!(shown, line, "{stats:?}");
+        }
+    }
+
     #[test]
     fn only_plain_addresses_become_mail_links() {
         assert_eq!(

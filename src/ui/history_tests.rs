@@ -1216,6 +1216,27 @@ fn long_cells_stay_inside_their_columns() {
     }
     // One tag for four branches, three avatars for nine people.
     assert_eq!(painted_counts(&harness), ["+3", "+6"]);
+    // The tag's name is cut before its +3, and both sit inside the tag.
+    let tag_name = painted_text(&harness, &branch_names[0]);
+    let tag_more = painted_text(&harness, "+3");
+    assert!(
+        tag_name.len() == 1 && tag_more.len() == 1,
+        "expected one tag name and one +3, found {} and {}",
+        tag_name.len(),
+        tag_more.len()
+    );
+    for (what, bounds) in [("name", tag_name[0].bounds), ("+3", tag_more[0].bounds)] {
+        assert!(
+            chip.expand(TOL).contains_rect(bounds),
+            "the tag's {what} at {bounds:?} is outside the tag at {chip:?}"
+        );
+    }
+    assert!(
+        tag_name[0].bounds.right() <= tag_more[0].bounds.left(),
+        "the tag's name at {:?} covers its +3 at {:?}",
+        tag_name[0].bounds,
+        tag_more[0].bounds
+    );
     // No picture loads in a test: the three avatars are initials.
     let initials = painted_where(&harness, &|text| text == "AE" || text == "CN");
     assert_eq!(initials.len(), 3, "the avatars are not drawn");
@@ -1228,6 +1249,63 @@ fn long_cells_stay_inside_their_columns() {
         names[0].bounds,
         more.bounds
     );
+}
+
+/// A tag name with room beside its icon and its `+1` is painted whole, in the
+/// narrowest branch column as in the default one.
+#[test]
+fn a_tag_name_that_fits_is_painted_whole() {
+    const NAMES: [&str; 2] = ["hotfix", "main"];
+    let narrowest = HistoryColumns {
+        branch: 20,
+        graph: 20,
+        hash: 20,
+        message: 20,
+        author: 20,
+    };
+    for (case, columns) in [
+        ("the narrowest column", narrowest),
+        ("the default column", HistoryColumns::default()),
+    ] {
+        let branches = NAMES
+            .iter()
+            .enumerate()
+            .map(|(index, name)| GraphBranch {
+                name: (*name).to_owned(),
+                color: index,
+                current: index == 0,
+            })
+            .collect();
+        let graph = HistoryGraph {
+            rows: vec![GraphRow {
+                oid: "c".repeat(40),
+                summary: "cut the release".to_owned(),
+                author: person("Ada Lovelace", "ada@example.invalid"),
+                co_authors: Vec::new(),
+                branches,
+                commit_lane: 0,
+                commit_color: 0,
+                traces: Vec::new(),
+            }],
+            truncated: false,
+            columns: 1,
+            tips_left_out: 0,
+        };
+        let harness = harness(
+            egui::vec2(1600.0, HEIGHT),
+            screen(opened_graph("short-tag", graph), columns, false, false),
+        );
+        let painted = painted_text(&harness, NAMES[0]);
+        assert!(
+            painted.len() == 1 && !painted[0].elided,
+            "{case:?}: the tag's name is cut or missing (elided: {:?})",
+            painted
+                .iter()
+                .map(|painted| painted.elided)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(painted_counts(&harness), ["+1"], "{case:?}");
+    }
 }
 
 struct PaintedText {
@@ -1560,6 +1638,11 @@ fn main_and_feature(feature: u32) -> [GraphTip; 2] {
 }
 
 fn history_chip_center(harness: &Harness<'_, Screen>, name: &str) -> Pos2 {
+    history_chip(harness, name).center()
+}
+
+/// The one tag named `name` in the history's branch column.
+fn history_chip(harness: &Harness<'_, Screen>, name: &str) -> egui::Rect {
     let headers = header_row(harness);
     let branch_left = title_left(&headers, "Branch");
     let graph_left = title_left(&headers, "Graph");
@@ -1581,7 +1664,35 @@ fn history_chip_center(harness: &Harness<'_, Screen>, name: &str) -> Pos2 {
         "expected one {name} tag in the history, labels:\n{}",
         labels(harness)
     );
-    chips[0].center()
+    chips[0]
+}
+
+/// The fill a history tag shows: the last one painted over its whole rect.
+fn tag_fill(harness: &Harness<'_, Screen>, name: &str) -> egui::Color32 {
+    fn walk(shape: &egui::Shape, tag: egui::Rect, fills: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::Rect(rect)
+                if (rect.rect.min - tag.min).length() <= TOL
+                    && (rect.rect.max - tag.max).length() <= TOL =>
+            {
+                fills.push(rect.fill);
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, tag, fills);
+                }
+            }
+            _ => {}
+        }
+    }
+    let tag = history_chip(harness, name);
+    let mut fills = Vec::new();
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, tag, &mut fills);
+    }
+    *fills
+        .last()
+        .unwrap_or_else(|| panic!("nothing fills the {name} tag at {tag:?}"))
 }
 
 fn click_branch(harness: &mut Harness<'_, Screen>, name: &str) {
@@ -1682,6 +1793,8 @@ fn clicking_a_branch_tag_lights_only_that_branch() {
     let repo = opened_graph("lane-glow", fork_graph());
     let mut harness = history_window(repo, false);
     assert!(lit_tags(&harness).is_empty(), "lit before any click");
+    let tags = ["main", "feature"];
+    let out = tags.map(|name| tag_fill(&harness, name));
     // The rows, top first, are on main, on feature, mid main and base. The
     // feature line crosses mid main and ends on base.
     for (click, lit, glowing) in [
@@ -1704,6 +1817,21 @@ fn clicking_a_branch_tag_lights_only_that_branch() {
             glows, glowing,
             "after a click on {click}: the rows that glow"
         );
+        for (name, unlit) in tags.into_iter().zip(out) {
+            let fill = tag_fill(&harness, name);
+            if lit == Some(name) {
+                assert!(
+                    fill.a() > unlit.a(),
+                    "after a click on {click}: the lit {name} tag is filled {fill:?}, \
+                     no stronger than {unlit:?} while out"
+                );
+            } else {
+                assert_eq!(
+                    fill, unlit,
+                    "after a click on {click}: the {name} tag that is out"
+                );
+            }
+        }
     }
 }
 
@@ -2087,6 +2215,55 @@ fn clicking_the_branch_tag_returns_to_the_latest_commit() {
         ["main"],
         "the tag did not light its branch"
     );
+}
+
+/// A reload keeps the chosen commit while it still lists it, or while its
+/// table is empty because it has not landed yet. Any other reload sends the
+/// sidebar back to the latest commit, even once the commit is listed again.
+#[test]
+fn a_reload_keeps_the_chosen_commit_only_while_it_can_still_come_back() {
+    type Reload = fn(&mut Vec<GraphRow>);
+    let without_it: Reload = |rows| rows.retain(|row| row.oid != OLDER);
+    // (case, the reload's rows, still loading, the commit stays chosen)
+    let cases: [(&str, Reload, bool, bool); 5] = [
+        (
+            "a reload that lists only it",
+            |rows| rows.retain(|row| row.oid == OLDER),
+            false,
+            true,
+        ),
+        ("a reload without it", without_it, false, false),
+        ("an empty table still loading", Vec::clear, true, true),
+        ("an empty table done loading", Vec::clear, false, false),
+        ("a table still loading without it", without_it, true, false),
+    ];
+    for (case, reload, loading, kept) in cases {
+        let mut harness = history_window(two_commits(), true);
+        select_older(&mut harness);
+        let listed = harness.state().repo.graph.rows.clone();
+        reload(&mut harness.state_mut().repo.graph.rows);
+        harness.state_mut().history_loading = loading;
+        harness.step();
+        harness.state_mut().repo.graph.rows = listed;
+        harness.state_mut().history_loading = false;
+        harness.step();
+        settle(&mut harness);
+        let title = if kept {
+            "Selected commit"
+        } else {
+            "Latest commit"
+        };
+        assert!(
+            harness.query_by_label(title).is_some(),
+            "{case:?}: the sidebar should say {title:?}\n{}",
+            labels(&harness)
+        );
+        assert_eq!(
+            selection_rows(&harness).len(),
+            usize::from(kept),
+            "{case:?}: rows filled as chosen"
+        );
+    }
 }
 
 /// Only a newly chosen commit opens it: one already chosen leaves a sidebar
@@ -2509,11 +2686,37 @@ fn open_changes(harness: &mut Harness<'_, Screen>) {
 
 #[test]
 fn view_changes_shows_tags_and_a_colored_diff() {
+    const ADDRESS: &str = "<ada@example.invalid>";
+    const DATE: &str = " · 2024-05-01 09:30";
     let mut harness = history_window(estuary_commit(), true);
     harness.get_by_label("v1,0");
     harness.get_by_label("1 file changed");
     let sidebar_branches = label_rects(&harness, "main").len();
+    let addresses = harness.query_all_by_label(ADDRESS).count();
+    let dates = harness.query_all_by_label_contains(DATE).count();
+    let people = ["AL", "GH"].map(|initials| (initials, painted_text(&harness, initials).len()));
     hover_row_author(&mut harness, "egui's fonts");
+    // The card repeats the sidebar's address and date, and draws an avatar
+    // for the author and one for the co-author.
+    assert_eq!(
+        harness.query_all_by_label(ADDRESS).count(),
+        addresses + 1,
+        "the card should give the author's address\n{}",
+        labels(&harness)
+    );
+    assert_eq!(
+        harness.query_all_by_label_contains(DATE).count(),
+        dates + 1,
+        "the card should give the read commit's date\n{}",
+        labels(&harness)
+    );
+    for (initials, before) in people {
+        assert_eq!(
+            painted_text(&harness, initials).len(),
+            before + 1,
+            "the card should draw {initials}'s avatar"
+        );
+    }
     assert!(
         label_rects(&harness, "v1,0").len() >= 2,
         "the tag should be on the sidebar and the card\n{}",
