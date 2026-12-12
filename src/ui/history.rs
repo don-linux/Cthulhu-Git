@@ -569,14 +569,19 @@ fn header(
         } else {
             x
         };
-        // Registered even when scrolled out of view: a drag that leaves the
-        // header must still see its release.
         let grab = Rect::from_center_size(
             Pos2::new(grab_x, rect.center().y),
             Vec2::new(DIVIDER_GRAB, rect.height()),
         );
+        let id = divider_id(view_id, index);
+        // Out of view, a handle is registered only while it is dragged: the
+        // drag must still see its release, and Tab must not land on a handle
+        // nobody can see.
+        if !grab.intersects(rect) && !ui.ctx().is_being_dragged(id) {
+            continue;
+        }
         let response = ui
-            .interact(grab, divider_id(view_id, index), Sense::click_and_drag())
+            .interact(grab, id, Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::ResizeColumn);
         response.widget_info(|| {
             WidgetInfo::labeled(

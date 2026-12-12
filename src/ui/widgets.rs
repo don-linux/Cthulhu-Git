@@ -402,32 +402,39 @@ mod tests {
             idle_home(size, recent, HashMap::new())
         };
 
-        // Wide enough for every history column, short enough for both sidebars to scroll.
-        let mut branches = vec![listed_branch("main", true)];
-        branches.extend((1..60).map(|index| listed_branch(&format!("topic-{index:02}"), false)));
-        let mut repo = repo_at("tab", Head::Branch("main".to_owned()), branches);
-        if let Some(latest) = &mut repo.latest {
-            latest.co_authors.clone_from(&mob);
-        }
-        seed_latest_hover(&mut repo);
-        let latest = repo.latest.clone().expect("latest commit");
-        repo.hover.store_ready(cthulhu_git::git::CommitHover {
-            oid: latest.oid,
-            author: latest.author,
-            co_authors: mob,
-            authored_unix: 1_700_000_000,
-            authored_at: latest.authored_at,
-            message: "release".to_owned(),
-            files: files.clone(),
-            stats: None,
-            tags: Vec::new(),
-        });
-        let repository = Harness::builder()
-            .with_size(egui::Vec2::new(1600.0, 400.0))
-            .with_pixels_per_point(PIXELS_PER_POINT)
-            .build_ui(move |ui| {
-                let _ = show_repo(ui, &mut repo, true, true, false);
+        // Short enough for both sidebars to scroll.
+        let repository = |width: f32| {
+            let mut branches = vec![listed_branch("main", true)];
+            branches
+                .extend((1..60).map(|index| listed_branch(&format!("topic-{index:02}"), false)));
+            let mut repo = repo_at("tab", Head::Branch("main".to_owned()), branches);
+            if let Some(latest) = &mut repo.latest {
+                latest.co_authors.clone_from(&mob);
+            }
+            seed_latest_hover(&mut repo);
+            let latest = repo.latest.clone().expect("latest commit");
+            repo.hover.store_ready(cthulhu_git::git::CommitHover {
+                oid: latest.oid,
+                author: latest.author,
+                co_authors: mob.clone(),
+                authored_unix: 1_700_000_000,
+                authored_at: latest.authored_at,
+                message: "release".to_owned(),
+                files: files.clone(),
+                stats: None,
+                tags: Vec::new(),
             });
+            Harness::builder()
+                .with_size(egui::Vec2::new(width, 400.0))
+                .with_pixels_per_point(PIXELS_PER_POINT)
+                .build_ui(move |ui| {
+                    let _ = show_repo(ui, &mut repo, true, true, false);
+                })
+        };
+        // Wide enough for every history column.
+        let wide_repository = repository(1600.0);
+        // The history scrolls sideways, with column dividers out of view.
+        let narrow_repository = repository(900.0);
 
         let oid = "c".repeat(40);
         let mut changes = crate::ui::changes::Changes::new(oid, files);
@@ -474,7 +481,8 @@ mod tests {
                 "a wide Home with 12 recents",
                 home(egui::Vec2::new(1100.0, 400.0)),
             ),
-            ("60 branches and a commit by 8 people", repository),
+            ("60 branches and a commit by 8 people", wide_repository),
+            ("a history too narrow for its columns", narrow_repository),
             ("a commit of 60 files", modal),
             ("the branch menu with 60 branches", menu),
         ];

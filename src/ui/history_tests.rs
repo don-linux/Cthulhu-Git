@@ -774,7 +774,7 @@ fn dragging_the_message_divider_widens_only_that_column() {
 
 /// The last divider usually sits on the panel's right edge, and all of its
 /// grab zone stays inside the panel. A divider scrolled past that edge has
-/// none there.
+/// none there, but one dragged past it still ends in a resize.
 #[test]
 fn the_last_divider_is_grabbed_inside_the_panel_edge() {
     // (case, window width, both sidebars, press this far left of the panel's
@@ -783,6 +783,14 @@ fn the_last_divider_is_grabbed_inside_the_panel_edge() {
     for (case, width, sidebars, inset, drag_x, resizes) in [
         ("right - 7", 1700.0, false, 7.0, -40.0, true),
         ("right - 1", 1700.0, false, 1.0, -40.0, true),
+        (
+            "right - 7, released past the edge",
+            1700.0,
+            false,
+            7.0,
+            120.0,
+            true,
+        ),
         ("scrolled table, right - 4", 900.0, true, 4.0, 120.0, false),
     ] {
         let mut harness = harness(
