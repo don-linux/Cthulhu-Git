@@ -208,10 +208,6 @@ pub fn show(
         .show_collapsible(ui, &mut detail_open, |ui| {
             left_terminal = detail_column(ui, repo, &palette, terminal_open, avatars);
         });
-    // A command typed in the shell may have switched branch or committed.
-    if left_terminal {
-        actions.push(Action::Reload);
-    }
 
     egui::CentralPanel::default()
         .frame(side_frame(&palette))
@@ -261,8 +257,14 @@ pub fn show(
     if terminal_open != terminal_was_open {
         actions.push(Action::ToggleTerminal);
     }
+    // A button that hides the strip is drawn before it, so a strip that had
+    // the keyboard is not drawn to see it go.
     if !terminal_open || !detail_open {
-        terminal::surrender_focus(ui.ctx(), repo.view_id);
+        left_terminal |= terminal::surrender_focus(ui.ctx(), repo.view_id);
+    }
+    // A command typed in the shell may have switched branch or committed.
+    if left_terminal {
+        actions.push(Action::Reload);
     }
     widgets::show_clipboard_toast(ui.ctx());
     actions

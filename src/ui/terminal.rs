@@ -1034,9 +1034,15 @@ pub fn focus_id(view_id: Id) -> Id {
     view_id.with("terminal")
 }
 
-pub fn surrender_focus(ctx: &egui::Context, view_id: Id) {
+/// Takes the keyboard from the terminal. True when it had it as this frame
+/// began: a click elsewhere may have taken it earlier in the frame.
+pub fn surrender_focus(ctx: &egui::Context, view_id: Id) -> bool {
     let id = focus_id(view_id);
-    ctx.memory_mut(|memory| memory.surrender_focus(id));
+    ctx.memory_mut(|memory| {
+        let had = memory.had_focus_last_frame(id) || memory.has_focus(id);
+        memory.surrender_focus(id);
+        had
+    })
 }
 
 /// Apply PTY replies and notice a shell that exited on its own.

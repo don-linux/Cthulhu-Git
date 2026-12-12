@@ -15,6 +15,8 @@ use egui_kittest::kittest::{self, NodeT, Queryable};
 use super::avatars::AvatarService;
 use super::repo_view;
 use super::terminal::Terminal;
+#[cfg(unix)]
+use super::terminal::{begin_test_shell, focus_id};
 use super::test_support::{
     ActionLog, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text, bar_buttons,
     button_covering, button_dump, button_label, buttons_labeled, commit, describe_action,
@@ -785,6 +787,105 @@ fn the_terminal_button_shows_the_terminal_in_one_click() {
         harness.step();
         let got: Vec<String> = actions.borrow().iter().map(describe_action).collect();
         assert_eq!(got, expected, "{case:?}");
+    }
+}
+
+/// A command typed in the shell may have switched branch or committed, so
+/// the view reads the repository again however the user leaves the terminal.
+/// A mouse click on a bar button lands before the strip is drawn.
+#[cfg(unix)]
+#[test]
+fn leaving_the_terminal_any_way_reads_the_repository_again() {
+    struct Shown {
+        repo: OpenedRepo,
+        detail_open: bool,
+        terminal_open: bool,
+        reloaded: bool,
+    }
+    // (how the user leaves; the button clicked with the mouse, or Ctrl+Tab)
+    let cases = [
+        ("Ctrl+Tab", None),
+        ("hiding the terminal", Some("Hide terminal")),
+        ("hiding the commit details", Some("Hide commit details")),
+    ];
+    for case @ (_, button) in cases {
+        let dir = temp_dir("leave-terminal");
+        let cwd = dir.path().to_owned();
+        let shown = Shown {
+            repo: opened("leave-terminal", &[commit("one")], false),
+            detail_open: true,
+            terminal_open: true,
+            reloaded: false,
+        };
+        let mut harness = Harness::builder()
+            .with_size(WINDOW_SIZE)
+            .with_pixels_per_point(PIXELS_PER_POINT)
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                move |ui, shown: &mut Shown| {
+                    if shown.repo.terminal.is_none() {
+                        shown.repo.terminal = Some(begin_test_shell(ui, &cwd, "$ "));
+                    }
+                    let actions = show_repo(
+                        ui,
+                        &mut shown.repo,
+                        false,
+                        shown.detail_open,
+                        shown.terminal_open,
+                    );
+                    // What the window does with them.
+                    for action in actions {
+                        match action {
+                            Action::ToggleTerminal => shown.terminal_open = !shown.terminal_open,
+                            Action::ToggleDetailSidebar => shown.detail_open = !shown.detail_open,
+                            Action::Reload => shown.reloaded = true,
+                            _ => {}
+                        }
+                    }
+                },
+                shown,
+            );
+        let live = |harness: &Harness<'_, Shown>| {
+            matches!(harness.state().repo.terminal, Some(Terminal::Live(_)))
+        };
+        for _ in 0..500 {
+            if live(&harness) {
+                break;
+            }
+            harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(live(&harness), "{case:?}: the shell did not start");
+        let focus = focus_id(harness.state().repo.view_id);
+        let focused =
+            |harness: &Harness<'_, Shown>| harness.ctx.memory(|memory| memory.has_focus(focus));
+        harness.get_by_label("Terminal").click();
+        harness.step();
+        harness.step();
+        assert!(
+            focused(&harness),
+            "{case:?}: a click did not focus the terminal"
+        );
+        assert!(
+            !harness.state().reloaded,
+            "{case:?}: entering the terminal read the repository"
+        );
+
+        match button {
+            Some(label) => harness.get_by_label(label).click(),
+            None => harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab),
+        }
+        for _ in 0..3 {
+            harness.step();
+        }
+        assert!(
+            !focused(&harness),
+            "{case:?}: the terminal kept the keyboard"
+        );
+        assert!(
+            harness.state().reloaded,
+            "{case:?}: leaving the terminal did not read the repository again"
+        );
     }
 }
 
