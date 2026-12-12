@@ -171,7 +171,8 @@ fn is_skipped_path(path: &Path, skip: &[PathBuf]) -> bool {
 }
 
 /// Literal equality, then the canonical path so a symlink and its target match.
-/// A path that is not absolute, or that does not exist, matches only literally.
+/// A path that is not absolute matches nothing; one that does not exist matches
+/// only literally.
 fn same_absolute_path(left: &Path, right: &Path) -> bool {
     if !left.is_absolute() || !right.is_absolute() {
         return false;
