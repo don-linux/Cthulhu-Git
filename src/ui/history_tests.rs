@@ -2461,10 +2461,7 @@ fn double_clicking_the_hash_copies_it_and_keeps_the_commit() {
     // The notice sits above the bottom bar, not over it.
     let notice = harness.get_by_label(&copied_notice(NEWER)).rect();
     let bar = bar_buttons(&harness, false);
-    let bar_top = bar
-        .iter()
-        .map(|button| button.top())
-        .fold(f32::MAX, f32::min);
+    let bar_top = bar.iter().map(egui::Rect::top).fold(f32::MAX, f32::min);
     assert!(
         !bar.is_empty() && notice.bottom() <= bar_top,
         "the notice at {notice:?} covers the bottom bar {bar:?}"
