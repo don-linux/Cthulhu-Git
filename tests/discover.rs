@@ -1,4 +1,5 @@
-//! Discovery against fake git executables.
+//! Discovery against fake git executables, and what a discovered fake's
+//! run returns when a helper that left its group holds stderr.
 //!
 //! Every fake is a symlink to one shared shell script that prints the version
 //! stored next to the link. Writing a fresh executable per test would race with
@@ -41,6 +42,20 @@ if [ "$version" = setsid ]; then
   CTHULHU_HARNESS_SETSID_PIDFILE="$0.setsid" @TEST_EXE@ --exact harness_setsid_sleeper --include-ignored --test-threads=1
   exit 0
 fi
+if [ "$version" = stderr-held ]; then
+  if [ "$1" = --version ]; then
+    printf 'git version 2.43.0\n'
+    exit 0
+  fi
+  CTHULHU_HARNESS_SETSID_PIDFILE="$0.setsid" @TEST_EXE@ --exact harness_setsid_sleeper --include-ignored --test-threads=1 >/dev/null </dev/null &
+  i=0
+  while [ ! -s "$0.setsid" ] && [ "$i" -lt 500 ]; do
+    sleep 0.01
+    i=$((i + 1))
+  done
+  printf 'the whole answer\n'
+  exit "$(cat "$0.exit")"
+fi
 if [ "$version" = garbage ]; then
   printf 'this is not git version output\n'
   printf '\377\376'
@@ -67,6 +82,9 @@ fn shared_script() -> &'static Path {
 /// `"broken"` exits 1. `"sleep"` backgrounds `sleep 30` (pid in `git.sleeper`)
 /// then waits. `"setsid"` re-execs this test binary, which calls `setsid(2)`
 /// and sleeps 30s (pid in `git.setsid`) while the shell waits.
+/// `"stderr-held"` answers `--version`; any other call starts that sleeper
+/// with only stderr open, waits until it has left the group, prints
+/// `the whole answer` and exits with the code in `git.exit`.
 /// `"garbage"` prints non-version stdout (including a non-UTF-8 byte) and exits 0.
 fn fake(dir: &Path, name: &str, version: &str) -> PathBuf {
     fs::create_dir_all(dir).expect("fake dir");
@@ -333,6 +351,50 @@ fn a_timed_out_version_probe_stops_its_setsid_grandchild() {
         }
     }
     common::assert_recorded_pid_is_dead(&recorded);
+}
+
+/// A helper that leaves git's group and keeps stderr open, as ssh's
+/// `ControlPersist` master can, does not cost a git that succeeded its
+/// output. A git that failed still fails: its stderr would say why.
+#[test]
+fn a_git_whose_stderr_a_setsid_helper_holds_returns_its_output_if_it_succeeded() {
+    // (case, git's exit code, the output comes back)
+    const CASES: [(&str, u8, bool); 2] = [("git succeeds", 0, true), ("git fails", 1, false)];
+    for (case, exit, returned) in CASES {
+        let tmp = temp();
+        let pinned = fake(tmp.path(), "git", "stderr-held");
+        fs::write(sidecar(&pinned, ".exit"), exit.to_string()).expect("exit file");
+        let helper = sidecar(&pinned, ".setsid");
+        let git = discover_with(&DiscoverInputs {
+            override_path: Some(pinned.into()),
+            path_var: None,
+            exe_name: "git",
+            fallbacks: Vec::new(),
+            skip_paths: Vec::new(),
+        })
+        .unwrap_or_else(|error| panic!("{case:?}: the fake answers --version: {error}"));
+        let result = git.run(tmp.path(), &["status"]);
+        stop_recorded(&helper);
+        match result {
+            Ok(output) if returned => {
+                assert_eq!(output.stdout, b"the whole answer\n", "{case:?}");
+            }
+            Err(_) if !returned => {}
+            other => panic!("{case:?}: {other:?}"),
+        }
+    }
+}
+
+/// Stops the sleeper a fake git recorded, so it does not outlive the test.
+fn stop_recorded(path: &Path) {
+    let pid = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .filter(|pid| *pid > 1)
+        .and_then(rustix::process::Pid::from_raw);
+    if let Some(pid) = pid {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
 }
 
 #[test]

@@ -590,6 +590,16 @@ fn capture(
     }
 
     let (stdout, stderr) = finish_both(stdout_thread, stderr_thread, pid);
+    // A helper that left git's group, such as ssh's ControlPersist master,
+    // may keep stderr open after git has exited. stdout reached its end, so
+    // a git that succeeded is taken without the rest of its stderr; a failed
+    // one is not, since its stderr is what says why.
+    let stderr_held = stderr.is_none();
+    let stderr = stderr.unwrap_or(CappedRead {
+        bytes: Vec::new(),
+        exceeded: false,
+        error: None,
+    });
     if let Some(error) = stdout.error.or(stderr.error) {
         // git has exited and is not reaped yet. Stop the group, then reap.
         let _ = reap_exited(pid, &mut child);
@@ -600,6 +610,9 @@ fn capture(
         return Err(output_limit(command_name));
     }
     let status = reap_exited(pid, &mut child)?;
+    if stderr_held && !status.success() {
+        return Err(GitError::Spawn(abandoned_reader_error()));
+    }
 
     Ok(GitOutput {
         stdout: stdout.bytes,
@@ -645,18 +658,21 @@ fn reap_exited(pid: u32, child: &mut Child) -> Result<ExitStatus, GitError> {
     child.wait().map_err(GitError::Spawn)
 }
 
+/// Both reads, once git has exited. stderr is `None` when something outside
+/// git's group still holds it; a stdout held that way is an error, because
+/// the output would be cut short.
 fn finish_both(
     stdout_thread: thread::JoinHandle<CappedRead>,
     stderr_thread: thread::JoinHandle<CappedRead>,
     pid: u32,
-) -> (CappedRead, CappedRead) {
+) -> (CappedRead, Option<CappedRead>) {
     let stdout_pending = pending_reader(stdout_thread);
     let stderr_pending = pending_reader(stderr_thread);
     match (
         recv_reader(&stdout_pending, READER_BUDGET),
         recv_reader(&stderr_pending, READER_BUDGET),
     ) {
-        (Some(stdout), Some(stderr)) => (stdout, stderr),
+        (Some(stdout), Some(stderr)) => (stdout, Some(stderr)),
         (stdout, stderr) => {
             // git has exited and is not reaped yet. A grandchild still holds a
             // pipe. `setsid` may have moved it out of the group; the group
@@ -665,9 +681,7 @@ fn finish_both(
             let stdout = stdout.unwrap_or_else(|| {
                 recv_reader(&stdout_pending, READER_BUDGET).unwrap_or_else(reader_abandoned)
             });
-            let stderr = stderr.unwrap_or_else(|| {
-                recv_reader(&stderr_pending, READER_BUDGET).unwrap_or_else(reader_abandoned)
-            });
+            let stderr = stderr.or_else(|| recv_reader(&stderr_pending, READER_BUDGET));
             (stdout, stderr)
         }
     }
@@ -705,8 +719,12 @@ fn reader_abandoned() -> CappedRead {
     CappedRead {
         bytes: Vec::new(),
         exceeded: false,
-        error: Some(io::Error::other("git output reader did not finish")),
+        error: Some(abandoned_reader_error()),
     }
+}
+
+fn abandoned_reader_error() -> io::Error {
+    io::Error::other("git output reader did not finish")
 }
 
 /// Kill the child's process group, including a `setsid` grandchild, then
