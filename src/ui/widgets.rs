@@ -205,7 +205,10 @@ pub fn error_banner(ui: &mut Ui, message: &str) {
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // Home stacks up to three banners in one column, and each one
+            // scrolls on its own.
             ScrollArea::vertical()
+                .id_salt(("error-banner", message))
                 .max_height(ERROR_BANNER_MAX_HEIGHT)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {

@@ -580,6 +580,11 @@ pub(crate) mod tests {
         harness.step();
         assert_eq!(home_action(&actions), "ForgetRecent(/repos/rlyeh)");
 
+        assert!(
+            harness.query_by_role(Role::ProgressIndicator).is_none(),
+            "an idle Home waits for something\n{}",
+            visible_text(&harness)
+        );
         *busy.borrow_mut() = true;
         harness.step();
         assert_eq!(
@@ -746,6 +751,248 @@ pub(crate) mod tests {
             "pending card\n{}",
             visible_text(&harness)
         );
+    }
+
+    /// The brand sits in the middle of its column: a taller window moves it
+    /// down by half the extra height. It settles and then asks for no more
+    /// frames, and a banner that appears re-centers it without any input.
+    #[test]
+    fn the_brand_stays_centered_in_its_column() {
+        const WIDTH: f32 = 1100.0;
+        let settled_title = |height: f32, setup: Setup| {
+            let mut harness = home_with(egui::vec2(WIDTH, height), Vec::new(), setup);
+            harness.run();
+            label_rect(&harness, "Cthulhu Git").top()
+        };
+        let short = settled_title(720.0, Setup::default());
+        let tall = settled_title(920.0, Setup::default());
+        assert!(
+            (tall - short - 100.0).abs() <= 1.0,
+            "200 more points moved the brand from {short:.1} to {tall:.1}"
+        );
+
+        let banner = Setup {
+            banners: [None, None, Some("Git was not found.")],
+            ..Setup::default()
+        };
+        let centered = settled_title(720.0, banner.clone());
+        let setup = Rc::new(RefCell::new(Setup::default()));
+        let mut harness = home_shared(egui::vec2(WIDTH, 720.0), Vec::new(), Rc::clone(&setup));
+        harness.run();
+        *setup.borrow_mut() = banner;
+        harness.run();
+        let moved = label_rect(&harness, "Cthulhu Git").top();
+        assert!(
+            (moved - centered).abs() <= 1.0,
+            "after a banner appeared the brand rests at {moved:.1}, not {centered:.1}"
+        );
+    }
+
+    /// A window too short for the brand and its banners scrolls the brand's
+    /// column: it starts at its top and the wheel reaches the last banner.
+    /// Each banner keeps a scroll area of its own: a shared one is an ID
+    /// clash, which egui paints with a 🔥 no test font has.
+    #[test]
+    fn a_short_window_scrolls_the_brand_to_its_last_banner() {
+        const SIZE: egui::Vec2 = egui::Vec2::new(1100.0, 400.0);
+        const LAST: &str = "Could not open /repos/rlyeh.";
+        let setup = Setup {
+            banners: [
+                Some("Settings could not be read."),
+                Some("Git was not found."),
+                Some(LAST),
+            ],
+            ..Setup::default()
+        };
+        let mut harness = home_with(SIZE, Vec::new(), setup);
+        harness.run();
+        let title = label_rect(&harness, "Cthulhu Git");
+        assert!(
+            title.top() >= 0.0,
+            "the brand starts above the window at {title:?}"
+        );
+        let banner = label_rect(&harness, LAST);
+        assert!(
+            banner.bottom() > SIZE.y,
+            "the brand fits at {banner:?}: nothing to scroll"
+        );
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(title.center()));
+        harness.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Unknown,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.run();
+        let banner = label_rect(&harness, LAST);
+        assert!(
+            banner.top() >= 0.0 && banner.bottom() <= SIZE.y,
+            "the wheel left the last banner at {banner:?}"
+        );
+    }
+
+    /// The hand shows over a card only while a click on it opens it. While
+    /// the folder dialog is up its lines read as disabled.
+    #[test]
+    fn only_a_card_that_opens_shows_the_hand() {
+        // (case, the dialog is up, the pointer is on the card, the hand shows)
+        const CASES: [(&str, bool, bool, bool); 3] = [
+            ("on an idle card", false, true, true),
+            ("beside an idle card", false, false, false),
+            ("on a card while the dialog is up", true, true, false),
+        ];
+        for (case, busy, on_card, hand) in CASES {
+            let setup = Setup {
+                busy,
+                ..Setup::default()
+            };
+            let path = PathBuf::from("/repos/rlyeh");
+            let mut harness = home_with(egui::vec2(1100.0, 720.0), vec![path], setup);
+            // The dialog's spinner never stops asking for frames.
+            harness.run_steps(4);
+            let card = buttons_labeled(&harness, "/repos/rlyeh")
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{case:?}: no card\n{}", button_dump(&harness)))
+                .rect();
+            let at = if on_card {
+                card.center()
+            } else {
+                card.center() + egui::vec2(0.0, card.height())
+            };
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+            harness.run_steps(2);
+            let cursor = harness.output().platform_output.cursor_icon;
+            assert_eq!(
+                cursor == egui::CursorIcon::PointingHand,
+                hand,
+                "{case:?}: the cursor is {cursor:?}"
+            );
+            let name = harness
+                .query_all_by_role(Role::Label)
+                .find(|node| node.value().as_deref() == Some("rlyeh"))
+                .unwrap_or_else(|| panic!("{case:?}: no name\n{}", visible_text(&harness)));
+            assert_eq!(
+                name.accesskit_node().is_disabled(),
+                busy,
+                "{case:?}: the card's name reads as disabled"
+            );
+        }
+    }
+
+    /// A card's name ends before its remove button, which sits inside the
+    /// card, and a short name is drawn whole.
+    #[test]
+    fn a_card_name_stops_before_its_remove_button() {
+        let long = PathBuf::from("/repos").join("N".repeat(400));
+        let short = PathBuf::from("/repos/rlyeh");
+        let harness = idle_home(
+            egui::Vec2::new(1200.0, 800.0),
+            vec![long.clone(), short.clone()],
+            HashMap::new(),
+        );
+        let removes: Vec<_> = buttons_labeled(&harness, "Remove from recents")
+            .into_iter()
+            .map(|button| button.rect())
+            .collect();
+        for path in [&long, &short] {
+            let name = home::display_name(path);
+            let case = &name[..name.len().min(12)];
+            let card = buttons_labeled(&harness, &path.display().to_string())
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{case:?}: no card\n{}", button_dump(&harness)))
+                .rect();
+            let inside: Vec<_> = removes
+                .iter()
+                .filter(|remove| card.contains_rect(**remove))
+                .collect();
+            assert_eq!(
+                inside.len(),
+                1,
+                "{case:?}: remove buttons inside the card at {card:?}: {removes:?}"
+            );
+            let shown = label_rect(&harness, &name);
+            assert!(
+                shown.right() <= inside[0].left(),
+                "{case:?}: the name at {shown:?} runs under the remove button at {:?}",
+                inside[0]
+            );
+        }
+        let painted = painted_elided(&harness, "rlyeh");
+        assert_eq!(painted, [false], "the short name is cut or missing");
+    }
+
+    /// Whether each painted text that reads `exact` was cut to fit.
+    fn painted_elided(harness: &Harness<'_>, exact: &str) -> Vec<bool> {
+        fn walk(shape: &egui::Shape, exact: &str, found: &mut Vec<bool>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == exact => {
+                    found.push(text.galley.elided);
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        walk(shape, exact, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &harness.output().shapes {
+            walk(&clipped.shape, exact, &mut found);
+        }
+        found
+    }
+
+    /// What a test Home shows besides its recents.
+    #[derive(Clone, Default)]
+    struct Setup {
+        busy: bool,
+        /// The settings, git and error banners, in the order Home shows them.
+        banners: [Option<&'static str>; 3],
+    }
+
+    fn home_with(size: egui::Vec2, recent: Vec<PathBuf>, setup: Setup) -> Harness<'static> {
+        home_shared(size, recent, Rc::new(RefCell::new(setup)))
+    }
+
+    /// Home reading `setup` each frame, so a test can change it between frames.
+    fn home_shared(
+        size: egui::Vec2,
+        recent: Vec<PathBuf>,
+        setup: Rc<RefCell<Setup>>,
+    ) -> Harness<'static> {
+        // The brand settles over a few frames: it remembers its height, and
+        // the banners' scroll areas size themselves.
+        Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(PIXELS_PER_POINT)
+            .with_max_steps(12)
+            .build_ui(move |ui| {
+                theme::apply(ui.ctx(), theme::DEFAULT_THEME);
+                let setup = setup.borrow();
+                let [settings_unread, no_git, error] = setup.banners;
+                let _ = home::show(
+                    ui,
+                    &HomeState {
+                        recent: &recent,
+                        glances: &HashMap::new(),
+                        busy: setup.busy,
+                        opening: None,
+                        error,
+                        no_git,
+                        settings_unread,
+                    },
+                );
+            })
     }
 
     /// Home listing `recent`, with nothing busy and nothing wrong.
