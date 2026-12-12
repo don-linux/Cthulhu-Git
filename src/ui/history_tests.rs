@@ -1667,7 +1667,7 @@ fn the_graph_draws_each_commit_and_line_in_its_branch_color() {
             .filter(|trace| trace.from_lane.is_some() || trace.to_lane.is_some())
             .map(|trace| palette.graph_color(trace.color).to_array())
             .collect();
-        let mut drawn: Vec<_> = lanes.lines.iter().map(|color| color.to_array()).collect();
+        let mut drawn: Vec<_> = lanes.lines.iter().map(egui::Color32::to_array).collect();
         lines.sort_unstable();
         drawn.sort_unstable();
         assert_eq!(drawn, lines, "{case:?}: the lines' colors");
