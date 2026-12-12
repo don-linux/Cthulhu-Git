@@ -3868,13 +3868,19 @@ END
         &'a str,
     );
 
-    /// Runs `rows` on one shell.
+    /// Runs `rows` on one shell, then again with a second pass in every
+    /// frame, which must change nothing: it brings no events, and a paste
+    /// asked for in a frame is still awaited in the next.
     #[cfg(unix)]
     fn check_sent(rows: &[Row<'_>]) {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let mut harness = echo_strip(dir.path());
-        for (case, modes, act, expected) in rows {
-            assert_eq!(sent(&mut harness, modes, act), *expected, "{case}");
+        for twice in [false, true] {
+            harness.state_mut().twice = twice;
+            for (case, modes, act, expected) in rows {
+                let sent = sent(&mut harness, modes, act);
+                assert_eq!(sent, *expected, "{case:?}, two passes a frame: {twice}");
+            }
         }
     }
 
@@ -3883,6 +3889,35 @@ END
     fn frame(harness: &mut Harness<'_, Strip>, events: &[Event]) {
         harness.input_mut().events.extend_from_slice(events);
         harness.step();
+    }
+
+    /// The terminal takes what is typed, pasted, copied or cut, and leaves
+    /// every other event to the rest of the frame. A Cmd shortcut stays with
+    /// the app on macOS; elsewhere the command key is Ctrl, which the shell
+    /// gets.
+    #[test]
+    fn the_terminal_takes_what_is_typed_and_leaves_other_events() {
+        let mac = cfg!(target_os = "macos");
+        // As egui-winit reports the command key: Cmd on macOS, Ctrl elsewhere.
+        let command = if mac {
+            Modifiers::MAC_CMD | Modifiers::COMMAND
+        } else {
+            Modifiers::CTRL | Modifiers::COMMAND
+        };
+        // (case, event, taken)
+        let cases = [
+            ("text", Event::Text("a".to_owned()), true),
+            ("a paste", Event::Paste("x".to_owned()), true),
+            ("copy", Event::Copy, true),
+            ("cut", Event::Cut, true),
+            ("a key", key_event(Key::A, Modifiers::NONE, true), true),
+            ("the command key", key_event(Key::W, command, true), !mac),
+            ("a pointer move", Event::PointerMoved(Pos2::ZERO), false),
+            ("the window's focus", Event::WindowFocused(false), false),
+        ];
+        for (case, event, taken) in cases {
+            assert_eq!(consumes(&event), taken, "{case:?}");
+        }
     }
 
     fn key_event(key: Key, modifiers: Modifiers, pressed: bool) -> Event {
@@ -3946,7 +3981,7 @@ END
             frame(harness, &[held(NONE)]);
         };
         #[rustfmt::skip]
-        let rows: [Row; 15] = [
+        let rows: [Row; 16] = [
             ("paste", b"", &|h| frame(h, &[paste()]), "x"),
             ("bracketed paste", b"\x1b[?2004h", &|h| frame(h, &[paste()]), "^[[200~x^[[201~"),
             ("copy, nothing selected", b"", &|h| frame(h, &[Event::Copy]), if mac { "" } else { "^C" }),
@@ -3970,6 +4005,11 @@ END
             }, if mac { "^[[2;2~x" } else { "x" }),
             ("Ctrl+Shift+C", b"", &|h| copy_with(h, &[held(CTRL | SHIFT), down(Key::C, CTRL | SHIFT)]), if mac { "^C" } else { "" }),
             ("Ctrl+Insert", b"", &|h| copy_with(h, &[held(CTRL), down(Key::Insert, CTRL)]), if mac { "^[[2;5~" } else { "" }),
+            // With Alt it is a key for the shell, not a copy.
+            ("Ctrl+Alt+Shift+C", b"", &|h| {
+                frame(h, &[held(CTRL | ALT | SHIFT), down(Key::C, CTRL | ALT | SHIFT)]);
+                frame(h, &[held(NONE)]);
+            }, "^[^C"),
             // As in gnome-terminal, the selection stays after a copy.
             ("copy", b"", &|h| {
                 select_hello(h);
@@ -4456,50 +4496,119 @@ END
         }
     }
 
-    /// (case, bytes, painted texts, painted rectangles), with the cursor
-    /// hidden. Hidden text (SGR 8) paints nothing. Every underline and SGR 9
-    /// draw a line across each cell, a space too.
+    /// What `paint` draws in a cell besides its text.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Mark {
+        /// The whole cell: a background, the selection, the cursor's cell.
+        Fill,
+        /// A thin line along the bottom: an underline, an underline cursor.
+        Under,
+        /// A thin line through the middle: SGR 9.
+        Through,
+        /// A thin bar down the left side: a beam cursor.
+        Beam,
+    }
+
+    /// The mark `rect` makes in the cell of size `cell` that holds its
+    /// center, or `None` if it is none of them or leaves that cell.
+    fn mark(rect: Rect, cell: Vec2) -> Option<Mark> {
+        let corner = Pos2::new(
+            (rect.center().x / cell.x).floor() * cell.x,
+            (rect.center().y / cell.y).floor() * cell.y,
+        );
+        let cell = Rect::from_min_size(corner, cell);
+        if !cell.contains_rect(rect) || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return None;
+        }
+        let thin = rect.height() < cell.height() / 4.0;
+        let middle = cell.center().y;
+        let same = |a: f32, b: f32| (a - b).abs() < 0.01;
+        match (
+            same(rect.width(), cell.width()),
+            same(rect.height(), cell.height()),
+        ) {
+            (true, true) => Some(Mark::Fill),
+            (true, false) if thin && same(rect.max.y, cell.max.y) => Some(Mark::Under),
+            (true, false) if thin && rect.min.y < middle && middle < rect.max.y => {
+                Some(Mark::Through)
+            }
+            (false, true) if rect.width() < cell.width() / 2.0 && same(rect.min.x, cell.min.x) => {
+                Some(Mark::Beam)
+            }
+            _ => None,
+        }
+    }
+
+    /// (case, bytes, columns selected in the first row, painted texts, the
+    /// marks in painting order). `\x1b[?25l` hides the cursor. Hidden text (SGR
+    /// 8) paints nothing. Every underline and SGR 9 draw a line across each
+    /// cell, a space too. The cursor's cell is filled, and a beam or an
+    /// underline cursor is drawn over it.
     #[test]
-    fn paint_draws_the_text_and_the_lines_of_visible_cells() {
+    fn paint_draws_the_text_and_each_fill_line_and_cursor_inside_its_cell() {
+        use std::ops::RangeInclusive;
+
+        use Mark::{Beam, Fill, Through, Under};
         use alacritty_terminal::vte::ansi::Processor;
 
         use crate::ui::terminal::{GridSize, term_config};
 
+        type Case<'a> = (
+            &'a str,
+            &'a [u8],
+            Option<RangeInclusive<usize>>,
+            &'a [&'a str],
+            &'a [Mark],
+        );
         #[rustfmt::skip]
-        let cases: [(&str, &[u8], &[&str], usize); 8] = [
-            ("hidden", b"\x1b[8msecret\x1b[0m visible", &["v", "i", "s", "i", "b", "l", "e"], 0),
-            ("underlined", b"\x1b[4mab", &["a", "b"], 2),
-            ("double underline", b"\x1b[4:2mab", &["a", "b"], 2),
-            ("curly underline", b"\x1b[4:3mab", &["a", "b"], 2),
-            ("struck", b"\x1b[9mab", &["a", "b"], 2),
-            ("underlined and struck", b"\x1b[4;9mab", &["a", "b"], 4),
-            ("underlined space", b"\x1b[4m a", &["a"], 2),
-            ("hidden and underlined", b"\x1b[8;4mab", &[], 0),
+        let cases: [Case; 13] = [
+            ("hidden", b"\x1b[?25l\x1b[8msecret\x1b[0m visible", None, &["v", "i", "s", "i", "b", "l", "e"], &[]),
+            ("underlined", b"\x1b[?25l\x1b[4mab", None, &["a", "b"], &[Under, Under]),
+            ("double underline", b"\x1b[?25l\x1b[4:2mab", None, &["a", "b"], &[Under, Under]),
+            ("curly underline", b"\x1b[?25l\x1b[4:3mab", None, &["a", "b"], &[Under, Under]),
+            ("struck", b"\x1b[?25l\x1b[9mab", None, &["a", "b"], &[Through, Through]),
+            ("underlined and struck", b"\x1b[?25l\x1b[4;9mab", None, &["a", "b"], &[Under, Through, Under, Through]),
+            ("underlined space", b"\x1b[?25l\x1b[4m a", None, &["a"], &[Under, Under]),
+            ("hidden and underlined", b"\x1b[?25l\x1b[8;4mab", None, &[], &[]),
+            ("a colored background", b"\x1b[?25l\x1b[41ma", None, &["a"], &[Fill]),
+            ("a selection", b"\x1b[?25lab", Some(0..=1), &["a", "b"], &[Fill, Fill]),
+            ("a block cursor", b"ab", None, &["a", "b"], &[Fill]),
+            ("a beam cursor", b"\x1b[5 qab", None, &["a", "b"], &[Fill, Beam]),
+            ("an underline cursor", b"\x1b[3 qab", None, &["a", "b"], &[Fill, Under]),
         ];
         let palette = crate::ui::theme::DEFAULT_THEME.palette;
         let metrics = grid_metrics(20, 2, 8.0, 16.0);
-        for (case, bytes, texts, rects) in cases {
+        let cell = Vec2::new(metrics.cell_w, metrics.cell_h);
+        for (case, bytes, selected, texts, marks) in cases {
             let grid = GridSize {
                 columns: 20,
                 screen_lines: 2,
             };
             let listener = alacritty_terminal::event::VoidListener;
             let mut term = Term::new(term_config(), &grid, listener);
-            <Processor>::new().advance(&mut term, &[b"\x1b[?25l", bytes].concat());
+            <Processor>::new().advance(&mut term, bytes);
+            if let Some(columns) = selected {
+                let at = |column| Point::new(alacritty_terminal::index::Line(0), Column(column));
+                let mut selection =
+                    Selection::new(SelectionType::Simple, at(*columns.start()), Side::Left);
+                selection.update(at(*columns.end()), Side::Right);
+                term.selection = Some(selection);
+            }
             let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
                 paint(ui.painter(), &term, Pos2::ZERO, &metrics, &palette);
             });
             output.textures_delta.clear();
             let mut painted = Vec::new();
-            let mut lines = 0_usize;
+            let mut drawn = Vec::new();
             for clipped in &output.shapes {
                 match &clipped.shape {
                     egui::Shape::Text(text) => painted.push(text.galley.text()),
-                    egui::Shape::Rect(_) => lines += 1,
+                    egui::Shape::Rect(rect) => drawn.push(mark(rect.rect, cell)),
                     _ => {}
                 }
             }
-            assert_eq!((painted.as_slice(), lines), (texts, rects), "{case}");
+            let marks: Vec<_> = marks.iter().copied().map(Some).collect();
+            assert_eq!((painted.as_slice(), drawn), (texts, marks), "{case:?}");
         }
     }
 }
