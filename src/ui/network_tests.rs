@@ -28,6 +28,7 @@ use super::avatars;
 use super::github_auth::{GitHubAuth, Stored};
 use super::hover::{self, Segment};
 use super::settings::{self, AboutInfo, SettingsView};
+use super::terminal::Terminal;
 use super::test_support::{
     assert_exact, buttons_labeled, describe_actions, opened_graph, show_repo,
 };
@@ -567,6 +568,9 @@ type SettingsHarness = (
     Rc<RefCell<Vec<Action>>>,
 );
 
+/// What the Terminal page's preview shows in place of a shell.
+const PREVIEW_EXITED: &str = "exit 0";
+
 /// The interface and terminal faces the settings page is drawn with.
 type FontChoice = Rc<RefCell<(Option<String>, Option<String>)>>;
 
@@ -579,8 +583,9 @@ fn assert_no_terminal_face(harness: &Harness<'_, ()>) {
     );
 }
 
-/// `cwd` is the open repository, where the Terminal page starts its preview
-/// shell. With `fonts`, the chosen faces are installed before the page draws,
+/// `cwd` is the open repository, which gives the Terminal page its preview. The
+/// preview holds [`PREVIEW_EXITED`], so no test starts the shell of whoever
+/// runs it. With `fonts`, the chosen faces are installed before the page draws,
 /// the way the app does each frame; without, egui keeps its own fonts. `api`
 /// is what the avatar lookups learned from GitHub.
 fn open_settings_with(
@@ -596,7 +601,9 @@ fn open_settings_with(
     let actions = Rc::new(RefCell::new(Vec::new()));
     let actions_ui = Rc::clone(&actions);
     let mut fonts = fonts.map(|chosen| (chosen, super::fonts::FontService::default()));
-    let mut preview = None;
+    let mut preview = cwd.as_ref().map(|_| Terminal::Exited {
+        message: PREVIEW_EXITED.to_owned(),
+    });
     let view = SettingsView {
         author_avatars: true,
         api_status: api,
@@ -1117,9 +1124,8 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
     assert_exact(&actions.borrow(), &["SetUiFont(Some(\"inter\"))"]);
 
     click_label(&mut harness, "Terminal");
-    // The shell takes longer to start than the frame that asked for it.
     assert!(
-        !painted_fonts(&harness, "Starting shell…").is_empty(),
+        !painted_fonts(&harness, PREVIEW_EXITED).is_empty(),
         "no shell preview with a repository open"
     );
     for name in ["Built-in", "Obel Mono", "Meslo LGS NF", "Departure Mono"] {
