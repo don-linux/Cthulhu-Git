@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use cthulhu_git::git::Person;
 use cthulhu_git::github::{
@@ -303,12 +303,6 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
 fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
     let cache = shared.cache.as_ref();
     let seen = |loaded| (loaded, shared.applied.load(Ordering::Acquire));
@@ -325,7 +319,7 @@ fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
         Some(Cached::Miss) => return seen(Loaded::Missing),
         Some(Cached::Unknown) | None => {}
     }
-    let now = now_unix();
+    let now = super::now_unix();
     let (answer, transport) = {
         let mut resolver = lock(&shared.resolver);
         // Checked before each request, with the lock held: lookups queue on
@@ -893,7 +887,10 @@ mod tests {
                 Reply::TimedOut => return Err(HttpError::TimedOut),
                 Reply::LimitEnded => {
                     let reset = SystemTime::now() - Duration::from_secs(60);
-                    let reset = reset.duration_since(UNIX_EPOCH).expect("clock").as_secs();
+                    let reset = reset
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .expect("clock")
+                        .as_secs();
                     let headers = vec![
                         ("x-ratelimit-remaining".to_owned(), "0".to_owned()),
                         ("x-ratelimit-reset".to_owned(), reset.to_string()),

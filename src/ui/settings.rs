@@ -13,7 +13,6 @@
 //! holds the optional read-only token.
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::github::{ApiStatus, TOKEN_TEMPLATE_URL};
 use cthulhu_git::settings::{HistoryColumns, sanitize_font_name};
@@ -715,9 +714,7 @@ fn github_page(
                 palette.warning,
             );
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
+        let now = super::now_unix();
         if let Some(minutes) = api.paused_until.and_then(|until| pause_minutes(until, now)) {
             colored(
                 ui,

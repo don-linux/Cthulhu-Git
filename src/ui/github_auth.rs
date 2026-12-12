@@ -7,7 +7,6 @@ use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::github::{
     self, ApiError, GitHubUser, Keychain, RateLimit, Token, TokenError, Transport,
@@ -185,9 +184,7 @@ impl GitHubAuth {
         self.notice = Some(Notice::Info("Checking the token with GitHub…".to_owned()));
         let transport = Arc::clone(&self.transport);
         self.run(ctx, move || {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs());
+            let now = super::now_unix();
             Outcome::Verified(github::authenticated_user(&*transport, &token, now))
         });
     }

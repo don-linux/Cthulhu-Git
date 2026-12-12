@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
     self, Branch, CommitDetail, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph,
@@ -228,6 +228,13 @@ pub struct CthulhuApp {
 fn avatar_cache_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("io.github", "don-linux", "cthulhu-git")
         .map(|dirs| dirs.cache_dir().join("avatars"))
+}
+
+/// Seconds since the Unix epoch, or 0 on a clock set before it.
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 impl CthulhuApp {

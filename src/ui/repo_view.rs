@@ -694,7 +694,7 @@ fn paint_commit(
                 Some(unix) => {
                     format!(
                         "{} · {absolute}",
-                        hover::relative_time(hover::now_unix(), unix)
+                        hover::relative_time(super::now_unix().cast_signed(), unix)
                     )
                 }
                 None => absolute.to_owned(),

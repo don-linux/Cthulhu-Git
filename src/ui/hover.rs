@@ -9,7 +9,7 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use super::task::{Stopped, Task};
 
@@ -277,7 +277,8 @@ fn card(
                     });
                     match (detail, cache.entries.get(&row.oid)) {
                         (Some(hover), _) => {
-                            let when = relative_time(now_unix(), hover.authored_unix);
+                            let when =
+                                relative_time(super::now_unix().cast_signed(), hover.authored_unix);
                             ui.label(
                                 RichText::new(format!("{when} · {}", hover.authored_at))
                                     .color(palette.text_muted),
@@ -646,12 +647,6 @@ fn line_with_links(
             }
         }
     });
-}
-
-pub(super) fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs().cast_signed())
 }
 
 /// "just now", "5 minutes ago", "3 days ago", "2 years ago". A time in the
