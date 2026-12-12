@@ -663,6 +663,11 @@ pub(crate) fn relative_time(now: i64, then: i64) -> String {
     ];
     for (size, unit) in units {
         let count = seconds / size;
+        // Months are 30 days, so twelve of them fall five days short of a
+        // year; "12 months ago" would read as a slip.
+        if unit == "month" && count >= 12 {
+            return "1 year ago".to_owned();
+        }
         if count >= 1 {
             return if count == 1 {
                 format!("1 {unit} ago")
@@ -686,17 +691,28 @@ mod tests {
 
     #[test]
     fn relative_times_read_naturally() {
+        const DAY: i64 = 86_400;
+        // (case, seconds before now, text)
+        const CASES: [(&str, i64, &str); 14] = [
+            ("the same second", 0, "just now"),
+            ("a time in the future", -500, "just now"),
+            ("under a minute", 59, "just now"),
+            ("one minute", 60, "1 minute ago"),
+            ("five minutes", 5 * 60, "5 minutes ago"),
+            ("three hours", 3 * 3600, "3 hours ago"),
+            ("one day", DAY, "1 day ago"),
+            ("fifteen days", 15 * DAY, "2 weeks ago"),
+            ("seventy days", 70 * DAY, "2 months ago"),
+            ("the last day of eleven months", 359 * DAY, "11 months ago"),
+            ("twelve 30-day months", 360 * DAY, "1 year ago"),
+            ("a day short of a year", 364 * DAY, "1 year ago"),
+            ("a year", 365 * DAY, "1 year ago"),
+            ("eight hundred days", 800 * DAY, "2 years ago"),
+        ];
         let now = 1_800_000_000;
-        assert_eq!(relative_time(now, now), "just now");
-        assert_eq!(relative_time(now, now + 500), "just now");
-        assert_eq!(relative_time(now, now - 59), "just now");
-        assert_eq!(relative_time(now, now - 60), "1 minute ago");
-        assert_eq!(relative_time(now, now - 5 * 60), "5 minutes ago");
-        assert_eq!(relative_time(now, now - 3 * 3600), "3 hours ago");
-        assert_eq!(relative_time(now, now - 86_400), "1 day ago");
-        assert_eq!(relative_time(now, now - 15 * 86_400), "2 weeks ago");
-        assert_eq!(relative_time(now, now - 70 * 86_400), "2 months ago");
-        assert_eq!(relative_time(now, now - 800 * 86_400), "2 years ago");
+        for (case, ago, text) in CASES {
+            assert_eq!(relative_time(now, now - ago), text, "{case:?}");
+        }
     }
 
     #[test]
