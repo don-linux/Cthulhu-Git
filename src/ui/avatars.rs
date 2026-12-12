@@ -78,9 +78,6 @@ const MAX_TEXTURES: usize = 512;
 
 pub struct AvatarService {
     shared: Shared,
-    /// Bumped by [`Self::set_token`], so a lookup that ran with the old token
-    /// does not leave a stale "no avatar".
-    generation: Arc<AtomicU64>,
     /// The newest token, applied by the worker after it drops cached misses.
     /// A miss read before that is reported with [`Shared::applied`], not with
     /// the generation the job was queued under.
@@ -103,6 +100,10 @@ struct Shared {
     resolver: Arc<Mutex<AvatarResolver>>,
     /// Copied out of the resolver after each lookup, for the settings page.
     status: Arc<Mutex<ApiStatus>>,
+    /// Bumped by [`AvatarService::set_token`], so a lookup that ran with the
+    /// old token does not leave a stale "no avatar", and stops asking the API
+    /// with it.
+    generation: Arc<AtomicU64>,
     applied: Arc<AtomicU64>,
 }
 
@@ -130,9 +131,9 @@ impl AvatarService {
                 cache: cache_dir.map(|dir| DiskCache { dir }),
                 resolver: Arc::new(Mutex::new(AvatarResolver::new(transport))),
                 status: Arc::new(Mutex::new(ApiStatus::default())),
+                generation: Arc::new(AtomicU64::new(0)),
                 applied: Arc::new(AtomicU64::new(0)),
             },
-            generation: Arc::new(AtomicU64::new(0)),
             latest: Arc::new(Mutex::new((0, None))),
             entries: HashMap::new(),
             ready: VecDeque::new(),
@@ -153,7 +154,7 @@ impl AvatarService {
     /// Returns at once; the resolver takes the token on a thread of its own,
     /// because a worker may be holding it for a request.
     pub fn set_token(&mut self, token: Option<Token>) {
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
         *lock(&self.latest) = (generation, token);
         self.entries
             .retain(|_, entry| !matches!(entry, Entry::Missing | Entry::Retry(_)));
@@ -183,7 +184,7 @@ impl AvatarService {
 
     /// Uploads the pictures that finished downloading. Call once per frame.
     pub fn poll(&mut self, ctx: &Context) {
-        let generation = self.generation.load(Ordering::SeqCst);
+        let generation = self.shared.generation.load(Ordering::SeqCst);
         while let Ok(done) = self.done_rx.try_recv() {
             let entry = match done.loaded {
                 Loaded::Image(image) => {
@@ -319,11 +320,18 @@ fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
         Some(Cached::Miss) => return seen(Loaded::Missing),
         Some(Cached::Unknown) | None => {}
     }
+    // A newer token, or none, waits for the resolver lock this lookup holds.
+    let replaced =
+        || shared.generation.load(Ordering::SeqCst) != shared.applied.load(Ordering::Acquire);
     let now = super::now_unix();
-    let (answer, transport) = {
+    let (answer, transport, asked_with) = {
         let mut resolver = lock(&shared.resolver);
+        // Read under the lock, so it names the token this lookup asks with
+        // even if a newer one is applied before it ends.
+        let asked_with = shared.applied.load(Ordering::Acquire);
         // Checked before each request, with the lock held: lookups queue on
-        // it while one asks the API.
+        // it while one asks the API. A token removed or replaced meanwhile is
+        // not sent again; the answer stays provisional and is asked anew.
         let answer = resolver.resolve(
             &AvatarQuery {
                 emails: &job.emails,
@@ -331,11 +339,12 @@ fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
                 authored: job.authored.as_deref(),
             },
             now,
-            &|| !off(),
+            &|| !off() && !replaced(),
         );
         *lock(&shared.status) = resolver.status().clone();
-        (answer, resolver.transport())
+        (answer, resolver.transport(), asked_with)
     };
+    let seen = |loaded| (loaded, asked_with);
     let mut retryable = false;
     for url in &answer.urls {
         if off() {
@@ -834,7 +843,8 @@ mod tests {
         api: Reply,
         avatar: Reply,
         gravatar: Reply,
-        asked: Mutex<Vec<String>>,
+        /// Every URL asked, and whether the request carried the token.
+        asked: Mutex<Vec<(String, bool)>>,
         hold: Mutex<Option<Receiver<()>>>,
         held: AtomicBool,
     }
@@ -852,6 +862,8 @@ mod tests {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Host {
         Api,
+        /// `api.github.com`, with the token.
+        ApiWithToken,
         /// `avatars.githubusercontent.com` or `github.com/<login>.png`.
         Avatar,
         Gravatar,
@@ -868,8 +880,15 @@ mod tests {
     }
 
     impl Transport for Net {
-        fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
-            self.asked.lock().unwrap().push(url.to_owned());
+        fn get_once(
+            &self,
+            url: &str,
+            headers: &[(&str, String)],
+        ) -> Result<HttpResponse, HttpError> {
+            let token = headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("Authorization"));
+            self.asked.lock().unwrap().push((url.to_owned(), token));
             let hold = self.hold.lock().unwrap().take();
             if let Some(hold) = hold {
                 self.held.store(true, Ordering::SeqCst);
@@ -877,7 +896,7 @@ mod tests {
                 self.held.store(false, Ordering::SeqCst);
             }
             let reply = match host(url) {
-                Host::Api => self.api,
+                Host::Api | Host::ApiWithToken => self.api,
                 Host::Avatar => self.avatar,
                 Host::Gravatar => self.gravatar,
             };
@@ -916,6 +935,11 @@ mod tests {
         /// Turn avatars off while the first request is held, then let it go.
         TurnOff,
         TurnOn,
+        /// Set a token, and wait until lookups ask with it.
+        SetToken,
+        /// Remove the token while the first request is held, let it go, and
+        /// wait until lookups ask without it.
+        RemoveToken,
         /// Every retry is due.
         Expire,
     }
@@ -1045,7 +1069,7 @@ mod tests {
             rejected_token: true,
             hold: true,
             steps: &[Step::Ask { repo: true }, Step::TurnOff],
-            asked: &[Host::Api],
+            asked: &[Host::ApiWithToken],
             end: End::RetryNow,
             ..NOTHING_FOUND
         },
@@ -1074,7 +1098,29 @@ mod tests {
             api: Reply::Status(401),
             rejected_token: true,
             steps: &[Step::Ask { repo: true }],
-            asked: &[Host::Api, Host::Api, Host::Gravatar],
+            asked: &[Host::ApiWithToken, Host::Api, Host::Gravatar],
+            end: End::Missing,
+            miss_file: true,
+            ..NOTHING_FOUND
+        },
+        Lookup {
+            case: "a token removed while the API lists the head: the default branch is listed without it",
+            hold: true,
+            steps: &[
+                Step::SetToken,
+                Step::Ask { repo: true },
+                Step::RemoveToken,
+                Step::Ask { repo: true },
+            ],
+            // The first lookup stops before its second request and is asked
+            // anew once the token is gone.
+            asked: &[
+                Host::ApiWithToken,
+                Host::Gravatar,
+                Host::Api,
+                Host::Api,
+                Host::Gravatar,
+            ],
             end: End::Missing,
             miss_file: true,
             ..NOTHING_FOUND
@@ -1096,6 +1142,17 @@ mod tests {
                 Some(Entry::Pending)
             )
         })
+    }
+
+    /// Waits until lookups ask with the token set last.
+    fn until_applied(service: &AvatarService) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while service.shared.applied.load(Ordering::SeqCst)
+            != service.shared.generation.load(Ordering::SeqCst)
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Polls until no lookup is pending, or until `stop` says so.
@@ -1150,13 +1207,7 @@ mod tests {
             let held = || net.held.load(Ordering::SeqCst);
             if row.rejected_token {
                 service.set_token(Some(Token::new("ghp_rejectedtokenvalue")));
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while service.shared.applied.load(Ordering::SeqCst)
-                    != service.generation.load(Ordering::SeqCst)
-                    && Instant::now() < deadline
-                {
-                    thread::sleep(Duration::from_millis(5));
-                }
+                until_applied(&service);
             }
             for step in row.steps {
                 match *step {
@@ -1173,6 +1224,17 @@ mod tests {
                         settle(&mut service, &ctx, &people, || false);
                     }
                     Step::TurnOn => service.set_enabled(true),
+                    Step::SetToken => {
+                        service.set_token(Some(Token::new("ghp_lanternkeeperstoken")));
+                        until_applied(&service);
+                    }
+                    Step::RemoveToken => {
+                        settle(&mut service, &ctx, &people, || row.hold && held());
+                        service.set_token(None);
+                        let _ = release.send(());
+                        settle(&mut service, &ctx, &people, || false);
+                        until_applied(&service);
+                    }
                     Step::Expire => {
                         for entry in service.entries.values_mut() {
                             if let Entry::Retry(at) = entry {
@@ -1187,7 +1249,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|url| host(url))
+                .map(|(url, token)| match host(url) {
+                    Host::Api if *token => Host::ApiWithToken,
+                    other => other,
+                })
                 .collect();
             assert_eq!(asked, row.asked, "{case:?}");
             let now = Instant::now();
@@ -1302,6 +1367,7 @@ mod tests {
             cache: Some(cache),
             resolver: Arc::new(Mutex::new(AvatarResolver::new(Arc::new(Offline)))),
             status: Arc::default(),
+            generation: Arc::new(AtomicU64::new(5)),
             applied: Arc::new(AtomicU64::new(5)),
         };
         let (loaded, generation) = load(&job, &shared);
@@ -1316,7 +1382,10 @@ mod tests {
             ("the current token", generation + 1, true),
         ] {
             let mut service = AvatarService::disabled();
-            service.generation.store(generation + 1, Ordering::SeqCst);
+            service
+                .shared
+                .generation
+                .store(generation + 1, Ordering::SeqCst);
             service
                 .done_tx
                 .send(Done {
