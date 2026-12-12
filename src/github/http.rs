@@ -76,14 +76,14 @@ impl std::fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
-fn classify_ureq(error: ureq::Error) -> HttpError {
+fn classify_ureq(error: &ureq::Error) -> HttpError {
     match error {
         ureq::Error::BodyExceedsLimit(_) => HttpError::TooLarge,
         ureq::Error::Timeout(_) => HttpError::TimedOut,
         ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => HttpError::Connect,
-        ureq::Error::Tls(message) => HttpError::Tls(message.to_owned()),
+        ureq::Error::Tls(message) => HttpError::Tls((*message).to_owned()),
         ureq::Error::TlsRequired => HttpError::Tls("TLS is required".to_owned()),
-        ureq::Error::Io(error) => classify_io(&error),
+        ureq::Error::Io(error) => classify_io(error),
         other => HttpError::Transport(other.to_string()),
     }
 }
@@ -93,9 +93,8 @@ fn classify_io(error: &std::io::Error) -> HttpError {
     if let Some(inner) = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<ureq::Error>())
-        && matches!(inner, ureq::Error::BodyExceedsLimit(_))
     {
-        return HttpError::TooLarge;
+        return classify_ureq(inner);
     }
     match error.kind() {
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => HttpError::TimedOut,
@@ -140,7 +139,7 @@ impl Transport for UreqTransport {
         for (name, value) in headers {
             request = request.header(*name, value.as_str());
         }
-        let mut response = request.call().map_err(classify_ureq)?;
+        let mut response = request.call().map_err(|error| classify_ureq(&error))?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -326,16 +325,37 @@ mod tests {
     use super::fake::{FakeTransport, auth_value, token};
     use super::*;
 
+    /// ureq 3.5 returns an error from the call, or reports it through the
+    /// body reader as an `io::Error` wrapping its own: the decoded-body limit,
+    /// a timeout while the body arrives. Either way it keeps its class.
     #[test]
-    fn a_body_over_the_limit_is_too_large_not_a_transport_error() {
-        // ureq 3.5 reports the decoded-body limit through the reader as an
-        // io::Error wrapping its own error.
-        let error = ureq::Error::BodyExceedsLimit(MAX_BODY).into_io();
-        assert_eq!(classify_io(&error), HttpError::TooLarge);
-        assert_eq!(
-            classify_ureq(ureq::Error::BodyExceedsLimit(MAX_BODY)),
-            HttpError::TooLarge
-        );
+    fn a_ureq_error_keeps_its_class_when_the_body_reader_wraps_it() {
+        type Make = fn() -> ureq::Error;
+        let cases: [(&str, Make, HttpError); 3] = [
+            (
+                "the body limit",
+                || ureq::Error::BodyExceedsLimit(MAX_BODY),
+                HttpError::TooLarge,
+            ),
+            (
+                "a timeout",
+                || ureq::Error::Timeout(ureq::Timeout::Global),
+                HttpError::TimedOut,
+            ),
+            (
+                "a failed connection",
+                || ureq::Error::ConnectionFailed,
+                HttpError::Connect,
+            ),
+        ];
+        for (case, make, expected) in cases {
+            assert_eq!(classify_ureq(&make()), expected, "{case:?}");
+            assert_eq!(
+                classify_io(&make().into_io()),
+                expected,
+                "{case:?}: wrapped by the body reader"
+            );
+        }
     }
 
     #[test]
