@@ -165,8 +165,9 @@ impl GitHubAuth {
         self.run(ctx, move || Outcome::Removed(keychain.delete()));
     }
 
-    /// Drops the typed text, its allocation, and the field's undo history,
-    /// where egui keeps earlier versions of the text.
+    /// Wipes the typed text in place, then drops the field's undo history,
+    /// where egui keeps earlier versions of the text. Buffers the field left
+    /// behind as it grew are not reached.
     fn forget_draft(&mut self, ctx: &Context) {
         // Overwrite the bytes, then drop the length. Replacing the `String`
         // frees the allocation with the token still in it.
@@ -291,8 +292,9 @@ impl GitHubAuth {
                         changes.push(Change::InKeychain(false));
                         self.notice = Some(Notice::Info("The token was removed.".to_owned()));
                     }
-                    // The secret is still in the keychain. Clearing the flag
-                    // would make the next launch skip it.
+                    // The secret may still be in the keychain, or a delete
+                    // that timed out may remove it later. Keeping the flag
+                    // lets the next launch find out.
                     Err(error) => {
                         self.stored = Stored::Keychain;
                         self.notice = Some(Notice::Error(format!(
@@ -490,8 +492,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Only a delete that worked clears `github_token_in_keyring`: a failed
-    /// one leaves the secret in the keychain for the next launch.
+    /// Only a delete that worked clears `github_token_in_keyring`: after a
+    /// failed one the next launch checks the keychain again.
     #[test]
     fn a_delete_clears_the_keychain_flag_only_when_it_worked() {
         let ctx = Context::default();
@@ -538,8 +540,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// A save that timed out is not kept either: the keychain worker puts the
-    /// previous value back if the write lands late.
+    /// A token check that fails says why, and names no account.
     #[test]
     fn a_failed_check_says_why() {
         let ctx = Context::default();
@@ -580,6 +581,9 @@ pub(crate) mod tests {
         }
     }
 
+    /// A failed save, a timed-out one too, says the token is not saved and
+    /// leaves the keychain flag alone: the keychain worker puts the previous
+    /// value back if the write lands late.
     #[test]
     fn a_failed_save_says_the_token_is_not_saved_and_keeps_the_flag() {
         let ctx = Context::default();

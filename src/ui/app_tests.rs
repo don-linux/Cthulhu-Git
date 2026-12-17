@@ -7,8 +7,8 @@
 //! [`Harness::step`](egui_kittest::Harness::step) instead.
 //!
 //! `settle_open` waits until the repository chrome is installed. The history
-//! graph is a second worker and is not part of that wait; a load still in
-//! flight keeps repainting, so the graph cases wait on that separately.
+//! graph is a second worker and is not part of that wait; the graph cases in
+//! `workers.rs` wait on it separately.
 
 use std::cmp::Ordering;
 use std::fs;

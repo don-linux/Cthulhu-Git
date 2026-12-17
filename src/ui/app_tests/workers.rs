@@ -303,16 +303,16 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
 }
 
 #[test]
-fn showing_the_terminal_shows_its_sidebar_and_closing_the_window_stops_it() {
+fn showing_the_terminal_shows_its_sidebar_and_closing_the_window_takes_it() {
     let output = reexec(&child_name(
-        "child_showing_the_terminal_shows_its_sidebar_and_closing_the_window_stops_it",
+        "child_showing_the_terminal_shows_its_sidebar_and_closing_the_window_takes_it",
     ));
     assert_child_ok(&output, "CHILD_OK terminal_toggle");
 }
 
 #[test]
-#[ignore = "helper run by showing_the_terminal_shows_its_sidebar_and_closing_the_window_stops_it; a HOME of its own"]
-fn child_showing_the_terminal_shows_its_sidebar_and_closing_the_window_stops_it() {
+#[ignore = "helper run by showing_the_terminal_shows_its_sidebar_and_closing_the_window_takes_it; a HOME of its own"]
+fn child_showing_the_terminal_shows_its_sidebar_and_closing_the_window_takes_it() {
     if !spawned() {
         return;
     }
@@ -353,8 +353,8 @@ fn child_showing_the_terminal_shows_its_sidebar_and_closing_the_window_stops_it(
     }
     assert!(live(&harness), "the shell did not start");
 
-    // Closing the window hands the shell to `terminal::close_all`, which
-    // stops it before `main` returns.
+    // Closing the window takes the shell from the repository and hands it to
+    // `terminal::close_all`, whose own test checks that it stops.
     eframe::App::on_exit(harness.state_mut());
     assert!(
         matches!(&harness.state().screen, Screen::Repo(opened) if opened.terminal.is_none()),

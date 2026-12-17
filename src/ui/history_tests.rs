@@ -1,7 +1,8 @@
-//! Kittest coverage for the commit-history table: title order and alignment,
-//! horizontal scroll, divider drag, double-click reset, virtualization,
-//! cells that must stay inside their columns, and the opening line while
-//! history is still loading.
+//! Kittest coverage for the commit-history table: titles and their columns,
+//! horizontal scroll, divider drag and reset, virtualization, long cells,
+//! the empty and loading lines, choosing a commit (click, Up and Down,
+//! reloads), branch tags and the lit lane, the author card, View changes,
+//! copying the hash, and every interface face.
 
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,7 +30,7 @@ use super::{Action, OpenedRepo, changes};
 
 const PIXELS_PER_POINT: f32 = 1.0;
 const HEIGHT: f32 = 640.0;
-/// The app's minimum inner size, and the window the narrow-history kittest uses.
+/// The app's minimum inner size (`main.rs`), the smallest window of the width table.
 const MIN_WINDOW: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
 /// Titles and cells are aligned when their left edges differ by at most a point.
 const TOL: f32 = 1.0;
@@ -1076,8 +1077,8 @@ fn long_cells_stay_inside_their_columns() {
     };
     let repo = opened_graph("long-cells", graph);
     let row = row_text(&repo);
-    // Shares of 20 sit under every minimum, so each column is as narrow as
-    // it is allowed to be and the long text has to be elided.
+    // Shares of 20 sit under the minimum of every text column, so each one is
+    // as narrow as it is allowed to be and the long text has to be elided.
     let columns = HistoryColumns {
         branch: 20,
         graph: 20,
@@ -1443,9 +1444,9 @@ fn assert_opening_line_inside_panel(harness: &Harness<'_, Screen>, window: egui:
 
 #[test]
 fn opening_history_stays_inside_the_minimum_window() {
-    // Same 520×400 window as the narrow-history kittest, with both sidebars
-    // open. An empty graph draws no columns, so the opening line itself has
-    // to stay inside the history panel.
+    // The app's minimum window, with both sidebars open. An empty graph
+    // draws no columns, so the opening line itself has to stay inside the
+    // history panel.
     let mut loading_screen = screen(
         opened_while_history_loads("opening"),
         HistoryColumns::default(),
@@ -1595,7 +1596,6 @@ fn hovering_a_panel_toggle_does_not_grow_the_top_bar() {
     }
 }
 
-/// The two icon buttons in the top bar, not the ones in the bottom bar.
 /// `main` on the spine and `feature` on its own color, joined at the root.
 fn fork_graph() -> HistoryGraph {
     let author = person("Ada Lovelace", "ada@example.invalid");
@@ -2809,7 +2809,7 @@ fn view_changes_shows_tags_and_a_colored_diff() {
 }
 
 /// kittest panics on a glyph no loaded face has. Each interface face draws
-/// the history, the branches, the selected commit, the author card and a
+/// the history, the branches, the commit sidebar, the author card and a
 /// renamed file's patch.
 #[test]
 fn every_interface_face_draws_the_repository() {
@@ -2851,6 +2851,7 @@ fn collect_filled(shape: &egui::Shape, color: egui::Color32, found: &mut Vec<egu
     }
 }
 
+/// The two icon buttons in the top bar, not the ones in the bottom bar.
 fn panel_toggle_rects(harness: &Harness<'_, Screen>) -> Vec<egui::Rect> {
     let buttons: Vec<_> = harness
         .query_all_by_role(Role::Button)

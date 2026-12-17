@@ -1,4 +1,5 @@
-//! Extra cases for avatars, the hover cache and the GitHub Auth page, all
+//! Avatar decoding, issue links and relative times, the settings pages
+//! (GitHub Auth, fonts, History, About) and the history's author card, all
 //! without the network or the real keychain.
 //!
 //! Nothing here constructs [`AvatarService::new`](avatars::AvatarService::new), [`UreqTransport`](cthulhu_git::github::UreqTransport),
@@ -71,7 +72,8 @@ fn arb_issue_text() -> impl Strategy<Value = String> {
     ]
 }
 
-/// `image` is built with `png` and `jpeg` only. GIF is covered separately.
+/// The two formats `decode` keeps. Any other is refused by format: see the
+/// BMP and TIFF cases.
 fn raster_formats() -> [ImageFormat; 2] {
     [ImageFormat::Png, ImageFormat::Jpeg]
 }
@@ -273,8 +275,6 @@ fn decode_refuses_oversize_corrupt_empty_and_other_formats() {
     assert!(refused, "huge png header decoded");
 }
 
-/// 1×1 white GIF89a. LZW minimum code size 2: clear (4), index 0, end (5),
-/// packed little-endian into `44 01`.
 /// A 1x1 8-bit gray TIFF: header, one IFD of nine entries, one pixel.
 fn tiff_1x1() -> Vec<u8> {
     let mut file = b"II*\0".to_vec();
@@ -697,8 +697,9 @@ fn settings_hides_the_token_and_history_toggles_avatars() {
     assert_eq!(FAKE_TOKEN.len() - 4, 36);
 
     let (mut harness, github, actions) = open_settings();
-    // Save and Remove would reach the system keychain. This test only types
-    // into the masked field.
+    // Only typing here: Save is tested by
+    // `a_saved_token_cannot_be_undone_back_into_the_field`, and the buttons by
+    // `the_github_buttons_follow_the_field_the_token_and_the_running_task`.
     click_label(&mut harness, "GitHub Auth");
     assert!(
         harness.query_by_label_contains("Paste it here").is_some(),

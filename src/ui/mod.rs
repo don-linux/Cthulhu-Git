@@ -303,7 +303,8 @@ impl CthulhuApp {
         app
     }
 
-    /// One `git --version` the first time Settings opens. Later visits reuse it.
+    /// One `git --version` when Settings opens. A later visit reuses an answer;
+    /// a failure is asked again (`Action::OpenSettings` clears it).
     fn ensure_git_version(&mut self, ctx: &egui::Context) {
         if self.git_version.is_some() || self.git_probe.is_some() {
             return;

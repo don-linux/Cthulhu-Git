@@ -113,7 +113,8 @@ impl AvatarService {
         Self::with_transport(Arc::new(UreqTransport::default()), cache_dir, enabled)
     }
 
-    /// Never fetches and draws initials only. For tests and when avatars are off.
+    /// Never fetches and draws initials only. For tests: with avatars off, the
+    /// app still builds [`Self::new`] and turns it on with [`Self::set_enabled`].
     pub fn disabled() -> Self {
         Self::with_transport(Arc::new(Offline), None, false)
     }

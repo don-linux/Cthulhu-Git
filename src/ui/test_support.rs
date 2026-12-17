@@ -1,5 +1,5 @@
 //! Fixtures shared by the UI tests: a repository opened without git, the
-//! screens driven in-process with [`Harness::new_ui`](egui_kittest::Harness::new_ui),
+//! screens driven in-process with [`HarnessBuilder::build_ui`](egui_kittest::HarnessBuilder::build_ui),
 //! and queries over what they draw and name.
 
 use std::cell::RefCell;

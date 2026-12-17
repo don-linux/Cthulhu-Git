@@ -364,8 +364,6 @@ mod tests {
         }
     }
 
-    /// egui scrolls a focused text field into view, and nothing else. Tab
-    /// through every control: each one, once focused, is inside the window.
     /// Where each node is drawn, by its id in the accessibility tree.
     fn node_rects(harness: &Harness<'_, ()>) -> HashMap<egui::accesskit::NodeId, egui::Rect> {
         harness
@@ -374,6 +372,10 @@ mod tests {
             .collect()
     }
 
+    /// egui scrolls a focused text field into view, and nothing else. Tab
+    /// through every control: each one, once focused, is inside the window and
+    /// not cut by its list's edge, and one focused where it stands scrolls
+    /// nothing else.
     #[test]
     fn tab_keeps_the_focused_control_in_the_window() {
         let files: Vec<_> = (1..=60)

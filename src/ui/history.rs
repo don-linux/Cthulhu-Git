@@ -46,7 +46,7 @@ const CHIP_PAD: f32 = 5.0;
 /// fill; only the lane carries the traveling crest.
 const CHIP_LIT_BOOST: u8 = 40;
 /// Halo around a lit lane, measured from the stroke's center. On the narrowest
-/// lane the next stroke starts 5.5 points away, so this does not reach it.
+/// lane the next stroke starts 12.5 points away, so this does not reach it.
 const GLOW_RADIUS: f32 = 5.0;
 /// One crest travels this far down the branch. About sixteen rows, so a
 /// typical window shows a single crest.
@@ -76,7 +76,7 @@ const GLOW_CREST_FRONT: f32 = 18.0;
 /// clearly moving down the branch.
 const GLOW_CREST_TAIL: f32 = 46.0;
 /// How far the spark reaches from the stroke center. Short of the next lane,
-/// whose stroke starts 5.5 points away on the narrowest lane.
+/// whose stroke starts 12.5 points away on the narrowest lane.
 const GLOW_CREST_RADIUS: f32 = 4.0;
 /// Mix toward white at the spark's center. The stroke is already the lane
 /// color, so a same-color glow painted on top of it would not show.
@@ -236,9 +236,10 @@ pub struct HistoryOutput {
 
 /// Draws the history.
 ///
-/// When `loading` is set and there are no rows yet, the muted line says the
-/// history is still opening. A finished load with no commits keeps
-/// "No commits yet."
+/// With no rows, a muted line says why: "Opening history…" while `loading`,
+/// "The history could not be read." after its log failed, "No branches
+/// selected." when no branch with commits is checked and HEAD is not
+/// detached, and "No commits yet." otherwise.
 pub fn show(
     ui: &mut Ui,
     repo: &mut OpenedRepo,
@@ -281,12 +282,12 @@ pub fn show(
     );
     ui.add_space(6.0);
     if rows.is_empty() {
-        // The column between the sidebars can be narrower than these sentences.
-        // Wrap inside it; truncating would drop the line the loading state shows.
         ui.ctx()
             .data_mut(|data| data.remove::<String>(lit_branch_id(*view_id)));
         // A reload that has not landed yet keeps the commit the user chose.
         retain_selected(ui, *view_id, rows, loading);
+        // The column between the sidebars can be narrower than these sentences.
+        // Wrap inside it; truncating would drop the line the loading state shows.
         wrapped_line(ui, empty, palette.text_muted);
         return HistoryOutput {
             columns: None,
@@ -1473,8 +1474,8 @@ struct BranchChip {
 }
 
 /// The label starts at the left of the branch column, under its title.
-/// Several tips on one commit show the first name and a `+N`; the hover card
-/// lists every name.
+/// Several tips on one commit show the first name and a `+N`; the author
+/// card and the tag's accessible name list every name.
 fn branch_chip(
     ui: &Ui,
     column: Rect,

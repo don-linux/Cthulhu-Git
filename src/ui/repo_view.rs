@@ -564,9 +564,9 @@ fn close_changes_for_other_commit(ctx: &egui::Context, repo: &mut OpenedRepo) {
 /// else the latest one.
 ///
 /// The latest commit's date and message are already known; the hover read
-/// only adds the relative time and the short stat. A chosen commit paints
-/// from its row immediately, and its date stays on "Loading…" until
-/// `git show` returns.
+/// adds the relative time, the tags, the short stat and the files for View
+/// changes, or says why it failed. A chosen commit paints from its row
+/// immediately, and its date stays on "Loading…" until `git show` returns.
 fn commit_body<'a>(repo: &'a OpenedRepo, selected: Option<&'a str>) -> Option<CommitBody<'a>> {
     let latest = repo.latest.as_ref().filter(|_| selected.is_none());
     let oid = selected.or(latest.map(|commit| commit.oid.as_str()))?;
@@ -944,8 +944,8 @@ fn branch_menu(
     } else {
         (ui.add_enabled(false, button), None)
     };
-    // While a sync runs the menu is disabled, and only the disabled hover
-    // says which one.
+    // While a sync runs or a folder opens the menu is disabled, and only the
+    // disabled hover says why.
     let response = response.on_hover_text(hover).on_disabled_hover_text(hover);
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand);

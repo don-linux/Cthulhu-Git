@@ -1,13 +1,14 @@
 //! Settings screen. It replaces the whole window, including the repository
-//! bottom bar. Back and Home sit at the left of the top bar, and the title
-//! at the right. Pages are listed on the left; the chosen page is a centered
-//! column on the right. Both columns scroll.
+//! bottom bar. Back, Home and the folder button sit at the left of the top
+//! bar, and the title at the right. Pages are listed on the left; the chosen
+//! page is a centered column on the right. Both columns scroll.
 //!
 //! Appearance chooses the interface typeface. Terminal chooses the typeface
 //! of the terminal only. Both lists are the faces compiled into the app.
 //!
-//! The Terminal page draws the shell prompt in the chosen font. That shell
-//! ignores pointer and keyboard, and it is not the repository terminal.
+//! With a repository open, the Terminal page draws the shell prompt in the
+//! chosen font. That shell ignores pointer and keyboard, and it is not the
+//! repository terminal.
 //!
 //! The History page turns author avatars on or off. The GitHub Auth page
 //! holds the optional read-only token.

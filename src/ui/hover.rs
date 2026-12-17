@@ -1,9 +1,12 @@
-//! The card shown while the pointer rests on a commit, modeled on VS Code's
-//! Source Control Graph hover: author, date, co-authors, the full message,
-//! branches, tags, the short stat, the hash and a link to GitHub.
+//! The card shown while the pointer rests on a commit's author, modeled on
+//! VS Code's Source Control Graph hover: author, date, co-authors, the full
+//! message, branches, tags, the short stat, the hash and a link to GitHub.
 //!
 //! The details come from one `git show` per commit, run on a worker thread
-//! the first time that commit's card opens.
+//! the first time the card or the detail sidebar asks for that commit.
+//! [`Reads`] keeps the newest [`MAX_ENTRIES`] answers and asks again for one
+//! that failed, after [`RETRY_FAILED`] or a sync that worked. The patches of
+//! View changes use the same cache.
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -116,7 +119,8 @@ impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
         }
     }
 
-    /// Starts a read unless `key` is already stored or in flight.
+    /// Starts a read unless `key` is in flight or already stored, other than
+    /// a failure older than [`RETRY_FAILED`].
     ///
     /// Asking again moves the key to the recent end of the order. The screen
     /// asks for what it shows every frame, so that is not the entry the cap
@@ -904,10 +908,10 @@ mod tests {
         }
     }
 
-    /// Every read goes through a worker. A commit asked for again, as the one
-    /// on screen is every frame, stays. The one asked for longest ago leaves.
-    /// Filling the map through `insert` skipped the bug: `start` stored the
-    /// loading entry without recording its order.
+    /// Every read goes through a worker, as in the app, so what is checked is
+    /// the order a read gets when `advance` starts it. A commit asked for
+    /// again, as the one on screen is every frame, stays. The one asked for
+    /// longest ago leaves.
     #[test]
     fn the_cache_forgets_the_commit_asked_for_longest_ago() {
         let ctx = egui::Context::default();

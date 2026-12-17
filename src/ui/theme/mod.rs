@@ -33,7 +33,8 @@ pub struct Palette {
     pub accent: Color32,
     /// Text drawn on top of `accent`.
     pub on_accent: Color32,
-    /// Background of selected text.
+    /// Background of selected text, the terminal's selection and the chosen
+    /// history row.
     pub selection: Color32,
     /// Commit hashes.
     pub hash: Color32,
