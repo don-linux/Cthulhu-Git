@@ -154,7 +154,7 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
         graph_selection: tips.clone(),
         graph_requested: tips,
         history_failure: None,
-        reload_failure: None,
+        read_failure: None,
         detached_oid: None,
         branches: vec![ListedBranch {
             branch: Branch {

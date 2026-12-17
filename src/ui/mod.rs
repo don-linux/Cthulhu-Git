@@ -73,8 +73,8 @@ pub struct OpenedRepo {
     /// Why the last history load failed, until one succeeds. A success
     /// clears the banner only while it still says this.
     pub history_failure: Option<String>,
-    /// What the last reload that failed left on the banner.
-    pub reload_failure: Option<String>,
+    /// Why the repository could not be read again, until it can.
+    pub read_failure: Option<String>,
     /// Full hash when HEAD is detached. That commit stays in the graph.
     pub detached_oid: Option<String>,
     pub branches: Vec<ListedBranch>,
@@ -494,7 +494,7 @@ impl CthulhuApp {
                     graph_selection: Vec::new(),
                     graph_requested: Vec::new(),
                     history_failure: None,
-                    reload_failure: None,
+                    read_failure: None,
                     detached_oid: refreshed.detached_oid,
                     branches: refreshed
                         .branches
@@ -1113,9 +1113,9 @@ impl CthulhuApp {
     /// on screen is dropped.
     ///
     /// The repository read afterwards is applied even when the command failed.
-    /// The banner shows the command's error first, then a warning git gave
-    /// while succeeding, then a failed read. A reload only adds its own
-    /// failure, and takes off the one an earlier reload left.
+    /// The banner gets the command's error, or the warning git gave while
+    /// succeeding, and then why the read failed, which the next read that
+    /// works takes off.
     fn poll_sync(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.sync_job else {
             return;
@@ -1167,16 +1167,18 @@ impl CthulhuApp {
                 repo.graph_requested.clear();
             }
         }
-        let message = match outcome.command {
+        let said = match outcome.command {
             Err(error) => Some(error.to_string()),
-            Ok(warning) => warning.or(read_error),
+            Ok(warning) => warning,
         };
-        if job.kind.is_some() {
-            self.error = message;
-        } else {
-            let stale = std::mem::replace(&mut repo.reload_failure, message.clone());
-            self.replace_error(stale.as_deref(), message.as_deref());
-        }
+        // A reload is nothing but the read.
+        let (said, unread) = match job.kind {
+            Some(_) => (said, read_error),
+            None => (None, said.or(read_error)),
+        };
+        let stale = std::mem::replace(&mut repo.read_failure, unread.clone());
+        self.replace_error(stale.as_deref(), said.as_deref());
+        self.replace_error(None, unread.as_deref());
         if job.reread {
             self.start_sync(ctx, SyncCommand::Reload);
         }
@@ -1846,52 +1848,92 @@ mod settings_load_tests {
         }
     }
 
-    /// A reload keeps the checkboxes the user set. One that could not read the
-    /// repository says why beside what the banner said, until one reads it.
+    /// Every job reads the repository again and keeps the checkboxes the user
+    /// set. A read that fails says why beside what the banner and the command
+    /// said, until one works.
     #[test]
-    fn a_reload_keeps_the_checkboxes_and_says_why_while_it_fails() {
+    fn a_failed_read_says_why_until_one_works() {
         const EARLIER: &str = "an earlier failure";
-        let root = || PathBuf::from("/repos/reloaded");
-        let (gone, other) = (
-            GitError::NotADirectory(root()),
-            GitError::NotARepository(root()),
-        );
-        let says = |error: &GitError| format!("{EARLIER}\n{error}");
-        let (gone_says, other_says) = (says(&gone), says(&other));
+        const WARNING: &str = "Warning: you are leaving 1 commit behind";
+        const STOPPED: &str = "The Git command stopped unexpectedly.";
         let branches = [("main", true), ("feature", false)];
-        // (what each reload in turn reads, banner after it)
+        let reads = || Some(Ok(refreshed("reread", &branches)));
+        let root = || PathBuf::from("/repos/reread");
+        let gone = || Some(Err(GitError::NotADirectory(root())));
+        let other = || Some(Err(GitError::NotARepository(root())));
+        let gone_says = GitError::NotADirectory(root()).to_string();
+        let other_says = GitError::NotARepository(root()).to_string();
+        let (fetch, switch) = (Some(SyncKind::Fetch), Some(SyncKind::Checkout));
+        // (step, the job's kind, what git said, the read after it, banner)
         let steps = [
-            (Ok(refreshed("reloaded", &branches)), EARLIER.to_owned()),
-            (Err(gone), gone_says),
-            (Err(other), other_says),
-            (Ok(refreshed("reloaded", &branches)), EARLIER.to_owned()),
+            ("a reload", None, Ok(None), reads(), vec![EARLIER]),
+            (
+                "a reload fails",
+                None,
+                Ok(None),
+                gone(),
+                vec![EARLIER, &gone_says],
+            ),
+            (
+                "and fails for another reason",
+                None,
+                Ok(None),
+                other(),
+                vec![EARLIER, &other_says],
+            ),
+            (
+                "its worker stops",
+                None,
+                Err(JobError::Stopped(STOPPED)),
+                None,
+                vec![EARLIER, STOPPED],
+            ),
+            ("a reload works", None, Ok(None), reads(), vec![EARLIER]),
+            (
+                "the read after a fetch fails",
+                fetch,
+                Ok(None),
+                gone(),
+                vec![EARLIER, &gone_says],
+            ),
+            (
+                "and the one after a switch that warned",
+                switch,
+                Ok(Some(WARNING.to_owned())),
+                other(),
+                vec![EARLIER, WARNING, &other_says],
+            ),
+            (
+                "a reload works again",
+                None,
+                Ok(None),
+                reads(),
+                vec![EARLIER, WARNING],
+            ),
         ];
         let mut app = app_for_save(Settings::default(), None, None);
-        let opened = refreshed("reloaded", &branches);
-        app.finish_open(Path::new("/repos/reloaded"), Ok(opened));
+        let opened = refreshed("reread", &branches);
+        app.finish_open(&root(), Ok(opened));
         app.error = Some(EARLIER.to_owned());
-        for (step, (read, banner)) in steps.into_iter().enumerate() {
+        for (step, kind, command, refreshed, banner) in steps {
             let (sender, receiver) = mpsc::channel();
             app.sync_job = Some(SyncJob {
                 view_id: repo_on_screen(&app).view_id,
-                kind: None,
+                kind,
                 receiver,
                 reread: false,
             });
             sender
-                .send(SyncOutcome {
-                    command: Ok(None),
-                    refreshed: Some(read),
-                })
+                .send(SyncOutcome { command, refreshed })
                 .expect("send");
             app.poll_sync(&egui::Context::default());
-            assert_eq!(app.error.as_deref(), Some(&*banner), "reload {step}");
+            assert_eq!(app.error, Some(banner.join("\n")), "{step}");
             let checked: Vec<(&str, bool)> = repo_on_screen(&app)
                 .branches
                 .iter()
                 .map(|listed| (listed.branch.name.as_str(), listed.checked))
                 .collect();
-            assert_eq!(checked, branches, "reload {step}");
+            assert_eq!(checked, branches, "{step}");
         }
     }
 
