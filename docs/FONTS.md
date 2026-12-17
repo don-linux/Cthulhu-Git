@@ -2,14 +2,15 @@
 
 Map of the bundled faces. Update this file when you change them.
 
-The app does not read fonts from the operating system. Each face below is
-compiled into the binary from `assets/fonts/`. A license file sits next to
-every face and has to stay there: the licenses require the notice to travel
-with the font.
+Each face below is compiled into the binary from `assets/fonts/`. A character
+none of them has, such as Chinese, Japanese or Arabic, is drawn with a font of
+the operating system, which eframe looks up. A license file sits next to every
+face and has to stay there: the licenses require the notice to travel with the
+font.
 
 Emoji are drawn from Noto Color Emoji (`assets/fonts/noto-color-emoji/`,
-SIL OFL 1.1), placed in front of egui's monochrome Noto Emoji. The system
-emoji font is not used.
+SIL OFL 1.1), placed in front of egui's monochrome Noto Emoji. An emoji newer
+than that font may come from the system.
 
 ## How it works
 

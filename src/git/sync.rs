@@ -12,7 +12,8 @@ use std::time::Duration;
 use super::exec::{Git, GitError, rejected};
 use super::remotes::config_read;
 
-/// Fetch and pull talk to a network. A local read stays on the shorter limit.
+/// Fetch and pull talk to a network, and a switch killed halfway leaves the
+/// work tree half written. A read stays on the shorter limit.
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
 
 /// `git pull --ff-only --no-rebase`, with no remote and no branch: git uses

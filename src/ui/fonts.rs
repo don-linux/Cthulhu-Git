@@ -1,8 +1,8 @@
 //! Bundled faces for the interface and the terminal.
 //!
-//! Nothing is read from the operating system. Each face is compiled into the
-//! binary. egui loads `set_fonts` at once when no text has been laid out yet
-//! in the pass, otherwise on the next pass. A named family egui has not loaded
+//! Each face is compiled into the binary. eframe asks the operating system
+//! only for a character none of them has. egui loads `set_fonts` at once when
+//! no text has been laid out yet in the pass, otherwise on the next pass. A named family egui has not loaded
 //! draws boxes, so the specimens and the terminal grid read the fonts egui has
 //! loaded, never the ones last asked for. The terminal point size belongs to
 //! the face loaded in the same font map.

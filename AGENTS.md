@@ -59,7 +59,10 @@ change, not in the test.
   answer. egui keeps short-lived copies of what is typed or pasted (the key
   and paste events, the field's text each frame, its undo history, and the
   buffers the field's own text leaves behind as it grows), and frees them
-  without wiping.
+  without wiping. The `Authorization` header built for each API request, and
+  ureq's copies of it, are freed without wiping too. No logger is installed:
+  ureq-proto logs what it sends, the token included, at TRACE. Whoever adds
+  one keeps `ureq_proto` below that level.
 - Inherited `GIT_*` variables are scrubbed from every git child, except the
   SSH and askpass ones.
 - Repository config never runs code on a read. Every git child except
@@ -102,9 +105,10 @@ change, not in the test.
     startup files can print anything, and zsh with none drops the first key
     typed. The terminal's own tests pass `plain_sh()` (`env -u ENV --
     /bin/sh`); a test of another screen starts `terminal::begin_test_shell`,
-    a `/bin/sh` that prints a prompt and waits. The window tests that show
-    the real terminal (`app_tests/workers.rs`) start the user's shell with an
-    empty `HOME` and type nothing into it.
+    a `/bin/sh` that prints a prompt and waits. Only two kinds of test start
+    the user's shell, with an empty `HOME`, and type nothing into it: the
+    window tests that show the real terminal (`app_tests/workers.rs`), and
+    `relative_shell_does_not_execute_a_planted_binary`.
 - `unsafe` is forbidden in tests too, so `env::set_var` is unavailable. The
   test binary re-executes itself (`--exact` with the full test path, the child
   `#[ignore]`d with the name of its parent) only to isolate an inherited
@@ -134,9 +138,11 @@ change, not in the test.
   named for what it tests, never for the technique.
 - Anything that can hang waits for its condition with `recv_timeout` or a
   bounded poll, and a fake sleeps only briefly. Never assert on wall-clock
-  speed: CI rejects `assert…elapsed()`.
+  speed. CI rejects an `assert…elapsed()` on one line and misses one that
+  rustfmt wraps; a bounded poll may assert its own deadline.
 - Proptest: `prop_assert!`, 64 cases by default (`.cargo/config.toml`),
-  `PROPTEST_CASES=N` to change it.
+  `PROPTEST_CASES=N` to change it. Failures are not saved to a file: add the
+  case proptest prints as a named row.
 - egui_kittest: find widgets with `query_all_by_role_and_label` and click with
   `click_accesskit`. `run()` stops after a few steps; use `step()` while a
   spinner is up. A history branch tag is a `Role::Button` with a `toggled`
@@ -148,10 +154,10 @@ change, not in the test.
 
 | Suite | Covers |
 | --- | --- |
-| `tests/git_security.rs` | Opening a repository runs nothing the repository or the inherited environment planted (filters, hooks, aliases, `include.path`, `GIT_*`), hides no history, and rejects unbounded or ambiguous output. |
+| `tests/git_security.rs` | Opening a repository and reading its history, a hover or a patch run no clean filter, hook or textconv of the repository; a switch runs no fsmonitor and never creates a branch; replace refs and an inherited shallow file hide no history; unbounded or ambiguous output is refused. The names of the inherited `GIT_*` variables that are dropped are checked in `src/git/exec.rs`. |
 | `tests/repo.rs` | `inspect`, history, fetch, pull and switch against real temporary repositories. |
 | `tests/repo_states.rs` | Unusual repository states: worktrees, submodules, bare, shallow, SHA-256, broken `HEAD` or gitfile, odd names and subjects; and switching: a dirty file, an edit carried over, a branch open in another worktree, a name that starts with a dash, git older than 2.23. |
-| `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer. |
+| `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer; and a git whose stderr a process outside its group still holds: its output is used if it succeeded. |
 | `tests/git_child.rs` | The argv and environment of a git child, the error when it cannot start, the kill when it does not end. |
 | `tests/settings_files.rs`, `src/settings.rs` | Loading and saving settings: hostile contents, symlinks, read-only folders, concurrent saves. |
 | `src/git/proptest_tests.rs`, `src/git/author_tests.rs` | Parsers that never panic: git versions, short OIDs, failure classification, the graph log and its co-author trailers. |

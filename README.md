@@ -227,10 +227,10 @@ as `2.15.0-rc0` does not meet the 2.15.0 floor; vendor suffixes
   `/usr/local/bin` are appended when they exist. Launching the app from a hook
   cannot redirect it to another repository, choose `core.sshCommand`, or run a
   planted `git-remote-*`;
-- stdout and stderr are capped at 8 MiB. `git --version` is killed after
-  250 ms, reads after 60 s, and fetch, pull or a switch after 3 minutes. On
-  Linux and macOS the limit signals the whole process group, so a helper git
-  spawned does not keep the pipe open;
+- stdout or stderr over 8 MiB is an error, never a cut answer. `git --version`
+  is killed after 250 ms, reads after 60 s, and fetch, pull or a switch after
+  3 minutes. On Linux and macOS the limit signals the whole process group, so
+  a helper git spawned does not keep the pipe open;
 - on Windows the process is created with `CREATE_NO_WINDOW` so no console
   flashes.
 
@@ -376,7 +376,8 @@ to write those notes and cut a release is in
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, a diff
-  shows its first 50,000 lines, and a commit message is cut at 16 KiB.
+  shows its first 50,000 lines (a patch over 8 MiB shows an error instead),
+  and a commit message is cut at 16 KiB.
 - A co-author is not looked up on the GitHub API by a commit of their own
   (the API names commit authors only). They still get a picture from a
   no-reply address, the Cursor Agent account, Gravatar, or an address the
