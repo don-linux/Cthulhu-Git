@@ -137,6 +137,32 @@ fn override_takes_priority_over_path() {
 }
 
 /// (what the pinned git answers, the error discovery returns).
+/// A git that does not run is named with its error: it is not missing. One
+/// that is too old says more, so that goes first.
+#[test]
+fn a_git_that_does_not_run_is_named() {
+    let tmp = temp();
+    let broken_dir = tmp.path().join("broken");
+    let old_dir = tmp.path().join("old");
+    let broken = fake(&broken_dir, "git", "broken");
+    fake(&old_dir, "git", "2.14.1");
+
+    let error = discover_with(&inputs(&[&broken_dir], Vec::new())).expect_err("only a broken git");
+    assert!(
+        matches!(&error, GitError::Broken(path, _) if *path == broken),
+        "{error:?}"
+    );
+    let named = format!(
+        "Git at {} could not be used: git --version failed",
+        broken.display()
+    );
+    assert!(error.to_string().starts_with(&named), "{error}");
+
+    let error = discover_with(&inputs(&[&broken_dir, &old_dir], Vec::new()))
+        .expect_err("a broken git and an old one");
+    assert!(matches!(error, GitError::TooOld(_)), "{error:?}");
+}
+
 #[test]
 fn an_override_without_a_usable_version_is_rejected() {
     type Expected = fn(&GitError) -> bool;
@@ -340,11 +366,11 @@ fn a_timed_out_version_probe_stops_its_setsid_grandchild() {
         Ok(Err(GitError::TimedOut { .. })) => {}
         Ok(Err(other)) => panic!("an override that calls setsid must time out, got {other:?}"),
         Ok(Ok(git)) => panic!(
-            "FINDING: CTHULHU_GIT whose --version calls setsid returned a version ({}); the probe budget is 250ms",
+            "FINDING: CTHULHU_GIT whose --version calls setsid returned a version ({}); the probe budget is 1s",
             git.version.raw
         ),
         Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-            "FINDING: setsid grandchild kept discovery running after 5s; the probe timeout is 250ms"
+            "FINDING: setsid grandchild kept discovery running after 5s; the probe timeout is 1s"
         ),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             panic!("discovery thread ended without a result");
@@ -411,7 +437,7 @@ fn a_silent_git_on_path_is_skipped_for_the_next_one() {
         let _ = tx.send(discover_with(&inputs).map(|git| git.path));
     });
     // `tmp` stays here so the sleeper pid file is not deleted before the assert.
-    // The probe budget is 250ms. Five seconds leaves room for `/bin/ps` while
+    // The probe budget is 1s. Five seconds leaves room for `/bin/ps` while
     // the timed-out candidate is reaped.
 
     match rx.recv_timeout(Duration::from_secs(5)) {
@@ -424,7 +450,7 @@ fn a_silent_git_on_path_is_skipped_for_the_next_one() {
         }
         Ok(Err(error)) => panic!("discover_with failed: {error}"),
         Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-            "discover_with still running after 5s while probing a git --version that sleeps; the probe budget is 250ms and a later candidate is good"
+            "discover_with still running after 5s while probing a git --version that sleeps; the probe budget is 1s and a later candidate is good"
         ),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             panic!("discover thread exited without a result");

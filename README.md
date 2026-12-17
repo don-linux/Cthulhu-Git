@@ -179,11 +179,11 @@ headless.
 
 **Finding Git** (`discover.rs`). The first candidate that exists, is
 executable and answers `git --version` with 2.15+ wins. A candidate that fails
-does not stop the search. Each `git --version` must answer within a quarter of
-a second: a searched candidate that does not is skipped, and when no
-candidate works the error says Git did not answer in time. A pre-release such
-as `2.15.0-rc0` does not meet the 2.15.0 floor; vendor suffixes
-(`.windows.1`, `.vfs`, Apple Git) do.
+does not stop the search. Each `git --version` must answer within a second: a
+searched candidate that does not is skipped, and when no candidate works the
+error says Git did not answer in time, or names the Git that failed. A
+pre-release such as `2.15.0-rc0` does not meet the 2.15.0 floor; vendor
+suffixes (`.windows.1`, `.vfs`, Apple Git) do.
 
 1. `CTHULHU_GIT`, if set, and then nothing else is searched. If it does not
    point to an executable file, or that git does not answer in time, that is
@@ -230,7 +230,7 @@ as `2.15.0-rc0` does not meet the 2.15.0 floor; vendor suffixes
   cannot redirect it to another repository, choose `core.sshCommand`, or run a
   planted `git-remote-*`;
 - stdout or stderr over 8 MiB is an error, never a cut answer. `git --version`
-  is killed after 250 ms, reads after 60 s, and fetch, pull or a switch after
+  is killed after 1 s, reads after 60 s, and fetch, pull or a switch after
   3 minutes. On Linux and macOS the limit signals the whole process group, so
   a helper git spawned does not keep the pipe open;
 - on Windows the process is created with `CREATE_NO_WINDOW` so no console
@@ -395,7 +395,7 @@ to write those notes and cut a release is in
   downloads.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
-  after 250 ms). Fetch, pull and a switch are killed after 3 minutes. The
+  after 1 second). Fetch, pull and a switch are killed after 3 minutes. The
   window stays responsive, but that command still fails.
 - A deleted repository stays in the recent list until the × on its card takes
   it off: a disk that is not mounted is not a deleted repository. Opening it

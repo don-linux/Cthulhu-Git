@@ -85,6 +85,7 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
     let candidates = find_git_in(inputs);
     let mut too_old = None;
     let mut silent = Vec::new();
+    let mut broken = None;
 
     for candidate in &candidates.existing {
         match Git::probe(candidate) {
@@ -93,14 +94,17 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
                 too_old.get_or_insert(git.version);
             }
             Err(GitError::TimedOut { .. }) => silent.push(candidate.clone()),
-            Err(_) => {}
+            Err(error) => {
+                broken.get_or_insert((candidate.clone(), error));
+            }
         }
     }
 
-    Err(match too_old {
+    Err(match (too_old, broken) {
         _ if !silent.is_empty() => GitError::NoAnswer(silent),
-        Some(version) => GitError::TooOld(version),
-        None => GitError::NotFound {
+        (Some(version), _) => GitError::TooOld(version),
+        (None, Some((path, error))) => GitError::Broken(path, Box::new(error)),
+        (None, None) => GitError::NotFound {
             tried: candidates.searched,
         },
     })

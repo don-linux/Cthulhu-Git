@@ -45,8 +45,9 @@ pub fn env_names_match(left: &str, right: &str) -> bool {
 }
 
 /// `git --version` should be nearly instant. A candidate that does not answer
-/// is skipped so one hung executable cannot hide a later, working git.
-const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+/// is skipped so one hung executable cannot hide a later, working git. Every
+/// action asks again, so the limit leaves room for a loaded machine.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Bound for every other git invocation, so a stalled filesystem cannot pin
 /// the worker forever. Long enough for a large local history.
@@ -92,6 +93,10 @@ pub enum GitError {
         path_list(.0)
     )]
     NoAnswer(Vec<PathBuf>),
+    /// Git is there and does not run: a missing library, or the macOS stub
+    /// without the developer tools. Installing Git again may not fix it.
+    #[error("Git at {path} could not be used: {1}", path = display_path(.0))]
+    Broken(PathBuf, #[source] Box<GitError>),
     #[error("CTHULHU_GIT is set to {path}, which is not an executable file.", path = display_path(.0))]
     BadOverride(PathBuf),
     #[error(
@@ -121,13 +126,13 @@ pub enum GitError {
     UnsafeRepository(PathBuf),
     #[error("Could not run git: {0}")]
     Spawn(#[source] io::Error),
-    #[error("`{command}` failed (timed out): git exceeded the time limit")]
+    #[error("{command} failed (timed out): git exceeded the time limit")]
     TimedOut { command: String, limit: Duration },
-    #[error("`{command}` failed (output limit): git output exceeded the limit")]
+    #[error("{command} failed (output limit): git output exceeded the limit")]
     OutputLimit { command: String },
-    #[error("`{command}` failed (rejected): {stderr}")]
+    #[error("{command} failed (rejected): {stderr}")]
     Rejected { command: String, stderr: String },
-    #[error("`{command}` failed ({status}){suffix}", suffix = stderr_suffix(stderr))]
+    #[error("{command} failed ({status}){suffix}", suffix = stderr_suffix(stderr))]
     Command {
         command: String,
         status: ExitStatus,
@@ -1147,7 +1152,7 @@ pub(super) mod tests {
             );
             assert_eq!(
                 error.to_string(),
-                format!("`git status --porcelain=v2` failed ({status}){suffix}"),
+                format!("git status --porcelain=v2 failed ({status}){suffix}"),
                 "{case:?}"
             );
         }
