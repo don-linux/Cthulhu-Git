@@ -300,10 +300,11 @@ impl GitHubAuth {
                         changes.push(Change::InKeychain(false));
                         self.notice = Some(Notice::Info("The token was removed.".to_owned()));
                     }
-                    // No token was ever saved, so there was none to delete.
-                    Err(TokenError::Unavailable(_))
-                        if self.stored == (Stored::Session { older: false }) =>
-                    {
+                    // No token was ever saved, so there was none to delete,
+                    // whatever the keychain says: a save that failed or timed
+                    // out left nothing there (the keychain worker undoes a
+                    // write that lands late).
+                    Err(_) if self.stored == (Stored::Session { older: false }) => {
                         self.stored = Stored::None;
                         self.notice = Some(Notice::Info("The token was removed.".to_owned()));
                     }
@@ -577,6 +578,13 @@ pub(crate) mod tests {
                 "never saved: no keychain took it",
                 Stored::Session { older: false },
                 Err(unavailable.clone()),
+                Stored::None,
+                removed.clone(),
+            ),
+            (
+                "never saved, and the keychain is locked",
+                Stored::Session { older: false },
+                Err(locked.clone()),
                 Stored::None,
                 removed,
             ),

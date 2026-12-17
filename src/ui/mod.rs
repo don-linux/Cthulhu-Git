@@ -1175,6 +1175,7 @@ impl CthulhuApp {
         if repo.view_id != job.view_id {
             return;
         }
+        let read_again = outcome.refreshed.is_some();
         let read_error = match outcome.refreshed {
             Some(Ok(refreshed)) => {
                 let head_before = repo.info.head.clone();
@@ -1207,8 +1208,10 @@ impl CthulhuApp {
             Err(error) => Some(error.to_string()),
             Ok(warning) => warning,
         };
-        // A reload is nothing but the read.
+        // A reload is nothing but the read. A command that never got to read
+        // the repository again leaves what the last read said.
         let (said, unread) = match job.kind {
+            Some(_) if !read_again => (said, repo.read_failure.clone()),
             Some(_) => (said, read_error),
             None => (None, said.or(read_error)),
         };
@@ -1940,11 +1943,18 @@ mod settings_load_tests {
                 vec![EARLIER, WARNING, &other_says],
             ),
             (
+                "a fetch whose worker stops before it reads",
+                fetch,
+                Err(JobError::Stopped(STOPPED)),
+                None,
+                vec![EARLIER, WARNING, STOPPED, &other_says],
+            ),
+            (
                 "a reload works again",
                 None,
                 Ok(None),
                 reads(),
-                vec![EARLIER, WARNING],
+                vec![EARLIER, WARNING, STOPPED],
             ),
         ];
         let mut app = app_for_save(Settings::default(), None, None);
