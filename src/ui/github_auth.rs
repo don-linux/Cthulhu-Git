@@ -19,10 +19,13 @@ pub fn token_field_id() -> Id {
     Id::unique("settings-github-token")
 }
 
-/// Where the token in use lives.
+/// Where the token lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stored {
     None,
+    /// The settings say the keychain holds one, and it has not given it: the
+    /// read is running, or it failed.
+    Unread,
     Keychain,
     /// No keychain could take it: it is forgotten when the app closes.
     Session,
@@ -131,6 +134,7 @@ impl GitHubAuth {
 
     /// Reads the token saved by an earlier session.
     pub fn load(&mut self, ctx: &Context) {
+        self.stored = Stored::Unread;
         let keychain = Arc::clone(&self.keychain);
         self.run(ctx, move || Outcome::Loaded(keychain.load()));
     }
@@ -236,6 +240,7 @@ impl GitHubAuth {
                 changes.push(Change::Token(Some(token)));
             }
             Outcome::Loaded(Ok(None)) => {
+                self.stored = Stored::None;
                 self.notice = Some(Notice::Info(
                     "The saved token is no longer in the keychain.".to_owned(),
                 ));
@@ -363,6 +368,30 @@ pub(crate) mod tests {
             }
         }
         Keychain::new(Memory::default())
+    }
+
+    /// A keychain with fixed answers to a read and to a delete.
+    pub(crate) fn keychain_that_answers(
+        read: Result<Option<&'static str>, TokenError>,
+        delete: Result<(), TokenError>,
+    ) -> Keychain {
+        struct Fixed(
+            Result<Option<&'static str>, TokenError>,
+            Result<(), TokenError>,
+        );
+        impl SecretStore for Fixed {
+            fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
+                let token = self.0.clone()?;
+                Ok(token.map(|token| Zeroizing::new(token.to_owned())))
+            }
+            fn set(&mut self, _: &str) -> Result<(), TokenError> {
+                Ok(())
+            }
+            fn delete(&mut self) -> Result<(), TokenError> {
+                self.1.clone()
+            }
+        }
+        Keychain::new(Fixed(read, delete))
     }
 
     pub(crate) fn offline() -> GitHubAuth {
@@ -537,6 +566,29 @@ pub(crate) mod tests {
             );
             assert_eq!(auth.stored(), stored, "{case:?}");
             assert_eq!(auth.notice(), Some(&notice), "{case:?}");
+        }
+    }
+
+    /// A keychain that does not answer is not an empty one. (what it answers,
+    /// where the token is after the read)
+    #[test]
+    fn a_saved_token_the_keychain_does_not_give_is_unread() {
+        let ctx = Context::default();
+        for case @ (answer, stored) in &[
+            (Ok(Some(TOKEN)), Stored::Keychain),
+            (Ok(None), Stored::None),
+            (Err(TokenError::Locked("locked".to_owned())), Stored::Unread),
+        ] {
+            let keychain = keychain_that_answers(answer.clone(), Ok(()));
+            let mut auth = GitHubAuth::new(Arc::new(Offline), |_| None, keychain);
+            auth.load(&ctx);
+            assert_eq!(auth.stored(), Stored::Unread, "{case:?}: while it reads");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while auth.busy() && Instant::now() < deadline {
+                auth.poll(&ctx);
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(auth.stored(), *stored, "{case:?}: {:?}", auth.notice());
         }
     }
 

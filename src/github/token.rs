@@ -87,9 +87,9 @@ pub enum TokenError {
     GhFailed(String),
     #[error("GitHub CLI did not answer in time.")]
     GhTimedOut,
-    #[error("GitHub CLI is not signed in to github.com (run: gh auth login).")]
-    GhNotSignedIn,
-    #[error("GitHub CLI did not print a token.")]
+    /// Not signed in, too old for `gh auth token`, or its own keychain
+    /// failed: gh says which on stderr, which is not read.
+    #[error("GitHub CLI gave no token. Sign in with gh auth login, or update gh.")]
     GhNoToken,
 }
 
@@ -445,7 +445,7 @@ pub fn token_from_env(
 pub fn gh_cli_token(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Token, TokenError> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let gh = find_gh(env, &cwd).ok_or(TokenError::GhNotFound)?;
-    let output = run_with_timeout(
+    let mut bytes = run_with_timeout(
         #[expect(
             clippy::disallowed_methods,
             reason = "this program is not git; repository commands are built in git::exec"
@@ -456,15 +456,10 @@ pub fn gh_cli_token(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<
             .env("NO_COLOR", "1"),
         GH_TIMEOUT,
     )?;
-    let mut bytes = output.1;
-    let signed_in = output.0;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     let token = Token::parse(&text);
     text.zeroize();
     bytes.zeroize();
-    if !signed_in {
-        return Err(TokenError::GhNotSignedIn);
-    }
     token.ok_or(TokenError::GhNoToken)
 }
 
@@ -513,11 +508,9 @@ fn find_gh(env: impl Fn(&str) -> Option<std::ffi::OsString>, cwd: &Path) -> Opti
         .find(|path| crate::git::is_executable(path))
 }
 
-/// `(success, stdout)`. The child is killed when it runs past `timeout`.
-fn run_with_timeout(
-    command: &mut Command,
-    timeout: Duration,
-) -> Result<(bool, Vec<u8>), TokenError> {
+/// The stdout of a child that succeeded, empty for one that failed. The child
+/// is killed when it runs past `timeout`.
+fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, TokenError> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -571,7 +564,7 @@ fn run_with_timeout(
     // A failed gh has no token to read. Waiting for its stdout is what pinned
     // the import when a grandchild kept the pipe open.
     if !success {
-        return Ok((false, Vec::new()));
+        return Ok(Vec::new());
     }
     let mut stdout = match receiver.recv_timeout(timeout.saturating_sub(started.elapsed())) {
         Ok(bytes) => bytes,
@@ -580,7 +573,7 @@ fn run_with_timeout(
     };
     // Move the bytes out. `stdout`'s drop still wipes the wrapper; `gh_cli_token`
     // wipes this copy after parsing.
-    Ok((true, std::mem::take(&mut *stdout)))
+    Ok(std::mem::take(&mut *stdout))
 }
 
 /// Allocated before the read. `Vec::new()` grows by reallocating, and the
@@ -733,9 +726,8 @@ mod tests {
             answers.args(["-c", "printf ghp_abcdefghijklmnopqrstuvwxyz"]);
             (hung, answers)
         };
-        let result = within_hang_limit(move || {
-            run_with_timeout(&mut hung, Duration::from_millis(500)).map(|(ok, _)| ok)
-        });
+        let result =
+            within_hang_limit(move || run_with_timeout(&mut hung, Duration::from_millis(500)));
         assert_eq!(result, Err(TokenError::GhTimedOut));
         #[cfg(unix)]
         {
@@ -748,16 +740,36 @@ mod tests {
             );
         }
 
-        let (ok, out) = within_hang_limit(move || {
+        let out = within_hang_limit(move || {
             run_with_timeout(&mut answers, Duration::from_secs(5)).expect("ran")
         });
-        assert!(ok);
         assert_eq!(out.trim_ascii_end(), b"ghp_abcdefghijklmnopqrstuvwxyz");
         assert!(
             out.capacity() >= GH_OUTPUT_CAP,
             "gh's output went to a buffer that can grow: {}",
             out.capacity()
         );
+    }
+
+    /// A gh that fails gives no token, whatever it printed.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_gh_that_succeeds_gives_a_token() {
+        const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz";
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        // (what gh prints, its exit code, whether that is a token)
+        let cases = [(TOKEN, 0, true), (TOKEN, 1, false), ("", 0, false)];
+        for case @ (printed, code, given) in cases {
+            let gh = dir.path().join("gh");
+            let script = format!("#!/bin/sh\nprintf '%s' '{printed}'\nexit {code}\n");
+            crate::git::test_executable::write_executable(&gh, &script);
+            let path = dir.path().as_os_str().to_owned();
+            let answer = gh_cli_token(|name| (name == "PATH").then(|| path.clone()));
+            let expected = given
+                .then(|| Token::new(TOKEN))
+                .ok_or(TokenError::GhNoToken);
+            assert_eq!(answer, expected, "{case:?}");
+        }
     }
 
     /// gh exits while a grandchild that left its process group still holds

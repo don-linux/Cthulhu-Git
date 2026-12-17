@@ -13,9 +13,10 @@
 //! The History page turns author avatars on or off. The GitHub Auth page
 //! holds the optional read-only token.
 
+use std::cmp::Reverse;
 use std::path::Path;
 
-use cthulhu_git::github::{ApiStatus, TOKEN_TEMPLATE_URL};
+use cthulhu_git::github::{ApiStatus, RateLimit, TOKEN_TEMPLATE_URL};
 use cthulhu_git::settings::{HistoryColumns, sanitize_font_name};
 use eframe::egui::{
     self, Align, Button, Color32, CursorIcon, FontId, Frame, Id, Key, Label, Layout, Margin,
@@ -600,8 +601,35 @@ const POSSIBLE_LATER: [(&str, &str); 5] = [
 
 /// The green account line. Hidden once GitHub has rejected the token, so
 /// "Connected as" does not stay above the rejection.
-fn connected_login(login: Option<&str>, token_rejected: bool) -> Option<&str> {
-    login.filter(|_| !token_rejected)
+fn account_line(
+    login: Option<&str>,
+    checked: Option<RateLimit>,
+    api: &ApiStatus,
+    now: u64,
+) -> Option<String> {
+    let login = login.filter(|_| !api.token_rejected)?;
+    let left = requests_left(checked, api.rate, now).map_or_default(|(remaining, limit)| {
+        format!(" · {remaining}/{limit} requests left this hour")
+    });
+    Some(format!("Connected as {login}{left}"))
+}
+
+/// What the newer of two answers says: the one of the check, or the one of
+/// the last avatar lookup. GitHub counts down until the hour ends, so it is
+/// the one whose hour ends later, or the lower count. Once that hour is over
+/// every request is back.
+fn requests_left(
+    checked: Option<RateLimit>,
+    lookup: Option<RateLimit>,
+    now: u64,
+) -> Option<(u32, u32)> {
+    let (reset_at, Reverse(remaining), limit) = [checked, lookup]
+        .into_iter()
+        .flatten()
+        .filter_map(|rate| Some((rate.reset_at, Reverse(rate.remaining?), rate.limit?)))
+        .max()?;
+    let over = reset_at.is_some_and(|reset_at| reset_at <= now);
+    Some((if over { limit } else { remaining }, limit))
 }
 
 /// Whole minutes until the API is asked again, rounded up so the notice
@@ -691,22 +719,14 @@ fn github_page(
         section_title(ui, palette, "Status");
         let stored = match github.stored() {
             Stored::None => "No token. Public repositories only.",
+            Stored::Unread => "A token is saved, but the keychain has not given it yet.",
             Stored::Keychain => "Token saved in the system keychain.",
             Stored::Session => "Token used for this session only; it is not saved.",
         };
         body(ui, palette, stored);
-        if let Some(login) = connected_login(github.user(), api.token_rejected) {
-            let limit = github
-                .rate()
-                .and_then(|rate| Some((rate.remaining?, rate.limit?)))
-                .map_or_default(|(remaining, limit)| {
-                    format!(" · {remaining}/{limit} requests left this hour")
-                });
-            colored(
-                ui,
-                &format!("Connected as {login}{limit}"),
-                palette.diff_added,
-            );
+        let now = super::now_unix();
+        if let Some(line) = account_line(github.user(), github.rate(), api, now) {
+            colored(ui, &line, palette.diff_added);
         }
         if api.token_rejected {
             colored(
@@ -715,7 +735,6 @@ fn github_page(
                 palette.warning,
             );
         }
-        let now = super::now_unix();
         if let Some(minutes) = api.paused_until.and_then(|until| pause_minutes(until, now)) {
             colored(
                 ui,
@@ -740,7 +759,10 @@ fn github_page(
             {
                 github.verify(ui.ctx());
             }
-            if text_button(ui, "Remove token", !busy && github.has_token()).clicked() {
+            // Without the token in hand too: a delete that failed, or a
+            // keychain that did not answer, leaves one to remove.
+            let removable = github.stored() != Stored::None;
+            if text_button(ui, "Remove token", !busy && removable).clicked() {
                 github.remove(ui.ctx());
             }
         });
@@ -978,15 +1000,92 @@ mod tests {
     };
 
     use super::{
-        Terminal, connected_login, fonts, pause_minutes, shell_preview, stale_font, stale_terminal,
-        terminal, theme,
+        ApiStatus, RateLimit, Terminal, account_line, fonts, pause_minutes, shell_preview,
+        stale_font, stale_terminal, terminal, theme,
     };
 
+    /// The line names the account while the token works, with the requests
+    /// left by the newer answer: the check's or the last avatar lookup's.
     #[test]
-    fn a_rejected_token_is_no_longer_connected() {
-        assert_eq!(connected_login(Some("cthulhu"), false), Some("cthulhu"));
-        assert_eq!(connected_login(Some("cthulhu"), true), None);
-        assert_eq!(connected_login(None, false), None);
+    fn the_account_line_follows_the_token_and_the_newest_count() {
+        const NOW: u64 = 1_800_000_000;
+        let rate = |remaining, reset_at| {
+            Some(RateLimit {
+                limit: Some(5000),
+                remaining: Some(remaining),
+                reset_at: Some(reset_at),
+            })
+        };
+        let (this_hour, last_hour) = (NOW + 900, NOW - 900);
+        let left = |count: u32| format!("Connected as ada · {count}/5000 requests left this hour");
+        // (case, login, the check's answer, the last lookup's, rejected, line)
+        let cases = [
+            ("no account", None, rate(4999, this_hour), None, false, None),
+            (
+                "rejected",
+                Some("ada"),
+                rate(4999, this_hour),
+                None,
+                true,
+                None,
+            ),
+            (
+                "no count",
+                Some("ada"),
+                None,
+                None,
+                false,
+                Some("Connected as ada".to_owned()),
+            ),
+            (
+                "only the check",
+                Some("ada"),
+                rate(4999, this_hour),
+                None,
+                false,
+                Some(left(4999)),
+            ),
+            (
+                "a lookup after it",
+                Some("ada"),
+                rate(4999, this_hour),
+                rate(4210, this_hour),
+                false,
+                Some(left(4210)),
+            ),
+            (
+                "a check after it",
+                Some("ada"),
+                rate(4100, this_hour),
+                rate(4210, this_hour),
+                false,
+                Some(left(4100)),
+            ),
+            (
+                "a lookup in the hour before",
+                Some("ada"),
+                rate(4999, this_hour),
+                rate(12, last_hour),
+                false,
+                Some(left(4999)),
+            ),
+            (
+                "the hour is over",
+                Some("ada"),
+                rate(12, last_hour),
+                None,
+                false,
+                Some(left(5000)),
+            ),
+        ];
+        for (case, login, checked, lookup, token_rejected, line) in cases {
+            let api = ApiStatus {
+                rate: lookup,
+                token_rejected,
+                paused_until: None,
+            };
+            assert_eq!(account_line(login, checked, &api, NOW), line, "{case:?}");
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use cthulhu_git::git::{GraphCommit, GraphTip, Person, layout_graph};
-use cthulhu_git::github::ApiStatus;
+use cthulhu_git::github::{ApiStatus, TokenError};
 use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::output::OutputCommand;
 use eframe::egui::{self, ColorImage};
@@ -822,7 +822,6 @@ fn github_buttons(harness: &Harness<'_, ()>) -> [bool; 5] {
     GITHUB_BUTTONS.map(|label| !harness.get_by_label(label).accesskit_node().is_disabled())
 }
 
-#[cfg(unix)]
 /// Waits for the keychain or GitHub CLI task, stepping the frames that collect it.
 fn finish_github_task(harness: &mut Harness<'_, ()>, github: &RefCell<GitHubAuth>) {
     for _ in 0..500 {
@@ -833,6 +832,57 @@ fn finish_github_task(harness: &mut Harness<'_, ()>, github: &RefCell<GitHubAuth
         harness.step();
     }
     panic!("the GitHub task did not finish");
+}
+
+/// A keychain that fails may still hold a token: the page says so, and Remove
+/// can be pressed, again after a delete that failed.
+#[test]
+fn a_keychain_that_fails_leaves_the_token_to_be_removed() {
+    let locked = || TokenError::Locked("locked".to_owned());
+    // (case, the keychain's answer to a read, the status line)
+    let cases = [
+        (
+            "the read failed",
+            Err(locked()),
+            "A token is saved, but the keychain has not given it yet.",
+        ),
+        (
+            "the read worked",
+            Ok(Some(FAKE_TOKEN)),
+            "Token saved in the system keychain.",
+        ),
+    ];
+    for (case, read, status) in cases {
+        let keychain = super::github_auth::tests::keychain_that_answers(read, Err(locked()));
+        let mut auth = GitHubAuth::new(std::sync::Arc::new(avatars::Offline), |_| None, keychain);
+        auth.load(&egui::Context::default());
+        let (mut harness, github, _actions) = open_settings_with(
+            AboutInfo::current("2.43.0"),
+            true,
+            auth,
+            None,
+            None,
+            ApiStatus::default(),
+        );
+        click_label(&mut harness, "GitHub Auth");
+        for press in 0..2 {
+            finish_github_task(&mut harness, &github);
+            harness.run_steps(2);
+            if press == 0 {
+                assert!(
+                    harness.query_by_label(status).is_some(),
+                    "{case:?}\n{}",
+                    label_dump(&harness)
+                );
+            }
+            let remove = harness.get_by_label("Remove token");
+            assert!(
+                !remove.accesskit_node().is_disabled(),
+                "{case:?}: Remove is off after {press} presses"
+            );
+            click_label(&mut harness, "Remove token");
+        }
+    }
 }
 
 /// Import runs the first `gh` on the `PATH` it is given, and the `Use GH_TOKEN`
