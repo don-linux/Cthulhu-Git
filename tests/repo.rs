@@ -1080,6 +1080,47 @@ fn a_file_patch_holds_only_that_files_lines() {
     }
 }
 
+/// A submodule has no lines to show: its patch names it as one, whatever
+/// `diff.submodule` asks git to print.
+#[test]
+fn a_submodule_change_is_named() {
+    let repo = Fixture::init();
+    repo.write("note.txt", "note\n");
+    repo.git(&["add", "note.txt"]);
+    repo.git(&["commit", "-m", "file"]);
+    let point_at = |oid: &str, message: &str| {
+        let entry = format!("160000,{oid},module");
+        repo.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        repo.git(&["commit", "-m", message]);
+        repo.git(&["rev-parse", "HEAD"])
+    };
+    let added = point_at(&repo.git(&["rev-parse", "HEAD"]), "add a submodule");
+    let moved = point_at(&added, "move the submodule");
+    repo.git(&["rm", "-q", "--cached", "module"]);
+    repo.write("module/file.txt", "copied in\n");
+    repo.git(&["add", "module/file.txt"]);
+    repo.git(&["commit", "-m", "a folder in place of the submodule"]);
+    let replaced = repo.git(&["rev-parse", "HEAD"]);
+    let info = repo.inspect();
+
+    let cases = [
+        ("a submodule added", &added),
+        ("a submodule moved to another commit", &moved),
+        ("a submodule a folder replaced", &replaced),
+    ];
+    for format in ["short", "log", "diff"] {
+        repo.git(&["config", "diff.submodule", format]);
+        for (case, oid) in cases {
+            let diff = file_diff(&repo.git, &info.root, oid, "module", None).expect(case);
+            assert_eq!(
+                diff.notice.as_deref(),
+                Some("Submodule update."),
+                "{case:?} with diff.submodule={format}"
+            );
+        }
+    }
+}
+
 fn is_local_stamp(stamp: &str) -> bool {
     let bytes = stamp.as_bytes();
     bytes.len() == 16

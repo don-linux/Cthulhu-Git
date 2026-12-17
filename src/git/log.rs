@@ -636,7 +636,8 @@ const NOTICE_NOT_UTF8: &str =
 /// otherwise runs the repository's textconv and external diff commands.
 /// `-M`, as in [`commit_hover`], pairs a rename the list shows into one
 /// patch whatever `diff.renames` says. `--root` keeps a root commit's patch
-/// under `log.showRoot=false`.
+/// under `log.showRoot=false`. `--submodule=short` prints the mode line that
+/// names a submodule whatever `diff.submodule` says.
 pub fn file_diff(
     git: &Git,
     root: &Path,
@@ -678,6 +679,7 @@ pub fn file_diff(
         "--no-color",
         "--no-textconv",
         "--no-ext-diff",
+        "--submodule=short",
         "--format=",
         "-M",
         "-m",
@@ -688,7 +690,12 @@ pub fn file_diff(
         "--",
     ];
     args.extend(specs.iter().map(String::as_str));
-    let output = git.require_ok(root, &args)?;
+    let mut output = git.require_ok(root, &args)?;
+    // Excluding what is under a submodule's path also hides the submodule.
+    if output.stdout.is_empty() {
+        args.retain(|arg| !arg.starts_with(":(exclude"));
+        output = git.require_ok(root, &args)?;
+    }
     // Git listed the name lossy. That name matches no file, so `git show`
     // prints nothing and the view would say there are no line changes.
     if output.stdout.is_empty() && path.contains(char::REPLACEMENT_CHARACTER) {
