@@ -188,13 +188,6 @@ impl HoverCache {
     pub(super) fn request(&mut self, oid: &str) {
         self.want(oid.to_owned(), ());
     }
-
-    /// Stores a finished read so a test can draw the sidebar without `git show`.
-    #[cfg(test)]
-    pub(super) fn store_ready(&mut self, hover: CommitHover) {
-        let oid = hover.oid.clone();
-        self.insert(oid, State::Ready(Box::new(hover)));
-    }
 }
 
 /// What the card needs besides the row.

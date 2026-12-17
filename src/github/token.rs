@@ -753,6 +753,11 @@ mod tests {
         });
         assert!(ok);
         assert_eq!(out.trim_ascii_end(), b"ghp_abcdefghijklmnopqrstuvwxyz");
+        assert!(
+            out.capacity() >= GH_OUTPUT_CAP,
+            "gh's output went to a buffer that can grow: {}",
+            out.capacity()
+        );
     }
 
     /// gh exits while a grandchild that left its process group still holds
@@ -790,7 +795,7 @@ mod tests {
         assert_eq!(
             result
                 .expect("the wait was pinned by the grandchild")
-                .expect_err("timed out"),
+                .expect_err("gh's answer came back although a grandchild still held stdout"),
             TokenError::GhTimedOut
         );
     }

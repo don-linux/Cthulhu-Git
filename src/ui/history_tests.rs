@@ -24,6 +24,7 @@ use super::fonts::{FontService, UI_FACES};
 use super::repo_view::{self, ViewState};
 use super::test_support::{
     FixtureCommit, bar_buttons, describe_action, describe_actions, opened, opened_graph,
+    store_diff, store_hover,
 };
 use super::theme;
 use super::{Action, OpenedRepo, changes};
@@ -2285,7 +2286,8 @@ fn open_planted_changes(repo: &mut OpenedRepo, oid: &str) {
         insertions: Some(1),
         deletions: Some(0),
     };
-    repo.diffs.store_ready(
+    store_diff(
+        repo,
         oid,
         &file.path,
         FileDiff {
@@ -2408,21 +2410,24 @@ fn selected_commit_shows_the_hover_details() {
         .unwrap()
         .as_secs()
         .cast_signed();
-    repo.hover.store_ready(CommitHover {
-        oid: NEWER.to_owned(),
-        author: person("Ada Lovelace", "ada@example.invalid"),
-        co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
-        authored_unix: now,
-        authored_at: "2024-05-01 09:30".to_owned(),
-        message: "newer estuary note\n\nFixes #12".to_owned(),
-        files: Vec::new(),
-        stats: Some(CommitStats {
-            files: 2,
-            insertions: 4,
-            deletions: 1,
-        }),
-        tags: Vec::new(),
-    });
+    store_hover(
+        &mut repo,
+        CommitHover {
+            oid: NEWER.to_owned(),
+            author: person("Ada Lovelace", "ada@example.invalid"),
+            co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
+            authored_unix: now,
+            authored_at: "2024-05-01 09:30".to_owned(),
+            message: "newer estuary note\n\nFixes #12".to_owned(),
+            files: Vec::new(),
+            stats: Some(CommitStats {
+                files: 2,
+                insertions: 4,
+                deletions: 1,
+            }),
+            tags: Vec::new(),
+        },
+    );
     let mut harness = history_window(repo, true);
     select_newer(&mut harness);
     harness.get_by_label("just now · 2024-05-01 09:30");
@@ -2596,17 +2601,20 @@ fn clicking_the_author_card_hash_copies_it() {
         let mut repo = two_commits();
         repo.github = Some(ada_notes());
         if let Some(message) = message {
-            repo.hover.store_ready(CommitHover {
-                oid: OLDER.to_owned(),
-                author: person("Ada Lovelace", "ada@example.invalid"),
-                co_authors,
-                authored_unix: 1_700_000_000,
-                authored_at: "2024-05-01 09:30".to_owned(),
-                message,
-                files: Vec::new(),
-                stats: None,
-                tags,
-            });
+            store_hover(
+                &mut repo,
+                CommitHover {
+                    oid: OLDER.to_owned(),
+                    author: person("Ada Lovelace", "ada@example.invalid"),
+                    co_authors,
+                    authored_unix: 1_700_000_000,
+                    authored_at: "2024-05-01 09:30".to_owned(),
+                    message,
+                    files: Vec::new(),
+                    stats: None,
+                    tags,
+                },
+            );
         }
         let mut harness = history_window(repo, false);
         let message = harness.get_by_label("older estuary note").rect();
@@ -2661,27 +2669,31 @@ fn clicking_the_author_card_hash_copies_it() {
 fn estuary_commit() -> OpenedRepo {
     let mut repo = one_commit("field notes from the estuary");
     let oid = repo.latest.as_ref().expect("commit").oid.clone();
-    repo.hover.store_ready(CommitHover {
-        oid: oid.clone(),
-        author: person("Ada Lovelace", "ada@example.invalid"),
-        co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
-        authored_unix: 1_700_000_000,
-        authored_at: "2024-05-01 09:30".to_owned(),
-        message: "field notes from the estuary\n\nFixes #12".to_owned(),
-        files: vec![CommitFile {
-            path: "notes/seal.txt".to_owned(),
-            previous: Some("notes/old-seal.txt".to_owned()),
-            insertions: Some(1),
-            deletions: Some(1),
-        }],
-        stats: Some(CommitStats {
-            files: 1,
-            insertions: 1,
-            deletions: 1,
-        }),
-        tags: vec!["v1,0".to_owned()],
-    });
-    repo.diffs.store_ready(
+    store_hover(
+        &mut repo,
+        CommitHover {
+            oid: oid.clone(),
+            author: person("Ada Lovelace", "ada@example.invalid"),
+            co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
+            authored_unix: 1_700_000_000,
+            authored_at: "2024-05-01 09:30".to_owned(),
+            message: "field notes from the estuary\n\nFixes #12".to_owned(),
+            files: vec![CommitFile {
+                path: "notes/seal.txt".to_owned(),
+                previous: Some("notes/old-seal.txt".to_owned()),
+                insertions: Some(1),
+                deletions: Some(1),
+            }],
+            stats: Some(CommitStats {
+                files: 1,
+                insertions: 1,
+                deletions: 1,
+            }),
+            tags: vec!["v1,0".to_owned()],
+        },
+    );
+    store_diff(
+        &mut repo,
         &oid,
         "notes/seal.txt",
         FileDiff {

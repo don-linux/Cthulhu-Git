@@ -712,7 +712,7 @@ mod tests {
         let text = fs::read_to_string(&path).expect("read");
         assert!(
             !text.contains("token\":"),
-            "no token value is stored: {text}"
+            "no field named for a token: {text}"
         );
     }
 

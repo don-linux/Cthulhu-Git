@@ -893,8 +893,8 @@ fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
     );
 }
 
-/// A clone can track a bare repository that carries its own hook. Fetch must
-/// refuse that folder instead of running the hook.
+/// A clone can carry a folder that is itself a bare repository, with its own
+/// hook. Fetch must refuse that folder instead of running the hook.
 #[cfg(unix)]
 #[test]
 fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {

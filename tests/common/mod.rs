@@ -421,7 +421,8 @@ pub fn shared_script(name: &str, body: &str) -> PathBuf {
 /// `XDG_CONFIG_HOME`, then `exec`s the real git. The client keeps both on
 /// purpose (credentials, `safe.directory`), so a test that needs a user
 /// setting puts it in the repository's config. System config is untouched:
-/// a test checks that the client drops an inherited `GIT_CONFIG_SYSTEM`.
+/// `kept_git_variables_are_ssh_and_askpass_only` (`src/git/exec.rs`) checks
+/// that the client drops an inherited `GIT_CONFIG_SYSTEM`.
 pub fn hermetic_git() -> cthulhu_git::git::Git {
     let git = cthulhu_git::git::Git::discover().expect("system git");
     if cfg!(windows) {

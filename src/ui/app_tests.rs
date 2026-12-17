@@ -558,9 +558,9 @@ fn home_reads_the_cards_again_when_it_comes_back() {
     }
 }
 
-/// While a folder opens, nothing starts a second open or a command: Home's
-/// button is off, the branch menu waits, and the settings' folder button
-/// says why.
+/// While a folder opens, nothing starts a second open or a command: the "Open
+/// repository…" button on Home is off, the branch menu waits, and the
+/// settings' folder button says why.
 #[test]
 fn an_opening_folder_holds_every_screen() {
     let config = AppSettings::new();

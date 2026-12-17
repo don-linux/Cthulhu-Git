@@ -1555,6 +1555,11 @@ mod settings_load_tests {
             let saved = Settings::load_from(&path).expect("reload");
             let notice = app.github.notice();
             assert_eq!(saved.github_token_in_keyring, after, "{case:?}: {notice:?}");
+            let text = std::fs::read_to_string(&path).expect("read the settings file");
+            assert!(
+                !text.contains("ghp_abcdefghijklmnopqrstuvwxyz"),
+                "{case:?}: the token reached settings.json"
+            );
         }
     }
 
@@ -1653,10 +1658,12 @@ mod settings_load_tests {
         fs::create_dir(&blocked).expect("dir");
         let (settings, unread) = loaded_settings(Some(Settings::load_from(&blocked)));
         assert_eq!(settings, Settings::default());
-        assert!(unread.is_some());
+        let unread = unread.expect("the reason");
+        assert!(unread.contains("Could not read settings from"), "{unread}");
 
         let (_, unread) = loaded_settings(None);
-        assert!(unread.is_some());
+        let unread = unread.expect("the reason");
+        assert!(unread.contains("settings will not be saved"), "{unread}");
     }
 
     /// The folder picked in the dialog opens; a cancelled dialog opens nothing.

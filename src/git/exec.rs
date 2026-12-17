@@ -1106,17 +1106,20 @@ pub(super) mod tests {
     #[test]
     fn other_failures_keep_command_status_and_stderr() {
         let status = status_raw(9);
-        let error = classify_failure(
-            Path::new("/repo"),
-            &["status", "--porcelain=v2"],
-            status,
-            "",
-        );
-        assert!(matches!(error, GitError::Command { .. }), "{error:?}");
-        assert_eq!(
-            error.to_string(),
-            format!("`git status --porcelain=v2` failed ({status})")
-        );
+        // (what git wrote to stderr, how the message ends)
+        for case @ (stderr, suffix) in [("", ""), ("fatal: bad config", ": fatal: bad config")] {
+            let args = ["status", "--porcelain=v2"];
+            let error = classify_failure(Path::new("/repo"), &args, status, stderr);
+            assert!(
+                matches!(error, GitError::Command { .. }),
+                "{case:?}: {error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("`git status --porcelain=v2` failed ({status}){suffix}"),
+                "{case:?}"
+            );
+        }
     }
 
     #[test]
@@ -1265,6 +1268,8 @@ pub(super) mod tests {
             "GIT_CONFIG_COUNT",
             "GIT_CONFIG_KEY_0",
             "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
             "GIT_GRAFT_FILE",
             "GIT_TRACE",
             "GIT_TRACE2",

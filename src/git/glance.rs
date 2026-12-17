@@ -127,7 +127,7 @@ fn parse_divergence(stdout: &[u8]) -> Option<Divergence> {
 mod tests {
     use super::*;
 
-    /// (`git log -1` output, the date and subject the hover shows, or `None`).
+    /// (`git log -1` output, the date and subject Home's card shows, or `None`).
     #[test]
     fn commit_glance_reads_the_date_and_the_whole_subject() {
         type Shown = Option<(&'static str, &'static str)>;

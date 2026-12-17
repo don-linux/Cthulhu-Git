@@ -43,15 +43,6 @@ impl DiffCache {
             previous.map(str::to_owned),
         );
     }
-
-    /// Stores a finished patch so a test can draw the diff without `git show`.
-    #[cfg(test)]
-    pub(super) fn store_ready(&mut self, oid: &str, path: &str, diff: FileDiff) {
-        self.insert(
-            (oid.to_owned(), path.to_owned()),
-            super::hover::State::Ready(Box::new(diff)),
-        );
-    }
 }
 
 /// The commit whose files the modal is showing.
@@ -384,6 +375,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+    use crate::ui::hover::State;
 
     #[test]
     fn a_cut_patch_shows_the_notice_and_its_lines() {
@@ -467,7 +459,8 @@ mod tests {
             let mut changes =
                 Changes::new(oid.clone(), rows.iter().map(|row| row.0.clone()).collect());
             let mut diffs = DiffCache::default();
-            diffs.store_ready(&oid, &rows[0].0.path, diff.clone());
+            let key = (oid.clone(), rows[0].0.path.clone());
+            diffs.insert(key, State::Ready(Box::new(diff.clone())));
             let mut harness = egui_kittest::Harness::builder()
                 .with_size(size)
                 .build_ui(|ui| {
@@ -524,7 +517,7 @@ mod tests {
             }],
         };
         let palette = crate::ui::theme::DEFAULT_THEME.palette;
-        let harness = egui_kittest::Harness::builder()
+        let mut harness = egui_kittest::Harness::builder()
             .with_size(Vec2::new(520.0, 400.0))
             .build_ui(|ui| paint_diff(ui, &diff, &palette));
         let shapes = &harness.output().shapes;
@@ -547,6 +540,24 @@ mod tests {
             line.width(),
             row.width()
         );
+        harness.hover_at(egui::pos2(260.0, 8.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Unknown,
+            delta: Vec2::new(-10_000.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::default(),
+        });
+        // The scroll is smoothed over a few frames.
+        harness.run_steps(10);
+        // The painted line, with its gutter, not the label under it.
+        let end_shows = harness.output().shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(shape)
+                if shape.galley.text().len() > text.len()
+                    && shape.galley.text().ends_with(&text)
+                    && shape.pos.x + shape.galley.rect.right() <= clipped.clip_rect.right())
+        });
+        assert!(end_shows, "the wheel does not reach the end of the line");
     }
 
     /// The gutter is as wide as the largest line number, old or new. A side

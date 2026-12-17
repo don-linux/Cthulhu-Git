@@ -1,9 +1,9 @@
 //! The app's git workers (opening, the history, the version probe, and the
-//! reload after the terminal) with a git the test controls. Each case runs
-//! in a child process of its own: `CTHULHU_GIT` or `PATH` names that git, and
-//! `HOME` and the XDG folders are empty, so neither the user's git config nor
-//! their shell's startup files reach it. Unix only: the fake git is a shell
-//! script.
+//! reload after the terminal). Each case runs in a child process of its own,
+//! where `HOME` and the XDG folders are empty, so neither the user's git
+//! config nor their shell's startup files reach it. Most cases name a fake
+//! git through `CTHULHU_GIT` or `PATH`; the two about the terminal run the
+//! git found on this machine. Unix only: the fake git is a shell script.
 
 use std::ffi::OsStr;
 use std::io::ErrorKind;
@@ -28,8 +28,8 @@ fn reexec(test_name: &str) -> Output {
     reexec_env(test_name, &[], false)
 }
 
-/// `clear_git_override` drops `CTHULHU_GIT` so a fake on `PATH` is the one
-/// that gets probed. Existing cases leave the override alone.
+/// `clear_git_override` drops `CTHULHU_GIT`, so the fake on `PATH` is the one
+/// that gets probed.
 fn reexec_env(test_name: &str, extra: &[(&str, &OsStr)], clear_git_override: bool) -> Output {
     let config = temp_dir("cthulhu-ui-config-");
     let home = temp_dir("cthulhu-ui-home-");
@@ -158,7 +158,7 @@ fn leaving_the_terminal_reads_what_it_changed() {
 }
 
 #[test]
-#[ignore = "helper run by leaving_the_terminal_reads_what_it_changed; a git and HOME of its own"]
+#[ignore = "helper run by leaving_the_terminal_reads_what_it_changed; a HOME of its own"]
 fn child_leaving_the_terminal_reads_what_it_changed() {
     if !spawned() {
         return;

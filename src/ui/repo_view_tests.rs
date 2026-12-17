@@ -1163,6 +1163,12 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
                 describe_actions(&actions.borrow())
             );
         }
+        // Home waits for a command, not for a folder that opens.
+        if busy {
+            button_covering(&harness, row[0]).click();
+            harness.step();
+            assert_exact(&actions.borrow(), &["Home"]);
+        }
         {
             let nodes = bottom_row_nodes(&harness);
             assert!(

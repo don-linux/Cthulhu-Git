@@ -395,8 +395,11 @@ mod tests {
         }
     }
 
+    /// `read_capped` refuses a body one byte over its limit instead of cutting
+    /// it. Only a real connection reaches `UreqTransport::get_once`, which
+    /// applies it to the body after gzip, so that call has no test.
     #[test]
-    fn bodies_are_capped_after_decompression() {
+    fn a_body_over_the_cap_is_an_error_not_a_truncation() {
         let big = vec![0u8; 10_000];
         assert_eq!(
             read_capped(&mut big.as_slice(), 10_000).map(|body| body.len()),

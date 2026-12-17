@@ -290,7 +290,7 @@ mod tests {
     use crate::ui::home::tests::idle_home;
     use crate::ui::test_support::{
         PIXELS_PER_POINT, WINDOW_SIZE, drive_settings, listed_branch, repo_at, seed_latest_hover,
-        show_repo, ui_harness,
+        show_repo, store_hover, ui_harness,
     };
     use crate::ui::theme;
 
@@ -415,17 +415,20 @@ mod tests {
             }
             seed_latest_hover(&mut repo);
             let latest = repo.latest.clone().expect("latest commit");
-            repo.hover.store_ready(cthulhu_git::git::CommitHover {
-                oid: latest.oid,
-                author: latest.author,
-                co_authors: mob.clone(),
-                authored_unix: 1_700_000_000,
-                authored_at: latest.authored_at,
-                message: "release".to_owned(),
-                files: files.clone(),
-                stats: None,
-                tags: Vec::new(),
-            });
+            store_hover(
+                &mut repo,
+                cthulhu_git::git::CommitHover {
+                    oid: latest.oid,
+                    author: latest.author,
+                    co_authors: mob.clone(),
+                    authored_unix: 1_700_000_000,
+                    authored_at: latest.authored_at,
+                    message: "release".to_owned(),
+                    files: files.clone(),
+                    stats: None,
+                    tags: Vec::new(),
+                },
+            );
             Harness::builder()
                 .with_size(egui::Vec2::new(width, 400.0))
                 .with_pixels_per_point(PIXELS_PER_POINT)

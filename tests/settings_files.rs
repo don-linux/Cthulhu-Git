@@ -322,7 +322,8 @@ fn a_read_only_folder_is_a_write_error() {
         fs::metadata(&parent).expect("meta").permissions().mode() & 0o777,
         0o555
     );
-    // Filesystem grants access despite mode 0555 (an ACL the test cannot strip).
+    // Root, or an ACL the test cannot strip, gets in despite the mode. Nothing
+    // can be checked then: the test passes without checking anything.
     let probe = fs::OpenOptions::new()
         .write(true)
         .create(true)

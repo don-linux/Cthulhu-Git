@@ -592,7 +592,8 @@ fn an_unreadable_git_folder_is_named_with_its_permission_error() {
     fs::create_dir(&sub).expect("subfolder");
     let git_dir = repo.root.join(".git");
     let _restore = ModeRestore::lock_down(&git_dir);
-    // Filesystem grants access despite mode 000.
+    // Root, or an ACL the test cannot strip, gets in despite the mode. Nothing
+    // can be checked then: the test passes without checking anything.
     if File::open(&git_dir).is_ok() {
         return;
     }

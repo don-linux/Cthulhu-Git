@@ -2453,6 +2453,8 @@ mod tests {
         assert_eq!(session_from_stat("12 (weir)d) S 1 12 42 0"), Some(42));
     }
 
+    /// Pid 1 tests the guard only when the tests run as root: for anyone else,
+    /// CI included, the kernel refuses `kill(1, 0)` too.
     #[cfg(unix)]
     #[test]
     fn should_signal_refuses_init_and_this_process() {
@@ -2982,8 +2984,10 @@ END
         }
     }
 
-    /// The child starts in the repository and is told what terminal it runs
-    /// in, whatever folder, `TERM` and `COLORTERM` the app was started with.
+    /// The child starts in the repository, not in the folder the app was
+    /// started from, and is told what terminal it runs in. A runner whose
+    /// `TERM` and `COLORTERM` already match would not notice the app stop
+    /// setting them.
     #[cfg(unix)]
     #[test]
     fn the_shell_starts_in_the_repository_with_the_terminal_name_and_true_color() {
@@ -3580,15 +3584,18 @@ END
         let view_id = Id::unique("focus test");
         let left = std::rc::Rc::new(std::cell::Cell::new(false));
         let left_ui = std::rc::Rc::clone(&left);
-        // A live shell prints the user's own prompt, which may use glyphs no test font has.
         let mut harness = egui_kittest::Harness::builder()
             .with_size(Vec2::new(640.0, 320.0))
             .with_step_dt(1.0 / 60.0)
-            .allow_missing_glyphs()
             .build_ui_state(
                 move |ui, terminal: &mut Option<Terminal>| {
                     let _ = ui.button("Above");
                     let palette = super::super::theme::DEFAULT_THEME.palette;
+                    if terminal.is_none() {
+                        let metrics = metrics(ui, ui.available_rect_before_wrap());
+                        let shell = || Ok(plain_sh());
+                        *terminal = Some(begin_shell(ui.ctx(), &cwd, &metrics, shell));
+                    }
                     if show(ui, terminal, &cwd, view_id, &palette, true) {
                         left_ui.set(true);
                     }

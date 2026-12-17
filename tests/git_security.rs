@@ -1,8 +1,8 @@
 //! The read-only git boundary.
 //!
-//! Opening a repository must not execute commands planted in that repository
-//! or in the inherited environment, must not hide the real history, and must
-//! reject unbounded or ambiguous git output. The history graph is a later
+//! Opening a repository must not execute the filters, hooks or textconv of
+//! that repository, must not hide the real history, and must reject unbounded
+//! or ambiguous git output. The history graph is a later
 //! `branch_graph` log (`--max-count`, not `log -1`) and is held to the same
 //! rules. Tests do not change this process's environment or working directory.
 //! Inherited variables are applied only to a child re-exec of this binary.
@@ -40,9 +40,9 @@ const SUGGESTION_MARK: &str = "If you trust it, run: ";
 /// The window's own limit only changes how many commits come back.
 const GRAPH_LOG_LIMIT: usize = 10;
 
-/// Cleared on every setup `git` and on the child before the hostile variables
-/// are applied, so one test cannot leak into another through the inherited
-/// environment of a helper process.
+/// Cleared on the child before the hostile variables are applied, so a
+/// variable of whoever runs the tests cannot change the case. The setup `git`
+/// is isolated by `common::isolate`.
 const CLEARED_ENV: &[&str] = &[
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_KEY_0",
@@ -525,7 +525,6 @@ fn opening_and_history_never_run_repo_hooks() {
         "post-merge",
         "post-index-change",
         "reference-transaction",
-        "fsmonitor-watchman",
     ] {
         common::write_executable(&hooks.join(name), &body);
     }

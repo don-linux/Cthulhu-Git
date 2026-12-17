@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, GraphCommit, GraphTip, Head, Person, RepoInfo, Upstream, layout_graph,
+    Branch, CommitDetail, CommitHover, FileDiff, GraphCommit, GraphTip, Head, Person, RepoInfo,
+    Upstream, layout_graph,
 };
 use cthulhu_git::github::ApiStatus;
 use cthulhu_git::settings::HistoryColumns;
@@ -20,7 +21,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use tempfile::TempDir;
 
 use super::avatars::AvatarService;
-use super::hover::HoverCache;
+use super::hover::{HoverCache, State};
 use super::repo_view;
 use super::settings::{self, AboutInfo, SettingsView};
 use super::terminal::Terminal;
@@ -513,21 +514,36 @@ pub(super) fn label_rect<State>(harness: &Harness<'_, State>, exact: &str) -> eg
         .rect()
 }
 
+/// A finished read of one commit, so its card draws without `git show`.
+pub(super) fn store_hover(repo: &mut OpenedRepo, hover: CommitHover) {
+    let read = State::Ready(Box::new(hover.clone()));
+    repo.hover.insert(hover.oid, read);
+}
+
+/// A finished patch of one file, so the diff draws without `git show`.
+pub(super) fn store_diff(repo: &mut OpenedRepo, oid: &str, path: &str, diff: FileDiff) {
+    let read = State::Ready(Box::new(diff));
+    repo.diffs.insert((oid.to_owned(), path.to_owned()), read);
+}
+
 /// The detail sidebar asks `git show` for the latest commit. A seeded hover
 /// answers that without spawning git against a missing directory.
 pub(super) fn seed_latest_hover(repo: &mut OpenedRepo) {
     let Some(latest) = repo.latest.clone() else {
         return;
     };
-    repo.hover.store_ready(cthulhu_git::git::CommitHover {
-        oid: latest.oid,
-        author: latest.author,
-        co_authors: latest.co_authors,
-        authored_unix: 1_700_000_000,
-        authored_at: latest.authored_at,
-        message: latest.message,
-        files: Vec::new(),
-        stats: None,
-        tags: Vec::new(),
-    });
+    store_hover(
+        repo,
+        CommitHover {
+            oid: latest.oid,
+            author: latest.author,
+            co_authors: latest.co_authors,
+            authored_unix: 1_700_000_000,
+            authored_at: latest.authored_at,
+            message: latest.message,
+            files: Vec::new(),
+            stats: None,
+            tags: Vec::new(),
+        },
+    );
 }
