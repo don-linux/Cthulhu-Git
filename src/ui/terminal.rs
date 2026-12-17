@@ -2510,6 +2510,11 @@ mod tests {
             "the planted sh did not run: {control}"
         );
         std::fs::remove_file(&marker).expect("reset the marker");
+        // The shell that starts instead is the login shell of whoever runs
+        // the tests. An empty home keeps their startup files out of it: a
+        // slow one outlasts the wait for the prompt.
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).expect("empty home");
 
         #[expect(
             clippy::disallowed_methods,
@@ -2524,6 +2529,8 @@ mod tests {
                 "--test-threads=1",
             ])
             .env("SHELL", "./sh")
+            .env("HOME", &home)
+            .env_remove("ZDOTDIR")
             .env("CTHULHU_TERMINAL_RELATIVE_SHELL_DIR", dir.path())
             .current_dir(dir.path())
             .output()
