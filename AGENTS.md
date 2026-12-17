@@ -103,7 +103,7 @@ change, not in the test.
     (`tests/repo.rs`, `tests/git_security.rs`);
   - a relative `CTHULHU_GIT` resolved against the start directory, and a fake
     git that starts its own session (`tests/discover.rs`);
-  - a parent `GIT_NO_LAZY_FETCH` value (`tests/macos_git_discovery.rs`);
+  - a parent `GIT_NO_LAZY_FETCH` value (`tests/git_child.rs`);
   - a relative shell path resolved against the start directory
     (`src/ui/terminal.rs`);
   - the window with a git named by `CTHULHU_GIT` or `PATH` and a `HOME` of its
@@ -141,7 +141,7 @@ change, not in the test.
 | `tests/repo.rs` | `inspect`, history, fetch, pull and switch against real temporary repositories. |
 | `tests/repo_states.rs` | Unusual repository states: worktrees, submodules, bare, shallow, SHA-256, broken `HEAD` or gitfile, odd names and subjects. |
 | `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer. |
-| `tests/macos_git_discovery.rs` | The argv and environment of a git child, the error when it cannot start, the kill when it does not end. |
+| `tests/git_child.rs` | The argv and environment of a git child, the error when it cannot start, the kill when it does not end. |
 | `tests/settings_files.rs`, `src/settings.rs` | Loading and saving settings: hostile contents, symlinks, read-only folders, concurrent saves. |
 | `src/git/proptest_tests.rs`, `src/git/author_tests.rs` | Parsers that never panic: git versions, short OIDs, failure classification, the graph log and its co-author trailers. |
 | `src/github/http.rs`, `src/github/token.rs` | The host allowlist and redirects, size caps, the keychain worker and `gh` import, and where the token may go. |

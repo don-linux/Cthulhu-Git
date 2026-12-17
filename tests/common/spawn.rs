@@ -1,6 +1,6 @@
 //! Starting a helper process from a unit test. `src/git/reap.rs` and
-//! `src/ui/terminal.rs` include this file by path: one is in the library,
-//! the other in the binary, and neither test module sees the other.
+//! `src/ui/test_support.rs` include this file by path: one is in the
+//! library, the other in the binary, and neither test module sees the other.
 
 use std::process::{Child, Command, Stdio};
 

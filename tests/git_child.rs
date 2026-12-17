@@ -1,9 +1,9 @@
 //! The argv and environment of a git child, the error when it cannot start,
 //! and the kill when it does not end.
 //!
-//! Fake executables are symlinks to a script written in the test's temp
-//! directory before anything is spawned. Each link has its own sidecar, so
-//! two tests never exec a file the other is writing.
+//! The fake git is a symlink to a script planted with `write_executable` in
+//! a temp directory of its own. A sidecar next to the link names the file
+//! where the script records `GIT_NO_LAZY_FETCH`.
 
 use std::fs;
 use std::path::PathBuf;

@@ -2,8 +2,8 @@
 //! run returns when a helper that left its group holds stderr.
 //!
 //! Every fake is a symlink to one shared shell script that prints the version
-//! stored next to the link. Writing a fresh executable per test would race with
-//! other tests forking (`ETXTBSY`), so `common::shared_script` publishes it once.
+//! stored next to the link, so a case writes only that sidecar.
+//! `common::shared_script` plants the script once.
 //! These tests never change the parent process environment or cwd: the
 //! relative-override cases re-exec a child when they must `chdir`.
 #![cfg(unix)]
@@ -311,7 +311,7 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
 }
 
 #[test]
-#[ignore = "re-exec target: setsid and sleep, started by the setsid fake git"]
+#[ignore = "helper run by the fake git of a_timed_out_version_probe_stops_its_setsid_grandchild; setsid and sleep"]
 fn harness_setsid_sleeper() {
     let Ok(path) = std::env::var(common::SETSID_PIDFILE_VAR) else {
         return;

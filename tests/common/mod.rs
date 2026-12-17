@@ -1,6 +1,7 @@
-//! Shared fixtures for the integration tests.
+//! Shared fixtures for the integration tests and the window's unit tests
+//! (`src/ui/test_support.rs` includes this file as `harness`).
 //!
-//! Each integration-test crate compiles this file on its own. A helper that
+//! Each crate that compiles this file calls a different subset. A helper that
 //! one crate does not call is not dead code in the others, so unused items
 //! are allowed here.
 //!
@@ -10,7 +11,7 @@
 
 #![expect(
     dead_code,
-    reason = "each integration-test crate compiles this file and calls a different subset"
+    reason = "each crate that compiles this file calls a different subset"
 )]
 
 use std::fs;
@@ -43,7 +44,7 @@ const KEPT_GIT_VARS: &[&str] = &[
     "GIT_ASKPASS",
 ];
 
-/// Set by the fake git in `setsid_grandchild_of_a_timed_out_git_is_dead`.
+/// Set by the fake git in `a_timed_out_version_probe_stops_its_setsid_grandchild`.
 ///
 /// The value is the pid file. The fake re-execs the discover test binary,
 /// which calls [`become_setsid_sleeper`]. macOS does not guarantee perl, and
@@ -160,7 +161,7 @@ fn run_isolated(git: &Path, scratch: &Path, cwd: &Path, args: &[&str]) {
 pub fn git_command(git: &Path, scratch: &Path, cwd: &Path) -> Command {
     #[expect(
         clippy::disallowed_methods,
-        reason = "this program is not git; repository commands are built in git::exec"
+        reason = "a fixture git under isolate(); the client's own git children are built in git::exec"
     )]
     let mut command = Command::new(git);
     command.current_dir(cwd);

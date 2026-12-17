@@ -1,4 +1,6 @@
-//! `inspect` against real temporary repositories and the system git.
+//! `inspect`, history, branches, remotes, the glance, the hover and the
+//! patch, fetch, pull and switch against real temporary repositories and the
+//! system git.
 
 #[path = "common/mod.rs"]
 mod common;

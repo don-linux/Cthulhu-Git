@@ -93,7 +93,8 @@ case "$mode" in
         exit 0
       fi
       if [ "$arg" = "--show-toplevel" ]; then
-        # 32 MiB of ASCII. Do not raise this; the bound under test is ~32 MiB.
+        # 32 MiB of ASCII, four times the client's 8 MiB cap (MAX_GIT_OUTPUT):
+        # the cap is reached while this producer still writes, and must stop it.
         dd if=/dev/zero bs=1048576 count=32 2>/dev/null | tr '\0' 'A' &
         echo $! > "$0.producer"
         wait
@@ -804,7 +805,7 @@ fn fetch_updates_the_tracking_ref_git_names_as_upstream() {
 }
 
 #[test]
-#[ignore = "spawned with a hostile environment by the inherited-env tests"]
+#[ignore = "helper run by inherited_git_variables_do_not_change_the_history; a hostile environment of its own"]
 fn child_opens_repo_under_hostile_git_variables() {
     let Ok(target) = env::var(CHILD_TARGET) else {
         return;

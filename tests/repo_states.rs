@@ -1,4 +1,5 @@
-//! Unusual repository states for `inspect`, `history`, `branch_graph`, and `switch_branch`.
+//! Unusual repository states for `inspect`, `branches`, `latest_commit`,
+//! `branch_graph` and `switch_branch`.
 //!
 //! Fixtures shell out to the system git. Author identity is set on those
 //! commands only, so the test process environment stays untouched.
