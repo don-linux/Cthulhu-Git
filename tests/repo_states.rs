@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 
 use cthulhu_git::git::{
     Branch, Git, GitError, GitVersion, GraphTip, Head, HistoryGraph, RepoInfo, SHORT_OID_LEN,
-    branch_graph, branches, inspect, latest_commit, short_oid, switch_branch,
+    branch_graph, branches, inspect, latest_commit, pull_ff_only, short_oid, switch_branch,
 };
 
 type Repo = common::TempRepo;
@@ -628,6 +628,73 @@ fn a_folder_that_may_not_be_entered_is_not_blamed_on_git() {
         matches!(&error, GitError::UnreadableFolder(path, _) if path == &root),
         "{error:?}"
     );
+}
+
+/// Git warns on stderr of an outdated setting, such as
+/// `core.fsyncObjectFiles`, in every command. A detached `HEAD` still opens.
+#[cfg(unix)]
+#[test]
+fn a_detached_head_opens_whatever_git_warns() {
+    let repo = Repo::init_named("warned");
+    repo.write("a.txt", "a\n");
+    repo.add("a.txt");
+    repo.commit_at("one", 1_000_000_000);
+    repo.git(&["checkout", "--detach"]);
+    let oid = repo.git(&["rev-parse", "HEAD"]);
+    let noisy = repo.tmp.path().join("noisy-git");
+    let real = common::sh_quote(&repo.git.path);
+    common::write_executable(
+        &noisy,
+        &format!("#!/bin/sh\necho 'warning: an outdated setting' >&2\nexec {real} \"$@\"\n"),
+    );
+    let git = Git {
+        path: noisy,
+        version: repo.git.version.clone(),
+    };
+    let info = inspect(&git, &repo.root).expect("a detached HEAD opens");
+    assert!(
+        matches!(&info.head, Head::Detached { short_oid } if oid.starts_with(short_oid)),
+        "{:?}",
+        info.head
+    );
+}
+
+/// A partial clone has only the files of the branch it checked out. A switch
+/// and a pull download the others, as they do in a terminal.
+#[test]
+fn a_partial_clone_switches_and_pulls() {
+    let origin = Repo::init_named("origin");
+    // Partial clones arrived in git 2.19; 2.30 is the oldest this was tried on.
+    if origin.git.version.numbers() < (2, 30, 0) {
+        return;
+    }
+    for (key, value) in [
+        ("uploadpack.allowFilter", "true"),
+        ("uploadpack.allowAnySHA1InWant", "true"),
+    ] {
+        origin.git(&["config", key, value]);
+    }
+    let commit = |contents: &str, date| {
+        origin.write("note.txt", contents);
+        origin.add("note.txt");
+        origin.commit_at(contents.trim(), date);
+    };
+    commit("one\n", 1_000_000_000);
+    origin.git(&["checkout", "-b", "topic"]);
+    commit("on the topic\n", 1_000_000_100);
+    origin.git(&["checkout", "main"]);
+    let clone = origin.tmp.path().join("partial");
+    let url = file_url(&origin.root);
+    let target = clone.to_str().expect("UTF-8 temp path");
+    origin.git(&["clone", "--filter=blob:none", "--", &url, target]);
+    origin.git(&["-C", target, "branch", "topic", "origin/topic"]);
+    commit("two\n", 1_000_000_200);
+
+    let note = || fs::read_to_string(clone.join("note.txt")).expect("note");
+    pull_ff_only(&origin.git, &clone).expect("pull");
+    assert_eq!(note().trim(), "two");
+    switch_branch(&origin.git, &clone, "topic").expect("switch");
+    assert_eq!(note().trim(), "on the topic");
 }
 
 #[test]

@@ -550,10 +550,11 @@ fn opening_and_history_never_run_repo_hooks() {
     );
 }
 
-/// A replace ref in the repository shows another commit in place of HEAD.
-/// The history must show the real commits.
+/// A replace ref in the repository shows another commit in place of HEAD, and
+/// a graft cuts HEAD off from its parents. The history must show the real
+/// commits.
 #[test]
-fn history_ignores_replace_refs_in_the_repository() {
+fn history_ignores_replace_refs_and_grafts_in_the_repository() {
     let fixture = Fixture::with_two_commits();
     let expected = fixture.real_history();
     let head = fixture.git(&["rev-parse", "HEAD"]);
@@ -569,6 +570,18 @@ fn history_ignores_replace_refs_in_the_repository() {
         fixture.git(&["log", "--format=%s"]),
         "EVIL-REPLACE",
         "control: git log did not use the replace ref"
+    );
+
+    fixture.git(&["replace", "-d", &head]);
+    let grafts = fixture.root.join(".git/info/grafts");
+    fs::create_dir_all(grafts.parent().expect("info folder")).expect("info folder");
+    fs::write(&grafts, format!("{head}\n")).expect("grafts");
+    let got = opened_history_lines(&fixture.git, &info);
+    assert_eq!(got, expected, "the graft hid the real commits");
+    assert_eq!(
+        fixture.git(&["rev-list", "--count", "HEAD"]),
+        "1",
+        "control: git did not use the graft"
     );
 }
 

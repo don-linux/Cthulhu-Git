@@ -155,8 +155,9 @@ fn read_head(git: &Git, root: &Path) -> Result<Head, GitError> {
         });
     }
 
-    // Detached HEAD: `symbolic-ref --quiet` exits 1 and prints nothing.
-    if symbolic.status.code() == Some(1) && symbolic.stderr.is_empty() {
+    // Detached HEAD: `symbolic-ref --quiet` exits 1. A broken one exits 128.
+    // Stderr says nothing about it: git warns there of an outdated setting.
+    if symbolic.status.code() == Some(1) {
         return detached_head(git, root);
     }
 

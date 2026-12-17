@@ -136,7 +136,6 @@ fn override_takes_priority_over_path() {
     assert_eq!(git.version.raw, "2.30.1");
 }
 
-/// (what the pinned git answers, the error discovery returns).
 /// A git that does not run is named with its error: it is not missing. One
 /// that is too old says more, so that goes first.
 #[test]
@@ -163,6 +162,7 @@ fn a_git_that_does_not_run_is_named() {
     assert!(matches!(error, GitError::TooOld(_)), "{error:?}");
 }
 
+/// (what the pinned git answers, the error discovery returns).
 #[test]
 fn an_override_without_a_usable_version_is_rejected() {
     type Expected = fn(&GitError) -> bool;

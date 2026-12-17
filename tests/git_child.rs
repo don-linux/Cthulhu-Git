@@ -24,6 +24,8 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
+#[cfg(unix)]
+use std::time::Duration;
 
 #[cfg(unix)]
 const SCRIPT: &str = r#"#!/bin/sh
@@ -70,15 +72,16 @@ fn link_fake(dir: &Path, script: &Path) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn git_no_lazy_fetch_is_set_without_overriding_a_parent_value() {
-    // (the parent's value, what a read's git sees: that value, and the
-    // protocols it may use). None may be used unless the parent turned
-    // GIT_NO_LAZY_FETCH off: git before 2.45 does not read that name.
+    // (the parent's value, what the git of a read and of a write see: that
+    // value, and the protocols it may use). A read may use none unless the
+    // parent turned GIT_NO_LAZY_FETCH off: git before 2.45 does not read that
+    // name. A write connects anyway, and a partial clone needs it to.
     for (preset, seen) in [
-        (None, "1|"),
-        (Some("keep-me"), "keep-me|"),
-        (Some("1"), "1|"),
-        (Some("0"), "0|unset"),
-        (Some("False"), "False|unset"),
+        (None, "1| unset|unset"),
+        (Some("keep-me"), "keep-me| keep-me|unset"),
+        (Some("1"), "1| 1|unset"),
+        (Some("0"), "0|unset 0|unset"),
+        (Some("False"), "False|unset False|unset"),
     ] {
         reexec_lazy(preset, seen);
     }
@@ -116,12 +119,13 @@ fn reexec_lazy(preset: Option<&str>, seen: &str) {
 #[ignore = "helper run by git_no_lazy_fetch_is_set_without_overriding_a_parent_value"]
 fn child_records_git_no_lazy_fetch() {
     let expected = std::env::var("CTHULHU_EXPECT_LAZY").expect("parent sets the expected value");
-    assert_eq!(record_git_run(&["status"]), expected);
+    assert_eq!(record_git_runs(), expected);
 }
 
-/// What the fake git saw in `GIT_NO_LAZY_FETCH` and `GIT_ALLOW_PROTOCOL`.
+/// What the fake git saw in `GIT_NO_LAZY_FETCH` and `GIT_ALLOW_PROTOCOL` in a
+/// read, then in a write.
 #[cfg(unix)]
-fn record_git_run(args: &[&str]) -> String {
+fn record_git_runs() -> String {
     let tmp = TempDir::with_prefix("cthulhu-record-").expect("temp dir");
     let script = write_script(tmp.path());
     let dir = tmp.path().join("bin");
@@ -129,10 +133,16 @@ fn record_git_run(args: &[&str]) -> String {
     let lazy_file = tmp.path().join("lazy");
     fs::write(sidecar(&link, ".lazy"), lazy_file.display().to_string()).expect("lazy sidecar");
 
+    // A write refuses a folder without one.
+    fs::create_dir(tmp.path().join(".git")).expect("a .git folder");
+
     let git = sample_git(link);
-    let output = git.run(tmp.path(), args).expect("run fake git");
-    assert!(output.status.success(), "{}", output.stderr);
-    fs::read_to_string(&lazy_file).expect("lazy log")
+    let recorded = || fs::read_to_string(&lazy_file).expect("lazy log");
+    git.run(tmp.path(), &["status"]).expect("run fake git");
+    let read = recorded();
+    git.require_ok_online(tmp.path(), &["switch"], Duration::from_secs(30))
+        .expect("run fake git");
+    format!("{read} {}", recorded())
 }
 
 #[test]
@@ -163,6 +173,44 @@ fn missing_workdir_is_not_a_spawn_error() {
         matches!(missing_error, GitError::Spawn(ref io) if io.kind() == std::io::ErrorKind::NotFound),
         "a missing git binary must stay a spawn error, got {missing_error:?}"
     );
+}
+
+/// A git that cannot start in a folder that is fine is git's own failure, with
+/// the same two errors a missing or a closed folder gives.
+#[cfg(unix)]
+#[test]
+fn a_git_that_cannot_start_is_not_blamed_on_the_folder() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::with_prefix("cthulhu-no-start-").expect("temp dir");
+    // (case, script, mode, the error of the spawn)
+    let cases = [
+        (
+            "its interpreter is missing",
+            "#!/no/such/interpreter\n",
+            0o755,
+            ErrorKind::NotFound,
+        ),
+        (
+            "it may not be run",
+            "#!/bin/sh\n",
+            0o644,
+            ErrorKind::PermissionDenied,
+        ),
+    ];
+    for case @ (_, script, mode, kind) in cases {
+        let program = tmp.path().join(format!("git-{mode:o}"));
+        executable::write_executable(&program, script);
+        fs::set_permissions(&program, fs::Permissions::from_mode(mode)).expect("mode");
+        let error = sample_git(program)
+            .run(tmp.path(), &["status"])
+            .expect_err("a git that cannot start");
+        assert!(
+            matches!(&error, GitError::Spawn(reason) if reason.kind() == kind),
+            "{case:?}: {error:?}"
+        );
+    }
 }
 
 /// The timeout kills git and what it started: here cmd.exe and the ping it

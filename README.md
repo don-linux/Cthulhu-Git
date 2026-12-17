@@ -215,13 +215,14 @@ suffixes (`.windows.1`, `.vfs`, Apple Git) do.
   `-c log.diffMerges=separate` (a merge shows what it brought) before every
   command except `git --version`, and `GIT_TERMINAL_PROMPT=0`,
   `GIT_OPTIONAL_LOCKS=0` and `GIT_PAGER=cat` in the environment, so Git does
-  not wait for input or follow replace refs. Optional locks are skipped; a
+  not wait for input or follow replace refs, and an empty `GIT_GRAFT_FILE`, so
+  `.git/info/grafts` hides no history. Optional locks are skipped; a
   fast-forward pull still updates the index and working tree;
 - `LC_ALL=C` and `LANGUAGE=C` so the messages the app matches on stay in
-  English, and `GIT_NO_LAZY_FETCH=1`, unless you set it, so a read does not
-  download a missing object of a partial clone. Git before 2.45 does not know
-  that name, so a read also gets an empty `GIT_ALLOW_PROTOCOL`, which leaves
-  it no way to connect;
+  English. A read also gets `GIT_NO_LAZY_FETCH=1`, unless you set it, so it
+  does not download a missing object of a partial clone, and an empty
+  `GIT_ALLOW_PROTOCOL`, which leaves it no way to connect: Git before 2.45 does
+  not know the first name;
 - every inherited `GIT_*` variable is removed, except `GIT_SSH`,
   `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, and `GIT_ASKPASS`. A fixed list cannot
   cover `GIT_EXEC_PATH` or `GIT_CONFIG_KEY_<n>`. `SSH_AUTH_SOCK` and `HOME`

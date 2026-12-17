@@ -297,6 +297,11 @@ impl GitHubAuth {
                         changes.push(Change::InKeychain(false));
                         self.notice = Some(Notice::Info("The token was removed.".to_owned()));
                     }
+                    // It was never saved, so there was nothing to delete.
+                    Err(TokenError::Unavailable(_)) if self.stored == Stored::Session => {
+                        self.stored = Stored::None;
+                        self.notice = Some(Notice::Info("The token was removed.".to_owned()));
+                    }
                     // The secret may still be in the keychain, or a delete
                     // that timed out may remove it later. Keeping the flag
                     // lets the next launch find out.
@@ -527,29 +532,51 @@ pub(crate) mod tests {
     fn a_delete_clears_the_keychain_flag_only_when_it_worked() {
         let ctx = Context::default();
         let locked = TokenError::Locked("locked".to_owned());
-        // (case, keychain answer, where the token is left, notice)
+        let unavailable = TokenError::Unavailable("no store".to_owned());
+        let removed = Notice::Info("The token was removed.".to_owned());
+        let kept = |error: &TokenError| {
+            Notice::Error(format!(
+                "The token is no longer used, but the keychain could not delete it. {error}"
+            ))
+        };
+        // (case, where the token was, keychain answer, where it is left, notice)
         let rows = [
             (
                 "deleted",
+                Stored::Keychain,
                 Ok(()),
                 Stored::None,
-                Notice::Info("The token was removed.".to_owned()),
+                removed.clone(),
             ),
             (
                 "locked",
+                Stored::Keychain,
                 Err(locked.clone()),
                 Stored::Keychain,
-                Notice::Error(format!(
-                    "The token is no longer used, but the keychain could not delete it. {locked}"
-                )),
+                kept(&locked),
+            ),
+            (
+                "saved before, and the keychain is gone",
+                Stored::Keychain,
+                Err(unavailable.clone()),
+                Stored::Keychain,
+                kept(&unavailable),
+            ),
+            (
+                "never saved: no keychain took it",
+                Stored::Session,
+                Err(unavailable),
+                Stored::None,
+                removed,
             ),
         ];
-        for (case, result, stored, notice) in rows {
+        for (case, before, result, stored, notice) in rows {
+            let deleted = result.is_ok();
             let (sender, receiver) = mpsc::channel();
             sender.send(Outcome::Removed(result)).expect("send");
             let mut auth = GitHubAuth {
                 token: Some(Token::new(TOKEN)),
-                stored: Stored::Keychain,
+                stored: before,
                 task: Some(receiver),
                 ..offline()
             };
@@ -561,7 +588,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 changes.contains(&Change::InKeychain(false)),
-                stored == Stored::None,
+                deleted,
                 "{case:?}: {changes:?}"
             );
             assert_eq!(auth.stored(), stored, "{case:?}");

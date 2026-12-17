@@ -1170,7 +1170,6 @@ mod tests {
         })
     }
 
-    /// Waits until lookups ask with the token set last.
     fn lanterns() -> RepoContext {
         RepoContext {
             repo: cthulhu_git::github::GitHubRepo {
@@ -1181,6 +1180,7 @@ mod tests {
         }
     }
 
+    /// Waits until lookups ask with the token set last.
     fn until_applied(service: &AvatarService) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while service.shared.applied.load(Ordering::SeqCst)

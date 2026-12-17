@@ -98,6 +98,9 @@ pub struct ListedBranch {
     pub checked: bool,
 }
 
+/// Run again on the file's settings when the save it came with failed.
+type SettingsChange = Box<dyn Fn(&mut Settings)>;
+
 /// What a screen asks the app to do after drawing itself.
 pub enum Action {
     Browse,
@@ -189,6 +192,8 @@ pub struct CthulhuApp {
     /// action cannot replace the user's file with defaults, and Home and
     /// Settings say so on a line that nothing clears.
     settings_unread: Option<String>,
+    /// Changes whose save failed, each with the message it left on the banner.
+    unsaved: Vec<(SettingsChange, String)>,
     screen: Screen,
     opening: Option<Opening>,
     picker: Option<FolderPicker>,
@@ -275,6 +280,7 @@ impl CthulhuApp {
             settings,
             settings_path,
             settings_unread,
+            unsaved: Vec::new(),
             screen: Screen::Home,
             opening: None,
             picker: None,
@@ -408,7 +414,7 @@ impl CthulhuApp {
             github_auth::Change::Token(token) => self.avatars.set_token(token),
             github_auth::Change::InKeychain(stored) => {
                 if self.settings.github_token_in_keyring != stored {
-                    self.update_settings(|settings| {
+                    self.update_settings(move |settings| {
                         settings.github_token_in_keyring = stored;
                     });
                 }
@@ -474,7 +480,7 @@ impl CthulhuApp {
             Ok(refreshed) => {
                 self.error = None;
                 let root = refreshed.info.root.clone();
-                self.update_settings(|settings| settings.remember_repository(&root));
+                self.update_settings(move |settings| settings.remember_repository(&root));
                 self.opened_count += 1;
                 self.screen = Screen::Repo(Box::new(OpenedRepo {
                     info: refreshed.info,
@@ -517,8 +523,9 @@ impl CthulhuApp {
                     _ => false,
                 };
                 if gone && self.settings.last_repository.as_deref() == Some(path) {
-                    self.update_settings(|settings| {
-                        if settings.last_repository.as_deref() == Some(path) {
+                    let path = path.to_owned();
+                    self.update_settings(move |settings| {
+                        if settings.last_repository.as_ref() == Some(&path) {
                             settings.forget_last_repository();
                         }
                     });
@@ -559,33 +566,49 @@ impl CthulhuApp {
     /// Another window may have saved since this one read the file. Writing
     /// this window's own copy would bring back what the other one changed.
     /// A file that cannot be read is not written. A failed load at startup
-    /// (`settings_unread`) never writes. A failed save keeps the app running;
-    /// the message joins any current error.
-    fn update_settings(&mut self, change: impl FnOnce(&mut Settings)) {
-        if self.settings_unread.is_some() {
-            change(&mut self.settings);
-            return;
-        }
-        let Some(path) = self.settings_path.clone() else {
+    /// (`settings_unread`) never writes. A failed save keeps the app running:
+    /// the message joins any current error, and the change goes in with the
+    /// next save that works, since that one starts from the file again.
+    fn update_settings(&mut self, change: impl Fn(&mut Settings) + 'static) {
+        let path = self.settings_path.as_ref();
+        let Some(path) = path.filter(|_| self.settings_unread.is_none()) else {
             change(&mut self.settings);
             return;
         };
-        match Settings::load_from(&path) {
-            Ok(mut current) => {
-                change(&mut current);
-                let written = current.save_to(&path);
+        let saved = Settings::load_from(path).and_then(|mut current| {
+            for (earlier, _) in &self.unsaved {
+                earlier(&mut current);
+            }
+            change(&mut current);
+            current.save_to(path)?;
+            Ok(current)
+        });
+        match saved {
+            Ok(current) => {
                 self.settings = current;
                 // Another window may have turned avatars off in the file.
                 self.avatars.set_enabled(self.settings.author_avatars);
-                if let Err(error) = written {
-                    self.note_error(&error.to_string());
+                for (_, message) in std::mem::take(&mut self.unsaved) {
+                    self.drop_error(&message);
                 }
             }
             Err(error) => {
                 change(&mut self.settings);
-                self.note_error(&error.to_string());
+                let message = error.to_string();
+                self.note_error(&message);
+                self.unsaved.push((Box::new(change), message));
             }
         }
+    }
+
+    /// Takes `message` off the banner, and leaves what else it says.
+    fn drop_error(&mut self, message: &str) {
+        let Some(error) = self.error.take() else {
+            return;
+        };
+        let rest = format!("\n{error}\n").replacen(&format!("\n{message}\n"), "\n", 1);
+        let rest = rest.trim_matches('\n');
+        self.error = (!rest.is_empty()).then(|| rest.to_owned());
     }
 
     /// Adds `message` to the banner, unless it already says it: every
@@ -746,7 +769,7 @@ impl eframe::App for CthulhuApp {
                     self.open(ui.ctx(), path);
                 }
                 Action::ForgetRecent(path) => {
-                    self.update_settings(|settings| settings.forget_recent(&path));
+                    self.update_settings(move |settings| settings.forget_recent(&path));
                 }
                 Action::Home => {
                     self.error = None;
@@ -762,15 +785,15 @@ impl eframe::App for CthulhuApp {
                 Action::CloseSettings => self.close_settings(),
                 Action::ToggleBranchesSidebar => {
                     let hidden = !self.settings.history_sidebar_hidden;
-                    self.update_settings(|settings| settings.history_sidebar_hidden = hidden);
+                    self.update_settings(move |settings| settings.history_sidebar_hidden = hidden);
                 }
                 Action::ToggleDetailSidebar => {
                     let hidden = !self.settings.detail_sidebar_hidden;
-                    self.update_settings(|settings| settings.detail_sidebar_hidden = hidden);
+                    self.update_settings(move |settings| settings.detail_sidebar_hidden = hidden);
                 }
                 Action::ToggleTerminal => {
                     let hidden = !self.settings.terminal_hidden;
-                    self.update_settings(|settings| {
+                    self.update_settings(move |settings| {
                         settings.terminal_hidden = hidden;
                         if !hidden {
                             settings.detail_sidebar_hidden = false;
@@ -778,10 +801,10 @@ impl eframe::App for CthulhuApp {
                     });
                 }
                 Action::SetUiFont(name) => {
-                    self.update_settings(|settings| settings.set_ui_font(name));
+                    self.update_settings(move |settings| settings.set_ui_font(name.clone()));
                 }
                 Action::SetTerminalFont(name) => {
-                    self.update_settings(|settings| settings.set_terminal_font(name));
+                    self.update_settings(move |settings| settings.set_terminal_font(name.clone()));
                 }
                 Action::Fetch(branch) => {
                     self.start_sync(ui.ctx(), SyncCommand::Fetch(branch));
@@ -798,12 +821,12 @@ impl eframe::App for CthulhuApp {
                 Action::SetHistoryColumns(columns) => {
                     let columns = columns.normalized();
                     if self.settings.history_columns != columns {
-                        self.update_settings(|settings| settings.history_columns = columns);
+                        self.update_settings(move |settings| settings.history_columns = columns);
                     }
                 }
                 Action::SetAuthorAvatars(on) => {
                     self.avatars.set_enabled(on);
-                    self.update_settings(|settings| settings.author_avatars = on);
+                    self.update_settings(move |settings| settings.author_avatars = on);
                 }
             }
         }
@@ -1118,12 +1141,15 @@ impl CthulhuApp {
             Some(Err(error)) => Some(error.to_string()),
             None => None,
         };
-        // A commit may have a new tag, and what a hover or a diff failed on,
-        // such as an object not fetched yet, may be fixed now. A patch that
-        // was read does not change.
+        // A commit may have a new tag, and what a hover, a diff or the history
+        // failed on, such as an object not fetched yet, may be fixed now. A
+        // patch that was read does not change.
         if outcome.command.is_ok() {
             repo.hover.refresh();
             repo.diffs.forget_failures();
+            if repo.history_failure.is_some() {
+                repo.graph_requested.clear();
+            }
         }
         let message = match outcome.command {
             Err(error) => Some(error.to_string()),
@@ -1165,8 +1191,6 @@ impl CthulhuApp {
             return;
         }
 
-        let mut stale = None;
-        let mut failure = None;
         if let Screen::Repo(repo) = &mut self.screen
             && repo.view_id == load.view_id
             && selected_tips(&repo.branches, repo.detached_oid.as_deref()) == load.selection
@@ -1174,29 +1198,28 @@ impl CthulhuApp {
             match result {
                 Ok(graph) => {
                     repo.graph = graph;
-                    repo.graph_selection.clone_from(&load.selection);
-                    repo.graph_requested = load.selection;
-                    stale = repo.history_failure.take();
+                    repo.graph_selection = load.selection;
+                    self.settle_graph();
                 }
                 Err(error) => {
                     let message = error.to_string();
                     repo.graph_requested = load.selection;
                     repo.history_failure = Some(message.clone());
-                    failure = Some(message);
+                    self.error = Some(message);
                 }
             }
         }
-        self.clear_stale_failure(stale.as_deref());
-        if let Some(message) = failure {
-            self.error = Some(message);
-        }
     }
 
-    /// Takes the history's own failure off the banner. Another message, such
-    /// as a failed open or fetch, is not the history's to clear.
-    fn clear_stale_failure(&mut self, stale: Option<&str>) {
-        if stale.is_some() && self.error.as_deref() == stale {
-            self.error = None;
+    /// The graph on screen answers what is checked. A failure of another
+    /// selection leaves the banner, and that selection can be asked again.
+    fn settle_graph(&mut self) {
+        let Screen::Repo(repo) = &mut self.screen else {
+            return;
+        };
+        repo.graph_requested.clone_from(&repo.graph_selection);
+        if let Some(stale) = repo.history_failure.take() {
+            self.drop_error(&stale);
         }
     }
 
@@ -1204,6 +1227,8 @@ impl CthulhuApp {
         enum Next {
             Ignore,
             Drop,
+            /// The graph on screen is the one wanted.
+            Settle,
             Clear,
             Start(Vec<GraphTip>),
         }
@@ -1211,11 +1236,12 @@ impl CthulhuApp {
         let next = match &self.screen {
             Screen::Repo(repo) => {
                 let desired = selected_tips(&repo.branches, repo.detached_oid.as_deref());
-                // A first load that failed leaves the selection empty, so that
-                // alone does not say there is nothing to clear.
-                let blank = repo.graph_requested.is_empty() && repo.history_failure.is_none();
-                if desired == repo.graph_selection && (blank || !desired.is_empty()) {
-                    Next::Ignore
+                if desired == repo.graph_selection {
+                    if repo.history_failure.is_none() {
+                        Next::Ignore
+                    } else {
+                        Next::Settle
+                    }
                 } else if desired.is_empty() {
                     Next::Clear
                 } else if self.graph_load.is_some() || desired == repo.graph_requested {
@@ -1250,11 +1276,10 @@ impl CthulhuApp {
                 if let Screen::Repo(repo) = &mut self.screen {
                     repo.graph = HistoryGraph::default();
                     repo.graph_selection.clear();
-                    repo.graph_requested.clear();
-                    let stale = repo.history_failure.take();
-                    self.clear_stale_failure(stale.as_deref());
                 }
+                self.settle_graph();
             }
+            Next::Settle => self.settle_graph(),
             Next::Start(tips) => self.start_graph_load(ctx, tips),
         }
     }
@@ -1370,6 +1395,7 @@ mod settings_load_tests {
             settings,
             settings_path,
             settings_unread,
+            unsaved: Vec::new(),
             screen: Screen::Home,
             opening: None,
             picker: None,
@@ -1490,6 +1516,55 @@ mod settings_load_tests {
                 assert_eq!(lines[0], before, "{case:?}");
             }
         }
+    }
+
+    /// A change that could not be saved is not undone by the next one that is,
+    /// and the banner stops saying it was not saved.
+    #[test]
+    fn a_change_that_was_not_saved_goes_in_with_the_next_save() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("settings.json");
+        let earlier = "The last folder was not a repository.";
+        let mut app = app_for_save(Settings::default(), Some(path.clone()), None);
+        app.error = Some(earlier.to_owned());
+        // A folder in its place: the file can be neither read nor written.
+        fs::create_dir(&path).expect("folder in place of the file");
+        app.update_settings(|settings| settings.author_avatars = false);
+        app.update_settings(|settings| settings.terminal_hidden = false);
+        assert!(!app.settings.author_avatars, "the change was not applied");
+        assert_ne!(
+            app.error.as_deref(),
+            Some(earlier),
+            "the failure is not shown"
+        );
+
+        fs::remove_dir(&path).expect("remove the folder");
+        app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
+        for (place, settings) in [
+            ("file", &Settings::load_from(&path).expect("reload")),
+            ("window", &app.settings),
+        ] {
+            assert!(
+                !settings.author_avatars,
+                "{place}: the first change was undone"
+            );
+            assert!(
+                !settings.terminal_hidden,
+                "{place}: the second change was undone"
+            );
+            assert_eq!(settings.theme.as_deref(), Some("ink"), "{place}");
+        }
+        assert_eq!(app.error.as_deref(), Some(earlier));
+
+        // Written once: another window's later choice is not taken back.
+        let mut other = Settings::load_from(&path).expect("other window");
+        other.author_avatars = true;
+        other.save_to(&path).expect("other saves");
+        app.update_settings(|settings| settings.theme = None);
+        assert!(
+            app.settings.author_avatars,
+            "an old change was applied again"
+        );
     }
 
     /// Reports every URL asked for, and refuses it.
@@ -1826,6 +1901,38 @@ mod settings_load_tests {
         }
     }
 
+    /// A fetch or a reload may bring what the history failed on, so a history
+    /// that failed is read again after one that worked, and only then.
+    #[test]
+    fn a_failed_history_is_read_again_after_a_sync_that_worked() {
+        let ctx = egui::Context::default();
+        let failed = || Err(JobError::Stopped("Fetch failed."));
+        for (worked, command) in [(true, Ok(None)), (false, failed())] {
+            let mut app = app_for_save(Settings::default(), None, None);
+            let mut repo = test_support::opened("failed", &[test_support::commit("one")], false);
+            let tips = std::mem::take(&mut repo.graph_selection);
+            repo.history_failure = Some("fatal: the history could not be read".to_owned());
+            let (sender, receiver) = mpsc::channel();
+            app.sync_job = Some(SyncJob {
+                view_id: repo.view_id,
+                kind: None,
+                receiver,
+                reread: false,
+            });
+            app.screen = Screen::Repo(Box::new(repo));
+            sender
+                .send(SyncOutcome {
+                    command,
+                    refreshed: None,
+                })
+                .expect("send");
+            app.poll_sync(&ctx);
+            app.sync_graph(&ctx);
+            let asked = app.graph_load.map(|load| load.selection);
+            assert_eq!(asked, worked.then_some(tips), "the sync worked: {worked}");
+        }
+    }
+
     /// The bar waits for the command of the repository on screen, not for
     /// one another repository started, nor for a reload.
     #[test]
@@ -1904,52 +2011,61 @@ mod settings_load_tests {
         }
     }
 
-    /// With no branch checked there is no history to fail: the failure goes,
-    /// and checking the same branch again reads it again. The first load of a
-    /// repository leaves no selection behind when it fails.
+    /// A history that failed is forgotten once what is checked is on screen
+    /// again, or nothing is, and checking its branch again reads it again. The
+    /// first load of a repository leaves no selection behind when it fails.
     #[test]
-    fn unchecking_every_branch_clears_a_failed_history() {
+    fn going_back_from_a_failed_history_clears_it_and_asks_again() {
         const FAILURE: &str = "fatal: the history could not be read";
         let ctx = egui::Context::default();
-        // (case, the first load failed, banner before, banner after)
+        // (case, branches on screen, branches still checked, banner before,
+        // banner after)
         let cases = [
-            ("the first load", true, Some(FAILURE), None),
-            ("a later load", false, Some(FAILURE), None),
+            ("the first load", 0, 0, FAILURE, None),
+            ("every branch", 1, 0, FAILURE, None),
+            ("the branch that failed", 1, 1, FAILURE, None),
             (
                 "another message",
-                true,
-                Some("Fetch failed."),
+                1,
+                1,
+                "Fetch failed.",
                 Some("Fetch failed."),
             ),
         ];
-        for case @ (_, first, before, after) in cases {
+        for case @ (_, shown, kept, before, after) in cases {
             let mut app = app_for_save(Settings::default(), None, None);
-            let mut repo = test_support::opened("failed", &[test_support::commit("one")], false);
-            let checked = selected_tips(&repo.branches, repo.detached_oid.as_deref());
-            assert!(!checked.is_empty(), "{case:?}: no branch to uncheck");
-            repo.graph_selection = if first { Vec::new() } else { checked.clone() };
-            repo.graph_requested = checked.clone();
+            let commits = [test_support::commit("two"), test_support::commit("one")];
+            let mut repo = test_support::opened("failed", &commits, false);
+            let mut topic = test_support::opened("topic", &commits[1..], false).branches;
+            "topic".clone_into(&mut topic[0].branch.name);
+            topic[0].branch.current = false;
+            repo.branches.append(&mut topic);
+            let check = |repo: &mut OpenedRepo, count: usize| {
+                for (index, listed) in repo.branches.iter_mut().enumerate() {
+                    listed.checked = index < count;
+                }
+                selected_tips(&repo.branches, None)
+            };
+            repo.graph_selection = check(&mut repo, shown);
+            let failed = check(&mut repo, 2);
+            repo.graph_requested = failed.clone();
             repo.history_failure = Some(FAILURE.to_owned());
-            for listed in &mut repo.branches {
-                listed.checked = false;
-            }
+            check(&mut repo, kept);
             app.screen = Screen::Repo(Box::new(repo));
-            app.error = before.map(str::to_owned);
+            app.error = Some(before.to_owned());
 
             app.sync_graph(&ctx);
-            let repo = repo_on_screen(&app);
-            assert_eq!(repo.history_failure, None, "{case:?}");
+            assert_eq!(repo_on_screen(&app).history_failure, None, "{case:?}");
             assert_eq!(app.error.as_deref(), after, "{case:?}");
+            assert!(app.graph_load.is_none(), "{case:?}: read without need");
 
             let Screen::Repo(repo) = &mut app.screen else {
                 panic!("{case:?}: the repository closed");
             };
-            for listed in &mut repo.branches {
-                listed.checked = true;
-            }
+            assert_eq!(check(repo, 2), failed, "{case:?}");
             app.sync_graph(&ctx);
             let asked = app.graph_load.map(|load| load.selection);
-            assert_eq!(asked, Some(checked), "{case:?}: not read again");
+            assert_eq!(asked, Some(failed), "{case:?}: not read again");
         }
     }
 

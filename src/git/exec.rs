@@ -246,11 +246,15 @@ impl Git {
         timeout: Duration,
     ) -> Result<GitOutput, GitError> {
         let mut command = command(&self.path);
-        // Git before 2.45 ignores GIT_NO_LAZY_FETCH: reading an object that a
-        // partial clone left out would connect, with the repository's own
-        // `core.sshCommand`. No protocol allowed, no connection.
-        if !lazy_fetch_allowed(std::env::var_os("GIT_NO_LAZY_FETCH").as_deref()) {
+        // Reading an object that a partial clone left out would connect, with
+        // the repository's own `core.sshCommand`. Git before 2.45 does not
+        // know this name, so no protocol is allowed either.
+        let lazy = std::env::var_os("GIT_NO_LAZY_FETCH");
+        if !lazy_fetch_allowed(lazy.as_deref()) {
             command.env("GIT_ALLOW_PROTOCOL", "");
+        }
+        if lazy.is_none() {
+            command.env("GIT_NO_LAZY_FETCH", "1");
         }
         capture_in(command, cwd, args, timeout)
     }
@@ -462,21 +466,17 @@ fn command(program: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_PAGER", "cat")
+        // `.git/info/grafts` would hide history, as a replace ref would. Git
+        // reads this name instead, and there is no such file.
+        .env("GIT_GRAFT_FILE", "")
         // The "C" locale exists everywhere and keeps the stderr we match on in English.
         .env("LC_ALL", "C")
         .env("LANGUAGE", "C");
 
-    // The sweep above drops GIT_NO_LAZY_FETCH because it is not in KEPT_GIT_VARS.
-    // Put a user-set value back unchanged. Otherwise disable lazy fetches of
-    // promisor objects. Git 2.15 does not read the name; unknown environment
-    // variables are unused, so the assignment is safe on the version floor.
-    match std::env::var_os("GIT_NO_LAZY_FETCH") {
-        Some(value) => {
-            command.env("GIT_NO_LAZY_FETCH", value);
-        }
-        None => {
-            command.env("GIT_NO_LAZY_FETCH", "1");
-        }
+    // The sweep above drops it because it is not in KEPT_GIT_VARS. What the
+    // user set stays, for a read and for a write.
+    if let Some(value) = std::env::var_os("GIT_NO_LAZY_FETCH") {
+        command.env("GIT_NO_LAZY_FETCH", value);
     }
 
     // Finder's PATH is `/usr/bin:/bin:/usr/sbin:/sbin`, which hides Homebrew
@@ -1452,26 +1452,14 @@ pub(super) mod tests {
     }
 
     /// No credential prompt on the terminal the app was started from, which
-    /// would hold a fetch until its time limit. No lazy fetch of a missing
-    /// object, unless the parent asked for that.
+    /// would hold a fetch until its time limit.
     #[test]
-    fn command_sets_the_child_environment() {
+    fn a_git_child_never_prompts_on_the_terminal() {
         let built = command(Path::new("git"));
-        let lazy = std::env::var_os("GIT_NO_LAZY_FETCH");
-        // (variable, value the child sees)
-        let cases = [
-            ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
-            (
-                "GIT_NO_LAZY_FETCH",
-                lazy.as_deref().unwrap_or(OsStr::new("1")),
-            ),
-        ];
-        for case @ (name, expected) in cases {
-            let value = built
-                .get_envs()
-                .find(|(key, _)| *key == name)
-                .and_then(|(_, value)| value);
-            assert_eq!(value, Some(expected), "{case:?}");
-        }
+        let prompt = built
+            .get_envs()
+            .find(|(key, _)| *key == "GIT_TERMINAL_PROMPT")
+            .and_then(|(_, value)| value);
+        assert_eq!(prompt, Some(OsStr::new("0")));
     }
 }
