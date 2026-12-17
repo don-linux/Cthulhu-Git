@@ -343,18 +343,21 @@ fn going_home_keeps_the_last_repository() {
     // broken or unreadable, is no reason to.
     let git_dir = repo.root.join(".git");
     let missing_commit = "1111111111111111111111111111111111111111\n";
+    let parent = repo.root.parent().expect("the folder above").to_owned();
     harness::strip_acls(&git_dir);
+    harness::strip_acls(&parent);
     let rows = [
         ("git fails", false),
         ("broken HEAD", false),
         ("unreadable .git", false),
+        ("unreadable folder above", false),
         (".git gone", true),
         ("folder gone", true),
     ];
-    // Mode bits are Unix only: Windows skips the unreadable row.
+    // Mode bits are Unix only: Windows skips the unreadable rows.
     for (case, forgotten) in rows
         .into_iter()
-        .filter(|(case, _)| cfg!(unix) || *case != "unreadable .git")
+        .filter(|(case, _)| cfg!(unix) || !case.starts_with("unreadable"))
     {
         match case {
             "git fails" => fs::write(git_dir.join("refs/heads/main"), missing_commit),
@@ -362,7 +365,12 @@ fn going_home_keeps_the_last_repository() {
             #[cfg(unix)]
             "unreadable .git" => fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o000)),
             #[cfg(unix)]
-            ".git gone" => fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o755))
+            "unreadable folder above" => {
+                fs::set_permissions(&parent, fs::Permissions::from_mode(0o000))
+            }
+            #[cfg(unix)]
+            ".git gone" => fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))
+                .and_then(|()| fs::set_permissions(&git_dir, fs::Permissions::from_mode(0o755)))
                 .and_then(|()| fs::remove_dir_all(&git_dir)),
             #[cfg(not(unix))]
             ".git gone" => fs::remove_dir_all(&git_dir),

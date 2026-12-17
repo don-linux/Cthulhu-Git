@@ -103,6 +103,8 @@ pub enum GitError {
     TooOld(GitVersion),
     #[error("{path} is not a directory.", path = display_path(.0))]
     NotADirectory(PathBuf),
+    #[error("Could not open {path}: {1}", path = display_path(.0))]
+    UnreadableFolder(PathBuf, #[source] io::Error),
     #[error("{path} is not inside a Git repository.", path = display_path(.0))]
     NotARepository(PathBuf),
     #[error(

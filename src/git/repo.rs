@@ -47,11 +47,19 @@ pub fn inspect(git: &Git, path: &Path) -> Result<RepoInfo, GitError> {
     Ok(RepoInfo { root, name, head })
 }
 
+/// Only a path that is missing, or is not a folder, is `NotADirectory`: the
+/// window forgets that one. A folder it may not enter is still there.
 fn require_directory(path: &Path) -> Result<PathBuf, GitError> {
-    if !path.is_dir() {
+    let dir = dunce::canonicalize(path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+            GitError::NotADirectory(path.to_path_buf())
+        }
+        _ => GitError::UnreadableFolder(path.to_path_buf(), error),
+    })?;
+    if !dir.is_dir() {
         return Err(GitError::NotADirectory(path.to_path_buf()));
     }
-    dunce::canonicalize(path).map_err(|_| GitError::NotADirectory(path.to_path_buf()))
+    Ok(dir)
 }
 
 fn repository_root(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
