@@ -232,8 +232,9 @@ suffixes (`.windows.1`, `.vfs`, Apple Git) do.
   planted `git-remote-*`;
 - stdout or stderr over 8 MiB is an error, never a cut answer. `git --version`
   is killed after 1 s, reads after 60 s, and fetch, pull or a switch after
-  3 minutes. On Linux and macOS the limit signals the whole process group, so
-  a helper git spawned does not keep the pipe open;
+  3 minutes. On Linux and macOS the limit signals the whole process group, and
+  on Windows `taskkill` ends git's process tree, so a helper git spawned does
+  not keep the pipe open;
 - on Windows the process is created with `CREATE_NO_WINDOW` so no console
   flashes.
 

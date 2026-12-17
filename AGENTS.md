@@ -76,7 +76,9 @@ change, not in the test.
   allows it.
 - A git that does not finish is killed when its timeout ends: on Linux and
   macOS with its process group and the descendants that left it; on Windows
-  only git itself, because Job Objects need `unsafe`.
+  with its process tree, through `taskkill`. A process whose parent already
+  exited is out of that tree, and Job Objects, which would hold it, need
+  `unsafe`.
 - Git output, HTTP bodies and images are capped in size.
 - The settings file is never corrupted, never overwritten after a failed
   load, and never written through a symlink.

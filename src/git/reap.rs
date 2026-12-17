@@ -9,6 +9,8 @@
 
 #[cfg(unix)]
 use std::collections::HashMap;
+#[cfg(windows)]
+use std::path::{Path, PathBuf};
 
 /// How far to walk `PPid` before giving up. A cycle must not spin.
 #[cfg(unix)]
@@ -20,15 +22,60 @@ const MAX_PPID_STEPS: usize = 64;
 /// Descendants are signaled first, and twice: a child can fork in between the
 /// two snapshots. The parent is still alive for both, so a `setsid` grandchild
 /// is not reparented to init before its pid is recorded.
+///
+/// Windows has no process group here. `taskkill /T` follows each process to
+/// the ones it started, so one whose parent has exited is missed. Job Objects
+/// would not miss it, and they need `unsafe`, which this crate forbids.
 pub fn reap_process_tree(pid: u32) {
     #[cfg(unix)]
     {
         reap_unix(pid);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = pid;
+        taskkill_tree(pid);
     }
+}
+
+/// How long `taskkill` may take. It runs because a process did not end in
+/// time, so it must not be what the caller waits for.
+#[cfg(windows)]
+const TASKKILL_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(windows)]
+fn taskkill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let root = std::env::var_os("SystemRoot");
+    let Some(program) = taskkill_path(root, Path::is_file).filter(|_| pid > 1) else {
+        return;
+    };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
+    let started = std::process::Command::new(program)
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    if let Ok(mut taskkill) = started {
+        super::exec::reap(&mut taskkill, TASKKILL_LIMIT);
+        let _ = taskkill.kill();
+    }
+}
+
+/// A bare `taskkill`, or a `SystemRoot` relative to the current drive or
+/// folder, could run one planted in a repository.
+#[cfg(windows)]
+fn taskkill_path(
+    system_root: Option<std::ffi::OsString>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let path = PathBuf::from(system_root?).join(r"System32\taskkill.exe");
+    (path.is_absolute() && exists(&path)).then_some(path)
 }
 
 /// Kill the process group that `pid` led, after `pid` has exited and before
@@ -323,5 +370,32 @@ mod tests {
             Some(9),
             "the leader was left running: {leader_status:?}"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::path::Path;
+
+    use super::taskkill_path;
+
+    /// A relative root is refused even where its `taskkill.exe` exists.
+    #[test]
+    fn taskkill_is_run_only_from_an_absolute_system_root() {
+        let real = std::env::var_os("SystemRoot").expect("SystemRoot");
+        assert!(
+            taskkill_path(Some(real), Path::is_file).is_some(),
+            "the real SystemRoot"
+        );
+        for root in [
+            None,
+            Some(""),
+            Some("Windows"),
+            Some(r"\Windows"),
+            Some("C:Windows"),
+        ] {
+            let found = taskkill_path(root.map(Into::into), |_| true);
+            assert_eq!(found, None, "{root:?}");
+        }
     }
 }

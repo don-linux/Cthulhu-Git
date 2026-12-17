@@ -786,27 +786,19 @@ fn abandoned_reader_error() -> io::Error {
     io::Error::other("git output reader did not finish")
 }
 
-/// Kill the child's process group, including a `setsid` grandchild, then
-/// briefly `try_wait` the direct child. `wait` is not used: a process stuck
+/// Kill the child with what it started, then briefly `try_wait` the direct
+/// child. `wait` is not used: a process stuck
 /// in uninterruptible I/O would pin the caller, which is the stall this
 /// timeout exists to bound.
 fn stop_group(pid: u32, child: &mut Child) {
-    #[cfg(unix)]
-    {
-        super::reap::reap_process_tree(pid);
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows has no process group here. `child.kill()` stops the direct
-        // child only; grandchildren are not killed. Job Objects would, and
-        // they need unsafe, which this crate forbids. This module has no
-        // Windows kill helper to shell out to.
-        let _ = (pid, child.kill());
-    }
+    super::reap::reap_process_tree(pid);
+    // `taskkill` may be missing or fail. Git itself ends even so.
+    #[cfg(windows)]
+    let _ = child.kill();
     reap(child, Duration::from_millis(50));
 }
 
-fn reap(child: &mut Child, budget: Duration) {
+pub(super) fn reap(child: &mut Child, budget: Duration) {
     let started = Instant::now();
     while started.elapsed() < budget {
         match child.try_wait() {

@@ -165,39 +165,37 @@ fn missing_workdir_is_not_a_spawn_error() {
     );
 }
 
-/// Windows has no process group here: the timeout kills git itself. cmd's
-/// `for /l` with a zero step loops inside cmd.exe, so no grandchild holds the
-/// pipes. A live process keeps its working folder open, so the folder can be
-/// removed only once cmd.exe is gone. cmd.exe skips the hardening flags in
+/// The timeout kills git and what it started: here cmd.exe and the ping it
+/// waits for. A live process keeps its working folder open, so the folder can
+/// be removed only once both are gone. cmd.exe skips the hardening flags in
 /// front of `/c`: none of them holds a `/`.
 #[cfg(windows)]
 #[test]
-fn a_hung_git_is_killed_after_the_timeout() {
+fn a_hung_git_is_killed_with_its_children_after_the_timeout() {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
-    const SPIN: [&str; 7] = ["for", "/l", "%i", "in", "(1,0,1)", "do", "@rem"];
+    const PING: [&str; 4] = ["ping", "-n", "60", "127.0.0.1"];
     let cmd = PathBuf::from(std::env::var_os("ComSpec").expect("ComSpec names cmd.exe"));
     let tmp = TempDir::with_prefix("cthulhu-hung-git-").expect("temp dir");
     let held = tmp.path().join("held");
     fs::create_dir(&held).expect("working folder");
 
-    // Control: a cmd.exe that is still running holds its working folder.
+    // Control: a ping that is still running holds its working folder.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the control is cmd.exe started by hand, not a git child"
+        reason = "the control is ping started by hand, not a git child"
     )]
-    let mut control = Command::new(&cmd)
-        .args(["/c", "echo", "ready&"])
-        .args(SPIN)
+    let mut control = Command::new(PING[0])
+        .args(&PING[1..])
         .current_dir(&held)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("spawn the control cmd.exe");
+        .expect("spawn the control ping");
     let mut ready = String::new();
     BufReader::new(control.stdout.take().expect("piped stdout"))
         .read_line(&mut ready)
@@ -207,27 +205,27 @@ fn a_hung_git_is_killed_after_the_timeout() {
     let _ = control.wait();
     assert!(
         removed.is_err(),
-        "control: the folder of a running cmd.exe was removed"
+        "control: the folder of a running ping was removed"
     );
 
     let git = sample_git(cmd);
     let cwd = held.clone();
     let (sender, result) = mpsc::channel();
     thread::spawn(move || {
-        let args: Vec<&str> = ["/c"].into_iter().chain(SPIN).collect();
-        let _ = sender.send(git.run_for(&cwd, &args, Duration::from_millis(500)));
+        let args: Vec<&str> = ["/c"].into_iter().chain(PING).collect();
+        let _ = sender.send(git.run_for(&cwd, &args, Duration::from_secs(1)));
     });
-    match result.recv_timeout(Duration::from_secs(10)) {
+    match result.recv_timeout(Duration::from_secs(20)) {
         Ok(Err(GitError::TimedOut { .. })) => {}
         Ok(other) => panic!("a git that never exits must time out, got {other:?}"),
         Err(error) => panic!("the timed-out git pinned the caller: {error}"),
     }
-    // Hang limit: the folder frees when cmd.exe is gone, which may lag the kill.
+    // Hang limit: the folder frees when both are gone, which may lag the kill.
     let deadline = Instant::now() + Duration::from_secs(10);
     while let Err(error) = fs::remove_dir(&held) {
         assert!(
             Instant::now() < deadline,
-            "the timed-out cmd.exe still holds its working folder: {error}"
+            "cmd.exe or its ping outlived the timeout and holds its folder: {error}"
         );
         thread::sleep(Duration::from_millis(50));
     }

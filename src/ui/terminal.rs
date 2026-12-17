@@ -59,25 +59,11 @@ pub enum HostOs {
     Windows,
 }
 
-/// Why the shell could not start, which the strip shows, or why `taskkill`
-/// could not stop it on Windows, which [`stop_session`] drops: nothing is left
-/// to try.
+/// Why the shell could not start, which the strip shows.
 #[derive(Debug, thiserror::Error)]
 pub enum TerminalError {
     #[error("Could not find PowerShell.")]
     NoPowerShell,
-    #[cfg(any(windows, test))]
-    #[error("SystemRoot is unset or not absolute.")]
-    NoSystemRoot,
-    #[cfg(any(windows, test))]
-    #[error("taskkill is not at {0}.")]
-    NoTaskkill(String),
-    #[cfg(windows)]
-    #[error("Could not run {program}: {reason}")]
-    Taskkill { program: String, reason: io::Error },
-    #[cfg(windows)]
-    #[error("taskkill exited with {0}")]
-    TaskkillFailed(std::process::ExitStatus),
     #[cfg(unix)]
     #[error("Cannot enter {}: {reason}", .path.display())]
     CannotEnter {
@@ -263,22 +249,6 @@ fn windows_path_is_absolute(path: &str) -> bool {
         return true;
     }
     bytes.len() >= 3 && bytes[0] == b'\\' && bytes[1] == b'\\'
-}
-
-#[cfg(any(windows, test))]
-fn windows_taskkill_path(
-    system_root: Option<&str>,
-    exists: impl Fn(&str) -> bool,
-) -> Result<String, TerminalError> {
-    let Some(root) = system_root.filter(|root| windows_path_is_absolute(root)) else {
-        return Err(TerminalError::NoSystemRoot);
-    };
-    let path = windows_join(root, r"System32\taskkill.exe");
-    if windows_path_is_absolute(&path) && exists(&path) {
-        Ok(path)
-    } else {
-        Err(TerminalError::NoTaskkill(path))
-    }
 }
 
 /// Absolute Unix path. On Unix this is [`Path::is_absolute`].
@@ -951,7 +921,7 @@ fn stop_session(leader: u32) {
     }
     #[cfg(windows)]
     {
-        let _ = kill_process_tree(leader);
+        cthulhu_git::git::reap_process_tree(leader);
     }
 }
 
@@ -1012,39 +982,6 @@ fn processes_in_session(session: i32) -> Vec<u32> {
 #[cfg(all(unix, not(target_os = "linux")))]
 fn processes_in_session(_session: i32) -> Vec<u32> {
     Vec::new()
-}
-
-#[cfg(windows)]
-fn kill_process_tree(pid: u32) -> Result<(), TerminalError> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    if pid <= 1 {
-        return Ok(());
-    }
-    // A bare `taskkill` searches the working directory and flashes a console.
-    let program = windows_taskkill_path(std::env::var("SystemRoot").ok().as_deref(), |path| {
-        Path::new(path).is_file()
-    })?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this program is not git; repository commands are built in git::exec"
-    )]
-    let status = std::process::Command::new(&program)
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|reason| TerminalError::Taskkill {
-            program: program.clone(),
-            reason,
-        })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(TerminalError::TaskkillFailed(status))
-    }
 }
 
 pub fn focus_id(view_id: Id) -> Id {
@@ -3104,78 +3041,6 @@ END
                 false
             });
         assert!(missing.is_err(), "{missing:?}");
-    }
-
-    /// A `SystemRoot` relative to the current drive or folder could run a
-    /// planted `taskkill.exe`.
-    #[test]
-    fn windows_taskkill_requires_an_absolute_system_root() {
-        const ROOTS: [(Option<&str>, Option<&str>); 10] = [
-            (
-                Some(r"C:\Windows"),
-                Some(r"C:\Windows\System32\taskkill.exe"),
-            ),
-            (Some(r"C:\"), Some(r"C:\System32\taskkill.exe")),
-            (
-                Some("C:/Windows"),
-                Some(r"C:/Windows\System32\taskkill.exe"),
-            ),
-            (
-                Some(r"\\srv\share"),
-                Some(r"\\srv\share\System32\taskkill.exe"),
-            ),
-            (Some("Windows"), None),
-            (Some("C:Windows"), None),
-            (Some("C:"), None),
-            (Some(r"\Windows"), None),
-            (Some(r"1:\Windows"), None),
-            (None, None),
-        ];
-        let present = |path: &str| path.ends_with(r"\System32\taskkill.exe");
-        for (root, expected) in ROOTS {
-            let found = windows_taskkill_path(root, present).ok();
-            assert_eq!(found.as_deref(), expected, "{root:?}");
-        }
-        assert!(windows_taskkill_path(Some(r"C:\Windows"), |_| false).is_err());
-    }
-
-    /// `taskkill /T` stops the whole tree. The pipe that ping inherited from
-    /// cmd.exe reaches end of file only once every process holding it is gone.
-    #[cfg(windows)]
-    #[test]
-    fn kill_process_tree_stops_the_grandchild() {
-        use std::io::{BufRead, BufReader};
-        let comspec = std::env::var_os("ComSpec").expect("ComSpec names cmd.exe");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "this program is not git; repository commands are built in git::exec"
-        )]
-        let mut child = std::process::Command::new(comspec)
-            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn cmd.exe");
-        let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
-        // ping prints a blank line first; its next line means it is running.
-        assert!(
-            lines
-                .by_ref()
-                .map_while(Result::ok)
-                .any(|line| !line.trim().is_empty()),
-            "ping printed nothing"
-        );
-        let (sender, closed) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = sender.send(lines.count());
-        });
-
-        kill_process_tree(child.id()).expect("taskkill");
-        assert!(
-            closed.recv_timeout(Duration::from_secs(10)).is_ok(),
-            "ping outlived taskkill /T: its stdout is still open"
-        );
-        let _ = child.wait();
     }
 
     #[test]
