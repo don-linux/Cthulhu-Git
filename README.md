@@ -286,7 +286,7 @@ is behind `cfg` and compiles for all three targets.
 | -------- | ------ |
 | Linux x86_64 | Built, tested and run; packaged by CI on Ubuntu 24.04 as AppImage, `.deb`, `.rpm` and `.tar.gz` (glibc 2.39+: Ubuntu 24.04, Debian 13, Fedora 40 or later) |
 | Windows x86_64 | Tests run in CI; packaged by CI (`x86_64-pc-windows-msvc`). The window has not been run on a real machine yet |
-| macOS Apple Silicon and Intel | Tests run in CI. Packaged as one universal app (`aarch64` + `x86_64`, macOS 11+). The window has not been run on a real machine yet |
+| macOS Apple Silicon and Intel | Tests run in CI on Apple Silicon; the Intel build is only compiled. Packaged as one universal app (`aarch64` + `x86_64`, macOS 11+). The window has not been run on a real machine yet |
 
 The Windows search logic (`git.exe` plus Git for Windows fallbacks) is also
 covered by a simulated test that runs on Linux.

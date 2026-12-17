@@ -18,7 +18,8 @@ cargo deny --locked check licenses bans sources
 cargo shear --locked
 ```
 
-CI runs all of them, and `cargo test` on Linux, macOS and Windows.
+CI runs them (`cargo fmt --check` instead of `--all`), and clippy and
+`cargo test` on Linux, macOS and Windows.
 
 ## Code rules
 
@@ -31,15 +32,17 @@ CI runs all of them, and `cargo test` on Linux, macOS and Windows.
 - Every git child is built in `git::exec`. `Command::new` is denied
   everywhere else (`clippy.toml`); another program needs
   `#[expect(clippy::disallowed_methods, reason = "…")]`.
-- Errors: one `thiserror` enum per module. Keep the messages stable: the
-  window shows them.
+- Errors: a typed enum, never `Result<_, String>`; a new one derives
+  `thiserror`. Keep the messages stable: the window shows them.
 - Do not add a dependency without asking. Prefer std and what `Cargo.lock`
   already holds. Cargo skips versions published less than a week ago;
   `.cargo/config.toml` says how to take an urgent fix.
 - Inject a dependency (settings path, HTTP transport, secret store, git,
   shell, environment) instead of adding a test-only hook to production code.
 - Prefer deleting or merging code over adding a layer.
-- Comments explain *why*. They do not narrate history or past bugs.
+- Comments explain *why*. They do not narrate history or past bugs. A
+  comment that no longer matches the code is a bug: fix it in the change
+  that makes it false.
 - Touching settings, fonts or themes: update `docs/SETTINGS.md`,
   `docs/FONTS.md` and `docs/THEMES.md`.
 
@@ -54,17 +57,19 @@ change, not in the test.
   accessibility tree. The client wipes its own copies before it frees them:
   the typed token once saved or removed, `gh`'s output and the keychain's
   answer. egui keeps short-lived copies of what is typed or pasted (the key
-  and paste events, the field's text each frame, its undo history), and
-  frees them without wiping.
+  and paste events, the field's text each frame, its undo history, and the
+  buffers the field's own text leaves behind as it grows), and frees them
+  without wiping.
 - Inherited `GIT_*` variables are scrubbed from every git child, except the
   SSH and askpass ones.
 - Repository config never runs code on a read. Every git child except
   `git --version` gets the hardened prefix (`--no-optional-locks`,
-  `--no-pager`, `--no-replace-objects`, `core.fsmonitor` off), reads that
-  print a patch pass `--no-textconv` and `--no-ext-diff`, and fetch and pull
-  refuse a bare repository.
-- A git that does not finish is killed with its whole process group when its
-  timeout ends.
+  `--no-pager`, `--no-replace-objects`, `core.fsmonitor` off,
+  `log.showSignature` off), reads that print a patch pass `--no-textconv` and
+  `--no-ext-diff`, and fetch and pull refuse a bare repository.
+- A git that does not finish is killed when its timeout ends: on Linux and
+  macOS with its process group and the descendants that left it; on Windows
+  only git itself, because Job Objects need `unsafe`.
 - Git output, HTTP bodies and images are capped in size.
 - The settings file is never corrupted, never overwritten after a failed
   load, and never written through a symlink.
@@ -84,17 +89,22 @@ change, not in the test.
 - Never weaken an assertion, or `#[ignore]` a failing test, to make it pass.
   A failing security test is a finding: fix the code. Never delete the only
   test of a security invariant; merge it into another as a row.
-- Never touch the real keychain, the network, `Settings::default_path()`, or
-  the process environment or working directory. Inject them: settings path,
-  transport, `SecretStore`, `DiscoverInputs`, the git command's environment.
+- Never read or write the real settings file, the real keychain or the
+  network, and never change the process environment or working directory.
+  Inject them: settings path, transport, `SecretStore`, `DiscoverInputs`, the
+  git command's environment.
   - `CthulhuApp::new` builds the system keychain. A test of the whole window
     never sets `github_token_in_keyring` and never presses Save with readable
     settings, or Remove. `GitHubAuth` tests pass `memory_keychain()`.
   - The `gh` import still tries the fixed install paths. A test puts its fake
     `gh` first in the `PATH` it injects, so the real `gh` never runs.
-  - A test that starts a shell passes `plain_sh()` (`env -u ENV -- /bin/sh`),
-    never the login shell of whoever runs the tests: its startup files can
-    print anything, and zsh with none drops the first key typed.
+  - A test never types into the login shell of whoever runs the tests: its
+    startup files can print anything, and zsh with none drops the first key
+    typed. The terminal's own tests pass `plain_sh()` (`env -u ENV --
+    /bin/sh`); a test of another screen starts `terminal::begin_test_shell`,
+    a `/bin/sh` that prints a prompt and waits. The window tests that show
+    the real terminal (`app_tests/workers.rs`) start the user's shell with an
+    empty `HOME` and type nothing into it.
 - `unsafe` is forbidden in tests too, so `env::set_var` is unavailable. The
   test binary re-executes itself (`--exact` with the full test path, the child
   `#[ignore]`d with the name of its parent) only to isolate an inherited
@@ -129,7 +139,8 @@ change, not in the test.
   `PROPTEST_CASES=N` to change it.
 - egui_kittest: find widgets with `query_all_by_role_and_label` and click with
   `click_accesskit`. `run()` stops after a few steps; use `step()` while a
-  spinner is up. A history branch tag is a toggle button, not a label.
+  spinner is up. A history branch tag is a `Role::Button` with a `toggled`
+  state, not a label.
 - A new text with an uncommon glyph is checked by the two
   `every_interface_face_draws_*` tests, which draw it with every bundled face.
 
@@ -139,14 +150,14 @@ change, not in the test.
 | --- | --- |
 | `tests/git_security.rs` | Opening a repository runs nothing the repository or the inherited environment planted (filters, hooks, aliases, `include.path`, `GIT_*`), hides no history, and rejects unbounded or ambiguous output. |
 | `tests/repo.rs` | `inspect`, history, fetch, pull and switch against real temporary repositories. |
-| `tests/repo_states.rs` | Unusual repository states: worktrees, submodules, bare, shallow, SHA-256, broken `HEAD` or gitfile, odd names and subjects. |
+| `tests/repo_states.rs` | Unusual repository states: worktrees, submodules, bare, shallow, SHA-256, broken `HEAD` or gitfile, odd names and subjects; and switching: a dirty file, an edit carried over, a branch open in another worktree, a name that starts with a dash, git older than 2.23. |
 | `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer. |
 | `tests/git_child.rs` | The argv and environment of a git child, the error when it cannot start, the kill when it does not end. |
 | `tests/settings_files.rs`, `src/settings.rs` | Loading and saving settings: hostile contents, symlinks, read-only folders, concurrent saves. |
 | `src/git/proptest_tests.rs`, `src/git/author_tests.rs` | Parsers that never panic: git versions, short OIDs, failure classification, the graph log and its co-author trailers. |
 | `src/github/http.rs`, `src/github/token.rs` | The host allowlist and redirects, size caps, the keychain worker and `gh` import, and where the token may go. |
-| `src/ui/network_tests.rs` | Avatars: untrusted JSON, headers, images and rate limits, through an offline transport. |
-| `src/ui/app_tests.rs`, `src/ui/app_tests/workers.rs` | The window's state machine: opening, failing, Home, settings that cannot be read, the history worker. Unix only: on Windows the settings folder does not follow `HOME`. |
+| `src/ui/network_tests.rs` | Avatar images, issue links and relative times, the Settings pages (GitHub Auth with `memory_keychain()`, the bundled faces, History, About) and the author card, with no network and no real keychain. The avatar JSON, headers and rate limits are tested in `src/github/client.rs` and `src/github/resolver.rs`. |
+| `src/ui/app_tests.rs`, `src/ui/app_tests/workers.rs` | The window's state machine: opening, failing, Home, settings that cannot be read, the history worker. `app_tests.rs` runs on every OS, each case with a settings file of its own; `workers.rs` is Unix only, because its fake git is a shell script. |
 | `src/ui/repo_view_tests.rs`, `src/ui/history_tests.rs` | The repository view and the history table: columns, long text, keyboard, scrolling. |
 | `src/ui/terminal.rs` | The terminal: keys, mouse, colors, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
 
