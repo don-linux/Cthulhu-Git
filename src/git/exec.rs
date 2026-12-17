@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// `--no-optional-locks` needs Git 2.15; porcelain v2 status needs 2.11.
+/// `--no-optional-locks` needs Git 2.15.
 pub const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
 
 const VERSION_PREFIX: &str = "git version ";
@@ -24,8 +24,9 @@ const KEPT_GIT_VARS: &[&str] = &[
     "GIT_ASKPASS",
 ];
 
-/// `true` when `name` is an inherited `GIT_*` variable that redirects git,
-/// rewrites history, or points at another exec path.
+/// `true` for every inherited `GIT_*` name except `KEPT_GIT_VARS`: a fixed
+/// list of dangerous names cannot cover `GIT_CONFIG_KEY_<n>` or the next
+/// variable git adds.
 pub fn inherited_git_var_is_cleared(name: &str) -> bool {
     name.get(..4)
         .is_some_and(|prefix| env_names_match(prefix, "GIT_"))
@@ -51,8 +52,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 /// the worker forever. Long enough for a large local history.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Status and log output for the histories this app reads stay far below this.
-/// A larger stdout is refused instead of being used as a path.
+/// The logs, `for-each-ref` and `show` output this app reads stay far below
+/// this; only the patch of a huge file can pass it. A larger stdout is
+/// refused instead of being used as a path.
 const MAX_GIT_OUTPUT: usize = 8 * 1024 * 1024;
 
 /// A git executable that answered `--version` with a supported version.
@@ -219,12 +221,12 @@ impl Git {
         })
     }
 
-    /// Runs `git <args>` in `cwd` without a shell, bounded by [`COMMAND_TIMEOUT`].
+    /// Runs `git <args>` in `cwd` without a shell, bounded by `COMMAND_TIMEOUT`.
     ///
     /// `--no-optional-locks` skips locks a read does not need. A command that
     /// must write, such as pull, still takes its required locks. The user's
     /// environment is inherited (credential helpers, ssh-agent) except every
-    /// `GIT_*` variable other than [`KEPT_GIT_VARS`].
+    /// `GIT_*` variable other than `KEPT_GIT_VARS`.
     pub fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
         self.run_for(cwd, args, COMMAND_TIMEOUT)
     }
@@ -1383,7 +1385,7 @@ pub(super) mod tests {
         ] {
             #[expect(
                 clippy::disallowed_methods,
-                reason = "this program is not git; repository commands are built in git::exec"
+                reason = "built only to read the PATH apply_child_path sets; never spawned"
             )]
             let mut command = Command::new("git");
             apply_child_path(&mut command, parent.map(OsString::as_os_str), extras);

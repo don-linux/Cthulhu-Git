@@ -36,9 +36,9 @@ pub struct Settings {
     /// Stored negated so the sidebar shows when the field is missing.
     pub detail_sidebar_hidden: bool,
     /// Whether the terminal strip in the right sidebar is hidden.
-    /// A missing field keeps the terminal hidden, unlike the sidebars.
-    /// `#[serde(default)]` on the struct fills a missing bool with `false`,
-    /// so this field names its own default.
+    /// A missing field keeps the terminal hidden, unlike the sidebars:
+    /// `#[serde(default)]` on the struct reads `Settings::default()`, and the
+    /// attribute below keeps that rule next to the field.
     #[serde(default = "default_terminal_hidden")]
     pub terminal_hidden: bool,
     /// Interface typeface. `None`, blank, or an unknown id keeps Ubuntu.

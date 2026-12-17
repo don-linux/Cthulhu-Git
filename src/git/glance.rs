@@ -14,7 +14,8 @@ use super::repo::Head;
 /// Branch, latest commit line, and upstream divergence for one repository.
 ///
 /// `latest` is absent on an unborn branch. `upstream` is absent when HEAD is
-/// detached, unborn, or has no upstream. A missing upstream is not an error.
+/// detached, unborn, has no upstream, or the count cannot be read. A missing
+/// upstream is not an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoGlance {
     pub head: Head,
@@ -61,7 +62,8 @@ pub fn glance(git: &Git, path: &Path) -> Result<RepoGlance, GitError> {
 fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, GitError> {
     let args = ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"];
     let output = git.run(root, &args)?;
-    // No upstream, or the upstream ref is gone. The branch and commit still stand.
+    // No upstream, the upstream ref is gone, or rev-list failed: Home shows no
+    // divergence. The branch and commit still stand.
     if !output.status.success() {
         return Ok(None);
     }

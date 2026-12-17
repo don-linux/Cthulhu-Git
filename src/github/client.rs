@@ -33,7 +33,9 @@ pub enum ApiError {
     Unauthorized,
     /// 404 or 409: private without a token, gone, or empty.
     NotFound,
-    /// 422: GitHub does not have this commit, for example one never pushed.
+    /// 422, or a 404 for a listing that names a commit: GitHub does not have
+    /// this commit, for example one never pushed. A commit id that is empty
+    /// or not hex is refused this way without asking.
     UnknownCommit,
     /// The primary or secondary rate limit. `until` is Unix seconds.
     RateLimited {
@@ -107,7 +109,8 @@ pub struct CommitAccount {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitAccounts {
-    /// Oid of each listed commit, newest first, with its author's account.
+    /// Oid of each listed commit whose author has an address, newest first,
+    /// with that author's account.
     pub authors: Vec<(String, CommitAccount)>,
     /// Committers too, so a maintainer who only merges is known.
     pub committers: Vec<CommitAccount>,
@@ -221,10 +224,12 @@ pub fn authenticated_user(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchError {
-    /// 404, 410, a refused URL, or a body over the cap. Try the next URL.
+    /// 404, 410, an empty 200, a refused URL, too many redirects, or a body
+    /// over the cap. Try the next URL.
     Missing,
-    /// Timeout, connect, or TLS. Try the next URL, and do not remember a miss
-    /// when every URL failed this way.
+    /// The network or the host: a timeout, connect, TLS or other transport
+    /// error, or HTTP 408, 425, 429 or 5xx. Try the next URL, and do not
+    /// remember a miss when every URL failed this way.
     Unavailable,
     Failed(String),
 }

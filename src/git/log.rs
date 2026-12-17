@@ -284,9 +284,10 @@ pub(crate) fn head_commit<T>(
         .map(Some)
 }
 
-/// Parses one [`DETAIL_FORMAT`] record. The first six unit separators split
-/// the fixed fields, the first record separator ends the trailer block, and
-/// the rest is the message, so separators inside the message are kept.
+/// Parses one [`DETAIL_FORMAT`] record: the oid, the author block
+/// ([`split_idents`]) and the date, then the trailer block up to the first
+/// record separator, then the message, so separators inside the message are
+/// kept.
 pub(crate) fn parse_commit_detail(stdout: &[u8]) -> Option<CommitDetail> {
     let parts = split_fields(trim_record_end(stdout), 2)?;
     let oid = parts[0];
@@ -455,9 +456,10 @@ pub(crate) fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Fixed fields split by the first seven unit separators, the trailer block
-/// up to the first record separator, the message up to the last group
-/// separator, and the numstat after it.
+/// Parses one [`HOVER_FORMAT`] record: the oid, the author block
+/// ([`split_idents`]) and the two dates, then the trailer block up to the
+/// first record separator, the message up to the first group separator that
+/// a NUL follows, and the numstat after it.
 ///
 /// `-z` puts a NUL right after the format's group separator. A message
 /// cannot hold a NUL, so the first `0x1d 0x00` ends the record even when a

@@ -1,4 +1,5 @@
-//! Stop a git process together with grandchildren that have left its group.
+//! Stop a process (a git child, or the terminal's shell) together with
+//! grandchildren that have left its group.
 //!
 //! `exec::command` starts git with `process_group(0)`. A grandchild that calls
 //! `setsid` leaves that group, so a later `killpg` cannot see it. The descendant

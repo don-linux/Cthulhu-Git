@@ -243,9 +243,9 @@ fn newest_principal(branches: &[GraphCandidate<'_>]) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-/// Painted slot for a sidebar row. Principal is always 0. Other rows use
-/// slots 1 through 7, and the eighth non-principal row repeats slot 1.
-/// `sidebar_index.max(1)` made index 0 and index 1 the same slot.
+/// Painted slot for a sidebar row. Principal is always 0. Any other row
+/// takes `1 + index % 7` by its sidebar index, so a row keeps its color when
+/// another is unchecked, and rows 0 and 7 share slot 1.
 fn lane_color(sidebar_index: usize, principal: bool) -> usize {
     if principal {
         0
@@ -346,9 +346,10 @@ fn is_oid(oid: &str) -> bool {
 
 /// Parses `git log -z` records written with [`GRAPH_FORMAT`].
 ///
-/// Parents are space-separated. The first six unit separators split the
-/// fixed fields and the last record separator starts the trailer block, so a
-/// unit separator inside the summary stays in the summary.
+/// Parents are space-separated. The oid, the parents and the author block
+/// ([`super::log::split_idents`]) come first, and the last record separator
+/// starts the trailer block, so a unit separator inside the summary stays in
+/// the summary.
 pub(crate) fn parse_graph_log(stdout: &[u8]) -> Option<Vec<GraphCommit>> {
     stdout
         .split(|byte| *byte == 0)

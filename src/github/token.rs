@@ -73,7 +73,8 @@ pub enum TokenError {
     #[error("No system keychain is available ({0}).")]
     Unavailable(String),
     /// The keychain exists but did not answer: it is locked, or the call
-    /// passed the deadline. A token already stored is left in place.
+    /// passed the deadline. A save that missed it is undone; a delete that
+    /// missed it still runs when the keychain answers.
     #[error("The system keychain did not answer ({0}).")]
     Locked(String),
     #[error("The system keychain refused the request ({0}).")]
@@ -153,7 +154,8 @@ impl SecretStore for SystemKeychain {
 /// Each request is a generation. A caller that hits its deadline marks its
 /// generation cancelled. The worker is the only thread that touches the
 /// store, so a `set` that wakes up late cannot run after a newer delete, and
-/// a cancelled save puts back whatever was stored before it.
+/// a cancelled save puts back whatever was stored before it. A delete or a
+/// load is not cancelled: one past its deadline still runs, in order.
 pub struct Keychain {
     /// `Err` says why the worker could not start.
     jobs: Result<Sender<Job>, TokenError>,

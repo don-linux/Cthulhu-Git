@@ -45,7 +45,7 @@ impl HttpResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpError {
-    /// Not HTTPS, a host outside [`ALLOWED_HOSTS`], or a URL with credentials or a
+    /// Not HTTPS, a host outside `ALLOWED_HOSTS`, or a URL with credentials or a
     /// port. It does not carry the URL: the message reaches the UI, and a refused
     /// URL may hold credentials or a token in its query.
     NotAllowed,

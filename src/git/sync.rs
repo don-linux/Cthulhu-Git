@@ -136,8 +136,9 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
     Ok(values)
 }
 
-/// Fast-forwards the current branch to its upstream. Anything else is an error
-/// and git leaves the repository as it was.
+/// Fast-forwards the current branch to its upstream. Anything else is an
+/// error, and the branch and the work tree stay as they were; the fetch
+/// before it may still have moved the remote-tracking refs and `FETCH_HEAD`.
 pub fn pull_ff_only(git: &Git, root: &Path) -> Result<(), GitError> {
     let args = network_args(PULL_FF_ONLY_ARGS);
     git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
