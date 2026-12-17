@@ -99,8 +99,9 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
 }
 
 fn commit_count(git: &Git, root: &Path, oid: &str) -> Result<u64, GitError> {
-    // The revision is a commit hash, so it cannot be read as an option.
-    let args = ["rev-list", "--count", oid];
+    // The revision is a commit hash, so it cannot be read as an option. `--`
+    // keeps a file named like it in the work tree from making git refuse it.
+    let args = ["rev-list", "--count", oid, "--"];
     let output = git.require_ok(root, &args)?;
     parse_count(&output.stdout).ok_or_else(|| {
         super::exec::rejected(

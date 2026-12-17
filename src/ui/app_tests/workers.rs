@@ -876,7 +876,7 @@ fn assert_last_repository(config: &AppSettings, root: &Path) {
 fn supersede_open(harness: &mut Harness<'_, CthulhuApp>, path: PathBuf) {
     let ctx = harness.ctx.clone();
     let app = harness.state_mut();
-    app.open(&ctx, path);
+    app.open(&ctx, path, false);
     app.sync_graph(&ctx);
 }
 
@@ -1231,7 +1231,7 @@ fn child_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
 
     // A folder that fails to open keeps this repository and its log.
     let ctx = harness.ctx.clone();
-    harness.state_mut().open(&ctx, root.join("missing"));
+    harness.state_mut().open(&ctx, root.join("missing"), false);
     settle_open(&mut harness);
     assert_opening_history(&harness, "selection-repo", "row-selection");
     let failed_open = harness.state().error.clone();

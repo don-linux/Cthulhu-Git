@@ -261,7 +261,12 @@ impl CthulhuApp {
             settings.terminal_font.as_deref(),
         );
 
-        let startup = command_line.or_else(|| settings.last_repository.clone());
+        // The last repository is a root saved earlier; a folder on the command
+        // line may be anywhere inside one.
+        let startup = match command_line {
+            Some(path) => Some((path, false)),
+            None => settings.last_repository.clone().map(|root| (root, true)),
+        };
         // Tests never reach the network.
         let avatars = if cfg!(test) {
             AvatarService::disabled()
@@ -302,8 +307,8 @@ impl CthulhuApp {
             glance_git_error: None,
             was_home: false,
         };
-        if let Some(path) = startup {
-            app.open(ctx, path);
+        if let Some((path, saved)) = startup {
+            app.open(ctx, path, saved);
             app.poll_opening(ctx, STARTUP_OPEN_WAIT);
         }
         app
@@ -425,8 +430,9 @@ impl CthulhuApp {
     /// Chrome runs on a worker thread: blocking the UI thread would freeze the
     /// window. The history graph is a second worker, started once this open
     /// has installed the repository. Until then the repository on screen, if
-    /// any, keeps its own load: the open may fail.
-    fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
+    /// any, keeps its own load: the open may fail. `saved` is passed on to
+    /// [`load`].
+    fn open(&mut self, ctx: &egui::Context, path: PathBuf, saved: bool) {
         // Settings has a folder button too. The repository, or why it did not
         // open, is what the user looks for next, not the settings it covers.
         self.close_settings();
@@ -434,7 +440,7 @@ impl CthulhuApp {
         let ctx = ctx.clone();
         let worker_path = path.clone();
         thread::spawn(move || {
-            let _ = sender.send(load(&worker_path));
+            let _ = sender.send(load(&worker_path, saved));
             ctx.request_repaint();
         });
         self.opening = Some(Opening { path, receiver });
@@ -457,7 +463,7 @@ impl CthulhuApp {
                 // A worker that died says nothing about the folder: it stays
                 // the last repository.
                 self.opening = None;
-                self.error = Some("Opening stopped unexpectedly. Try again.".to_owned());
+                self.note_error("Opening stopped unexpectedly. Try again.");
                 return;
             }
         };
@@ -515,7 +521,7 @@ impl CthulhuApp {
                 true
             }
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.note_error(&error.to_string());
                 // Only a folder that is gone, or no longer holds a repository,
                 // is forgotten. Git missing, slow or failing on it says nothing
                 // about the folder, and neither does a `.git` it cannot read or
@@ -560,7 +566,7 @@ impl CthulhuApp {
         };
         self.picker = None;
         if let Some(path) = choice {
-            self.open(ctx, path);
+            self.open(ctx, path, false);
         }
     }
 
@@ -809,7 +815,8 @@ impl eframe::App for CthulhuApp {
                 }
                 Action::Open(path) => {
                     self.clear_error();
-                    self.open(ui.ctx(), path);
+                    // A card names a root that opened before.
+                    self.open(ui.ctx(), path, true);
                 }
                 Action::ForgetRecent(path) => {
                     self.update_settings(move |settings| settings.forget_recent(&path));
@@ -914,13 +921,21 @@ fn scan_glances(
 
 /// Repository chrome. The history graph is not built here, so a log failure
 /// does not reject the open or forget the repository.
-fn load(path: &Path) -> OpenResult {
-    reload_repo(&Git::discover()?, path)
+/// A `saved` path is a root that opened before, and must still be one (see
+/// [`git::inspect_root`]). Any other may be a folder inside the repository.
+fn load(path: &Path, saved: bool) -> OpenResult {
+    let git = Git::discover()?;
+    let info = if saved {
+        git::inspect_root(&git, path)?
+    } else {
+        git::inspect(&git, path)?
+    };
+    read_repo(&git, info)
 }
 
-/// HEAD, branches and the latest commit, without rebuilding the graph.
-fn reload_repo(git: &Git, path: &Path) -> OpenResult {
-    let info = git::inspect(git, path)?;
+/// Branches and the latest commit of the repository `info` found, without
+/// rebuilding the graph.
+fn read_repo(git: &Git, info: git::RepoInfo) -> OpenResult {
     let branches = git::branches(git, &info.root, &info.head)?;
     let latest = git::latest_commit(git, &info.root, &info.head)?;
     let detached_oid = match &info.head {
@@ -1002,18 +1017,8 @@ fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
     };
     SyncOutcome {
         command: result.map_err(JobError::from),
-        refreshed: Some(reload_open_repo(&git, root)),
+        refreshed: Some(git::inspect_root(&git, root).and_then(|info| read_repo(&git, info))),
     }
-}
-
-/// The repository on screen, read again. Git looks for one upwards, so once
-/// `.git` is gone it finds the repository around the folder, if there is one.
-fn reload_open_repo(git: &Git, root: &Path) -> OpenResult {
-    let refreshed = reload_repo(git, root)?;
-    if refreshed.info.root != root {
-        return Err(GitError::NotARepository(root.to_owned()));
-    }
-    Ok(refreshed)
 }
 
 /// Git's whole report when a switch left commits that no branch reaches.
@@ -1985,26 +1990,49 @@ mod settings_load_tests {
         };
         repo.read_failure = Some("unread".to_owned());
         repo.history_failure = Some("no history".to_owned());
-        app.error = Some("a fetch failed".to_owned());
         let repository = [UNSAVED, "unread", "no history"].join("\n");
+        let missing = GitError::NotADirectory(PathBuf::from("/repos/missing"));
+        // Opening a card clears the banner first; then the open fails.
         // (step, banner after it)
-        let steps: [(&str, Step, &str); 3] = [
+        let steps: [(&str, Step, String); 5] = [
             (
                 "a command",
                 |app, ctx| app.start_sync(ctx, SyncCommand::Checkout("main".to_owned())),
-                &repository,
+                repository.clone(),
             ),
             (
                 "the folder dialog",
                 |app, ctx| app.browse(|_| FolderPicker::wait(ctx, std::future::pending())),
-                &repository,
+                repository.clone(),
             ),
-            ("Home", |app, _| app.go_home(), UNSAVED),
+            (
+                "an open that fails",
+                |app, _| {
+                    app.clear_error();
+                    let path = PathBuf::from("/repos/missing");
+                    app.finish_open(&path, Err(GitError::NotADirectory(path.clone())));
+                },
+                format!("{repository}\n{missing}"),
+            ),
+            (
+                "an open whose worker died",
+                |app, ctx| {
+                    app.clear_error();
+                    app.opening = Some(Opening {
+                        path: PathBuf::from("/repos/died"),
+                        receiver: mpsc::channel().1,
+                    });
+                    app.poll_opening(ctx, Duration::ZERO);
+                },
+                format!("{repository}\nOpening stopped unexpectedly. Try again."),
+            ),
+            ("Home", |app, _| app.go_home(), UNSAVED.to_owned()),
         ];
         for (step, act, banner) in steps {
             app.picker = None;
+            app.error = Some("a fetch failed".to_owned());
             act(&mut app, &ctx);
-            assert_eq!(app.error.as_deref(), Some(banner), "{step}");
+            assert_eq!(app.error.as_deref(), Some(banner.as_str()), "{step}");
         }
     }
 

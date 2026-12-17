@@ -37,8 +37,22 @@ impl fmt::Display for Head {
 /// refreshes the index and runs clean/process filters from the repository, so
 /// opening a hostile repo would execute commands planted in its config.
 pub fn inspect(git: &Git, path: &Path) -> Result<RepoInfo, GitError> {
+    inspect_from(git, path, false)
+}
+
+/// [`inspect`] for a folder that opened before as a repository's root. Git
+/// looks for a repository upwards, so once that folder lost its `.git` it
+/// would find the one around it: that is `NotARepository` instead.
+pub fn inspect_root(git: &Git, root: &Path) -> Result<RepoInfo, GitError> {
+    inspect_from(git, root, true)
+}
+
+fn inspect_from(git: &Git, path: &Path, at_root: bool) -> Result<RepoInfo, GitError> {
     let dir = require_directory(path)?;
     let root = repository_root(git, &dir)?;
+    if at_root && root != dir {
+        return Err(GitError::NotARepository(path.to_path_buf()));
+    }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
         |name| name.to_string_lossy().into_owned(),

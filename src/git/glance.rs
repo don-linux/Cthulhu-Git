@@ -1,6 +1,6 @@
 //! A short read of HEAD for the home screen.
 //!
-//! [`super::repo::inspect`] supplies the branch. One `git log -1` supplies the
+//! [`super::repo::inspect_root`] supplies the branch. One `git log -1` supplies the
 //! subject and date. `git rev-list --left-right --count` supplies ahead/behind
 //! when the branch tracks an upstream. None of these run `git status`, which
 //! would refresh the index and could run clean or process filters.
@@ -38,9 +38,9 @@ pub struct Divergence {
     pub behind: u64,
 }
 
-/// Reads [`RepoGlance`] for the repository that contains `path`.
-pub fn glance(git: &Git, path: &Path) -> Result<RepoGlance, GitError> {
-    let info = super::repo::inspect(git, path)?;
+/// Reads [`RepoGlance`] for the repository whose root is `root`, a recent one.
+pub fn glance(git: &Git, root: &Path) -> Result<RepoGlance, GitError> {
+    let info = super::repo::inspect_root(git, root)?;
     let latest = log::head_commit(
         git,
         &info.root,
@@ -60,7 +60,15 @@ pub fn glance(git: &Git, path: &Path) -> Result<RepoGlance, GitError> {
 }
 
 fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, GitError> {
-    let args = ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"];
+    // `--` keeps a file of the same name in the work tree from making git
+    // refuse the range.
+    let args = [
+        "rev-list",
+        "--left-right",
+        "--count",
+        "HEAD...@{upstream}",
+        "--",
+    ];
     let output = git.run(root, &args)?;
     // No upstream, the upstream ref is gone, or rev-list failed: Home shows no
     // divergence. The branch and commit still stand.

@@ -45,5 +45,5 @@ pub use log::{
 pub use reap::proc_pids;
 pub use reap::reap_process_tree;
 pub use remotes::{Remote, remotes};
-pub use repo::{Head, RepoInfo, inspect, still_holds_a_repository};
+pub use repo::{Head, RepoInfo, inspect, inspect_root, still_holds_a_repository};
 pub use sync::{fetch, fetch_request, pull_ff_only, switch_branch, switch_request};

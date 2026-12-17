@@ -257,11 +257,11 @@ fn a_folder_outside_a_repository_shows_its_error_where_it_was_picked() {
     let repo = GitRepo::init("rlyeh-kept");
     repo.empty_commit("Awaken");
     let ctx = harness.ctx.clone();
-    harness.state_mut().open(&ctx, repo.root.clone());
+    harness.state_mut().open(&ctx, repo.root.clone(), false);
     settle_open(&mut harness);
     assert_repo(&harness, "rlyeh-kept");
     let (_tmp, path) = plain_dir("not-a-repo-either");
-    harness.state_mut().open(&ctx, path.clone());
+    harness.state_mut().open(&ctx, path.clone(), false);
     settle_open(&mut harness);
     harness.step();
     assert_repo(&harness, "rlyeh-kept");
@@ -271,7 +271,7 @@ fn a_folder_outside_a_repository_shows_its_error_where_it_was_picked() {
     harness.state_mut().settings_open = true;
     harness.state_mut().error = None;
     harness.step();
-    harness.state_mut().open(&ctx, path);
+    harness.state_mut().open(&ctx, path, false);
     settle_open(&mut harness);
     harness.step();
     assert!(
@@ -729,7 +729,9 @@ fn an_opening_folder_holds_every_screen() {
 }
 
 /// Without its `.git`, the folder is part of the repository around it. That
-/// one does not take its place on screen, where a pull would change it.
+/// one does not take its place on screen, where a pull would change it: not
+/// on a reload, not at launch as the last repository, and not from its card,
+/// which does not show it either.
 #[test]
 fn a_repository_that_lost_its_git_folder_does_not_turn_into_the_one_around_it() {
     let config = AppSettings::new();
@@ -754,7 +756,30 @@ fn a_repository_that_lost_its_git_folder_does_not_turn_into_the_one_around_it() 
     let gone = cthulhu_git::git::GitError::NotARepository(
         dunce::canonicalize(&inner).expect("canonical repo"),
     );
-    assert_eq!(harness.state().error, Some(gone.to_string()));
+    assert_eq!(harness.state().error, Some(gone.to_string()), "reload");
+    drop(harness);
+
+    let mut harness = config.harness(None);
+    settle_open(&mut harness);
+    assert_home(&harness);
+    assert_eq!(harness.state().error, Some(gone.to_string()), "launch");
+    assert_eq!(config.json()["last_repository"].as_str(), None, "launch");
+    settle_glances(&mut harness);
+    harness.step();
+    assert_eq!(
+        count_text(&harness, "Awaken"),
+        0,
+        "the card shows the repository around it\n{}",
+        visible_text(&harness)
+    );
+    harness
+        .query_all_by_role(Role::Button)
+        .find(|node| button_label(node).contains("inner-repo"))
+        .expect("the card")
+        .click_accesskit();
+    settle_open(&mut harness);
+    assert_home(&harness);
+    assert_eq!(harness.state().error, Some(gone.to_string()), "card");
 }
 
 #[test]

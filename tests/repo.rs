@@ -874,14 +874,29 @@ fn glance_without_an_upstream_leaves_that_line_empty() {
 }
 
 /// `%(refname:short)` prints `heads/v1` and `heads/HEAD` when those names are
-/// ambiguous. The repository must still open, under the real branch names.
+/// ambiguous, and git refuses a revision that is also the name of a file in
+/// the work tree unless `--` follows it. The repository must still open,
+/// under the real branch names, and Home must still count the divergence.
 #[test]
-fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
+fn a_branch_whose_name_or_hash_is_also_a_tag_head_or_file_still_opens() {
     let repo = Fixture::with_commit();
     repo.git(&["tag", "v1"]);
     repo.git(&["branch", "v1"]);
     // `git branch HEAD` refuses the name. The ref can still exist.
     repo.git(&["update-ref", "refs/heads/HEAD", "HEAD"]);
+    repo.git(&["branch", "tracked"]);
+    repo.git(&["branch", "--set-upstream-to=tracked"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    for name in [tip.as_str(), "HEAD...@{upstream}"] {
+        repo.write(name, "a file, not a revision\n");
+    }
+    assert_eq!(
+        glance(&repo.git, &repo.root).expect("glance").upstream,
+        Some(Divergence {
+            ahead: 0,
+            behind: 0
+        })
+    );
 
     let (info, listed) = repo.open_branches();
     let names: Vec<&str> = listed.iter().map(|branch| branch.name.as_str()).collect();
