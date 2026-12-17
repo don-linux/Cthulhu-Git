@@ -703,7 +703,7 @@ impl eframe::App for CthulhuApp {
         self.sync_glances(ui.ctx());
 
         let syncing = self.sync_for_open_repo();
-        let history_loading = self.graph_load.is_some();
+        let history_loading = self.history_loading();
         let actions = if self.settings_open {
             // The repository stays underneath. Keep the shell alive and take
             // keystrokes away from the hidden terminal.
@@ -1053,13 +1053,23 @@ fn selected_tips(branches: &[ListedBranch], detached_oid: Option<&str>) -> Vec<G
 }
 
 /// The history read for the repository on screen. Opening another one or going
-/// Home drops it.
+/// Home drops it; unchecking its branches does not (see `sync_graph`).
 struct GraphLoad {
     selection: Vec<GraphTip>,
     receiver: Receiver<Result<HistoryGraph, GitError>>,
 }
 
 impl CthulhuApp {
+    /// A load still running after the last branch was unchecked has nothing to
+    /// show.
+    fn history_loading(&self) -> bool {
+        let Screen::Repo(repo) = &self.screen else {
+            return false;
+        };
+        self.graph_load.is_some()
+            && !selected_tips(&repo.branches, repo.detached_oid.as_deref()).is_empty()
+    }
+
     fn sync_for_open_repo(&self) -> Option<SyncKind> {
         let Screen::Repo(repo) = &self.screen else {
             return None;
@@ -1934,6 +1944,30 @@ mod settings_load_tests {
                 .map(|listed| (listed.branch.name.as_str(), listed.checked))
                 .collect();
             assert_eq!(checked, branches, "{step}");
+        }
+    }
+
+    /// Unchecking every branch leaves the load in flight running, and the
+    /// center says at once that no branch is selected.
+    #[test]
+    fn a_history_is_opening_only_while_a_branch_is_checked() {
+        let ctx = egui::Context::default();
+        for checked in [true, false] {
+            let mut app = app_for_save(Settings::default(), None, None);
+            let opened = refreshed("slow", &[("main", true)]);
+            app.finish_open(Path::new("/repos/slow"), Ok(opened));
+            let (_still_reading, receiver) = mpsc::channel();
+            app.graph_load = Some(GraphLoad {
+                selection: selected_tips(&repo_on_screen(&app).branches, None),
+                receiver,
+            });
+            let Screen::Repo(repo) = &mut app.screen else {
+                panic!("no repository on screen");
+            };
+            repo.branches[0].checked = checked;
+            app.sync_graph(&ctx);
+            assert!(app.graph_load.is_some(), "checked {checked}: dropped");
+            assert_eq!(app.history_loading(), checked, "checked {checked}");
         }
     }
 
