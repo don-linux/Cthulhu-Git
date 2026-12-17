@@ -1,12 +1,18 @@
 //! Interactive shell for the open repository.
 //!
 //! The PTY is `alacritty_terminal`, not `Git::run`. The child is not killed
-//! after 60 seconds. On Unix it does not inherit `GIT_*` (except ssh and
-//! askpass) or `GH_TOKEN` / `GITHUB_TOKEN`. Windows ConPTY merges
-//! `Options.env` with the parent environment, so those names cannot be
-//! removed there. It is given `TERM` and `COLORTERM` so `clear`
-//! and Ctrl+L erase the screen. It starts the first time the strip is shown
-//! and dies with the [`OpenedRepo`](super::OpenedRepo).
+//! after 60 seconds. On Unix it does not see `GIT_*` (except ssh and
+//! askpass), `GH_TOKEN` / `GITHUB_TOKEN`, or the window ids alacritty sets.
+//! Windows ConPTY merges `Options.env` with the parent environment, so no
+//! name can be removed there: the two token names are given empty, and
+//! `GIT_*` are inherited. It is given `TERM` and `COLORTERM` so `clear` and
+//! Ctrl+L erase the screen, and `LANG` when no locale is set. It starts the
+//! first time the strip is shown. Closing the [`OpenedRepo`](super::OpenedRepo)
+//! or the app ([`close_all`]) stops the shell and its descendants, and on
+//! Linux what is left in its session. After the shell exits on its own, Unix
+//! stops nothing: its jobs live or die by the shell's rules, as in any
+//! terminal, and its pid may already name another process. Windows, where
+//! the PTY keeps the pid, still runs `taskkill` on it.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -53,7 +59,9 @@ pub enum HostOs {
     Windows,
 }
 
-/// Why the shell could not start or be stopped. The strip shows it.
+/// Why the shell could not start, which the strip shows, or why `taskkill`
+/// could not stop it on Windows, which [`stop_session`] drops: nothing is left
+/// to try.
 #[derive(Debug, thiserror::Error)]
 pub enum TerminalError {
     #[error("Could not find PowerShell.")]
@@ -302,9 +310,10 @@ fn this_host() -> HostOs {
     }
 }
 
-/// Inherited names the shell must not see: what git commands scrub, plus the
-/// GitHub token variables. A name that is not Unicode is skipped, as the git
-/// scrub does; a value that is not Unicode does not matter.
+/// Names the shell must not see: the inherited ones git commands scrub, the
+/// GitHub token variables, and on Unix the window ids alacritty sets. A name
+/// that is not Unicode is skipped, as the git scrub does; a value that is not
+/// Unicode does not matter.
 fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<String> {
     let mut names: Vec<String> = vars
         .into_iter()
@@ -387,11 +396,12 @@ fn shell_env() -> HashMap<String, String> {
     )
 }
 
-/// `TERM` and `COLORTERM` for the PTY child.
+/// `TERM`, `COLORTERM`, a `LANG` when no locale is set, and on Windows the
+/// two token names, empty.
 ///
-/// A Dock launch leaves `LANG`, `LC_ALL`, and `LC_CTYPE` unset, and the shell
-/// then treats the stream as ASCII. An existing locale is left alone so the
-/// child inherits it.
+/// A Dock launch, or a Linux session without a locale, leaves `LANG`,
+/// `LC_ALL` and `LC_CTYPE` unset, and the shell then treats the stream as
+/// ASCII. An existing locale is left alone so the child inherits it.
 fn shell_env_from(
     alacritty_installed: bool,
     lang: Option<&str>,
@@ -526,8 +536,9 @@ pub struct ShellSession {
     pid: u32,
     size: WindowSize,
     notices: Receiver<Notice>,
-    /// Set once the PTY child has exited. A later `TIOCSWINSZ` on the hung-up
-    /// slave makes alacritty call `process::exit`.
+    /// Set once the PTY child has exited. A resize after that is skipped:
+    /// alacritty exits the process if `TIOCSWINSZ` fails, and only Linux and
+    /// macOS were checked not to fail it once the slave hung up.
     child_exited: bool,
     /// Keyboard and pointer state that lasts across frames.
     input: InputState,
@@ -754,10 +765,13 @@ impl ShellSession {
     }
 
     fn resize(&mut self, metrics: &Metrics, pixels_per_point: f32) {
-        // `Msg::Resize` runs `TIOCSWINSZ` on the event-loop thread. alacritty
-        // exits the process when that ioctl fails: EINVAL for a 0-size, EIO
-        // after the slave hangs up. Compare cell pixels too, so a move
-        // between 1x and 2x still updates `ws_xpixel`.
+        // `Msg::Resize` runs `TIOCSWINSZ` on the event-loop thread, and
+        // alacritty exits the process if that ioctl fails. On a PTY master
+        // neither Linux (`pty_resize`) nor macOS (`ttioctl_locked`) fails it,
+        // for a zero size or after the slave hung up; other systems were not
+        // checked, so a child that is gone and a zero size are left alone.
+        // Compare cell pixels too, so a move between 1x and 2x still updates
+        // `ws_xpixel`.
         if self.child_exited || !child_can_be_resized(self.pid) {
             return;
         }
@@ -794,8 +808,8 @@ fn window_size(metrics: &Metrics, pixels_per_point: f32) -> WindowSize {
 }
 
 fn px(points: f32) -> u16 {
-    // `as u16` turns NaN and infinities into 0. A zero cell size makes
-    // `TIOCSWINSZ` fail and alacritty exit the process.
+    // Rounded pixels, at least one, so a cell is never reported 0 pixels wide.
+    // `as u16` would turn NaN and infinities into 0.
     if !points.is_finite() {
         return 1;
     }
@@ -873,7 +887,7 @@ fn linux_pid_is_alive(pid: u32) -> bool {
         return false;
     };
     let state = rest.split_whitespace().next().unwrap_or("");
-    // A zombie still owns the pid, but the slave has hung up.
+    // A zombie still owns the pid, but no shell runs to take a new size.
     !state.is_empty() && !matches!(state, "Z" | "X" | "x")
 }
 
@@ -1045,7 +1059,6 @@ pub fn surrender_focus(ctx: &egui::Context, view_id: Id) -> bool {
     })
 }
 
-/// Apply PTY replies and notice a shell that exited on its own.
 /// Stops every shell the way closing its panel does, and waits up to `limit`
 /// in all for the closers to finish. Once `main` returns, those threads die
 /// with the process, and a job that ignores SIGHUP or left the session
@@ -1073,6 +1086,7 @@ pub fn close_all(terminals: impl IntoIterator<Item = Terminal>, limit: Duration)
     }
 }
 
+/// Applies PTY replies and notices a shell that exited on its own.
 pub fn service(ctx: &egui::Context, terminal: &mut Option<Terminal>) {
     adopt_starting(terminal);
     let Some(Terminal::Live(session)) = terminal else {
@@ -3158,7 +3172,7 @@ END
     }
 
     #[test]
-    fn dock_launch_shell_gets_utf8_locale() {
+    fn shell_env_fills_a_missing_locale_and_blanks_the_token_on_windows() {
         let env = shell_env_from(false, None, None, None);
         let locale = if cfg!(target_os = "linux") {
             "C.UTF-8"
@@ -3306,9 +3320,9 @@ END
     }
 
     /// A live shell takes a new size, and `stty` reads it. Once the shell has
-    /// gone, a resize is skipped: alacritty exits the process when
-    /// `TIOCSWINSZ` fails on a hung-up PTY. That holds before the strip has
-    /// read the exit, and after another process took the shell's pid.
+    /// gone, a resize is skipped, before the strip has read the exit and after
+    /// another process took the shell's pid: alacritty exits the process if
+    /// `TIOCSWINSZ` ever fails.
     #[cfg(unix)]
     #[test]
     fn a_shell_is_resized_only_while_it_lives() {
@@ -3379,8 +3393,8 @@ END
         }
     }
 
-    /// Only a process that runs counts: a zombie still holds its pid, but its
-    /// PTY has hung up. Init is never the shell.
+    /// Only a process that runs counts: a zombie still holds its pid, but no
+    /// shell is left to take a size. Init is never the shell.
     #[cfg(target_os = "linux")]
     #[test]
     fn only_a_running_child_can_be_resized() {
