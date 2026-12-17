@@ -1118,10 +1118,11 @@ impl CthulhuApp {
             Some(Err(error)) => Some(error.to_string()),
             None => None,
         };
-        // What a hover or a diff failed on, such as an object not fetched
-        // yet, may be fixed now.
+        // A commit may have a new tag, and what a hover or a diff failed on,
+        // such as an object not fetched yet, may be fixed now. A patch that
+        // was read does not change.
         if outcome.command.is_ok() {
-            repo.hover.forget_failures();
+            repo.hover.refresh();
             repo.diffs.forget_failures();
         }
         let message = match outcome.command {
@@ -1185,12 +1186,17 @@ impl CthulhuApp {
                 }
             }
         }
-        // Another message, such as a failed open or fetch, is not the graph's to clear.
-        if stale.is_some() && self.error == stale {
-            self.error = None;
-        }
+        self.clear_stale_failure(stale.as_deref());
         if let Some(message) = failure {
             self.error = Some(message);
+        }
+    }
+
+    /// Takes the history's own failure off the banner. Another message, such
+    /// as a failed open or fetch, is not the history's to clear.
+    fn clear_stale_failure(&mut self, stale: Option<&str>) {
+        if stale.is_some() && self.error.as_deref() == stale {
+            self.error = None;
         }
     }
 
@@ -1205,7 +1211,10 @@ impl CthulhuApp {
         let next = match &self.screen {
             Screen::Repo(repo) => {
                 let desired = selected_tips(&repo.branches, repo.detached_oid.as_deref());
-                if desired == repo.graph_selection {
+                // A first load that failed leaves the selection empty, so that
+                // alone does not say there is nothing to clear.
+                let blank = repo.graph_requested.is_empty() && repo.history_failure.is_none();
+                if desired == repo.graph_selection && (blank || !desired.is_empty()) {
                     Next::Ignore
                 } else if desired.is_empty() {
                     Next::Clear
@@ -1242,6 +1251,8 @@ impl CthulhuApp {
                     repo.graph = HistoryGraph::default();
                     repo.graph_selection.clear();
                     repo.graph_requested.clear();
+                    let stale = repo.history_failure.take();
+                    self.clear_stale_failure(stale.as_deref());
                 }
             }
             Next::Start(tips) => self.start_graph_load(ctx, tips),
@@ -1890,6 +1901,55 @@ mod settings_load_tests {
             app.poll_graph();
             assert_eq!(app.error.as_deref(), after, "{case:?}");
             assert_eq!(repo_on_screen(&app).history_failure, None, "{case:?}");
+        }
+    }
+
+    /// With no branch checked there is no history to fail: the failure goes,
+    /// and checking the same branch again reads it again. The first load of a
+    /// repository leaves no selection behind when it fails.
+    #[test]
+    fn unchecking_every_branch_clears_a_failed_history() {
+        const FAILURE: &str = "fatal: the history could not be read";
+        let ctx = egui::Context::default();
+        // (case, the first load failed, banner before, banner after)
+        let cases = [
+            ("the first load", true, Some(FAILURE), None),
+            ("a later load", false, Some(FAILURE), None),
+            (
+                "another message",
+                true,
+                Some("Fetch failed."),
+                Some("Fetch failed."),
+            ),
+        ];
+        for case @ (_, first, before, after) in cases {
+            let mut app = app_for_save(Settings::default(), None, None);
+            let mut repo = test_support::opened("failed", &[test_support::commit("one")], false);
+            let checked = selected_tips(&repo.branches, repo.detached_oid.as_deref());
+            assert!(!checked.is_empty(), "{case:?}: no branch to uncheck");
+            repo.graph_selection = if first { Vec::new() } else { checked.clone() };
+            repo.graph_requested = checked.clone();
+            repo.history_failure = Some(FAILURE.to_owned());
+            for listed in &mut repo.branches {
+                listed.checked = false;
+            }
+            app.screen = Screen::Repo(Box::new(repo));
+            app.error = before.map(str::to_owned);
+
+            app.sync_graph(&ctx);
+            let repo = repo_on_screen(&app);
+            assert_eq!(repo.history_failure, None, "{case:?}");
+            assert_eq!(app.error.as_deref(), after, "{case:?}");
+
+            let Screen::Repo(repo) = &mut app.screen else {
+                panic!("{case:?}: the repository closed");
+            };
+            for listed in &mut repo.branches {
+                listed.checked = true;
+            }
+            app.sync_graph(&ctx);
+            let asked = app.graph_load.map(|load| load.selection);
+            assert_eq!(asked, Some(checked), "{case:?}: not read again");
         }
     }
 

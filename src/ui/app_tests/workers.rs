@@ -217,10 +217,32 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
         thread::sleep(Duration::from_millis(50));
     }
     assert!(hover_failed(&harness), "the unknown commit did not fail");
+    let head = match &harness.state().screen {
+        Screen::Repo(opened) => opened.latest.as_ref().expect("a commit").oid.clone(),
+        Screen::Home => panic!("the repository closed"),
+    };
+    let wait_for_tags = |harness: &mut Harness<'_, CthulhuApp>, expected: &[&str]| {
+        for _ in 0..OPEN_ATTEMPTS {
+            if let Screen::Repo(opened) = &mut harness.state_mut().screen {
+                opened.hover.request(&head);
+                if let Some(crate::ui::hover::CachedCommit::Ready(hover)) =
+                    opened.hover.cached(&head)
+                    && hover.tags == expected
+                {
+                    return;
+                }
+            }
+            harness.step();
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the commit's card does not show the tags {expected:?}");
+    };
+    wait_for_tags(&mut harness, &[]);
 
     // What `git switch other`, typed in the terminal, leaves behind. Leaving
     // the terminal reads the repository again, without disabling the bar.
     run_git(&repo.root, &["checkout", "other"]);
+    run_git(&repo.root, &["tag", "typed"]);
     harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
     for _ in 0..3 {
         harness.step();
@@ -253,6 +275,7 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
         matches!(&harness.state().screen, Screen::Repo(opened) if opened.hover.cached(&unknown).is_none()),
         "the failed hover read is still kept after a reload that worked"
     );
+    wait_for_tags(&mut harness, &["typed"]);
 
     // Another reload waits for the one running, and starts once it lands:
     // the shell may have changed the repository after the first read.

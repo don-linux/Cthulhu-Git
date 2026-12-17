@@ -9,7 +9,7 @@
 //! View changes use the same cache.
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -63,6 +63,9 @@ pub struct Reads<K, V, W> {
     inflight: Option<(K, Task<Result<V, GitError>>)>,
     /// Asked for while another read was running. Only the newest is kept.
     wanted: Option<(K, W)>,
+    /// Read before the last [`Reads::refresh`]: asked again when wanted, and
+    /// shown until the new answer lands.
+    stale: HashSet<K>,
 }
 
 impl<K, V, W> Default for Reads<K, V, W> {
@@ -72,6 +75,7 @@ impl<K, V, W> Default for Reads<K, V, W> {
             order: Vec::new(),
             inflight: None,
             wanted: None,
+            stale: HashSet::new(),
         }
     }
 }
@@ -94,6 +98,7 @@ impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
             };
             let key = key.clone();
             self.inflight = None;
+            self.stale.remove(&key);
             self.insert(key, state);
         }
         if self.inflight.is_none()
@@ -103,7 +108,9 @@ impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
             // Record the key when the read starts. Recording it only when the
             // read finishes finds the key already present and never queues it,
             // so the cap never drops anything.
-            self.insert(key.clone(), State::Loading);
+            if !self.stale.contains(&key) {
+                self.insert(key.clone(), State::Loading);
+            }
             self.inflight = Some((key, task));
         }
     }
@@ -126,9 +133,11 @@ impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
     /// asks for what it shows every frame, so that is not the entry the cap
     /// drops.
     pub(super) fn want(&mut self, key: K, carried: W) {
-        if self.entries.get(&key).is_some_and(
-            |state| !matches!(state, State::Failed(_, at) if at.elapsed() >= RETRY_FAILED),
-        ) {
+        if !self.stale.contains(&key)
+            && self.entries.get(&key).is_some_and(
+                |state| !matches!(state, State::Failed(_, at) if at.elapsed() >= RETRY_FAILED),
+            )
+        {
             self.touch(&key);
             return;
         }
@@ -148,6 +157,16 @@ impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
         self.entries
             .retain(|_, state| !matches!(state, State::Failed(..)));
         self.order.retain(|key| self.entries.contains_key(key));
+    }
+
+    /// Asks again for what was read, each key when it is next wanted. The read
+    /// in flight may have started before the change, so its answer is dropped.
+    pub(super) fn refresh(&mut self) {
+        self.inflight = None;
+        self.entries
+            .retain(|_, state| matches!(state, State::Ready(_)));
+        self.order.retain(|key| self.entries.contains_key(key));
+        self.stale = self.entries.keys().cloned().collect();
     }
 
     fn touch(&mut self, key: &K) {
@@ -976,6 +995,54 @@ mod tests {
             cache.request(&oid);
             assert_eq!(cache.wanted.is_some(), asked, "case {index}");
             assert_eq!(cache.order.len(), cache.entries.len(), "case {index}");
+        }
+    }
+
+    /// After a refresh every key is asked again, and one already read stays in
+    /// view until its new answer lands. An answer asked for before it is
+    /// dropped.
+    #[test]
+    fn a_refresh_asks_again_and_shows_the_old_answer_meanwhile() {
+        // (case, stored state, the key is in flight, shown after the refresh)
+        let cases = [
+            ("read", State::Ready(Box::new(1)), false, true),
+            (
+                "failed",
+                State::Failed(String::new(), Instant::now()),
+                false,
+                false,
+            ),
+            ("in flight", State::Loading, true, false),
+        ];
+        for (case, state, running, shown) in cases {
+            let mut reads: Reads<u8, i32, ()> = Reads::default();
+            let (old_answer, receiver) = mpsc::channel();
+            reads.insert(7, state);
+            reads.inflight = running.then(|| (7, Task::from_receiver(receiver)));
+            reads.refresh();
+            let _ = old_answer.send(Ok(1));
+
+            let (new_answer, receiver) = mpsc::channel();
+            reads.want(7, ());
+            reads.advance("stopped", |_, ()| Task::from_receiver(receiver));
+            assert_eq!(
+                matches!(reads.cached(&7), Some(Cached::Ready(1))),
+                shown,
+                "{case:?}: while it is read again"
+            );
+            reads.want(7, ());
+            assert!(reads.wanted.is_none(), "{case:?}: asked twice at once");
+            new_answer.send(Ok(2)).expect("send");
+            reads.advance("stopped", |_, ()| unreachable!("nothing is wanted"));
+            assert!(
+                matches!(reads.cached(&7), Some(Cached::Ready(2))),
+                "{case:?}"
+            );
+            reads.want(7, ());
+            assert!(
+                reads.wanted.is_none(),
+                "{case:?}: a fresh answer is asked again"
+            );
         }
     }
 
