@@ -329,13 +329,30 @@ fn succeeded(cwd: &Path, args: &[&str], output: GitOutput) -> Result<GitOutput, 
 }
 
 /// Whether the user turned `GIT_NO_LAZY_FETCH` off, with a value git reads as
-/// false.
+/// false: empty, `false`, `no` or `off` in any case, or an integer that is
+/// zero as `strtoimax` reads it (leading spaces, a sign, `0x`, a `k`, `m` or
+/// `g` unit). Anything else keeps the protocols off; a value git cannot read
+/// at all makes it stop anyway.
 fn lazy_fetch_allowed(value: Option<&OsStr>) -> bool {
-    value.is_some_and(|value| {
-        ["", "0", "false", "no", "off"]
-            .iter()
-            .any(|off| value.eq_ignore_ascii_case(off))
-    })
+    let Some(value) = value.and_then(OsStr::to_str) else {
+        return false;
+    };
+    if ["", "false", "no", "off"]
+        .iter()
+        .any(|off| value.eq_ignore_ascii_case(off))
+    {
+        return true;
+    }
+    let number = value.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+    let number = number.strip_prefix(['+', '-']).unwrap_or(number);
+    let number = number
+        .strip_suffix(['k', 'K', 'm', 'M', 'g', 'G'])
+        .unwrap_or(number);
+    let digits = number
+        .strip_prefix("0x")
+        .or_else(|| number.strip_prefix("0X"))
+        .unwrap_or(number);
+    !digits.is_empty() && digits.bytes().all(|digit| digit == b'0')
 }
 
 impl GitVersion {

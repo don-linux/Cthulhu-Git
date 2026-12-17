@@ -82,6 +82,9 @@ fn git_no_lazy_fetch_is_set_without_overriding_a_parent_value() {
         (Some("1"), "1| 1|unset"),
         (Some("0"), "0|unset 0|unset"),
         (Some("False"), "False|unset False|unset"),
+        // Git reads any integer that is zero as false, and any other as true.
+        (Some(" -0x0k"), " -0x0k|unset  -0x0k|unset"),
+        (Some("010"), "010| 010|unset"),
     ] {
         reexec_lazy(preset, seen);
     }
