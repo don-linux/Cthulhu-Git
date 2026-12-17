@@ -72,8 +72,8 @@ change, not in the test.
   patch pass `--no-textconv` and `--no-ext-diff`. Fetch, pull and a switch
   refuse a repository without a `.git`: a clone can carry one. A read is
   allowed no protocol (`GIT_ALLOW_PROTOCOL` empty), so a partial clone cannot
-  make it run `core.sshCommand`; only `GIT_NO_LAZY_FETCH=0` from the user
-  allows it.
+  make it run `core.sshCommand`; only a `GIT_NO_LAZY_FETCH` from the user
+  that git reads as false, such as `0`, allows it. An empty one does not.
 - A git that does not finish is killed when its timeout ends: on Linux and
   macOS with its process group and the descendants that left it; on Windows
   with its process tree, through `taskkill`. A process whose parent already
