@@ -381,7 +381,11 @@ fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
     if job.repo.is_none() {
         return seen(Loaded::MissingWithoutRepo);
     }
-    if let Some(cache) = cache {
+    // Setting a token clears the misses on disk. One found without it and
+    // written after that would hide the person until it expires.
+    if let Some(cache) = cache
+        && asked_with == shared.generation.load(Ordering::SeqCst)
+    {
         cache.store_miss(&job.key);
     }
     seen(Loaded::Missing)
@@ -940,6 +944,8 @@ mod tests {
         /// Remove the token while the first request is held, let it go, and
         /// wait until lookups ask without it.
         RemoveToken,
+        /// Let the held request go, then wait for the answers.
+        Release,
         /// Every retry is due.
         Expire,
     }
@@ -1126,6 +1132,21 @@ mod tests {
             ..NOTHING_FOUND
         },
         Lookup {
+            case: "a token set before a lookup without it finds nothing: asked again, not read from disk",
+            people: &[NOREPLY],
+            hold: true,
+            steps: &[
+                Step::Ask { repo: true },
+                Step::SetToken,
+                Step::Release,
+                Step::Ask { repo: true },
+            ],
+            asked: &[Host::Avatar, Host::Gravatar, Host::Avatar, Host::Gravatar],
+            end: End::Missing,
+            miss_file: true,
+            ..NOTHING_FOUND
+        },
+        Lookup {
             case: "a picture, then avatars off: initials",
             gravatar: Reply::Picture,
             steps: &[Step::Ask { repo: false }, Step::TurnOff],
@@ -1234,6 +1255,10 @@ mod tests {
                         let _ = release.send(());
                         settle(&mut service, &ctx, &people, || false);
                         until_applied(&service);
+                    }
+                    Step::Release => {
+                        let _ = release.send(());
+                        settle(&mut service, &ctx, &people, || false);
                     }
                     Step::Expire => {
                         for entry in service.entries.values_mut() {
