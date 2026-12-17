@@ -1250,6 +1250,62 @@ fn hover_and_file_diff_never_run_a_repo_textconv() {
     );
 }
 
+/// A partial clone leaves objects out, and git downloads one that a read
+/// needs: over ssh it runs the `core.sshCommand` of the repository. The
+/// wrapper drops `GIT_NO_LAZY_FETCH`, which git before 2.45 does not know.
+#[test]
+fn reading_a_partial_clone_never_runs_its_ssh_command() {
+    let fixture = Fixture::init();
+    fixture.write("note.txt", "hello\n");
+    fixture.git(&["add", "note.txt"]);
+    fixture.git(&["commit", "-m", "one"]);
+    let oid = fixture.git(&["rev-parse", "HEAD"]);
+    let blob = fixture.git(&["rev-parse", "HEAD:note.txt"]);
+    let (folder, name) = blob.split_at(2);
+    fs::remove_file(fixture.root.join(".git/objects").join(folder).join(name))
+        .expect("leave the blob out");
+    let marker = fixture.marker("ssh-ran");
+    let ssh = fixture.tmp.path().join("ssh.sh");
+    let body = format!("#!/bin/sh\ntouch {}\nexit 1\n", common::sh_quote(&marker));
+    common::write_executable(&ssh, &body);
+    let ssh = ssh.display().to_string();
+    for (key, value) in [
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.url", "ssh://host.invalid/repo"),
+        ("core.sshCommand", ssh.as_str()),
+        ("core.repositoryFormatVersion", "1"),
+        // Last: git before 2.19 refuses the repository from here on.
+        ("extensions.partialClone", "origin"),
+    ] {
+        fixture.git(&["config", key, value]);
+    }
+    let old_git = fixture.tmp.path().join("old-git");
+    let real = common::sh_quote(&fixture.git.path);
+    common::write_executable(
+        &old_git,
+        &format!("#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec {real} \"$@\"\n"),
+    );
+    let git = Git {
+        path: old_git.clone(),
+        version: fixture.git.version.clone(),
+    };
+
+    let hover = commit_hover(&git, &fixture.root, &oid);
+    let diff = file_diff(&git, &fixture.root, &oid, "note.txt", None);
+
+    assert!(!marker.exists(), "a read ran the repository's ssh command");
+    assert!(hover.is_err() && diff.is_err(), "{hover:?} {diff:?}");
+    // Control: the same read, with the protocols git allows by default.
+    // Partial clones arrived in git 2.19.
+    if git.version.numbers() >= (2, 19, 0) {
+        let show = common::git_command(&old_git, fixture.tmp.path(), &fixture.root)
+            .args(["show", "HEAD"])
+            .output()
+            .expect("git show");
+        assert!(marker.exists(), "control: the trap is not armed: {show:?}");
+    }
+}
+
 const MANY_BRANCHES: usize = 30;
 
 /// `branches()` runs one `for-each-ref` and at most one `rev-list --count`

@@ -240,45 +240,76 @@ impl Git {
         args: &[&str],
         timeout: Duration,
     ) -> Result<GitOutput, GitError> {
-        let command_line = format!("git {}", args.join(" "));
-        capture(
-            command(&self.path)
-                .current_dir(cwd)
-                .arg("--no-optional-locks")
-                .arg("--no-pager")
-                .arg("--no-replace-objects")
-                // Empty, not `false`: Git 2.16–2.35 read the value as a hook
-                // program and would run a command named `false` on every
-                // index read. Empty turns fsmonitor off in every version.
-                .args(["-c", "core.fsmonitor="])
-                .args(["-c", "log.showSignature=false"])
-                .args(args),
-            timeout,
-            &command_line,
-            Some(cwd),
-        )
+        let mut command = command(&self.path);
+        // Git before 2.45 ignores GIT_NO_LAZY_FETCH: reading an object that a
+        // partial clone left out would connect, with the repository's own
+        // `core.sshCommand`. No protocol allowed, no connection.
+        if !lazy_fetch_allowed(std::env::var_os("GIT_NO_LAZY_FETCH").as_deref()) {
+            command.env("GIT_ALLOW_PROTOCOL", "");
+        }
+        capture_in(command, cwd, args, timeout)
     }
 
     /// Like [`Git::run`], but a non-zero exit becomes a typed [`GitError`].
     pub fn require_ok(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        self.require_ok_for(cwd, args, COMMAND_TIMEOUT)
+        succeeded(cwd, args, self.run(cwd, args)?)
     }
 
-    /// Like [`Git::require_ok`], with a caller-chosen limit.
-    pub fn require_ok_for(
+    /// For the commands that may connect: fetch, pull, and a switch, which
+    /// downloads what a partial clone left out.
+    pub fn require_ok_online(
         &self,
         cwd: &Path,
         args: &[&str],
         timeout: Duration,
     ) -> Result<GitOutput, GitError> {
-        let output = self.run_for(cwd, args, timeout)?;
+        let output = capture_in(command(&self.path), cwd, args, timeout)?;
+        succeeded(cwd, args, output)
+    }
+}
 
-        if output.status.success() {
-            return Ok(output);
-        }
+/// Runs `command` with the hardened prefix and `args` in `cwd`.
+fn capture_in(
+    mut command: Command,
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<GitOutput, GitError> {
+    let command_line = format!("git {}", args.join(" "));
+    capture(
+        command
+            .current_dir(cwd)
+            .arg("--no-optional-locks")
+            .arg("--no-pager")
+            .arg("--no-replace-objects")
+            // Empty, not `false`: Git 2.16–2.35 read the value as a hook
+            // program and would run a command named `false` on every
+            // index read. Empty turns fsmonitor off in every version.
+            .args(["-c", "core.fsmonitor="])
+            .args(["-c", "log.showSignature=false"])
+            .args(args),
+        timeout,
+        &command_line,
+        Some(cwd),
+    )
+}
 
+fn succeeded(cwd: &Path, args: &[&str], output: GitOutput) -> Result<GitOutput, GitError> {
+    if output.status.success() {
+        Ok(output)
+    } else {
         Err(classify_failure(cwd, args, output.status, &output.stderr))
     }
+}
+
+/// Whether the user turned `GIT_NO_LAZY_FETCH` off, with a value git reads as
+/// false.
+fn lazy_fetch_allowed(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|value| {
+        ["", "0", "false", "no", "off"]
+            .iter()
+            .any(|off| value.eq_ignore_ascii_case(off))
+    })
 }
 
 impl GitVersion {

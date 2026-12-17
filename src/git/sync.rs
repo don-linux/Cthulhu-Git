@@ -121,7 +121,7 @@ pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
         })?;
     let fetch_args = request.args();
     let args = network_args(&fetch_args);
-    git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
+    git.require_ok_online(root, &args, NETWORK_TIMEOUT)?;
     Ok(())
 }
 
@@ -142,7 +142,7 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
 /// before it may still have moved the remote-tracking refs and `FETCH_HEAD`.
 pub fn pull_ff_only(git: &Git, root: &Path) -> Result<(), GitError> {
     let args = network_args(PULL_FF_ONLY_ARGS);
-    git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
+    git.require_ok_online(root, &args, NETWORK_TIMEOUT)?;
     Ok(())
 }
 
@@ -230,7 +230,7 @@ pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<String, GitEr
         }
     }
     let args = request.args();
-    let output = git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
+    let output = git.require_ok_online(root, &args, NETWORK_TIMEOUT)?;
     Ok(output.stderr)
 }
 

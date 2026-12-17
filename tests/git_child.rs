@@ -3,7 +3,7 @@
 //!
 //! The fake git is a symlink to a script planted with `write_executable` in
 //! a temp directory of its own. A sidecar next to the link names the file
-//! where the script records `GIT_NO_LAZY_FETCH`.
+//! where the script records `GIT_NO_LAZY_FETCH` and `GIT_ALLOW_PROTOCOL`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -28,11 +28,7 @@ use std::process::Command;
 #[cfg(unix)]
 const SCRIPT: &str = r#"#!/bin/sh
 if [ -f "$0.lazy" ]; then
-  if [ -n "${GIT_NO_LAZY_FETCH+x}" ]; then
-    printf '%s' "$GIT_NO_LAZY_FETCH" > "$(cat "$0.lazy")"
-  else
-    : > "$(cat "$0.lazy")"
-  fi
+  printf '%s|%s' "${GIT_NO_LAZY_FETCH-unset}" "${GIT_ALLOW_PROTOCOL-unset}" > "$(cat "$0.lazy")"
 fi
 exit 0
 "#;
@@ -74,12 +70,22 @@ fn link_fake(dir: &Path, script: &Path) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn git_no_lazy_fetch_is_set_without_overriding_a_parent_value() {
-    reexec_lazy(None);
-    reexec_lazy(Some("keep-me"));
+    // (the parent's value, what a read's git sees: that value, and the
+    // protocols it may use). None may be used unless the parent turned
+    // GIT_NO_LAZY_FETCH off: git before 2.45 does not read that name.
+    for (preset, seen) in [
+        (None, "1|"),
+        (Some("keep-me"), "keep-me|"),
+        (Some("1"), "1|"),
+        (Some("0"), "0|unset"),
+        (Some("False"), "False|unset"),
+    ] {
+        reexec_lazy(preset, seen);
+    }
 }
 
 #[cfg(unix)]
-fn reexec_lazy(preset: Option<&str>) {
+fn reexec_lazy(preset: Option<&str>, seen: &str) {
     #[expect(
         clippy::disallowed_methods,
         reason = "this program is not git; repository commands are built in git::exec"
@@ -92,7 +98,7 @@ fn reexec_lazy(preset: Option<&str>) {
         "--nocapture",
         "--test-threads=1",
     ]);
-    command.env("CTHULHU_EXPECT_LAZY", preset.unwrap_or("1"));
+    command.env("CTHULHU_EXPECT_LAZY", seen);
     match preset {
         Some(value) => {
             command.env("GIT_NO_LAZY_FETCH", value);
@@ -113,7 +119,7 @@ fn child_records_git_no_lazy_fetch() {
     assert_eq!(record_git_run(&["status"]), expected);
 }
 
-/// What the fake git saw in `GIT_NO_LAZY_FETCH`, empty when it was unset.
+/// What the fake git saw in `GIT_NO_LAZY_FETCH` and `GIT_ALLOW_PROTOCOL`.
 #[cfg(unix)]
 fn record_git_run(args: &[&str]) -> String {
     let tmp = TempDir::with_prefix("cthulhu-record-").expect("temp dir");

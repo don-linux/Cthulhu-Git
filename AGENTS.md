@@ -69,7 +69,10 @@ change, not in the test.
   `git --version` gets the hardened prefix (`--no-optional-locks`,
   `--no-pager`, `--no-replace-objects`, `core.fsmonitor` off,
   `log.showSignature` off), reads that print a patch pass `--no-textconv` and
-  `--no-ext-diff`, and fetch and pull refuse a bare repository.
+  `--no-ext-diff`, and fetch and pull refuse a bare repository. A read is
+  allowed no protocol (`GIT_ALLOW_PROTOCOL` empty), so a partial clone cannot
+  make it run `core.sshCommand`; only `GIT_NO_LAZY_FETCH=0` from the user
+  allows it.
 - A git that does not finish is killed when its timeout ends: on Linux and
   macOS with its process group and the descendants that left it; on Windows
   only git itself, because Job Objects need `unsafe`.
@@ -154,7 +157,7 @@ change, not in the test.
 
 | Suite | Covers |
 | --- | --- |
-| `tests/git_security.rs` | Opening a repository and reading its history, a hover or a patch run no clean filter, hook or textconv of the repository; a switch runs no fsmonitor and never creates a branch; replace refs and an inherited shallow file hide no history; unbounded or ambiguous output is refused. The names of the inherited `GIT_*` variables that are dropped are checked in `src/git/exec.rs`. |
+| `tests/git_security.rs` | Opening a repository and reading its history, a hover or a patch run no clean filter, hook, textconv or ssh command of the repository; a switch runs no fsmonitor and never creates a branch; replace refs and an inherited shallow file hide no history; unbounded or ambiguous output is refused. The names of the inherited `GIT_*` variables that are dropped are checked in `src/git/exec.rs`. |
 | `tests/repo.rs` | `inspect`, history, fetch, pull and switch against real temporary repositories. |
 | `tests/repo_states.rs` | Unusual repository states: worktrees, submodules, bare, shallow, SHA-256, broken `HEAD` or gitfile, odd names and subjects; and switching: a dirty file, an edit carried over, a branch open in another worktree, a name that starts with a dash, git older than 2.23. |
 | `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer; and a git whose stderr a process outside its group still holds: its output is used if it succeeded. |

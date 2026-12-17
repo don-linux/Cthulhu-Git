@@ -218,7 +218,9 @@ as `2.15.0-rc0` does not meet the 2.15.0 floor; vendor suffixes
   fast-forward pull still updates the index and working tree;
 - `LC_ALL=C` and `LANGUAGE=C` so the messages the app matches on stay in
   English, and `GIT_NO_LAZY_FETCH=1`, unless you set it, so a read does not
-  download a missing object of a partial clone;
+  download a missing object of a partial clone. Git before 2.45 does not know
+  that name, so a read also gets an empty `GIT_ALLOW_PROTOCOL`, which leaves
+  it no way to connect;
 - every inherited `GIT_*` variable is removed, except `GIT_SSH`,
   `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, and `GIT_ASKPASS`. A fixed list cannot
   cover `GIT_EXEC_PATH` or `GIT_CONFIG_KEY_<n>`. `SSH_AUTH_SOCK` and `HOME`
@@ -386,12 +388,11 @@ to write those notes and cut a release is in
   that is remembered for a day.
 - A merge commit's hover and **View changes** show what landed against its
   first parent, not a combined diff.
-- Partial clones are not fully covered. With Git 2.45 or newer, the hover
-  card and **View changes** of a blobless clone fail with "could not fetch
-  … from promisor remote" for a file that was never downloaded. Older Git
-  ignores `GIT_NO_LAZY_FETCH`, so opening a partial clone can download
-  objects and run the repository's `core.sshCommand` during a read. Ubuntu
-  22.04 and 24.04 and Debian 12 ship an older Git.
+- Partial clones are not fully covered. The hover card and **View changes** of
+  a blobless clone show Git's error for a file that was never downloaded. A
+  read never connects to get it, because that would run the repository's
+  `core.sshCommand`. Starting the app with `GIT_NO_LAZY_FETCH=0` allows those
+  downloads.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 250 ms). Fetch, pull and a switch are killed after 3 minutes. The
