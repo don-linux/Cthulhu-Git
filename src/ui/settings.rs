@@ -727,7 +727,7 @@ fn github_page(
             Stored::None => "No token. Public repositories only.",
             Stored::Unread => "A token is saved, but the keychain has not given it yet.",
             Stored::Keychain => "Token saved in the system keychain.",
-            Stored::Session => "Token used for this session only; it is not saved.",
+            Stored::Session { .. } => "Token used for this session only; it is not saved.",
         };
         body(ui, palette, stored);
         let now = super::now_unix();

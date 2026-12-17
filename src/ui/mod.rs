@@ -604,6 +604,18 @@ impl CthulhuApp {
         }
     }
 
+    /// Swaps what the last try of a read left on the banner for what this one
+    /// says. The rest stays: it may be the only place that names the commits a
+    /// switch left behind.
+    fn replace_error(&mut self, stale: Option<&str>, message: Option<&str>) {
+        if let Some(stale) = stale {
+            self.drop_error(stale);
+        }
+        if let Some(message) = message {
+            self.note_error(message);
+        }
+    }
+
     /// Takes `message` off the banner, and leaves what else it says.
     fn drop_error(&mut self, message: &str) {
         let Some(error) = self.error.take() else {
@@ -932,9 +944,8 @@ struct SyncJob {
     /// command replaces: the command reads the repository again anyway.
     kind: Option<SyncKind>,
     receiver: Receiver<SyncOutcome>,
-    /// Another reload was asked for while this one ran. The shell may have
-    /// changed the repository after it was read, so one more starts when it
-    /// lands.
+    /// A reload was asked for while this job ran. The shell may have changed
+    /// the repository after the job read it, so one more starts when it lands.
     reread: bool,
 }
 
@@ -970,8 +981,18 @@ fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
     };
     SyncOutcome {
         command: result.map_err(JobError::from),
-        refreshed: Some(reload_repo(&git, root)),
+        refreshed: Some(reload_open_repo(&git, root)),
     }
+}
+
+/// The repository on screen, read again. Git looks for one upwards, so once
+/// `.git` is gone it finds the repository around the folder, if there is one.
+fn reload_open_repo(git: &Git, root: &Path) -> OpenResult {
+    let refreshed = reload_repo(git, root)?;
+    if refreshed.info.root != root {
+        return Err(GitError::NotARepository(root.to_owned()));
+    }
+    Ok(refreshed)
 }
 
 /// Git's whole report when a switch left commits that no branch reaches.
@@ -1053,17 +1074,17 @@ impl CthulhuApp {
             return;
         };
         let kind = command.kind();
-        // One command per repository. A running reload gives way to a
-        // command, and another reload waits for it: leaving the terminal
-        // again and again does not pile up reads.
+        // One job per repository. A running reload gives way to a command. A
+        // reload waits for whatever runs: leaving the terminal again and again
+        // does not pile up reads.
         if let Some(job) = &mut self.sync_job
             && job.view_id == repo.view_id
         {
-            if job.kind.is_some() {
-                return;
-            }
             if kind.is_none() {
                 job.reread = true;
+                return;
+            }
+            if job.kind.is_some() {
                 return;
             }
         }
@@ -1154,12 +1175,7 @@ impl CthulhuApp {
             self.error = message;
         } else {
             let stale = std::mem::replace(&mut repo.reload_failure, message.clone());
-            if let Some(stale) = stale {
-                self.drop_error(&stale);
-            }
-            if let Some(message) = message {
-                self.note_error(&message);
-            }
+            self.replace_error(stale.as_deref(), message.as_deref());
         }
         if job.reread {
             self.start_sync(ctx, SyncCommand::Reload);
@@ -1200,8 +1216,8 @@ impl CthulhuApp {
                 Err(error) => {
                     let message = error.to_string();
                     repo.graph_requested = load.selection;
-                    repo.history_failure = Some(message.clone());
-                    self.error = Some(message);
+                    let stale = repo.history_failure.replace(message.clone());
+                    self.replace_error(stale.as_deref(), Some(&message));
                 }
             }
         }
@@ -1214,9 +1230,8 @@ impl CthulhuApp {
             return;
         };
         repo.graph_requested.clone_from(&repo.graph_selection);
-        if let Some(stale) = repo.history_failure.take() {
-            self.drop_error(&stale);
-        }
+        let stale = repo.history_failure.take();
+        self.replace_error(stale.as_deref(), None);
     }
 
     fn sync_graph(&mut self, ctx: &egui::Context) {
@@ -1360,8 +1375,8 @@ mod settings_load_tests {
     use super::avatars::AvatarService;
     use super::{
         CthulhuApp, FolderPicker, GraphLoad, JobError, OpenResult, OpenedRepo, Opening, Refreshed,
-        Screen, SyncJob, SyncKind, SyncOutcome, apply_refresh, loaded_settings, selected_tips,
-        test_support,
+        Screen, SyncCommand, SyncJob, SyncKind, SyncOutcome, apply_refresh, loaded_settings,
+        selected_tips, test_support,
     };
 
     fn app_for_save(
@@ -1880,6 +1895,37 @@ mod settings_load_tests {
         }
     }
 
+    /// What is typed in the terminal while a job runs may come after the job
+    /// read the repository, so leaving the terminal reads it once more.
+    #[test]
+    fn leaving_the_terminal_while_a_job_runs_reads_again_after_it() {
+        let ctx = egui::Context::default();
+        for (case, kind) in [("a fetch", Some(SyncKind::Fetch)), ("a reload", None)] {
+            let mut app = app_for_save(Settings::default(), None, None);
+            let opened = refreshed("busy", &[("main", true)]);
+            app.finish_open(Path::new("/repos/busy"), Ok(opened));
+            let (sender, receiver) = mpsc::channel();
+            app.sync_job = Some(SyncJob {
+                view_id: repo_on_screen(&app).view_id,
+                kind,
+                receiver,
+                reread: false,
+            });
+            app.start_sync(&ctx, SyncCommand::Reload);
+            let job = app.sync_job.as_ref().expect("the job still runs");
+            assert!(job.kind == kind, "{case}: the reload took its place");
+            sender
+                .send(SyncOutcome {
+                    command: Ok(None),
+                    refreshed: None,
+                })
+                .expect("send");
+            app.poll_sync(&ctx);
+            let next = app.sync_job.as_ref().map(|job| job.kind.is_none());
+            assert_eq!(next, Some(true), "{case}: not read again");
+        }
+    }
+
     /// The history of a large repository may still be loading when another one
     /// opens. The new one's is read as soon as it has a commit.
     #[test]
@@ -1985,36 +2031,40 @@ mod settings_load_tests {
         }
     }
 
-    /// A history that loads again clears the banner of its own last failure,
-    /// not a message that took its place, such as a failed fetch.
+    /// A history that fails says so beside what the banner said, such as the
+    /// commits a switch left behind, and takes back only that once it loads.
     #[test]
-    fn a_history_that_loads_again_clears_only_its_own_failure() {
-        const FAILURE: &str = "fatal: the history could not be read";
-        // (case, banner when the load lands, banner after)
-        let cases = [
-            ("its own failure", Some(FAILURE), None),
-            (
-                "another message",
-                Some("Fetch failed."),
-                Some("Fetch failed."),
-            ),
+    fn a_history_adds_its_failure_to_the_banner_until_it_loads() {
+        const EARLIER: &str = "Warning: you are leaving 1 commit behind";
+        let root = || PathBuf::from("/repos/reloaded");
+        let (first, second) = (
+            GitError::NotADirectory(root()),
+            GitError::NotARepository(root()),
+        );
+        let says = |error: &GitError| format!("{EARLIER}\n{error}");
+        let (first_says, second_says) = (says(&first), says(&second));
+        // (what each load in turn gives, banner after it)
+        let steps = [
+            (Err(first), first_says),
+            (Err(second), second_says),
+            (Ok(HistoryGraph::default()), EARLIER.to_owned()),
         ];
-        for case @ (_, before, after) in cases {
-            let mut app = app_for_save(Settings::default(), None, None);
-            let mut repo = test_support::opened("reloaded", &[test_support::commit("one")], false);
-            repo.history_failure = Some(FAILURE.to_owned());
-            let selection = selected_tips(&repo.branches, repo.detached_oid.as_deref());
-            app.screen = Screen::Repo(Box::new(repo));
-            app.error = before.map(str::to_owned);
+        let mut app = app_for_save(Settings::default(), None, None);
+        let repo = test_support::opened("reloaded", &[test_support::commit("one")], false);
+        app.screen = Screen::Repo(Box::new(repo));
+        app.error = Some(EARLIER.to_owned());
+        for (step, (read, banner)) in steps.into_iter().enumerate() {
+            let loaded = read.is_ok();
             let (sender, receiver) = mpsc::channel();
-            sender.send(Ok(HistoryGraph::default())).expect("send");
+            sender.send(read).expect("send");
             app.graph_load = Some(GraphLoad {
-                selection,
+                selection: selected_tips(&repo_on_screen(&app).branches, None),
                 receiver,
             });
             app.poll_graph();
-            assert_eq!(app.error.as_deref(), after, "{case:?}");
-            assert_eq!(repo_on_screen(&app).history_failure, None, "{case:?}");
+            assert_eq!(app.error.as_deref(), Some(&*banner), "load {step}");
+            let failed = repo_on_screen(&app).history_failure.is_some();
+            assert_eq!(failed, !loaded, "load {step}");
         }
     }
 

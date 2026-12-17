@@ -800,7 +800,8 @@ fn a_saved_token_cannot_be_undone_back_into_the_field() {
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(2);
     let auth = github.borrow();
-    assert_eq!(auth.stored(), Stored::Session, "{:?}", auth.notice());
+    let unsaved = Stored::Session { older: false };
+    assert_eq!(auth.stored(), unsaved, "{:?}", auth.notice());
     assert_eq!(auth.draft, "", "undo brought the saved token back");
     assert!(
         auth.draft.capacity() >= capacity,

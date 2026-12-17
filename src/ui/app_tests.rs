@@ -710,6 +710,35 @@ fn an_opening_folder_holds_every_screen() {
     harness.state_mut().opening = None;
 }
 
+/// Without its `.git`, the folder is part of the repository around it. That
+/// one does not take its place on screen, where a pull would change it.
+#[test]
+fn a_repository_that_lost_its_git_folder_does_not_turn_into_the_one_around_it() {
+    let config = AppSettings::new();
+    let outer = GitRepo::init("outer-repo");
+    outer.empty_commit("Awaken");
+    let inner = outer.root.join("inner-repo");
+    fs::create_dir(&inner).expect("inner folder");
+    run_git(&inner, &["init"]);
+    run_git(&inner, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let mut harness = config.harness(Some(inner.clone()));
+    settle_open(&mut harness);
+    assert_repo(&harness, "inner-repo");
+
+    fs::remove_dir_all(inner.join(".git")).expect("remove .git");
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .start_sync(&ctx, super::SyncCommand::Reload);
+    settle_sync(&mut harness);
+    harness.step();
+    assert_repo(&harness, "inner-repo");
+    let gone = cthulhu_git::git::GitError::NotARepository(
+        dunce::canonicalize(&inner).expect("canonical repo"),
+    );
+    assert_eq!(harness.state().error, Some(gone.to_string()));
+}
+
 #[test]
 fn a_switch_shows_where_head_landed_and_what_git_said() {
     let config = AppSettings::new();

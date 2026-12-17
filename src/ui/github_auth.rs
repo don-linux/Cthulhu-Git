@@ -27,8 +27,11 @@ pub enum Stored {
     /// read is running, or it failed.
     Unread,
     Keychain,
-    /// No keychain could take it: it is forgotten when the app closes.
-    Session,
+    /// No keychain could take it: it is forgotten when the app closes. `older`
+    /// when the keychain may still hold one that was saved before.
+    Session {
+        older: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,7 +270,7 @@ impl GitHubAuth {
                     // is not, even after a timeout: the keychain worker puts
                     // the previous value back if the write lands late.
                     Err(error) => {
-                        self.stored = Stored::Session;
+                        self.stored = self.for_this_session();
                         self.notice = Some(Notice::Error(format!(
                             "{error} The token is used until Cthulhu Git closes, and is not saved."
                         )));
@@ -278,7 +281,7 @@ impl GitHubAuth {
                 self.token = Some(token.clone());
                 self.user = None;
                 self.rate = None;
-                self.stored = Stored::Session;
+                self.stored = self.for_this_session();
                 changes.push(Change::Token(Some(token)));
                 self.notice = Some(Notice::Error(
                     "The settings could not be read at startup, so the token is used until \
@@ -297,8 +300,10 @@ impl GitHubAuth {
                         changes.push(Change::InKeychain(false));
                         self.notice = Some(Notice::Info("The token was removed.".to_owned()));
                     }
-                    // It was never saved, so there was nothing to delete.
-                    Err(TokenError::Unavailable(_)) if self.stored == Stored::Session => {
+                    // No token was ever saved, so there was none to delete.
+                    Err(TokenError::Unavailable(_))
+                        if self.stored == (Stored::Session { older: false }) =>
+                    {
                         self.stored = Stored::None;
                         self.notice = Some(Notice::Info("The token was removed.".to_owned()));
                     }
@@ -338,6 +343,12 @@ impl GitHubAuth {
             }
         }
         changes
+    }
+
+    fn for_this_session(&self) -> Stored {
+        Stored::Session {
+            older: !matches!(self.stored, Stored::None | Stored::Session { older: false }),
+        }
     }
 }
 
@@ -564,10 +575,17 @@ pub(crate) mod tests {
             ),
             (
                 "never saved: no keychain took it",
-                Stored::Session,
-                Err(unavailable),
+                Stored::Session { older: false },
+                Err(unavailable.clone()),
                 Stored::None,
                 removed,
+            ),
+            (
+                "not saved, over one that was",
+                Stored::Session { older: true },
+                Err(unavailable.clone()),
+                Stored::Keychain,
+                kept(&unavailable),
             ),
         ];
         for (case, before, result, stored, notice) in rows {
@@ -662,15 +680,32 @@ pub(crate) mod tests {
 
     /// A failed save, a timed-out one too, says the token is not saved and
     /// leaves the keychain flag alone: the keychain worker puts the previous
-    /// value back if the write lands late.
+    /// value back if the write lands late. One saved before is not forgotten.
     #[test]
     fn a_failed_save_says_the_token_is_not_saved_and_keeps_the_flag() {
         let ctx = Context::default();
-        for error in [
-            TokenError::Locked("the keychain did not answer in time".to_owned()),
-            TokenError::Locked("the collection is locked".to_owned()),
-            TokenError::Failed("refused".to_owned()),
-            TokenError::Unavailable("no keychain".to_owned()),
+        let unavailable = || TokenError::Unavailable("no keychain".to_owned());
+        let older = |older| Stored::Session { older };
+        // (why the save failed, where the token was, whether one saved before
+        // may still be in the keychain)
+        for (error, before, kept) in [
+            (
+                TokenError::Locked("the keychain did not answer in time".to_owned()),
+                Stored::Keychain,
+                true,
+            ),
+            (
+                TokenError::Locked("the collection is locked".to_owned()),
+                older(true),
+                true,
+            ),
+            (
+                TokenError::Failed("refused".to_owned()),
+                Stored::None,
+                false,
+            ),
+            (unavailable(), Stored::Unread, true),
+            (unavailable(), older(false), false),
         ] {
             let (sender, receiver) = mpsc::channel();
             sender
@@ -678,7 +713,7 @@ pub(crate) mod tests {
                 .expect("send");
             let mut auth = GitHubAuth {
                 task: Some(receiver),
-                stored: Stored::Keychain,
+                stored: before,
                 ..offline()
             };
             let changes = auth.poll(&ctx);
@@ -689,7 +724,7 @@ pub(crate) mod tests {
                 );
             };
             assert!(notice.contains("not saved"), "{error:?}: {notice}");
-            assert!(matches!(auth.stored(), Stored::Session), "{error:?}");
+            assert_eq!(auth.stored(), older(kept), "{error:?} after {before:?}");
             assert!(
                 changes
                     .iter()
@@ -719,11 +754,7 @@ pub(crate) mod tests {
             changes = auth.poll(&ctx);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(
-            matches!(auth.stored(), Stored::Session),
-            "stored {:?}",
-            auth.stored()
-        );
+        assert_eq!(auth.stored(), Stored::Session { older: false });
         let Some(Notice::Error(text)) = auth.notice() else {
             panic!("expected an error notice, got {:?}", auth.notice());
         };
