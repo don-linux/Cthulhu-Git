@@ -845,8 +845,11 @@ fn point_argv_log(fake: &Path, log: &Path) {
     fs::write(sidecar(fake, ".log"), log.display().to_string()).expect("argv sidecar");
 }
 
-/// `Git::run_for` puts these in front of every command, including switch.
+/// What a switch gets in front: the guard of every write, then the prefix of
+/// every command.
 const SWITCH_EXEC_PREFIX: &[&str] = &[
+    "-c",
+    "safe.bareRepository=explicit",
     "--no-optional-locks",
     "--no-pager",
     "--no-replace-objects",
@@ -854,6 +857,8 @@ const SWITCH_EXEC_PREFIX: &[&str] = &[
     "core.fsmonitor=",
     "-c",
     "log.showSignature=false",
+    "-c",
+    "log.diffMerges=separate",
 ];
 
 fn assert_switch_command_argv(args: &[String], name: &str) {
@@ -983,7 +988,7 @@ fn git_argv_is_the_hardened_prefix_then_one_ref_after_dashdash() {
     point_argv_log(&fake, &argv_log);
     let git = probe_fake(&fake);
     let workdir = tmp.path().join("workdir");
-    fs::create_dir(&workdir).expect("workdir");
+    fs::create_dir_all(workdir.join(".git")).expect("workdir");
 
     for name in [
         "-switch",
@@ -1303,6 +1308,82 @@ fn reading_a_partial_clone_never_runs_its_ssh_command() {
             .output()
             .expect("git show");
         assert!(marker.exists(), "control: the trap is not armed: {show:?}");
+    }
+}
+
+/// A clone can carry, as plain files, a folder that is itself a repository,
+/// with its own hooks and `core.sshCommand`. Opening it runs nothing, and every
+/// write refuses it, bare or with itself as its work tree. A worktree linked to
+/// a bare repository has a `.git` of its own, so it still works.
+#[test]
+fn a_repository_planted_in_a_clone_refuses_every_write() {
+    let fixture = Fixture::init();
+    fixture.write("note.txt", "hello\n");
+    fixture.git(&["add", "note.txt"]);
+    fixture.git(&["commit", "-m", "one"]);
+    for branch in ["linked", "other"] {
+        fixture.git(&["branch", branch]);
+    }
+    let planted = fixture.tmp.path().join("vendored");
+    let linked = fixture.tmp.path().join("worktree");
+    let utf8 = |path: &Path| path.to_str().expect("UTF-8 temp path").to_owned();
+    fixture.git(&[
+        "clone",
+        "--bare",
+        "--",
+        &utf8(&fixture.root),
+        &utf8(&planted),
+    ]);
+    let git_there = |args: &[&str]| {
+        let mut command = common::git_command(&fixture.git.path, fixture.tmp.path(), &planted);
+        common::git_output(command.args(args), args)
+    };
+    git_there(&["worktree", "add", &utf8(&linked), "linked"]);
+    let marker = fixture.marker("planted-ran");
+    let trap = format!("#!/bin/sh\ntouch {}\nexit 1\n", common::sh_quote(&marker));
+    let ssh = fixture.tmp.path().join("ssh.sh");
+    common::write_executable(&ssh, &trap);
+    common::write_executable(&planted.join("hooks/post-checkout"), &trap);
+    for (key, value) in [
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/main"),
+        ("remote.origin.url", "ssh://host.invalid/repo"),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("core.sshCommand", &utf8(&ssh)),
+    ] {
+        git_there(&["config", key, value]);
+    }
+
+    // Control: both traps are armed, and the linked worktree may write.
+    let _ = fetch(&fixture.git, &linked, "main");
+    assert!(marker.exists(), "control: the ssh command is not armed");
+    remove_artifact(&marker);
+    let _ = switch_branch(&fixture.git, &linked, "other");
+    assert!(marker.exists(), "control: the hook is not armed");
+    remove_artifact(&marker);
+
+    for bare in ["true", "false"] {
+        git_there(&["config", "core.bare", bare]);
+        if bare == "false" {
+            git_there(&["config", "core.worktree", "."]);
+        }
+        inspect(&fixture.git, &planted).expect("a planted repository opens");
+        let writes = [
+            ("fetch", fetch(&fixture.git, &planted, "main")),
+            ("pull", pull_ff_only(&fixture.git, &planted)),
+            (
+                "switch",
+                switch_branch(&fixture.git, &planted, "linked").map(drop),
+            ),
+        ];
+        for (write, result) in writes {
+            let error = result.expect_err(write).to_string();
+            assert!(
+                error.contains("without a .git folder"),
+                "{write:?} with core.bare={bare}: {error}"
+            );
+        }
+        assert!(!marker.exists(), "core.bare={bare}: planted code ran");
     }
 }
 

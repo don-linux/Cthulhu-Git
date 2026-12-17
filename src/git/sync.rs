@@ -80,19 +80,6 @@ fn refspec_forbidden(ch: char) -> bool {
         || matches!(ch, ':' | '?' | '*' | '[' | '\\' | '^' | '~')
 }
 
-/// `safe.bareRepository=explicit` refuses a bare repository git finds on its
-/// own. A clone can track one, with its own hooks and `core.sshCommand`, and
-/// a write would run them. Reads stay without it, so opening a bare
-/// repository still works. Git older than 2.38 ignores the key.
-const BARE_GUARD: &[&str] = &["-c", "safe.bareRepository=explicit"];
-
-fn network_args<'a>(tail: &[&'a str]) -> Vec<&'a str> {
-    let mut args = Vec::with_capacity(BARE_GUARD.len() + tail.len());
-    args.extend_from_slice(BARE_GUARD);
-    args.extend_from_slice(tail);
-    args
-}
-
 /// Fetches the upstream of local `branch` into its remote-tracking ref.
 pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
     // `%(upstream)` comes from the last `remote` and the first `merge`, the
@@ -119,9 +106,7 @@ pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
                 "the branch has no upstream that can be fetched",
             )
         })?;
-    let fetch_args = request.args();
-    let args = network_args(&fetch_args);
-    git.require_ok_online(root, &args, NETWORK_TIMEOUT)?;
+    git.require_ok_online(root, &request.args(), NETWORK_TIMEOUT)?;
     Ok(())
 }
 
@@ -141,8 +126,7 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
 /// error, and the branch and the work tree stay as they were; the fetch
 /// before it may still have moved the remote-tracking refs and `FETCH_HEAD`.
 pub fn pull_ff_only(git: &Git, root: &Path) -> Result<(), GitError> {
-    let args = network_args(PULL_FF_ONLY_ARGS);
-    git.require_ok_online(root, &args, NETWORK_TIMEOUT)?;
+    git.require_ok_online(root, PULL_FF_ONLY_ARGS, NETWORK_TIMEOUT)?;
     Ok(())
 }
 
@@ -255,11 +239,12 @@ fn branch_name_is_switchable(name: &str) -> bool {
         return false;
     }
     name.split('/').all(|component| {
-        !component.is_empty()
-            && !component.starts_with('.')
-            && !component
-                .get(component.len().saturating_sub(5)..)
-                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".lock"))
+        #[expect(
+            clippy::case_sensitive_file_extension_comparisons,
+            reason = "git refuses only a lowercase `.lock`: `a.LOCK` is a legal name"
+        )]
+        let locked = component.ends_with(".lock");
+        !component.is_empty() && !component.starts_with('.') && !locked
     })
 }
 
@@ -423,7 +408,12 @@ mod tests {
                     "{name:?} on {version:?}"
                 );
             }
-            assert!(switch_request(version, "HEAD").is_some());
+            for name in ["HEAD", "a.LOCK"] {
+                assert!(
+                    switch_request(version, name).is_some(),
+                    "{name:?} on {version:?}"
+                );
+            }
         }
     }
 
@@ -434,7 +424,7 @@ mod tests {
     fn switch_keeps_running_past_the_one_minute_limit() {
         let dir = tempfile::TempDir::new().expect("temp");
         let root = dir.path().join("repo");
-        std::fs::create_dir(&root).expect("repo");
+        std::fs::create_dir_all(root.join(".git")).expect("repo");
         let pidfile = dir.path().join("pid");
         let script = dir.path().join("git");
         crate::git::test_executable::write_executable(

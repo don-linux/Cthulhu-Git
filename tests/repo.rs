@@ -545,14 +545,26 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
     fixture.git(&["checkout", "main"]);
     fixture.git(&["merge", "--no-ff", "-m", "Merge topic", "topic"]);
     let merge = fixture.git(&["rev-parse", "HEAD"]);
-    let merged = commit_hover(&fixture.git, &info.root, &merge).expect("merge");
-    assert!(
-        merged.files.iter().any(|file| file.path == "topic.txt"),
-        "{:?}",
-        merged.files
-    );
-    assert!(merged.stats.is_some_and(|stats| stats.files >= 1));
-    assert_eq!(merged.tags, [] as [std::string::String; 0]);
+    // `off` would hide a merge's files, and `combined` the lines of its patch.
+    for shown in ["separate", "off", "combined"] {
+        fixture.git(&["config", "log.diffMerges", shown]);
+        let merged = commit_hover(&fixture.git, &info.root, &merge).expect("merge");
+        assert!(
+            merged.files.iter().any(|file| file.path == "topic.txt"),
+            "{shown:?}: {:?}",
+            merged.files
+        );
+        assert!(
+            merged.stats.is_some_and(|stats| stats.files >= 1),
+            "{shown:?}"
+        );
+        assert_eq!(merged.tags, [] as [std::string::String; 0], "{shown:?}");
+        let diff = file_diff(&fixture.git, &info.root, &merge, "topic.txt", None).expect("patch");
+        assert!(
+            diff.lines.iter().any(|line| line.kind == DiffKind::Added),
+            "{shown:?}: {diff:?}"
+        );
+    }
 }
 
 #[test]
@@ -893,43 +905,6 @@ fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
     );
 }
 
-/// A clone can carry a folder that is itself a bare repository, with its own
-/// hook. Fetch must refuse that folder instead of running the hook.
-#[cfg(unix)]
-#[test]
-fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
-    use cthulhu_git::git::fetch;
-
-    let origin = Fixture::with_commit();
-    let bare = origin.tmp.path().join("vendored.git");
-    origin.git(&[
-        "clone",
-        "--bare",
-        "--",
-        origin.root.to_str().expect("utf8"),
-        bare.to_str().expect("utf8"),
-    ]);
-    for (key, value) in [
-        ("branch.main.remote", "origin"),
-        ("branch.main.merge", "refs/heads/main"),
-        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
-    ] {
-        let args = ["config", key, value];
-        let mut command = common::git_command(&origin.git.path, origin.tmp.path(), &bare);
-        common::git_output(command.args(args), &args);
-    }
-    let marker = origin.tmp.path().join("hook-ran");
-    let hook = bare.join("hooks/reference-transaction");
-    common::write_executable(&hook, &format!("#!/bin/sh\ntouch {}\n", marker.display()));
-
-    let refused = fetch(&origin.git, &bare, "main");
-    assert!(
-        refused.is_err(),
-        "fetch accepted a bare repository: {refused:?}"
-    );
-    assert!(!marker.exists(), "the bare repository's hook ran");
-}
-
 /// The patch of one file holds that file's lines and no other file's.
 #[test]
 fn a_file_patch_holds_only_that_files_lines() {
@@ -1083,12 +1058,16 @@ fn a_file_patch_holds_only_that_files_lines() {
 }
 
 /// A submodule has no lines to show: its patch names it as one, whatever
-/// `diff.submodule` asks git to print.
+/// `diff.submodule` asks git to print. One that `.gitmodules` asks to ignore
+/// is listed like any other.
 #[test]
 fn a_submodule_change_is_named() {
     let repo = Fixture::init();
-    repo.write("note.txt", "note\n");
-    repo.git(&["add", "note.txt"]);
+    repo.write(
+        ".gitmodules",
+        "[submodule \"module\"]\n\tpath = module\n\turl = ./module\n\tignore = all\n",
+    );
+    repo.git(&["add", ".gitmodules"]);
     repo.git(&["commit", "-m", "file"]);
     let point_at = |oid: &str, message: &str| {
         let entry = format!("160000,{oid},module");
@@ -1113,6 +1092,12 @@ fn a_submodule_change_is_named() {
     for format in ["short", "log", "diff"] {
         repo.git(&["config", "diff.submodule", format]);
         for (case, oid) in cases {
+            let hover = commit_hover(&repo.git, &info.root, oid).expect(case);
+            assert!(
+                hover.files.iter().any(|file| file.path == "module"),
+                "{case:?}: {:?}",
+                hover.files
+            );
             let diff = file_diff(&repo.git, &info.root, oid, "module", None).expect(case);
             assert_eq!(
                 diff.notice.as_deref(),

@@ -260,15 +260,29 @@ impl Git {
         succeeded(cwd, args, self.run(cwd, args)?)
     }
 
-    /// For the commands that may connect: fetch, pull, and a switch, which
-    /// downloads what a partial clone left out.
+    /// For the commands that write, and may connect: fetch, pull, and a
+    /// switch, which downloads what a partial clone left out.
+    ///
+    /// They run the repository's hooks and `core.sshCommand`, so they refuse a
+    /// repository with no `.git`. A clone can carry one as plain files, but
+    /// git never checks out a path named `.git`. Git 2.38 and newer refuse it
+    /// too, with `safe.bareRepository`. Reads stay without the check, so
+    /// opening a bare repository still works.
     pub fn require_ok_online(
         &self,
         cwd: &Path,
         args: &[&str],
         timeout: Duration,
     ) -> Result<GitOutput, GitError> {
-        let output = capture_in(command(&self.path), cwd, args, timeout)?;
+        if cwd.join(".git").symlink_metadata().is_err() {
+            return Err(rejected(
+                &format!("git {}", args.first().copied().unwrap_or_default()),
+                "a repository without a .git folder is only read: a clone can carry one with its own hooks",
+            ));
+        }
+        let mut command = command(&self.path);
+        command.args(["-c", "safe.bareRepository=explicit"]);
+        let output = capture_in(command, cwd, args, timeout)?;
         succeeded(cwd, args, output)
     }
 }
@@ -292,6 +306,9 @@ fn capture_in(
             // index read. Empty turns fsmonitor off in every version.
             .args(["-c", "core.fsmonitor="])
             .args(["-c", "log.showSignature=false"])
+            // Since 2.32 `-m` prints a merge the way this key says, and
+            // `off` or `remerge` would show it with no files.
+            .args(["-c", "log.diffMerges=separate"])
             .args(args),
         timeout,
         &command_line,
@@ -551,20 +568,22 @@ fn timed_out(command_name: &str, limit: Duration) -> GitError {
 /// `spawn` returns [`io::ErrorKind::NotFound`] when `current_dir` is missing,
 /// the same kind as a missing executable. A missing git binary stays
 /// [`GitError::Spawn`]. A program that exists, aimed at a workdir that is not
-/// a directory, is [`GitError::NotADirectory`].
+/// a directory, is [`GitError::NotADirectory`], and at one that may not be
+/// entered, [`GitError::UnreadableFolder`].
 fn classify_spawn_error(command: &Command, error: io::Error, workdir: Option<&Path>) -> GitError {
-    let program_exists = Path::new(command.get_program()).exists();
-    if program_exists
-        && let Some(dir) = workdir
-        && !dir.is_dir()
-        && matches!(
-            error.kind(),
-            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-        )
-    {
-        return GitError::NotADirectory(dir.to_path_buf());
+    let Some(dir) = workdir.filter(|_| Path::new(command.get_program()).exists()) else {
+        return GitError::Spawn(error);
+    };
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory if !dir.is_dir() => {
+            GitError::NotADirectory(dir.to_path_buf())
+        }
+        // Reaching `.` needs the same permission as entering the folder.
+        io::ErrorKind::PermissionDenied if dir.join(".").metadata().is_err() => {
+            GitError::UnreadableFolder(dir.to_path_buf(), error)
+        }
+        _ => GitError::Spawn(error),
     }
-    GitError::Spawn(error)
 }
 
 /// How long to let a reader finish after the child has exited or been killed.

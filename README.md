@@ -211,8 +211,9 @@ suffixes (`.windows.1`, `.vfs`, Apple Git) do.
 
 - arguments are passed as argv, never through a shell;
 - `--no-optional-locks`, `--no-pager`, `--no-replace-objects`,
-  `-c core.fsmonitor=` (empty, off) and `-c log.showSignature=false` before
-  every command except `git --version`, and `GIT_TERMINAL_PROMPT=0`,
+  `-c core.fsmonitor=` (empty, off), `-c log.showSignature=false` and
+  `-c log.diffMerges=separate` (a merge shows what it brought) before every
+  command except `git --version`, and `GIT_TERMINAL_PROMPT=0`,
   `GIT_OPTIONAL_LOCKS=0` and `GIT_PAGER=cat` in the environment, so Git does
   not wait for input or follow replace refs. Optional locks are skipped; a
   fast-forward pull still updates the index and working tree;
@@ -374,7 +375,7 @@ to write those notes and cut a release is in
 
 ## Limits of this version
 
-- No commit, push or stage. Fetch, fast-forward pull, and switching the current local branch are the writes. Switching uses `git switch --no-guess` on Git 2.23 and newer, so HEAD stays attached to that branch and a remote of the same name is not turned into a new local branch. Git 2.15 through 2.22 use `git checkout` after the local ref is confirmed, and a branch name that starts with `-` is refused. There is no `--force`: a dirty file that would be overwritten, or a branch checked out in another worktree, leaves the repository unchanged. The switch updates the work tree, so smudge filters and the `post-checkout` hook run. Fetch and pull, like the switch, run what the repository's config names (its ssh command, credential helper, hooks, filters and `gpg.program`), as they do in a terminal: open a folder you did not create only if you would run `git` in it. Fetch and pull refuse a bare repository that Git finds on its own (`safe.bareRepository=explicit`, Git 2.38 and newer), because a clone can carry one with its own hooks.
+- No commit, push or stage. Fetch, fast-forward pull, and switching the current local branch are the writes. Switching uses `git switch --no-guess` on Git 2.23 and newer, so HEAD stays attached to that branch and a remote of the same name is not turned into a new local branch. Git 2.15 through 2.22 use `git checkout` after the local ref is confirmed, and a branch name that starts with `-` is refused. There is no `--force`: a dirty file that would be overwritten, or a branch checked out in another worktree, leaves the repository unchanged. The switch updates the work tree, so smudge filters and the `post-checkout` hook run. Fetch and pull, like the switch, run what the repository's config names (its ssh command, credential helper, hooks, filters and `gpg.program`), as they do in a terminal: open a folder you did not create only if you would run `git` in it. Fetch, pull and the switch refuse a repository without a `.git`, such as a bare one, because a clone can carry one with its own hooks.
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, a diff

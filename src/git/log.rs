@@ -383,7 +383,8 @@ const HOVER_FORMAT: &str =
 /// running if a patch is ever requested here. `-M` detects renames only: with
 /// `diff.renames=copies` a copy would be listed as a rename of its source,
 /// and its patch would show the source's changes. `--root` lists a root
-/// commit's files even when the user set `log.showRoot=false`.
+/// commit's files even when the user set `log.showRoot=false`, and
+/// `--ignore-submodules=none` a submodule that `.gitmodules` asks to ignore.
 pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, GitError> {
     if !is_commit_oid(oid) {
         return Err(super::exec::rejected(
@@ -397,6 +398,7 @@ pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, Gi
         "--no-color",
         "--no-textconv",
         "--no-ext-diff",
+        "--ignore-submodules=none",
         "-M",
         "-m",
         "--first-parent",
@@ -681,6 +683,7 @@ pub fn file_diff(
         "--no-color",
         "--no-textconv",
         "--no-ext-diff",
+        "--ignore-submodules=none",
         "--submodule=short",
         "--format=",
         "-M",

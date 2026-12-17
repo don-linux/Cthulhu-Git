@@ -553,7 +553,7 @@ fn a_non_utf8_folder_name_opens() {
     );
 }
 
-/// Restores the mode of `.git` before `TempDir` cleanup. Locals drop in
+/// Restores the mode of a folder before `TempDir` cleanup. Locals drop in
 /// reverse declaration order, so the guard is created after the repo.
 #[cfg(unix)]
 struct ModeRestore {
@@ -610,6 +610,24 @@ fn an_unreadable_git_folder_is_named_with_its_permission_error() {
             "{picked:?}: {error}"
         );
     }
+}
+
+/// Git is fine there: what fails is entering the folder to run it.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_may_not_be_entered_is_not_blamed_on_git() {
+    let repo = Repo::init_named("noentry");
+    let root = repo.canonical();
+    let _restore = ModeRestore::lock_down(&root);
+    // Root gets in despite the mode, and then there is nothing to check.
+    if root.join(".git").metadata().is_ok() {
+        return;
+    }
+    let error = inspect(&repo.git, &root).expect_err("a folder nobody may enter");
+    assert!(
+        matches!(&error, GitError::UnreadableFolder(path, _) if path == &root),
+        "{error:?}"
+    );
 }
 
 #[test]
