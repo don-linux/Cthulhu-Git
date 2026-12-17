@@ -218,9 +218,9 @@ pub struct CardContext<'a> {
 
 /// Opens the author card while the pointer rests on `response` or on the card.
 ///
-/// A hover tooltip never becomes clickable here, so the hash could not be
-/// copied. This popup takes clicks, and it stays up when the pointer moves
-/// from the author cell onto the hash.
+/// An egui tooltip closes when something scrolls, and this card scrolls. This
+/// popup takes clicks, so the hash can be copied, and it stays up when the
+/// pointer moves from the author cell onto the hash.
 pub fn show_card(
     response: &egui::Response,
     row: &GraphRow,

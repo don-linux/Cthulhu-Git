@@ -162,16 +162,20 @@ impl AvatarService {
         let shared = self.shared.clone();
         let latest = Arc::clone(&self.latest);
         thread::spawn(move || {
+            // Held to the end: two changes in a row run two of these threads,
+            // in any order, and the older one must not undo the newer.
+            let mut resolver = lock(&shared.resolver);
             let (generation, token) = lock(&latest).clone();
-            let fresh = {
-                let mut resolver = lock(&shared.resolver);
-                resolver.set_token(token);
-                resolver.status().clone()
-            };
-            *lock(&shared.status) = fresh;
+            // The other thread applied it. Again would drop what the resolver
+            // learned since, such as a rate-limit pause.
+            if shared.applied.load(Ordering::Acquire) == generation {
+                return;
+            }
+            resolver.set_token(token);
+            *lock(&shared.status) = resolver.status().clone();
             // Drop the misses first. Publishing the generation before that
             // lets a disk miss be kept as the answer for the new token.
-            if let Some(cache) = shared.cache {
+            if let Some(cache) = &shared.cache {
                 cache.clear_misses();
             }
             shared.applied.store(generation, Ordering::Release);
@@ -1167,6 +1171,16 @@ mod tests {
     }
 
     /// Waits until lookups ask with the token set last.
+    fn lanterns() -> RepoContext {
+        RepoContext {
+            repo: cthulhu_git::github::GitHubRepo {
+                owner: "miskatonic".to_owned(),
+                name: "lanterns".to_owned(),
+            },
+            head: "ab".repeat(20),
+        }
+    }
+
     fn until_applied(service: &AvatarService) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while service.shared.applied.load(Ordering::SeqCst)
@@ -1196,13 +1210,7 @@ mod tests {
 
     #[test]
     fn a_lookup_ends_with_a_picture_a_miss_or_a_retry() {
-        let context = RepoContext {
-            repo: cthulhu_git::github::GitHubRepo {
-                owner: "miskatonic".to_owned(),
-                name: "lanterns".to_owned(),
-            },
-            head: "ab".repeat(20),
-        };
+        let context = lanterns();
         for row in LOOKUPS {
             let case = row.case;
             let (release, hold) = mpsc::channel();
@@ -1314,6 +1322,54 @@ mod tests {
                     .is_some_and(|extension| extension == "miss")
             });
             assert_eq!(miss_file, row.miss_file, "{case:?}");
+        }
+    }
+
+    /// A token removed right after it was set, while a lookup holds the
+    /// resolver, is not asked with: the threads that apply the changes end in
+    /// any order. One round can pass by luck, so there are many.
+    #[test]
+    fn the_last_of_several_token_changes_is_the_one_applied() {
+        const ROUNDS: usize = 60;
+        let ctx = Context::default();
+        let someone = [person("Someone", "ada@miskatonic.test")];
+        let repo = lanterns();
+        for round in 0..ROUNDS {
+            let net = Arc::new(Net {
+                api: Reply::Status(404),
+                avatar: Reply::Status(404),
+                gravatar: Reply::Status(404),
+                asked: Mutex::default(),
+                hold: Mutex::default(),
+                held: AtomicBool::new(false),
+            });
+            let mut service =
+                AvatarService::with_transport(Arc::clone(&net) as Arc<dyn Transport>, None, true);
+            let resolver = Arc::clone(&service.shared.resolver);
+            let lookup = lock(&resolver);
+            for _ in 0..10 {
+                service.set_token(Some(Token::new("ghp_removedtokenvalue")));
+                service.set_token(None);
+            }
+            drop(lookup);
+            // Each thread holds a handle until it ends.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Arc::strong_count(&service.latest) > 1 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(
+                service.shared.applied.load(Ordering::SeqCst),
+                service.shared.generation.load(Ordering::SeqCst),
+                "round {round}: an older change was applied last"
+            );
+            service.texture(&ctx, &someone[0], Some(&repo), None);
+            settle(&mut service, &ctx, &someone, || false);
+            let asked = net.asked.lock().unwrap();
+            assert!(!asked.is_empty(), "round {round}: nothing was asked");
+            assert!(
+                asked.iter().all(|(_, token)| !token),
+                "round {round}: asked with the removed token"
+            );
         }
     }
 
