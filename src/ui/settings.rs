@@ -75,6 +75,9 @@ pub struct SettingsView {
     /// since nothing changed here is saved, and a token cannot be flagged for
     /// the next launch.
     pub settings_unread: Option<String>,
+    /// The window's last error. A change made here can be the one that could
+    /// not be saved.
+    pub error: Option<String>,
     pub about: AboutInfo,
 }
 
@@ -201,9 +204,12 @@ pub fn show(
             .auto_shrink(false)
             .show(ui, |ui| {
                 page_column(ui, |ui| {
-                    if let Some(unread) = &view_state.settings_unread {
+                    for message in [&view_state.settings_unread, &view_state.error]
+                        .into_iter()
+                        .flatten()
+                    {
                         ui.add_space(PAGE_TOP);
-                        widgets::error_banner(ui, unread);
+                        widgets::error_banner(ui, message);
                     }
                     match page {
                         Page::Appearance => {

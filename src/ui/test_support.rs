@@ -283,6 +283,7 @@ pub(super) fn drive_settings(
                 busy: *busy_ui.borrow(),
                 syncing: *syncing_ui.borrow(),
                 settings_unread: None,
+                error: None,
                 about: about_info(),
             };
             let produced = settings::show(ui, None, None, &mut preview, None, &view, &mut github);

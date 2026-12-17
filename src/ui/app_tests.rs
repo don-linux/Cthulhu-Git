@@ -452,6 +452,32 @@ fn opening_a_deleted_recent_repository_shows_the_error() {
     assert_eq!(cards(&harness), 1, "{}", button_dump(&harness));
 }
 
+/// Settings is where a change is made, so it says there that the change was
+/// not saved.
+#[test]
+fn a_save_that_fails_shows_in_settings() {
+    let config = AppSettings::new();
+    let mut harness = config.harness(None);
+    harness.run_steps(4);
+    // A folder in its place: the file can be neither read nor written.
+    let _ = fs::remove_file(&config.path);
+    fs::create_dir_all(&config.path).expect("folder in place of the file");
+    for label in ["Settings", "History"] {
+        click_labeled(&harness, label);
+        harness.run_steps(2);
+    }
+    let failure = "Changes are not saved.";
+    assert_eq!(count_text(&harness, failure), 0, "before any change");
+    harness
+        .query_all_by_role(Role::CheckBox)
+        .next()
+        .expect("the avatars checkbox")
+        .click();
+    harness.run_steps(2);
+    assert_text(&harness, "History");
+    assert_text(&harness, failure);
+}
+
 #[test]
 fn corrupt_settings_show_an_error_and_are_never_overwritten() {
     let config = AppSettings::new();
@@ -472,7 +498,7 @@ fn corrupt_settings_show_an_error_and_are_never_overwritten() {
         ("Home again", ""),
     ] {
         assert_text(&harness, "is invalid");
-        assert_text(&harness, "using the defaults");
+        assert_text(&harness, "changes are not saved");
         assert_eq!(
             count_text(&harness, "is invalid"),
             1,

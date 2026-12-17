@@ -425,13 +425,13 @@ impl fmt::Display for SettingsError {
             Self::Read(path, error) => {
                 write!(
                     f,
-                    "Could not read settings from {}: {error}",
+                    "Could not read settings from {}: {error}. Changes are not saved.",
                     path.display()
                 )
             }
             Self::Parse(path, error) => write!(
                 f,
-                "Settings file {} is invalid ({error}); using the defaults and leaving the file as it is.",
+                "Settings file {} is invalid ({error}). It is left as it is, and changes are not saved.",
                 path.display()
             ),
             Self::Write(path, error) => {

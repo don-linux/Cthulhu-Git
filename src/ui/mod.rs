@@ -690,6 +690,7 @@ impl eframe::App for CthulhuApp {
                 busy: self.opening.is_some() || self.picker.is_some(),
                 syncing,
                 settings_unread: self.settings_unread.clone(),
+                error: self.error.clone(),
                 about: settings::AboutInfo::current(&git_label),
             };
             settings::show(

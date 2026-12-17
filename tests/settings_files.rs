@@ -65,7 +65,7 @@ fn assert_parse(error: &SettingsError) {
     assert!(matches!(error, SettingsError::Parse(..)), "{error:?}");
     let message = error.to_string();
     assert!(
-        message.contains("using the defaults and leaving the file as it is."),
+        message.ends_with("It is left as it is, and changes are not saved."),
         "{message}"
     );
 }

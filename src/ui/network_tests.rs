@@ -610,6 +610,7 @@ fn open_settings_with(
         busy: false,
         syncing: None,
         settings_unread: (!settings_writable).then(|| "The settings could not be read.".to_owned()),
+        error: None,
         about,
     };
     let harness = Harness::builder()
