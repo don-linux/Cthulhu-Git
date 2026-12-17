@@ -311,7 +311,10 @@ fn this_host() -> HostOs {
 }
 
 /// Names the shell must not see: the inherited ones git commands scrub, the
-/// GitHub token variables, and on Unix the window ids alacritty sets. A name
+/// GitHub token variables, and on Unix the window ids alacritty sets. The
+/// `GIT_*` ones are not a security rule here: they keep a `GIT_DIR` the app
+/// inherited, such as from a hook, from pointing the user's git at another
+/// repository. A preference such as `GIT_EDITOR` goes with them. A name
 /// that is not Unicode is skipped, as the git scrub does; a value that is not
 /// Unicode does not matter.
 fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<String> {
