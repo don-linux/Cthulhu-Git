@@ -120,19 +120,6 @@ fn anchored_override(requested: &Path) -> Result<PathBuf, GitError> {
     }
 }
 
-/// Some Windows launchers leave the quotes around a PATH element that contains
-/// spaces. A quoted absolute directory would otherwise look relative and be skipped.
-fn unquote_path_entry(dir: PathBuf) -> PathBuf {
-    let Some(text) = dir.to_str() else {
-        return dir;
-    };
-    if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
-        PathBuf::from(&text[1..text.len() - 1])
-    } else {
-        dir
-    }
-}
-
 fn supported(git: Git) -> Result<Git, GitError> {
     if git.version.is_supported() {
         Ok(git)
@@ -152,7 +139,6 @@ pub(crate) fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
         .path_var
         .iter()
         .flat_map(env::split_paths)
-        .map(unquote_path_entry)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(inputs.exe_name))
         .filter(|path| !is_skipped_path(path, &inputs.skip_paths));
@@ -652,42 +638,6 @@ mod tests {
             found.existing
         );
         assert!(found.searched.is_empty(), "{:?}", found.searched);
-    }
-
-    /// Some Windows launchers quote a `PATH` element that has a space. It is
-    /// searched for `git.exe` only: `git.cmd` next to it needs a shell to run.
-    #[test]
-    fn quoted_path_entry_is_unquoted_and_searched_for_git_exe_only() {
-        let tmp = TempDir::with_prefix("cthulhu-quoted-").expect("temp dir");
-        let dir = tmp.path().join("Program Files").join("Git").join("cmd");
-        let git = touch_executable(&dir, "git.exe");
-        touch_executable(&dir, "git.cmd");
-        let quoted = format!("\"{}\"", dir.display());
-        assert!(!Path::new(&quoted).is_absolute());
-
-        let mut inputs = inputs(&[], Vec::new());
-        inputs.path_var = Some(OsString::from(quoted));
-        inputs.exe_name = "git.exe";
-        let found = find_git_in(&inputs);
-        assert_eq!(found.existing, vec![git]);
-        assert!(
-            found.searched.iter().all(|path| path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))),
-            "git.cmd was searched: {:?}",
-            found.searched
-        );
-
-        // A quote on one side only is not a quoted element: it stays relative
-        // and is skipped like any other.
-        for entry in [format!("\"{}", dir.display()), "\"".to_owned()] {
-            inputs.path_var = Some(OsString::from(&entry));
-            assert_eq!(
-                find_git_in(&inputs).searched,
-                Vec::<PathBuf>::new(),
-                "{entry:?}"
-            );
-        }
     }
 
     #[test]

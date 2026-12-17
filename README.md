@@ -192,8 +192,8 @@ suffixes (`.windows.1`, `.vfs`, Apple Git) do.
 2. Every absolute directory in `PATH`, looking for `git` (`git.exe` on
    Windows; `git.cmd`/`git.bat` are never used because they need a shell).
    Relative and empty `PATH` entries are skipped so a repository cannot plant
-   its own `git.exe` in the current directory. One pair of surrounding quotes
-   is removed first, so a quoted absolute directory is still searched.
+   its own `git.exe` in the current directory. On Windows, an entry in quotes
+   is searched without them.
 3. Known install locations, for GUI apps that start with a minimal `PATH`:
    - Linux: `/usr/bin/git`, `/usr/local/bin/git`
    - macOS: `/opt/homebrew/bin/git`, `/usr/local/bin/git`, `/opt/local/bin/git`
