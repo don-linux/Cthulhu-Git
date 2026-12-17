@@ -576,46 +576,64 @@ fn new_column_widths_are_saved() {
     assert_eq!(config.json(), expected);
 }
 
-/// Settings covers a shell that is still running. When that shell ends, what
-/// it did to the repository is read, as when it ends on screen.
+/// Settings covers a shell that is still running. What it did to the
+/// repository is read when it ends, and when Settings takes the keyboard
+/// from it, as when the user leaves the terminal on screen.
 #[cfg(unix)]
 #[test]
-fn a_shell_that_ends_under_settings_reads_the_repository_again() {
+fn leaving_a_shell_under_settings_reads_the_repository_again() {
     use eframe::egui;
 
-    let config = AppSettings::new();
-    let repo = GitRepo::init("ended-repo");
-    repo.empty_commit("Awaken");
-    let mut harness = config.harness(Some(repo.root.clone()));
-    settle_open(&mut harness);
-    click_labeled(&harness, "Settings");
-    harness.run_steps(2);
-
-    let ui = egui::Ui::new(
-        harness.ctx.clone(),
-        egui::Id::unique("shell"),
-        egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE)),
-    );
-    let shell = begin_test_shell(&ui, &repo.root, "$ ");
-    let Screen::Repo(opened) = &mut harness.state_mut().screen else {
-        panic!("the repository closed");
-    };
-    opened.terminal = Some(shell);
-    run_git(&repo.root, &["checkout", "-b", "switched-in-the-shell"]);
-    let switched = Head::Branch("switched-in-the-shell".to_owned());
-    for _ in 0..OPEN_ATTEMPTS {
+    for case in ["the shell ends", "Settings takes the keyboard"] {
+        let config = AppSettings::new();
+        let repo = GitRepo::init("left-repo");
+        repo.empty_commit("Awaken");
+        let mut harness = config.harness(Some(repo.root.clone()));
+        settle_open(&mut harness);
         let Screen::Repo(opened) = &harness.state().screen else {
-            panic!("the repository closed");
+            panic!("{case}: the repository closed");
         };
-        if opened.info.head == switched {
-            return;
+        let typing = super::terminal::focus_id(opened.view_id);
+        if case == "the shell ends" {
+            click_labeled(&harness, "Settings");
+            harness.run_steps(2);
+            let ui = egui::Ui::new(
+                harness.ctx.clone(),
+                egui::Id::unique("shell"),
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE)),
+            );
+            let shell = begin_test_shell(&ui, &repo.root, "$ ");
+            let Screen::Repo(opened) = &mut harness.state_mut().screen else {
+                panic!("{case}: the repository closed");
+            };
+            opened.terminal = Some(shell);
+        } else {
+            harness
+                .ctx
+                .memory_mut(|memory| memory.request_focus(typing));
+            harness.state_mut().settings_open = true;
         }
-        // Nothing happens until the shell has started.
-        end_test_shell(opened.terminal.as_ref());
-        harness.step();
-        thread::sleep(Duration::from_millis(100));
+        run_git(&repo.root, &["checkout", "-b", "switched-in-the-shell"]);
+        let switched = Head::Branch("switched-in-the-shell".to_owned());
+        let read = (0..OPEN_ATTEMPTS).any(|_| {
+            let Screen::Repo(opened) = &harness.state().screen else {
+                panic!("{case}: the repository closed");
+            };
+            if opened.info.head == switched {
+                return true;
+            }
+            // Nothing happens until the shell has started.
+            end_test_shell(opened.terminal.as_ref());
+            harness.step();
+            thread::sleep(Duration::from_millis(100));
+            false
+        });
+        assert!(
+            read,
+            "{case}: the branch the shell switched to was not read"
+        );
     }
-    panic!("the branch the shell switched to was not read");
 }
 
 /// Home reads its cards when it appears, and again each time it comes back,

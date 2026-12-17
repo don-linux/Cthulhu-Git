@@ -478,7 +478,6 @@ impl CthulhuApp {
     fn finish_open(&mut self, path: &Path, result: OpenResult) -> bool {
         match result {
             Ok(refreshed) => {
-                self.error = None;
                 // The history of the repository it replaces is not waited for.
                 self.graph_load = None;
                 let root = refreshed.info.root.clone();
@@ -512,6 +511,7 @@ impl CthulhuApp {
                     diffs: changes::DiffCache::default(),
                     changes: None,
                 }));
+                self.clear_error();
                 true
             }
             Err(error) => {
@@ -604,6 +604,31 @@ impl CthulhuApp {
         }
     }
 
+    fn go_home(&mut self) {
+        self.close_settings();
+        self.screen = Screen::Home;
+        self.clear_error();
+    }
+
+    /// Clears the banner for what the user does next, but keeps what is still
+    /// true: a change not saved yet, and why the repository on screen could
+    /// not be read.
+    fn clear_error(&mut self) {
+        self.error = None;
+        let mut lasting: Vec<String> = self.unsaved.iter().map(|(_, said)| said.clone()).collect();
+        if let Screen::Repo(repo) = &self.screen {
+            lasting.extend(
+                repo.read_failure
+                    .iter()
+                    .chain(&repo.history_failure)
+                    .cloned(),
+            );
+        }
+        for message in lasting {
+            self.note_error(&message);
+        }
+    }
+
     /// Swaps what the last try of a read left on the banner for what this one
     /// says. The rest stays: it may be the only place that names the commits a
     /// switch left behind.
@@ -645,7 +670,7 @@ impl CthulhuApp {
         if self.picker.is_some() || self.opening.is_some() {
             return;
         }
-        self.error = None;
+        self.clear_error();
         self.picker = Some(open_dialog(self.browse_start()));
     }
 
@@ -709,8 +734,8 @@ impl eframe::App for CthulhuApp {
             // keystrokes away from the hidden terminal.
             if let Screen::Repo(repo) = &mut self.screen {
                 let ended = terminal::service(ui.ctx(), &mut repo.terminal);
-                terminal::surrender_focus(ui.ctx(), &mut repo.terminal, repo.view_id);
-                if ended {
+                let left = terminal::surrender_focus(ui.ctx(), &mut repo.terminal, repo.view_id);
+                if ended || left {
                     self.start_sync(ui.ctx(), SyncCommand::Reload);
                 }
             }
@@ -783,17 +808,13 @@ impl eframe::App for CthulhuApp {
                     self.browse(|start| FolderPicker::open(ui.ctx(), frame, start));
                 }
                 Action::Open(path) => {
-                    self.error = None;
+                    self.clear_error();
                     self.open(ui.ctx(), path);
                 }
                 Action::ForgetRecent(path) => {
                     self.update_settings(move |settings| settings.forget_recent(&path));
                 }
-                Action::Home => {
-                    self.error = None;
-                    self.close_settings();
-                    self.screen = Screen::Home;
-                }
+                Action::Home => self.go_home(),
                 Action::OpenSettings => {
                     self.settings_open = true;
                     if matches!(self.git_version, Some(Err(_))) {
@@ -1109,7 +1130,7 @@ impl CthulhuApp {
         });
         // A reload is not something the user asked for: the banner stays.
         if kind.is_some() {
-            self.error = None;
+            self.clear_error();
         }
         self.sync_job = Some(SyncJob {
             view_id,
@@ -1944,6 +1965,46 @@ mod settings_load_tests {
                 .map(|listed| (listed.branch.name.as_str(), listed.checked))
                 .collect();
             assert_eq!(checked, branches, "{step}");
+        }
+    }
+
+    /// Starting a command, opening a folder or going Home clears the banner,
+    /// but not what is still true.
+    #[test]
+    fn the_banner_keeps_what_is_still_true() {
+        type Step = fn(&mut CthulhuApp, &egui::Context);
+        const UNSAVED: &str = "Could not save the settings.";
+        let ctx = egui::Context::default();
+        let mut app = app_for_save(Settings::default(), None, None);
+        let opened = refreshed("kept", &[("main", true)]);
+        app.finish_open(Path::new("/repos/kept"), Ok(opened));
+        app.unsaved
+            .push((Box::new(|_: &mut Settings| {}), UNSAVED.to_owned()));
+        let Screen::Repo(repo) = &mut app.screen else {
+            panic!("no repository on screen");
+        };
+        repo.read_failure = Some("unread".to_owned());
+        repo.history_failure = Some("no history".to_owned());
+        app.error = Some("a fetch failed".to_owned());
+        let repository = [UNSAVED, "unread", "no history"].join("\n");
+        // (step, banner after it)
+        let steps: [(&str, Step, &str); 3] = [
+            (
+                "a command",
+                |app, ctx| app.start_sync(ctx, SyncCommand::Checkout("main".to_owned())),
+                &repository,
+            ),
+            (
+                "the folder dialog",
+                |app, ctx| app.browse(|_| FolderPicker::wait(ctx, std::future::pending())),
+                &repository,
+            ),
+            ("Home", |app, _| app.go_home(), UNSAVED),
+        ];
+        for (step, act, banner) in steps {
+            app.picker = None;
+            act(&mut app, &ctx);
+            assert_eq!(app.error.as_deref(), Some(banner), "{step}");
         }
     }
 
