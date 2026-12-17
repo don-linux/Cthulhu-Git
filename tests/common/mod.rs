@@ -44,7 +44,8 @@ const KEPT_GIT_VARS: &[&str] = &[
     "GIT_ASKPASS",
 ];
 
-/// Set by the fake git in `a_timed_out_version_probe_stops_its_setsid_grandchild`.
+/// Set by a fake git in `tests/discover.rs` that starts a helper outside its
+/// process group.
 ///
 /// The value is the pid file. The fake re-execs the discover test binary,
 /// which calls [`become_setsid_sleeper`]. macOS does not guarantee perl, and

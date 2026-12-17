@@ -311,7 +311,7 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
 }
 
 #[test]
-#[ignore = "helper run by the fake git of a_timed_out_version_probe_stops_its_setsid_grandchild; setsid and sleep"]
+#[ignore = "helper run by a fake git, as in a_timed_out_version_probe_stops_its_setsid_grandchild; setsid and sleep"]
 fn harness_setsid_sleeper() {
     let Ok(path) = std::env::var(common::SETSID_PIDFILE_VAR) else {
         return;
