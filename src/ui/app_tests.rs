@@ -27,6 +27,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use tempfile::TempDir;
 
+#[cfg(unix)]
+use super::terminal::{begin_test_shell, end_test_shell};
 use super::test_support::{
     PIXELS_PER_POINT, WINDOW_SIZE, assert_text, button_dump, button_label, buttons_labeled,
     click_labeled, count_text, harness, hover_tooltip, temp_dir, visible_text,
@@ -549,6 +551,71 @@ fn hiding_a_sidebar_is_saved() {
             assert_eq!(count_text(&harness, "Branches"), 0);
         }
     }
+}
+
+/// Widths chosen in the history or reset in Settings are saved, and only they
+/// change in the file.
+#[test]
+fn new_column_widths_are_saved() {
+    let config = AppSettings::new();
+    let mut settings = Settings::default();
+    settings.history_columns.message = 500;
+    settings
+        .save_to(&config.path)
+        .expect("settings with a wide column");
+    let mut expected = config.json();
+    let mut harness = config.harness(None);
+    harness.run_steps(4);
+    for label in ["Settings", "History", "Reset all column widths"] {
+        // The last one is below the fold, where a pointer would miss it.
+        buttons_labeled(&harness, label)[0].click_accesskit();
+        harness.run_steps(2);
+    }
+    let default = cthulhu_git::settings::HistoryColumns::default();
+    expected["history_columns"] = serde_json::to_value(default).expect("columns");
+    assert_eq!(config.json(), expected);
+}
+
+/// Settings covers a shell that is still running. When that shell ends, what
+/// it did to the repository is read, as when it ends on screen.
+#[cfg(unix)]
+#[test]
+fn a_shell_that_ends_under_settings_reads_the_repository_again() {
+    use eframe::egui;
+
+    let config = AppSettings::new();
+    let repo = GitRepo::init("ended-repo");
+    repo.empty_commit("Awaken");
+    let mut harness = config.harness(Some(repo.root.clone()));
+    settle_open(&mut harness);
+    click_labeled(&harness, "Settings");
+    harness.run_steps(2);
+
+    let ui = egui::Ui::new(
+        harness.ctx.clone(),
+        egui::Id::unique("shell"),
+        egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE)),
+    );
+    let shell = begin_test_shell(&ui, &repo.root, "$ ");
+    let Screen::Repo(opened) = &mut harness.state_mut().screen else {
+        panic!("the repository closed");
+    };
+    opened.terminal = Some(shell);
+    run_git(&repo.root, &["checkout", "-b", "switched-in-the-shell"]);
+    let switched = Head::Branch("switched-in-the-shell".to_owned());
+    for _ in 0..OPEN_ATTEMPTS {
+        let Screen::Repo(opened) = &harness.state().screen else {
+            panic!("the repository closed");
+        };
+        if opened.info.head == switched {
+            return;
+        }
+        // Nothing happens until the shell has started.
+        end_test_shell(opened.terminal.as_ref());
+        harness.step();
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the branch the shell switched to was not read");
 }
 
 /// Home reads its cards when it appears, and again each time it comes back,

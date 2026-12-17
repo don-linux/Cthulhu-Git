@@ -68,8 +68,9 @@ inside `.git`); its root is what gets remembered.
 Escape then go to the shell, so completion, history and vim work; Ctrl+Tab
 and Ctrl+Shift+Tab move focus back to the rest of the window. The shell does
 not see the app's `GH_TOKEN` or `GITHUB_TOKEN`, nor, on Linux and macOS, the
-`GIT_*` variables the app inherited. Leaving the terminal reads the repository
-again, so a branch switch or a commit typed there shows up.
+`GIT_*` variables the app inherited. Leaving the terminal, for another control
+or another window, reads the repository again, and so does ending its shell:
+a branch switch or a commit typed there shows up.
 
 **The history table.** Every column title starts exactly where that column's
 content starts. Each column has its own width, saved as a share of the

@@ -990,7 +990,10 @@ pub fn focus_id(view_id: Id) -> Id {
 
 /// Takes the keyboard from the terminal. True when it had it as this frame
 /// began: a click elsewhere may have taken it earlier in the frame.
-pub fn surrender_focus(ctx: &egui::Context, view_id: Id) -> bool {
+pub fn surrender_focus(ctx: &egui::Context, terminal: &mut Option<Terminal>, view_id: Id) -> bool {
+    if let Some(Terminal::Live(session)) = terminal {
+        report_focus(session, false);
+    }
     let id = focus_id(view_id);
     ctx.memory_mut(|memory| {
         let had = memory.had_focus_last_frame(id) || memory.has_focus(id);
@@ -1026,17 +1029,21 @@ pub fn close_all(terminals: impl IntoIterator<Item = Terminal>, limit: Duration)
     }
 }
 
-/// Applies PTY replies and notices a shell that exited on its own.
-pub fn service(ctx: &egui::Context, terminal: &mut Option<Terminal>) {
+/// Applies PTY replies and notices a shell that exited on its own. Returns
+/// true on the frame it did, so the caller can read again what its commands
+/// may have changed.
+pub fn service(ctx: &egui::Context, terminal: &mut Option<Terminal>) -> bool {
     adopt_starting(terminal);
     let Some(Terminal::Live(session)) = terminal else {
-        return;
+        return false;
     };
-    if session.poll(ctx) {
+    let exited = session.poll(ctx);
+    if exited {
         *terminal = Some(Terminal::Exited {
             message: "The shell exited.".to_owned(),
         });
     }
+    exited
 }
 
 fn adopt_starting(terminal: &mut Option<Terminal>) {
@@ -1158,8 +1165,9 @@ fn prompt_rows(filled: &[bool], cursor_row: usize, max_lines: usize) -> Range<us
 }
 
 /// Paint the strip and, the first time, start the shell. Returns true on the
-/// frame the strip loses the keyboard, so the caller can read again what a
-/// command typed there may have changed.
+/// frame the strip loses the keyboard, to another widget or with the window's
+/// focus, so the caller can read again what a command typed there may have
+/// changed.
 ///
 /// When `interactive` is false the shell still runs, so the prompt uses the
 /// current face, but pointer and keyboard are ignored. The widget shows the
@@ -1198,7 +1206,7 @@ pub fn show(
     }
 
     if !interactive {
-        surrender_focus(ui.ctx(), view_id);
+        surrender_focus(ui.ctx(), terminal, view_id);
     }
 
     let mut restart = false;
@@ -1229,9 +1237,13 @@ pub fn show(
                 }
                 session.resize(&metrics, ui.pixels_per_point());
                 let focused = response.has_focus();
-                // Once: egui's `lost_focus` stays true for two frames.
-                left = !focused && ui.memory(|memory| memory.had_focus_last_frame(response.id));
-                report_focus(session, focused);
+                // A click that brings the window back can land elsewhere in
+                // the same frame, so the widget is asked too. Once: egui's
+                // `lost_focus` stays true for two frames.
+                let moved = ui.memory(|memory| {
+                    memory.had_focus_last_frame(response.id) && !memory.has_focus(response.id)
+                });
+                left = report_focus(session, focused) || moved;
                 handle_pointer(ui, session, &response, visible, &metrics);
                 if focused {
                     // egui moves focus on Tab and the arrows and drops it on
@@ -1342,6 +1354,14 @@ pub(crate) fn begin_test_shell(ui: &Ui, cwd: &Path, prompt: &str) -> Terminal {
         args: args.map(str::to_owned).to_vec(),
     };
     begin_shell(ui.ctx(), cwd, &metrics, move || Ok(argv))
+}
+
+/// Ends the shell of [`begin_test_shell`] as Ctrl+D does.
+#[cfg(all(test, unix))]
+pub(crate) fn end_test_shell(terminal: Option<&Terminal>) {
+    if let Some(Terminal::Live(session)) = terminal {
+        session.write(b"\x04");
+    }
 }
 
 fn exited_prompt(
@@ -1608,10 +1628,10 @@ const BUTTONS: [PointerButton; 3] = [
 
 /// Tells a program that asked (`?1004h`, as tmux and vim do) when the
 /// terminal gains or loses the keyboard. egui's `has_focus` already counts the
-/// window's focus.
-fn report_focus(session: &mut ShellSession, focused: bool) {
+/// window's focus. Returns true when the terminal has just lost it.
+fn report_focus(session: &mut ShellSession, focused: bool) -> bool {
     if session.input.focused == focused {
-        return;
+        return false;
     }
     session.input.focused = focused;
     if session.term.lock().mode().contains(TermMode::FOCUS_IN_OUT) {
@@ -1621,6 +1641,7 @@ fn report_focus(session: &mut ShellSession, focused: bool) {
             b"\x1b[O"
         });
     }
+    !focused
 }
 
 fn handle_pointer(

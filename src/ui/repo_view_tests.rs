@@ -16,7 +16,7 @@ use super::avatars::AvatarService;
 use super::repo_view;
 use super::terminal::Terminal;
 #[cfg(unix)]
-use super::terminal::{begin_test_shell, focus_id};
+use super::terminal::{begin_test_shell, end_test_shell, focus_id};
 use super::test_support::{
     ActionLog, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text, bar_buttons,
     button_covering, button_dump, button_label, buttons_labeled, commit, describe_action,
@@ -802,14 +802,87 @@ fn leaving_the_terminal_any_way_reads_the_repository_again() {
         terminal_open: bool,
         reloads: usize,
     }
-    // (how the user leaves; what is clicked with the mouse, or Ctrl+Tab)
-    let cases = [
-        ("Ctrl+Tab", None),
-        ("clicking the commit details", Some("Latest commit")),
-        ("hiding the terminal", Some("Hide terminal")),
-        ("hiding the commit details", Some("Hide commit details")),
+    type Window<'a> = Harness<'a, Shown>;
+    type Leave = fn(&mut Window<'_>);
+    fn click(harness: &mut Window<'_>, label: &str) {
+        harness.get_by_label(label).click();
+        harness.run_steps(4);
+    }
+    fn window_focus(harness: &mut Window<'_>, focused: bool) {
+        harness.input_mut().focused = focused;
+        harness.run_steps(4);
+    }
+    // (how the user leaves, the steps, times the repository is read)
+    let cases: [(&str, Leave, usize); 8] = [
+        (
+            "Ctrl+Tab",
+            |harness| {
+                harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+                harness.run_steps(4);
+            },
+            1,
+        ),
+        (
+            "clicking the commit details",
+            |harness| click(harness, "Latest commit"),
+            1,
+        ),
+        (
+            "hiding the terminal",
+            |harness| click(harness, "Hide terminal"),
+            1,
+        ),
+        (
+            "hiding the terminal and showing it again",
+            |harness| {
+                click(harness, "Hide terminal");
+                click(harness, "Show terminal");
+            },
+            1,
+        ),
+        (
+            "hiding the commit details",
+            |harness| click(harness, "Hide commit details"),
+            1,
+        ),
+        ("another window", |harness| window_focus(harness, false), 1),
+        (
+            "another window, and back by a click elsewhere",
+            |harness| {
+                window_focus(harness, false);
+                // In one frame: the terminal is never seen focused again.
+                let at = harness.get_by_label("Latest commit").rect().center();
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let input = harness.input_mut();
+                input.focused = true;
+                input.events.push(egui::Event::PointerMoved(at));
+                input.events.extend([true, false].map(button));
+                harness.run_steps(4);
+            },
+            2,
+        ),
+        (
+            "ending the shell",
+            |harness| {
+                end_test_shell(harness.state().repo.terminal.as_ref());
+                for _ in 0..500 {
+                    if matches!(harness.state().repo.terminal, Some(Terminal::Exited { .. })) {
+                        break;
+                    }
+                    harness.step();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                harness.run_steps(4);
+            },
+            1,
+        ),
     ];
-    for case @ (_, button) in cases {
+    for (case, leave, reads) in cases {
         let dir = temp_dir("leave-terminal");
         let cwd = dir.path().to_owned();
         let shown = Shown {
@@ -873,21 +946,11 @@ fn leaving_the_terminal_any_way_reads_the_repository_again() {
             "{case:?}: entering the terminal read the repository"
         );
 
-        match button {
-            Some(label) => harness.get_by_label(label).click(),
-            None => harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab),
-        }
-        for _ in 0..4 {
-            harness.step();
-        }
-        assert!(
-            !focused(&harness),
-            "{case:?}: the terminal kept the keyboard"
-        );
+        leave(&mut harness);
         assert_eq!(
             harness.state().reloads,
-            1,
-            "{case:?}: leaving the terminal should read the repository again, once"
+            reads,
+            "{case:?}: times the repository was read again"
         );
     }
 }

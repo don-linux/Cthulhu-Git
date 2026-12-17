@@ -70,7 +70,7 @@ pub fn show(
     let sidebar_default =
         (ui.available_width() * SIDEBAR_DEFAULT_SHARE).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
     // Replies from the shell have to land even while the strip is hidden.
-    terminal::service(ui.ctx(), &mut repo.terminal);
+    let mut left_terminal = terminal::service(ui.ctx(), &mut repo.terminal);
 
     // Top and bottom bars come first so they span the whole window width.
     egui::Panel::top("repo-top-bar")
@@ -199,14 +199,13 @@ pub fn show(
             branches_panel(ui, repo, &palette);
         });
 
-    let mut left_terminal = false;
     egui::Panel::right("repo-detail-sidebar")
         .resizable(true)
         .default_size(sidebar_default)
         .size_range(SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH)
         .frame(side)
         .show_collapsible(ui, &mut detail_open, |ui| {
-            left_terminal = detail_column(ui, repo, &palette, terminal_open, avatars);
+            left_terminal |= detail_column(ui, repo, &palette, terminal_open, avatars);
         });
 
     egui::CentralPanel::default()
@@ -260,7 +259,7 @@ pub fn show(
     // A button that hides the strip is drawn before it, so a strip that had
     // the keyboard is not drawn to see it go.
     if !terminal_open || !detail_open {
-        left_terminal |= terminal::surrender_focus(ui.ctx(), repo.view_id);
+        left_terminal |= terminal::surrender_focus(ui.ctx(), &mut repo.terminal, repo.view_id);
     }
     // A command typed in the shell may have switched branch or committed.
     if left_terminal {

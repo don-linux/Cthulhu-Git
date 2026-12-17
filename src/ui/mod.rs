@@ -73,6 +73,8 @@ pub struct OpenedRepo {
     /// Why the last history load failed, until one succeeds. A success
     /// clears the banner only while it still says this.
     pub history_failure: Option<String>,
+    /// What the last reload that failed left on the banner.
+    pub reload_failure: Option<String>,
     /// Full hash when HEAD is detached. That commit stays in the graph.
     pub detached_oid: Option<String>,
     pub branches: Vec<ListedBranch>,
@@ -207,7 +209,6 @@ pub struct CthulhuApp {
     /// settings closes; not saved.
     font_preview: Option<terminal::Terminal>,
     graph_load: Option<GraphLoad>,
-    graph_generation: u64,
     sync_job: Option<SyncJob>,
     avatars: AvatarService,
     github: GitHubAuth,
@@ -290,7 +291,6 @@ impl CthulhuApp {
             fonts,
             font_preview: None,
             graph_load: None,
-            graph_generation: 0,
             sync_job: None,
             avatars,
             github,
@@ -479,6 +479,8 @@ impl CthulhuApp {
         match result {
             Ok(refreshed) => {
                 self.error = None;
+                // The history of the repository it replaces is not waited for.
+                self.graph_load = None;
                 let root = refreshed.info.root.clone();
                 self.update_settings(move |settings| settings.remember_repository(&root));
                 self.opened_count += 1;
@@ -492,6 +494,7 @@ impl CthulhuApp {
                     graph_selection: Vec::new(),
                     graph_requested: Vec::new(),
                     history_failure: None,
+                    reload_failure: None,
                     detached_oid: refreshed.detached_oid,
                     branches: refreshed
                         .branches
@@ -688,13 +691,16 @@ impl eframe::App for CthulhuApp {
         self.sync_glances(ui.ctx());
 
         let syncing = self.sync_for_open_repo();
-        let history_loading = self.history_loading();
+        let history_loading = self.graph_load.is_some();
         let actions = if self.settings_open {
             // The repository stays underneath. Keep the shell alive and take
             // keystrokes away from the hidden terminal.
             if let Screen::Repo(repo) = &mut self.screen {
-                terminal::service(ui.ctx(), &mut repo.terminal);
-                terminal::surrender_focus(ui.ctx(), repo.view_id);
+                let ended = terminal::service(ui.ctx(), &mut repo.terminal);
+                terminal::surrender_focus(ui.ctx(), &mut repo.terminal, repo.view_id);
+                if ended {
+                    self.start_sync(ui.ctx(), SyncCommand::Reload);
+                }
             }
             let cwd = match &self.screen {
                 Screen::Repo(repo) => Some(repo.info.root.clone()),
@@ -1025,25 +1031,14 @@ fn selected_tips(branches: &[ListedBranch], detached_oid: Option<&str>) -> Vec<G
     git::graph_tips(&candidates, detached_oid)
 }
 
+/// The history read for the repository on screen. Opening another one or going
+/// Home drops it.
 struct GraphLoad {
-    generation: u64,
-    view_id: egui::Id,
     selection: Vec<GraphTip>,
     receiver: Receiver<Result<HistoryGraph, GitError>>,
 }
 
 impl CthulhuApp {
-    /// This view's history worker is in flight. A load for another repository
-    /// does not change the line in the center.
-    fn history_loading(&self) -> bool {
-        let Screen::Repo(repo) = &self.screen else {
-            return false;
-        };
-        self.graph_load
-            .as_ref()
-            .is_some_and(|load| load.view_id == repo.view_id)
-    }
-
     fn sync_for_open_repo(&self) -> Option<SyncKind> {
         let Screen::Repo(repo) = &self.screen else {
             return None;
@@ -1098,8 +1093,8 @@ impl CthulhuApp {
     ///
     /// The repository read afterwards is applied even when the command failed.
     /// The banner shows the command's error first, then a warning git gave
-    /// while succeeding, then a failed read. A reload that read the
-    /// repository leaves the banner as it was.
+    /// while succeeding, then a failed read. A reload only adds its own
+    /// failure, and takes off the one an earlier reload left.
     fn poll_sync(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.sync_job else {
             return;
@@ -1155,8 +1150,16 @@ impl CthulhuApp {
             Err(error) => Some(error.to_string()),
             Ok(warning) => warning.or(read_error),
         };
-        if job.kind.is_some() || message.is_some() {
+        if job.kind.is_some() {
             self.error = message;
+        } else {
+            let stale = std::mem::replace(&mut repo.reload_failure, message.clone());
+            if let Some(stale) = stale {
+                self.drop_error(&stale);
+            }
+            if let Some(message) = message {
+                self.note_error(&message);
+            }
         }
         if job.reread {
             self.start_sync(ctx, SyncCommand::Reload);
@@ -1165,10 +1168,7 @@ impl CthulhuApp {
 
     fn poll_graph(&mut self) {
         if !matches!(self.screen, Screen::Repo(_)) {
-            if self.graph_load.is_some() {
-                self.graph_generation = self.graph_generation.wrapping_add(1);
-                self.graph_load = None;
-            }
+            self.graph_load = None;
             return;
         }
 
@@ -1187,12 +1187,8 @@ impl CthulhuApp {
         let Some(load) = self.graph_load.take() else {
             return;
         };
-        if load.generation != self.graph_generation {
-            return;
-        }
 
         if let Screen::Repo(repo) = &mut self.screen
-            && repo.view_id == load.view_id
             && selected_tips(&repo.branches, repo.detached_oid.as_deref()) == load.selection
         {
             match result {
@@ -1226,49 +1222,36 @@ impl CthulhuApp {
     fn sync_graph(&mut self, ctx: &egui::Context) {
         enum Next {
             Ignore,
-            Drop,
             /// The graph on screen is the one wanted.
             Settle,
             Clear,
             Start(Vec<GraphTip>),
         }
 
-        let next = match &self.screen {
-            Screen::Repo(repo) => {
-                let desired = selected_tips(&repo.branches, repo.detached_oid.as_deref());
-                if desired == repo.graph_selection {
-                    if repo.history_failure.is_none() {
-                        Next::Ignore
-                    } else {
-                        Next::Settle
-                    }
-                } else if desired.is_empty() {
-                    Next::Clear
-                } else if self.graph_load.is_some() || desired == repo.graph_requested {
-                    // One `git log` at a time: a large repository would pile
-                    // them up as the checkboxes change. The load in flight
-                    // finishes first; `poll_graph` drops it if the selection
-                    // moved on, and the next frame starts the one wanted then.
-                    Next::Ignore
-                } else {
-                    Next::Start(desired)
-                }
+        let Screen::Repo(repo) = &self.screen else {
+            return;
+        };
+        let desired = selected_tips(&repo.branches, repo.detached_oid.as_deref());
+        let next = if desired == repo.graph_selection {
+            if repo.history_failure.is_none() {
+                Next::Ignore
+            } else {
+                Next::Settle
             }
-            Screen::Home => {
-                if self.graph_load.is_some() {
-                    Next::Drop
-                } else {
-                    Next::Ignore
-                }
-            }
+        } else if desired.is_empty() {
+            Next::Clear
+        } else if self.graph_load.is_some() || desired == repo.graph_requested {
+            // One `git log` at a time: a large repository would pile them up
+            // as the checkboxes change. The load in flight finishes first;
+            // `poll_graph` drops it if the selection moved on, and the next
+            // frame starts the one wanted then.
+            Next::Ignore
+        } else {
+            Next::Start(desired)
         };
 
         match next {
             Next::Ignore => {}
-            Next::Drop => {
-                self.graph_generation = self.graph_generation.wrapping_add(1);
-                self.graph_load = None;
-            }
             // A load in flight is kept: dropping it would let a branch checked
             // again start a second `git log` beside it. `poll_graph` drops its
             // result unless that selection is back by then.
@@ -1285,14 +1268,10 @@ impl CthulhuApp {
     }
 
     fn start_graph_load(&mut self, ctx: &egui::Context, tips: Vec<GraphTip>) {
-        let (root, view_id) = {
-            let Screen::Repo(repo) = &self.screen else {
-                return;
-            };
-            (repo.info.root.clone(), repo.view_id)
+        let Screen::Repo(repo) = &self.screen else {
+            return;
         };
-        self.graph_generation = self.graph_generation.wrapping_add(1);
-        let generation = self.graph_generation;
+        let root = repo.info.root.clone();
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         let requested = tips.clone();
@@ -1302,8 +1281,6 @@ impl CthulhuApp {
             ctx.request_repaint();
         });
         self.graph_load = Some(GraphLoad {
-            generation,
-            view_id,
             selection: tips,
             receiver,
         });
@@ -1383,7 +1360,8 @@ mod settings_load_tests {
     use super::avatars::AvatarService;
     use super::{
         CthulhuApp, FolderPicker, GraphLoad, JobError, OpenResult, OpenedRepo, Opening, Refreshed,
-        Screen, SyncJob, SyncKind, SyncOutcome, loaded_settings, selected_tips, test_support,
+        Screen, SyncJob, SyncKind, SyncOutcome, apply_refresh, loaded_settings, selected_tips,
+        test_support,
     };
 
     fn app_for_save(
@@ -1405,7 +1383,6 @@ mod settings_load_tests {
             fonts: super::fonts::FontService::default(),
             font_preview: None,
             graph_load: None,
-            graph_generation: 0,
             sync_job: None,
             avatars: AvatarService::disabled(),
             github: super::github_auth::tests::offline(),
@@ -1854,29 +1831,31 @@ mod settings_load_tests {
         }
     }
 
-    /// A reload keeps the checkboxes the user set, leaves the banner alone
-    /// when it read the repository, and says why when it could not.
+    /// A reload keeps the checkboxes the user set. One that could not read the
+    /// repository says why beside what the banner said, until one reads it.
     #[test]
-    fn a_reload_keeps_the_checkboxes_and_says_why_it_failed() {
+    fn a_reload_keeps_the_checkboxes_and_says_why_while_it_fails() {
         const EARLIER: &str = "an earlier failure";
-        let gone = GitError::NotADirectory(PathBuf::from("/repos/reloaded"));
-        let gone_text = gone.to_string();
-        // (case, what the reload read, banner after)
-        let cases = [
-            (
-                "it read",
-                Ok(refreshed("reloaded", &[("main", true), ("feature", false)])),
-                Some(EARLIER),
-            ),
-            ("it could not read", Err(gone), Some(gone_text.as_str())),
+        let root = || PathBuf::from("/repos/reloaded");
+        let (gone, other) = (
+            GitError::NotADirectory(root()),
+            GitError::NotARepository(root()),
+        );
+        let says = |error: &GitError| format!("{EARLIER}\n{error}");
+        let (gone_says, other_says) = (says(&gone), says(&other));
+        let branches = [("main", true), ("feature", false)];
+        // (what each reload in turn reads, banner after it)
+        let steps = [
+            (Ok(refreshed("reloaded", &branches)), EARLIER.to_owned()),
+            (Err(gone), gone_says),
+            (Err(other), other_says),
+            (Ok(refreshed("reloaded", &branches)), EARLIER.to_owned()),
         ];
-        for (case, read, banner) in cases {
-            let mut app = app_for_save(Settings::default(), None, None);
-            let opened = refreshed("reloaded", &[("main", true), ("feature", false)]);
-            app.finish_open(Path::new("/repos/reloaded"), Ok(opened));
-            if case == "it read" {
-                app.error = Some(EARLIER.to_owned());
-            }
+        let mut app = app_for_save(Settings::default(), None, None);
+        let opened = refreshed("reloaded", &branches);
+        app.finish_open(Path::new("/repos/reloaded"), Ok(opened));
+        app.error = Some(EARLIER.to_owned());
+        for (step, (read, banner)) in steps.into_iter().enumerate() {
             let (sender, receiver) = mpsc::channel();
             app.sync_job = Some(SyncJob {
                 view_id: repo_on_screen(&app).view_id,
@@ -1891,14 +1870,45 @@ mod settings_load_tests {
                 })
                 .expect("send");
             app.poll_sync(&egui::Context::default());
-            assert_eq!(app.error.as_deref(), banner, "{case:?}");
+            assert_eq!(app.error.as_deref(), Some(&*banner), "reload {step}");
             let checked: Vec<(&str, bool)> = repo_on_screen(&app)
                 .branches
                 .iter()
                 .map(|listed| (listed.branch.name.as_str(), listed.checked))
                 .collect();
-            assert_eq!(checked, [("main", true), ("feature", false)], "{case:?}");
+            assert_eq!(checked, branches, "reload {step}");
         }
+    }
+
+    /// The history of a large repository may still be loading when another one
+    /// opens. The new one's is read as soon as it has a commit.
+    #[test]
+    fn opening_a_repository_does_not_wait_for_the_history_of_the_last() {
+        let ctx = egui::Context::default();
+        let mut app = app_for_save(Settings::default(), None, None);
+        let first = refreshed("first", &[("main", true)]);
+        app.finish_open(Path::new("/repos/first"), Ok(first));
+        let (_still_reading, receiver) = mpsc::channel();
+        app.graph_load = Some(GraphLoad {
+            selection: selected_tips(&repo_on_screen(&app).branches, None),
+            receiver,
+        });
+        let mut unborn = refreshed("second", &[("trunk", true)]);
+        unborn.branches.clear();
+        app.finish_open(Path::new("/repos/second"), Ok(unborn));
+        app.start_open_graph(&ctx);
+        app.sync_graph(&ctx);
+        assert!(app.graph_load.is_none(), "there is no history to read yet");
+
+        let Screen::Repo(repo) = &mut app.screen else {
+            panic!("no repository on screen");
+        };
+        apply_refresh(repo, refreshed("second", &[("trunk", true)]));
+        repo.branches[0].checked = true;
+        let tips = selected_tips(&repo.branches, None);
+        app.sync_graph(&ctx);
+        let asked = app.graph_load.map(|load| load.selection);
+        assert_eq!(asked, Some(tips));
     }
 
     /// A fetch or a reload may bring what the history failed on, so a history
@@ -1994,14 +2004,11 @@ mod settings_load_tests {
             let mut repo = test_support::opened("reloaded", &[test_support::commit("one")], false);
             repo.history_failure = Some(FAILURE.to_owned());
             let selection = selected_tips(&repo.branches, repo.detached_oid.as_deref());
-            let view_id = repo.view_id;
             app.screen = Screen::Repo(Box::new(repo));
             app.error = before.map(str::to_owned);
             let (sender, receiver) = mpsc::channel();
             sender.send(Ok(HistoryGraph::default())).expect("send");
             app.graph_load = Some(GraphLoad {
-                generation: app.graph_generation,
-                view_id,
                 selection,
                 receiver,
             });
