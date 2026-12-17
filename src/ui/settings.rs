@@ -995,8 +995,6 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use eframe::egui;
-    use egui_kittest::Harness;
     use egui_kittest::kittest::NodeT;
 
     use crate::ui::SyncKind;
@@ -1006,8 +1004,7 @@ mod tests {
     };
 
     use super::{
-        ApiStatus, RateLimit, Terminal, account_line, fonts, pause_minutes, shell_preview,
-        stale_font, stale_terminal, terminal, theme,
+        ApiStatus, RateLimit, account_line, fonts, pause_minutes, stale_font, stale_terminal,
     };
 
     /// The line names the account while the token works, with the requests
@@ -1132,6 +1129,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_shell_preview_fits_the_prompt_block_and_keeps_the_pointer() {
+        use eframe::egui;
+        use egui_kittest::Harness;
+
+        use super::{Terminal, shell_preview, terminal, theme};
+
         struct Page {
             preview: Option<Terminal>,
             cwd: std::path::PathBuf,
