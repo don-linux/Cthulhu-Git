@@ -1315,6 +1315,8 @@ fn reading_a_partial_clone_never_runs_its_ssh_command() {
 /// with its own hooks and `core.sshCommand`. Opening it runs nothing, and every
 /// write refuses it, bare or with itself as its work tree. A worktree linked to
 /// a bare repository has a `.git` of its own, so it still works.
+///
+/// Newer Git calls the second kind the inside of a `.git`, so it does not open.
 #[test]
 fn a_repository_planted_in_a_clone_refuses_every_write() {
     let fixture = Fixture::init();
@@ -1367,7 +1369,11 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
         if bare == "false" {
             git_there(&["config", "core.worktree", "."]);
         }
-        inspect(&fixture.git, &planted).expect("a planted repository opens");
+        let opened = inspect(&fixture.git, &planted);
+        assert!(
+            matches!(opened, Ok(_) | Err(GitError::InsideGitDir(_))),
+            "core.bare={bare}: {opened:?}"
+        );
         let writes = [
             ("fetch", fetch(&fixture.git, &planted, "main")),
             ("pull", pull_ff_only(&fixture.git, &planted)),
