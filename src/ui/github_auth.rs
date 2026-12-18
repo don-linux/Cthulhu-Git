@@ -46,7 +46,8 @@ enum Outcome {
     /// Kept for this session. The settings cannot be written, so the flag
     /// that would send the next launch to the keychain is lost.
     Kept(Token),
-    Removed(Result<(), TokenError>),
+    /// `None` when the keychain was not asked.
+    Removed(Option<Result<(), TokenError>>),
     Verified(Result<(GitHubUser, RateLimit), ApiError>),
     Imported(Result<Token, TokenError>),
 }
@@ -166,10 +167,16 @@ impl GitHubAuth {
         });
     }
 
+    /// A token kept for this session only is dropped without asking the
+    /// keychain: none was written there, and what an earlier session saved
+    /// may be unknown, when the settings could not be read.
     pub fn remove(&mut self, ctx: &Context) {
         self.forget_draft(ctx);
+        let session_only = self.stored == (Stored::Session { older: false });
         let keychain = Arc::clone(&self.keychain);
-        self.run(ctx, move || Outcome::Removed(keychain.delete()));
+        self.run(ctx, move || {
+            Outcome::Removed((!session_only).then(|| keychain.delete()))
+        });
     }
 
     /// Wipes the typed text in place, then drops the field's undo history,
@@ -212,11 +219,20 @@ impl GitHubAuth {
     /// user's choice.
     pub fn use_env(&mut self) {
         if let Some((name, token)) = github::token_from_env(&*self.env) {
-            token.expose().clone_into(&mut self.draft);
+            self.fill_draft(&token);
             self.notice = Some(Notice::Info(format!(
                 "Filled from {name}. Press Save to keep it."
             )));
         }
+    }
+
+    /// Puts `token` in the field. The old text is wiped first and room is made
+    /// before the copy, so no buffer that held part of the token is freed
+    /// unwiped.
+    fn fill_draft(&mut self, token: &Token) {
+        self.draft.zeroize();
+        self.draft.reserve(token.expose().len());
+        self.draft.push_str(token.expose());
     }
 
     pub fn poll(&mut self, ctx: &Context) -> Vec<Change> {
@@ -295,23 +311,21 @@ impl GitHubAuth {
                 self.rate = None;
                 changes.push(Change::Token(None));
                 match result {
-                    Ok(()) => {
+                    Some(Ok(())) => {
                         self.stored = Stored::None;
                         changes.push(Change::InKeychain(false));
                         self.notice = Some(Notice::Info("The token was removed.".to_owned()));
                     }
-                    // No token was ever saved, so there was none to delete,
-                    // whatever the keychain says: a save that failed or timed
-                    // out left nothing there (the keychain worker undoes a
-                    // write that lands late).
-                    Err(_) if self.stored == (Stored::Session { older: false }) => {
+                    // Only this session had it. The flag is left alone: it
+                    // may point to a token an earlier session saved.
+                    None => {
                         self.stored = Stored::None;
                         self.notice = Some(Notice::Info("The token was removed.".to_owned()));
                     }
                     // The secret may still be in the keychain, or a delete
                     // that timed out may remove it later. Keeping the flag
                     // lets the next launch find out.
-                    Err(error) => {
+                    Some(Err(error)) => {
                         self.stored = Stored::Keychain;
                         self.notice = Some(Notice::Error(format!(
                             "The token is no longer used, but the keychain could not delete it. {error}"
@@ -334,7 +348,7 @@ impl GitHubAuth {
                 }));
             }
             Outcome::Imported(Ok(token)) => {
-                token.expose().clone_into(&mut self.draft);
+                self.fill_draft(&token);
                 self.notice = Some(Notice::Info(
                     "Filled from GitHub CLI. Press Save to keep it.".to_owned(),
                 ));
@@ -556,48 +570,41 @@ pub(crate) mod tests {
             (
                 "deleted",
                 Stored::Keychain,
-                Ok(()),
+                Some(Ok(())),
                 Stored::None,
                 removed.clone(),
             ),
             (
                 "locked",
                 Stored::Keychain,
-                Err(locked.clone()),
+                Some(Err(locked.clone())),
                 Stored::Keychain,
                 kept(&locked),
             ),
             (
                 "saved before, and the keychain is gone",
                 Stored::Keychain,
-                Err(unavailable.clone()),
+                Some(Err(unavailable.clone())),
                 Stored::Keychain,
                 kept(&unavailable),
             ),
             (
-                "never saved: no keychain took it",
+                "kept for this session only: the keychain is not asked",
                 Stored::Session { older: false },
-                Err(unavailable.clone()),
-                Stored::None,
-                removed.clone(),
-            ),
-            (
-                "never saved, and the keychain is locked",
-                Stored::Session { older: false },
-                Err(locked.clone()),
+                None,
                 Stored::None,
                 removed,
             ),
             (
                 "not saved, over one that was",
                 Stored::Session { older: true },
-                Err(unavailable.clone()),
+                Some(Err(unavailable.clone())),
                 Stored::Keychain,
                 kept(&unavailable),
             ),
         ];
         for (case, before, result, stored, notice) in rows {
-            let deleted = result.is_ok();
+            let deleted = matches!(result, Some(Ok(())));
             let (sender, receiver) = mpsc::channel();
             sender.send(Outcome::Removed(result)).expect("send");
             let mut auth = GitHubAuth {
@@ -620,6 +627,37 @@ pub(crate) mod tests {
             assert_eq!(auth.stored(), stored, "{case:?}");
             assert_eq!(auth.notice(), Some(&notice), "{case:?}");
         }
+    }
+
+    /// A token kept for this session only was never written to the keychain,
+    /// and with settings that could not be read, nobody knows what an
+    /// earlier session saved there: removing it leaves the keychain alone.
+    #[test]
+    fn removing_a_token_kept_for_this_session_leaves_the_saved_one() {
+        const SAVED: &str = "ghp_savedbyanearliersessionXXXXXXXXXXXXX";
+        let ctx = Context::default();
+        let keychain = Arc::new(memory_keychain());
+        keychain
+            .save(&Token::new(SAVED))
+            .expect("an earlier session saved it");
+        let mut auth = GitHubAuth {
+            token: Some(Token::new(TOKEN)),
+            stored: Stored::Session { older: false },
+            keychain: Arc::clone(&keychain),
+            ..offline()
+        };
+        auth.remove(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut changes = Vec::new();
+        while auth.busy() && Instant::now() < deadline {
+            changes.extend(auth.poll(&ctx));
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!auth.has_token());
+        assert_eq!(auth.stored(), Stored::None);
+        assert!(!changes.contains(&Change::InKeychain(false)), "{changes:?}");
+        let kept = keychain.load().expect("load").expect("the saved token");
+        assert_eq!(kept.expose(), SAVED);
     }
 
     /// A keychain that does not answer is not an empty one. (what it answers,

@@ -180,8 +180,20 @@ fn stderr_suffix(stderr: &str) -> String {
     }
 }
 
-/// Characters of an unrecognized `git --version` answer kept in its error.
+/// Characters of what `git --version` said kept in its error, when it failed
+/// or answered something else.
 const VERSION_ECHO_CHARS: usize = 80;
+
+/// The start of what a version probe printed. Home and Settings show it: it
+/// is enough to recognize, and the rest may be megabytes.
+fn echo_start(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default().trim();
+    let mut shown: String = first.chars().take(VERSION_ECHO_CHARS).collect();
+    if shown.len() < first.len() {
+        shown.push('…');
+    }
+    shown
+}
 
 pub(crate) fn rejected(command: &str, stderr: impl Into<String>) -> GitError {
     GitError::Rejected {
@@ -203,22 +215,15 @@ impl Git {
             return Err(GitError::Command {
                 command: "git --version".to_owned(),
                 status: output.status,
-                stderr: output.stderr.clone(),
+                stderr: echo_start(&output.stderr),
             });
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let version = GitVersion::parse(&stdout).ok_or_else(|| {
-            // Settings shows this message: the start of what the program
-            // said is enough to recognize it, and the rest may be megabytes.
-            let first = stdout.lines().next().unwrap_or_default().trim();
-            let mut shown: String = first.chars().take(VERSION_ECHO_CHARS).collect();
-            if shown.len() < first.len() {
-                shown.push('…');
-            }
             rejected(
                 "git --version",
-                format!("unrecognized version output: {shown}"),
+                format!("unrecognized version output: {}", echo_start(&stdout)),
             )
         })?;
 

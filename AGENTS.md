@@ -51,8 +51,9 @@ CI runs them (`cargo fmt --check` instead of `--all`), and clippy and
 Each one has tests. Keep them; a change that breaks one is a bug in the
 change, not in the test.
 
-- The GitHub token is sent only to `api.github.com`, over HTTPS, and never to
-  the avatar CDN or after a redirect to another host.
+- The GitHub token is sent only to `api.github.com`, over HTTPS, on a request
+  that started there: never to the avatar CDN, and never once a redirect has
+  gone to another host, even if a later one comes back.
 - The token never appears in a log, an error message, `settings.json` or the
   accessibility tree. The client wipes its own copies before it frees them:
   the typed token once saved or removed, `gh`'s output and the keychain's

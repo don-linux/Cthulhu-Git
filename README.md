@@ -148,7 +148,8 @@ app makes HTTPS requests for author avatars, only while Settings → History →
 
 Redirects stay on `api.github.com`, `avatars.githubusercontent.com`,
 `github.com`, `gravatar.com`, `www.gravatar.com` and `secure.gravatar.com`,
-and the token is sent only to `api.github.com`. Without a token, the GitHub
+and the token is sent only to `api.github.com`, on a request that started
+there and never left it. Without a token, the GitHub
 API allows 60 requests an hour; one listing answers up to 100 commits, and
 pictures are cached for a week, so the limit is rarely reached. At the limit
 the app waits until `x-ratelimit-reset` (a minute for a secondary limit

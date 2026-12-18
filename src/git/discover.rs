@@ -453,30 +453,51 @@ mod tests {
         }
     }
 
-    /// Settings shows a probe failure: an unrecognized answer is cut to the
+    /// Home and Settings show a probe failure: what the program said, an
+    /// unrecognized answer or the error of one that failed, is cut to the
     /// start of its first line.
     #[cfg(unix)]
     #[test]
-    fn an_unrecognized_version_answer_is_cut_to_its_first_line() {
+    fn what_a_version_probe_said_is_cut_to_its_first_line() {
         let long = "x".repeat(200);
         let kept = "x".repeat(80 - "not a git ".len());
-        // (what the program prints, how the message ends)
+        // (what the program prints, whether it prints it as an error and
+        // fails, how the message ends)
         let cases = [
-            (format!("not a git {long}"), format!("not a git {kept}…")),
-            ("not a git\nsecond line".to_owned(), "not a git".to_owned()),
+            (
+                format!("not a git {long}"),
+                false,
+                format!("unrecognized version output: not a git {kept}…"),
+            ),
+            (
+                "not a git\nsecond line".to_owned(),
+                false,
+                "unrecognized version output: not a git".to_owned(),
+            ),
+            (
+                format!("not a git {long}"),
+                true,
+                format!(": not a git {kept}…"),
+            ),
+            (
+                "not a git\nsecond line".to_owned(),
+                true,
+                ": not a git".to_owned(),
+            ),
         ];
-        for case @ (printed, shown) in &cases {
+        for case @ (printed, fails, shown) in &cases {
             let dir = TempDir::with_prefix("cthulhu-odd-git-").expect("temp dir");
             let program = dir.path().join("git");
-            let script = format!("#!/bin/sh\nprintf '%s\\n' '{printed}'\n");
+            let script = if *fails {
+                format!("#!/bin/sh\nprintf '%s\\n' '{printed}' >&2\nexit 1\n")
+            } else {
+                format!("#!/bin/sh\nprintf '%s\\n' '{printed}'\n")
+            };
             write_executable(&program, &script);
             let mut inputs = inputs(&[], Vec::new());
             inputs.override_path = Some(program.into_os_string());
             let message = discover_with(&inputs).expect_err("odd git").to_string();
-            assert!(
-                message.ends_with(&format!("unrecognized version output: {shown}")),
-                "{case:?}: {message}"
-            );
+            assert!(message.ends_with(shown.as_str()), "{case:?}: {message}");
         }
     }
 

@@ -182,16 +182,22 @@ fn read_capped(reader: &mut impl std::io::Read, limit: usize) -> Result<Vec<u8>,
 }
 
 /// GETs `url`, following up to three redirects inside [`ALLOWED_HOSTS`].
-/// `token` is sent only to [`API_HOST`], so a redirect cannot carry it away.
+/// `token` is sent only to [`API_HOST`], and only until a redirect leaves it,
+/// so a redirect can neither carry it away nor bring a request that did not
+/// start at the API to it.
 pub fn get(
     transport: &dyn Transport,
     url: &str,
     token: Option<&Token>,
 ) -> Result<HttpResponse, HttpError> {
     let mut current = url.to_owned();
+    let mut token = token;
     for _ in 0..=MAX_REDIRECTS {
         let host = allowed_host(&current)?;
         let mut headers = Vec::new();
+        if host != API_HOST {
+            token = None;
+        }
         if host == API_HOST {
             headers.push(("Accept", "application/vnd.github+json".to_owned()));
             headers.push(("X-GitHub-Api-Version", API_VERSION.to_owned()));
@@ -466,20 +472,24 @@ mod tests {
         "secure.gravatar.com",
     ];
 
+    /// The token goes with each request of one `get` to the API until one goes
+    /// elsewhere, and with no other.
     fn assert_token_only_on_api(fake: &FakeTransport, token: &Token) {
         let requests = fake.requests.lock().expect("requests");
+        let mut on_the_api = true;
         for (url, headers) in requests.iter() {
             let host = allowed_host(url).unwrap_or_else(|error| {
                 panic!("requested a refused url {url}: {error}");
             });
             assert!(ALLOWED.contains(&host.as_str()), "{url} reached {host}");
+            on_the_api &= host == "api.github.com";
             let expected = format!("Bearer {}", token.expose());
             match auth_value(headers) {
                 Some(value) => {
-                    assert_eq!(host, "api.github.com", "{url}");
+                    assert!(on_the_api, "{url} got the token after the API was left");
                     assert_eq!(value, expected);
                 }
-                None => assert_ne!(host, "api.github.com", "{url} dropped the token"),
+                None => assert!(!on_the_api, "{url} dropped the token"),
             }
         }
     }
@@ -597,9 +607,36 @@ mod tests {
         assert_token_only_on_api(&fake, &secret);
     }
 
+    /// A chain that starts at the API keeps the token only until it leaves; one
+    /// that starts elsewhere never takes it there.
     #[test]
     fn a_redirect_chain_sends_the_token_only_to_the_api() {
         let secret = token();
+        let back = script(&[
+            (
+                "https://api.github.com/a",
+                302,
+                &[("Location", "//api.github.com/b")],
+                b"",
+            ),
+            (
+                "https://api.github.com/b",
+                302,
+                &[("Location", "https://github.com/c")],
+                b"",
+            ),
+            (
+                "https://github.com/c",
+                302,
+                &[("Location", "https://api.github.com/d")],
+                b"",
+            ),
+            ("https://api.github.com/d", 200, &[], b"{}"),
+        ]);
+        get(&back, "https://api.github.com/a", Some(&secret)).expect("followed");
+        assert_eq!(back.urls().len(), 4);
+        assert_token_only_on_api(&back, &secret);
+
         let fake = script(&[
             (
                 "https://github.com/a",
