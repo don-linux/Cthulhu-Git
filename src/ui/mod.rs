@@ -2132,6 +2132,35 @@ mod settings_load_tests {
         assert_eq!(asked, Some(tips));
     }
 
+    /// The frame that installs an opened repository already draws its history
+    /// opening. `sync_graph` would start the same load only at the end of
+    /// that frame, after the center said "No commits yet."
+    #[test]
+    fn an_opened_repository_shows_its_history_opening_at_once() {
+        let ctx = egui::Context::default();
+        // (case, whether the repository has a commit, whether its history is
+        // opening as the frame goes on)
+        let cases = [("with commits", true, true), ("unborn", false, false)];
+        for (case, born, opening) in cases {
+            let mut app = app_for_save(Settings::default(), None, None);
+            let mut fresh = refreshed("fresh", &[("main", true)]);
+            if !born {
+                fresh.branches.clear();
+            }
+            let (sender, receiver) = mpsc::channel();
+            sender
+                .send(Ok(fresh))
+                .expect("the window holds the receiver");
+            app.opening = Some(Opening {
+                path: PathBuf::from("/repos/fresh"),
+                receiver,
+            });
+            app.poll_opening(&ctx, Duration::ZERO);
+            assert!(matches!(app.screen, Screen::Repo(_)), "{case:?}");
+            assert_eq!(app.history_loading(), opening, "{case:?}");
+        }
+    }
+
     /// A fetch or a reload may bring what the history failed on, so a history
     /// that failed is read again after one that worked, and only then.
     #[test]
