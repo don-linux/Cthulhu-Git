@@ -3023,6 +3023,19 @@ END
 
     #[test]
     fn windows_shell_prefers_pwsh_then_windows_powershell() {
+        // A root relative to the current drive or folder could run a planted
+        // PowerShell. A UNC share is absolute.
+        const ROOTS: [(&str, Option<&str>); 6] = [
+            (r"\\srv\share", Some(r"\\srv\share\PowerShell\7\pwsh.exe")),
+            (
+                "C:/Program Files",
+                Some(r"C:/Program Files\PowerShell\7\pwsh.exe"),
+            ),
+            ("Program Files", None),
+            ("C:Program Files", None),
+            (r"\Program Files", None),
+            ("a", None),
+        ];
         let pwsh = r"C:\Program Files\PowerShell\7\pwsh.exe";
         let powershell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
         let both = windows_shell_argv(
@@ -3049,13 +3062,13 @@ END
         assert_eq!(second.program, powershell);
         assert_eq!(second.args, ["-NoLogo"]);
 
-        let relative = windows_shell_argv(
-            Some(r"Program Files"),
-            Some("Windows"),
-            Some("powershell.exe"),
-            |_| true,
-        );
-        assert!(relative.is_err(), "{relative:?}");
+        for (root, expected) in ROOTS {
+            let found =
+                windows_shell_argv(Some(root), Some(root), Some("powershell.exe"), |_| true)
+                    .ok()
+                    .map(|argv| argv.program);
+            assert_eq!(found.as_deref(), expected, "{root:?}");
+        }
 
         let missing =
             windows_shell_argv(Some(r"C:\Program Files"), Some(r"C:\Windows"), None, |_| {
@@ -4464,10 +4477,11 @@ END
     }
 
     /// (case, bytes, columns selected in the first row, painted texts, the
-    /// marks in painting order). `\x1b[?25l` hides the cursor. Hidden text (SGR
-    /// 8) paints nothing. Every underline and SGR 9 draw a line across each
-    /// cell, a space too. The cursor's cell is filled, and a beam or an
-    /// underline cursor is drawn over it.
+    /// marks in painting order, the fill of the cursor's cell). `\x1b[?25l`
+    /// hides the cursor. Hidden text (SGR 8) paints nothing. Every underline
+    /// and SGR 9 draw a line across each cell, a space too. A block cursor
+    /// fills its cell with the text color; a beam or an underline cursor is
+    /// drawn over its cell filled with the background.
     #[test]
     fn paint_draws_the_text_and_each_fill_line_and_cursor_inside_its_cell() {
         use std::ops::RangeInclusive;
@@ -4483,27 +4497,29 @@ END
             Option<RangeInclusive<usize>>,
             &'a [&'a str],
             &'a [Mark],
+            Option<Color32>,
         );
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let (text_color, background) = (Some(palette.text), Some(palette.background));
         #[rustfmt::skip]
         let cases: [Case; 13] = [
-            ("hidden", b"\x1b[?25l\x1b[8msecret\x1b[0m visible", None, &["v", "i", "s", "i", "b", "l", "e"], &[]),
-            ("underlined", b"\x1b[?25l\x1b[4mab", None, &["a", "b"], &[Under, Under]),
-            ("double underline", b"\x1b[?25l\x1b[4:2mab", None, &["a", "b"], &[Under, Under]),
-            ("curly underline", b"\x1b[?25l\x1b[4:3mab", None, &["a", "b"], &[Under, Under]),
-            ("struck", b"\x1b[?25l\x1b[9mab", None, &["a", "b"], &[Through, Through]),
-            ("underlined and struck", b"\x1b[?25l\x1b[4;9mab", None, &["a", "b"], &[Under, Through, Under, Through]),
-            ("underlined space", b"\x1b[?25l\x1b[4m a", None, &["a"], &[Under, Under]),
-            ("hidden and underlined", b"\x1b[?25l\x1b[8;4mab", None, &[], &[]),
-            ("a colored background", b"\x1b[?25l\x1b[41ma", None, &["a"], &[Fill]),
-            ("a selection", b"\x1b[?25lab", Some(0..=1), &["a", "b"], &[Fill, Fill]),
-            ("a block cursor", b"ab", None, &["a", "b"], &[Fill]),
-            ("a beam cursor", b"\x1b[5 qab", None, &["a", "b"], &[Fill, Beam]),
-            ("an underline cursor", b"\x1b[3 qab", None, &["a", "b"], &[Fill, Under]),
+            ("hidden", b"\x1b[?25l\x1b[8msecret\x1b[0m visible", None, &["v", "i", "s", "i", "b", "l", "e"], &[], None),
+            ("underlined", b"\x1b[?25l\x1b[4mab", None, &["a", "b"], &[Under, Under], None),
+            ("double underline", b"\x1b[?25l\x1b[4:2mab", None, &["a", "b"], &[Under, Under], None),
+            ("curly underline", b"\x1b[?25l\x1b[4:3mab", None, &["a", "b"], &[Under, Under], None),
+            ("struck", b"\x1b[?25l\x1b[9mab", None, &["a", "b"], &[Through, Through], None),
+            ("underlined and struck", b"\x1b[?25l\x1b[4;9mab", None, &["a", "b"], &[Under, Through, Under, Through], None),
+            ("underlined space", b"\x1b[?25l\x1b[4m a", None, &["a"], &[Under, Under], None),
+            ("hidden and underlined", b"\x1b[?25l\x1b[8;4mab", None, &[], &[], None),
+            ("a colored background", b"\x1b[?25l\x1b[41ma", None, &["a"], &[Fill], None),
+            ("a selection", b"\x1b[?25lab", Some(0..=1), &["a", "b"], &[Fill, Fill], None),
+            ("a block cursor", b"ab", None, &["a", "b"], &[Fill], text_color),
+            ("a beam cursor", b"\x1b[5 qab", None, &["a", "b"], &[Fill, Beam], background),
+            ("an underline cursor", b"\x1b[3 qab", None, &["a", "b"], &[Fill, Under], background),
         ];
-        let palette = crate::ui::theme::DEFAULT_THEME.palette;
         let metrics = grid_metrics(20, 2, 8.0, 16.0);
         let cell = Vec2::new(metrics.cell_w, metrics.cell_h);
-        for (case, bytes, selected, texts, marks) in cases {
+        for (case, bytes, selected, texts, marks, cursor_fill) in cases {
             let grid = GridSize {
                 columns: 20,
                 screen_lines: 2,
@@ -4522,17 +4538,30 @@ END
                 paint(ui.painter(), &term, Pos2::ZERO, &metrics, &palette);
             });
             output.textures_delta.clear();
+            let at = term.renderable_content().cursor.point;
+            let line = usize::try_from(at.line.0).expect("the cursor is on the screen");
+            let cursor_cell = cell_rect(Pos2::ZERO, &metrics, at.column.0, line, false);
             let mut painted = Vec::new();
             let mut drawn = Vec::new();
+            let mut fill = None;
             for clipped in &output.shapes {
                 match &clipped.shape {
                     egui::Shape::Text(text) => painted.push(text.galley.text()),
-                    egui::Shape::Rect(rect) => drawn.push(mark(rect.rect, cell)),
+                    egui::Shape::Rect(rect) => {
+                        drawn.push(mark(rect.rect, cell));
+                        if rect.rect == cursor_cell {
+                            fill = fill.or(Some(rect.fill));
+                        }
+                    }
                     _ => {}
                 }
             }
             let marks: Vec<_> = marks.iter().copied().map(Some).collect();
-            assert_eq!((painted.as_slice(), drawn), (texts, marks), "{case:?}");
+            assert_eq!(
+                (painted.as_slice(), drawn, fill),
+                (texts, marks, cursor_fill),
+                "{case:?}"
+            );
         }
     }
 }
