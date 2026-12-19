@@ -4,19 +4,25 @@ use std::{fmt, fs, io};
 use super::exec::{Git, GitError};
 use super::log::short_oid;
 
+/// Where `HEAD` points.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Head {
+    /// A branch with commits, by its short name.
     Branch(String),
     /// A branch with no commits yet, e.g. right after `git init`.
     Unborn(String),
     Detached {
+        /// The commit, cut by [`short_oid`].
         short_oid: String,
     },
 }
 
+/// A repository as it was opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoInfo {
+    /// The work tree's root, or the git directory of a bare repository.
     pub root: PathBuf,
+    /// The last component of `root`, which the top bar shows.
     pub name: String,
     pub head: Head,
 }

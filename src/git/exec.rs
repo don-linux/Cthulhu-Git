@@ -75,6 +75,9 @@ pub struct GitVersion {
     pub raw: String,
 }
 
+/// What a git child left. `stdout` stays bytes: paths and messages need not
+/// be UTF-8. `stderr` is decoded lossily and trimmed. Each is capped at
+/// 8 MiB: past that the run is an error, never a cut answer.
 #[derive(Debug)]
 pub struct GitOutput {
     pub stdout: Vec<u8>,
@@ -82,6 +85,8 @@ pub struct GitOutput {
     pub status: ExitStatus,
 }
 
+/// Why git gave no usable answer. The window shows these messages, so they
+/// stay stable.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     #[error("{}", format_not_found(tried))]
@@ -394,6 +399,7 @@ impl GitVersion {
         (self.major, self.minor, self.patch)
     }
 
+    /// At least 2.15.0, and not a pre-release of it such as `2.15.0-rc0`.
     pub fn is_supported(&self) -> bool {
         self.numbers() >= MIN_GIT_VERSION && !is_prerelease(&self.raw)
     }

@@ -3,7 +3,7 @@
 //! No GUI code: requests go through a [`Transport`], which tests replace with
 //! a fake, so nothing here needs the network to be tested. Requests only go
 //! to GitHub and Gravatar hosts, and the optional token only to
-//! `api.github.com`.
+//! `api.github.com`. Every request and what it carries: `docs/NETWORK.md`.
 
 mod avatar_url;
 mod client;

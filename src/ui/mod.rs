@@ -4,8 +4,9 @@
 //! repository from the settings, otherwise the home screen shows. Every open
 //! runs on a worker; at launch the window waits a moment for it, so a quick
 //! open is the first frame. The history graph follows on another worker.
-//! Settings are described in `docs/SETTINGS.md`, themes in `docs/THEMES.md`,
-//! bundled faces in `docs/FONTS.md`.
+//! The screens, the workers and the open are described in `docs/UI.md`,
+//! settings in `docs/SETTINGS.md`, themes in `docs/THEMES.md`, bundled faces
+//! in `docs/FONTS.md`.
 
 #[cfg(test)]
 mod app_tests;

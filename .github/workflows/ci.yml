@@ -75,14 +75,14 @@ jobs:
             echo "::error::assert what the code did, not how long it took"
             exit 1
           fi
-      # The repository holds the client, its tests, its packaging and the
-      # docs for users and contributors. Agent tooling, work notes, reports
-      # and tool output stay on the machine that made them.
+      # The repository holds the client, its tests, its packaging, the docs
+      # for users and contributors, and the agent skills in .agents/skills.
+      # Work notes, reports and tool output stay on the machine that made them.
       - name: No work files in the repository
         shell: bash
         run: |
           set -Eeuo pipefail
-          if git ls-files | grep -inE '^(\.claude/|\.agents/|skills-lock\.json$|docs/plans/)|(^|/)findings/|\.(log|orig|rej)$|(^|/)mutants\.out|(^|/)lcov'; then
+          if git ls-files | grep -inE '^docs/plans/|(^|/)findings/|\.(log|orig|rej)$|(^|/)mutants\.out|(^|/)lcov'; then
             echo "::error::work files are tracked; keep them out of the repository"
             exit 1
           fi

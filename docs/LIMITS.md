@@ -1,0 +1,51 @@
+# Limits of this version
+
+What the client does not do yet, and where it stops on purpose. Update this
+file when a limit changes.
+
+- No commit, push or stage. Fetch, fast-forward pull, and switching the
+  current local branch are the writes. Switching uses `git switch --no-guess`
+  on Git 2.23 and newer, so HEAD stays attached to that branch and a remote of
+  the same name is not turned into a new local branch. Git 2.15 through 2.22
+  use `git checkout` after the local ref is confirmed, and a branch name that
+  starts with `-` is refused. There is no `--force`: a dirty file that would
+  be overwritten, or a branch checked out in another worktree, leaves the
+  repository unchanged. The switch updates the work tree, so smudge filters
+  and the `post-checkout` hook run.
+- Fetch and pull, like the switch, run what the repository's config names (its
+  ssh command, credential helper, hooks, filters and `gpg.program`), as they
+  do in a terminal: open a folder you did not create only if you would run
+  `git` in it. Fetch, pull and the switch refuse a repository without a
+  `.git`, such as a bare one, because a clone can carry one with its own
+  hooks.
+- The history stops at the latest 1000 commits. Dates and file stats are in
+  the hover card, not in a column. The graph follows at most 300 branch
+  tips (checked branches on one commit count once) and says so, a diff
+  shows its first 50,000 lines (a patch over 8 MiB shows an error instead),
+  and a commit message is cut at 16 KiB.
+- A co-author is not looked up on the GitHub API by a commit of their own
+  (the API names commit authors only). They still get a picture from a
+  no-reply address, the Cursor Agent account, Gravatar, or an address the
+  100-commit listing already mapped (authors and committers).
+- GIF avatars are not decoded (only PNG and JPEG). They show initials, and
+  that is remembered for a day.
+- A merge commit's hover and **View changes** show what landed against its
+  first parent, not a combined diff.
+- Partial clones are not fully covered. The hover card and **View changes** of
+  a blobless clone show Git's error for a file that was never downloaded. A
+  read never connects to get it, because that would run the repository's
+  `core.sshCommand`. Starting the app with `GIT_NO_LAZY_FETCH=0` allows those
+  downloads.
+- One theme and no theme picker yet.
+- A Git read that does not exit is killed after 60 seconds (`git --version`
+  after 1 second). Fetch, pull and a switch are killed after 3 minutes. The
+  window stays responsive, but that command still fails.
+- A deleted repository stays in the recent list until the × on its card takes
+  it off: a disk that is not mounted is not a deleted repository. Opening it
+  fails meanwhile.
+- A repository whose path is not valid Unicode opens, but is not remembered
+  (JSON strings must be UTF-8).
+- No Windows installer: a portable zip. The Mac app is not signed or
+  notarized by Apple.
+- Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak
+  yet.

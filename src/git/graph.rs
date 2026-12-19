@@ -45,6 +45,8 @@ pub struct GraphCandidate<'a> {
     pub name: &'a str,
     pub oid: Option<&'a str>,
     pub current: bool,
+    /// Picks the principal tip when no `main`, `master` or `trunk` is checked
+    /// (see [`graph_tips`]).
     pub committer_time: Option<i64>,
     pub checked: bool,
 }
@@ -65,6 +67,7 @@ pub struct GraphCommit {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HistoryGraph {
     pub rows: Vec<GraphRow>,
+    /// There are more commits than the limit asked for; the view says so.
     pub truncated: bool,
     /// Widest row, so the hash column lines up down the list.
     pub columns: usize,
@@ -72,6 +75,7 @@ pub struct HistoryGraph {
     pub tips_left_out: usize,
 }
 
+/// One commit of the history, with what the graph column draws on its row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphRow {
     pub oid: String,
@@ -82,10 +86,13 @@ pub struct GraphRow {
     pub branches: Vec<GraphBranch>,
     /// Lane of the dot, in this row's top index space.
     pub commit_lane: usize,
+    /// Color of the dot, as in [`GraphTip::color`].
     pub commit_color: usize,
+    /// The lines drawn on this row.
     pub traces: Vec<GraphTrace>,
 }
 
+/// A branch label on a row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphBranch {
     pub name: String,

@@ -27,6 +27,7 @@ impl RateLimit {
     }
 }
 
+/// Why a GitHub REST call gave no answer the app can use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
     /// 401: the token is wrong, expired or revoked.
@@ -41,8 +42,11 @@ pub enum ApiError {
     RateLimited {
         until: Option<u64>,
     },
+    /// 403 that is not a rate limit.
     Forbidden,
+    /// Any other status that is not a success.
     Status(u16),
+    /// A body that is not the JSON expected.
     Malformed,
     Http(HttpError),
 }
@@ -224,6 +228,7 @@ pub fn authenticated_user(
     Ok((GitHubUser { login: body.login }, limit))
 }
 
+/// Why an image download gave no picture, and whether to try the next URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchError {
     /// 404, 410, an empty 200, a refused URL, too many redirects, or a body
@@ -233,6 +238,7 @@ pub enum FetchError {
     /// error, or HTTP 408, 425, 429 or 5xx. Try the next URL, and do not
     /// remember a miss when every URL failed this way.
     Unavailable,
+    /// Any other HTTP status.
     Failed(String),
 }
 

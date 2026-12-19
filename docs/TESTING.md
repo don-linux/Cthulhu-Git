@@ -1,0 +1,26 @@
+# Testing
+
+Map of the test suites. Update it when what a suite covers changes. The
+rules for tests are in [`AGENTS.md`](../AGENTS.md#tests); how to write one is
+the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
+
+## What each suite covers
+
+| Suite | Covers |
+| --- | --- |
+| `tests/git_security.rs` | Opening a repository and reading its history, a hover or a patch run no clean filter, hook, textconv or ssh command of the repository; a repository planted in a clone refuses every write; a switch runs no fsmonitor and never creates a branch; replace refs, grafts and an inherited shallow file hide no history; unbounded, ambiguous or unrecognized output is refused. The names of the inherited `GIT_*` variables that are dropped are checked in `src/git/exec.rs`. |
+| `tests/repo.rs` | `inspect`, history, fetch, pull and switch against real temporary repositories. |
+| `tests/repo_states.rs` | Unusual repository states: worktrees, submodules, bare, shallow, SHA-256, broken `HEAD` or gitfile, odd names and subjects; and switching: a dirty file, an edit carried over, a branch open in another worktree, a name that starts with a dash, git older than 2.23. |
+| `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer; and a git whose stderr a process outside its group still holds: its output is used if it succeeded. The Windows search (`git.exe` and the Git for Windows fallbacks) is also simulated on Linux. |
+| `tests/git_child.rs` | The argv and environment of a git child, the error when it cannot start, the kill when it does not end. |
+| `tests/settings_files.rs`, `src/settings.rs` | Loading and saving settings: hostile contents, symlinks, read-only folders, concurrent saves. |
+| `src/git/proptest_tests.rs`, `src/git/author_tests.rs` | Parsers that never panic: git versions, short OIDs, failure classification, the graph log and its co-author trailers. |
+| `src/github/http.rs`, `src/github/token.rs` | The host allowlist and redirects, size caps, the keychain worker and `gh` import, and where the token may go. |
+| `src/ui/network_tests.rs` | Avatar images, issue links and relative times, the Settings pages (GitHub Auth with `memory_keychain()`, the bundled faces, History, About) and the author card, with no network and no real keychain. The avatar JSON, headers and rate limits are tested in `src/github/client.rs` and `src/github/resolver.rs`. |
+| `src/ui/app_tests.rs`, `src/ui/app_tests/workers.rs` | The window's state machine: opening, failing, Home, settings that cannot be read, the history worker. `app_tests.rs` runs on every OS, each case with a settings file of its own; `workers.rs` is Unix only, because its fake git is a shell script. |
+| `src/ui/repo_view_tests.rs`, `src/ui/history_tests.rs` | The repository view and the history table: columns, long text, keyboard, scrolling. |
+| `src/ui/terminal.rs` | The terminal: keys, mouse, colors, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
+
+## What only a person can check
+
+The folder dialog on each OS, and how the window looks.

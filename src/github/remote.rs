@@ -34,6 +34,8 @@ impl GitHubRepo {
     }
 }
 
+/// The GitHub repository of the remote named `upstream`, else `origin`,
+/// else the first remote on GitHub. `None` when no remote is on GitHub.
 pub fn github_repo(remotes: &[Remote]) -> Option<GitHubRepo> {
     let on_github: Vec<(&str, GitHubRepo)> = remotes
         .iter()

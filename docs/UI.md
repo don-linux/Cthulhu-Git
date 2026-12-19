@@ -1,0 +1,167 @@
+# Interface
+
+What the window shows, and how `src/ui/` is built. Update this file when you
+change a screen, a worker or the way a repository opens.
+
+## What the window shows
+
+### Home screen
+
+The logo, the version and **Settings** sit with **Open repository…**, which
+opens the system folder dialog (File Explorer on Windows, Finder on macOS, the
+desktop's own dialog through the XDG Desktop Portal on Linux). The ten most
+recent repositories sit in a grid of fixed-size cards, newest first. A card
+shows the folder name, the path, the current branch, whether that branch is
+ahead of or behind its upstream, and the subject and time of the latest
+commit. The × in a card's corner takes it off the list. Any folder inside a
+repository's work tree works (not one inside `.git`); its root is what gets
+remembered.
+
+### Repository view
+
+| Where | What | Example |
+| ----- | ---- | ------- |
+| Top bar, left | Panel button that hides or shows the branches sidebar; the choice is remembered | |
+| Top bar, centered | Repository name (name of the root folder; hover for the full path) | `cthulhu-demo` |
+| Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
+| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph | `main · 12 commits · origin/main · in sync` |
+| Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
+| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
+| Bottom bar, left | House, folder and Settings buttons | |
+| Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only) | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
+| Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
+
+### Terminal
+
+Clicking it gives it the keyboard. Tab, the arrows and Escape then go to the
+shell, so completion, history and vim work; Ctrl+Tab and Ctrl+Shift+Tab move
+focus back to the rest of the window. The shell does not see the app's
+`GH_TOKEN` or `GITHUB_TOKEN`, nor, on Linux and macOS, the `GIT_*` variables
+the app inherited. Leaving the terminal, for another control or another
+window, reads the repository again, and so does ending its shell: a branch
+switch or a commit typed there shows up.
+
+### History table
+
+Every column title starts exactly where that column's content starts. Each
+column has its own width, saved as a share of the history panel, and its own
+minimum; drag the divider at a column's right edge to resize only that column,
+and double-click it to restore that column; Settings → History → *Reset all
+column widths* restores them all. A column dragged down to its minimum stays
+at its minimum when the window grows. When the columns are wider than the
+panel, the table scrolls sideways. The Author column shows the author's
+avatar, then up to two co-authors from `Co-authored-by:` trailers stacked
+beside it (`+N` for more), then the names. Resting the pointer on a commit's
+Author cell opens a card like VS Code's Source Control Graph hover (it stays
+open while the pointer moves into the card): avatar, author with a mail link
+when the address is a plain `local@domain`, relative and exact date,
+co-authors, the full message (`#123`, `GH-123` and `owner/repo#123` linked
+when the repository is on GitHub), the branches and tags on that commit, files
+changed with insertions and deletions, the full hash (click it to copy), and
+Open on GitHub when a GitHub remote was found.
+
+Clicking a hash or a message makes that commit the one the right sidebar
+shows; clicking an Author cell goes back to the latest. **View changes** opens
+the commit's files with a unified diff for each. Clicking a branch's label in
+the Branch column lights that branch's lane.
+
+Hashes show 12 hex digits, the Linux kernel convention: short, yet unique
+in practice even in very large histories. The history lists the latest 1000
+commits and says so when there are more.
+
+### Which screen opens on launch
+
+1. A folder passed on the command line (the Linux desktop entry passes one
+   with `%f`). An argument that starts with `-`, such as Finder's `-psn_…`,
+   is ignored, except `--version` and `-V`, which print the version and exit.
+2. Otherwise, the last repository opened. Going Home does not forget it.
+3. Otherwise (first launch, or the last repository was moved or deleted),
+   the home screen. A failed reopen is shown as an error. The folder stops
+   being reopened only when it is gone or no longer holds a repository, and it
+   stays in the recent list either way.
+
+### Errors
+
+Errors (Git not found, too old, not a folder, not a repository, repository
+owned by another user, unreadable settings) appear in a red panel.
+
+## How it is built
+
+`src/ui/` is the binary's half: everything egui. It reads repositories only
+through the lib (`cthulhu_git::git`, `cthulhu_git::github`,
+`cthulhu_git::settings`), which knows nothing of egui.
+
+### One owner, screens that return actions
+
+`main.rs` handles `--version`, picks the startup folder and starts eframe.
+`CthulhuApp::new` (`src/ui/mod.rs`) loads the settings, applies the theme and
+the fonts, and starts opening the startup repository.
+
+`CthulhuApp` owns all state. `Screen` is `Home` or `Repo(OpenedRepo)`, and
+Settings covers either one (`settings_open`) while the repository, terminal
+included, stays open underneath. Each frame, `CthulhuApp::ui` first polls
+every worker, then draws one screen, which returns a list of `Action`s, and
+then applies them: open, go Home, toggle a sidebar, fetch, save a setting.
+A screen never changes the app or the settings by itself.
+
+| Screen | Files |
+| ------ | ----- |
+| Home | `home.rs` |
+| Repository | `repo_view.rs`; the table in `history.rs`, the author card and detail reads in `hover.rs`, **View changes** in `changes.rs`, the shell in `terminal.rs` |
+| Settings | `settings.rs`; the GitHub Auth page's state in `github_auth.rs` |
+| Shared | `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
+
+### Workers
+
+Nothing that runs git, touches the network or the keychain, or waits on a
+dialog runs on the UI thread. Each job runs on a thread of its own, sends its
+answer over a channel and asks for a repaint; the next frame's poll installs
+it.
+
+| Job | Started by | Lands in |
+| --- | ---------- | -------- |
+| Open a repository: discover git, read root, head, branches, latest commit, remotes | `open` → `load` | `poll_opening` → `finish_open` |
+| The history graph of the checked branches | `start_graph_load` | `poll_graph` |
+| Fetch, pull, a branch switch, or a reload after the terminal | `start_sync` | `poll_sync` |
+| Branch and latest commit of each Home card | `start_glance` → `scan_glances` | `poll_glances` |
+| `git --version` for the About page | `ensure_git_version` | `poll_git_version` |
+| The folder dialog | `FolderPicker::open` (`folder_picker.rs`) | `poll_picker` |
+| A commit's details and a file's patch | `task::Task` in `hover.rs` and `changes.rs` | their caches, on the next frame that asks |
+| Avatars: a few download threads and a disk cache | `AvatarService` (`avatars.rs`) | `AvatarService::poll` |
+| Keychain, `gh auth token`, `GET /user` | `GitHubAuth` (`github_auth.rs`) | `poll_github` |
+| The shell | `terminal.rs`, on a PTY from `alacritty_terminal` | `terminal::service` |
+
+Two rules keep a late answer harmless. A job for the repository on screen
+carries that view's id, and its result lands only on the repository that ran
+it; opening another one or going Home drops the pending history. Dropping a
+`Task` drops its result, so whoever owns the task decides where a late answer
+may land.
+
+### How a repository opens
+
+1. A folder from the command line, the folder dialog or a Home card reaches
+   `CthulhuApp::open`, which closes Settings and starts the open worker.
+2. The worker (`load`) discovers git, finds the root (`git::inspect`, or
+   `inspect_root` for a root saved earlier), then reads branches, the latest
+   commit, the detached `HEAD` and the GitHub remote (`read_repo`).
+3. At launch, `CthulhuApp::new` waits up to a second for that answer while
+   eframe keeps the window hidden, so a quick open is the first frame instead
+   of Home.
+4. `finish_open` installs `Screen::Repo` with only the current branch
+   checked, and remembers the root in the settings. A failure stays on the
+   screen it started from, and the last repository is forgotten only when the
+   folder is gone or no longer holds a repository.
+5. `start_open_graph` starts the history worker for the checked branches.
+   Until it answers, the table says the history is loading; its failure stays
+   on the repository screen and does not undo the open.
+
+Changing which branches are checked asks for a new graph (`sync_graph`).
+Leaving the terminal or ending its shell reads the repository again
+(`Action::Reload`), so what was typed there shows up.
+
+### Where to read next
+
+Settings and how a change is saved: [`SETTINGS.md`](SETTINGS.md). Colors:
+[`THEMES.md`](THEMES.md). Faces: [`FONTS.md`](FONTS.md). Icons:
+[`ICONS.md`](ICONS.md). Which tests cover each screen:
+[`TESTING.md`](TESTING.md).

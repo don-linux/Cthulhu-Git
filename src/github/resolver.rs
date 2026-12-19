@@ -31,10 +31,12 @@ pub struct RepoContext {
     pub head: String,
 }
 
+/// One person whose picture is wanted.
 #[derive(Debug, Clone, Copy)]
 pub struct AvatarQuery<'a> {
     /// Normalized addresses, primary first ([`crate::git::Person::emails`]).
     pub emails: &'a [String],
+    /// The GitHub repository they were seen in, if any.
     pub repo: Option<&'a RepoContext>,
     /// A commit this person authored, for the one-by-one lookup.
     pub authored: Option<&'a str>,
@@ -54,6 +56,7 @@ pub struct Candidates {
 /// What the resolver learned that the settings page shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApiStatus {
+    /// The last rate limit the API reported.
     pub rate: Option<RateLimit>,
     /// GitHub answered 401 with the token. Requests continue without it.
     pub token_rejected: bool,
@@ -81,6 +84,9 @@ enum Answer {
     Later,
 }
 
+/// Turns a person into avatar URLs to try ([`AvatarResolver::resolve`]),
+/// remembering per repository what the GitHub API said about each address
+/// and commit.
 pub struct AvatarResolver {
     transport: Arc<dyn Transport>,
     token: Option<Token>,
@@ -98,6 +104,8 @@ impl AvatarResolver {
         }
     }
 
+    /// The transport the API is asked through; the window downloads the
+    /// pictures with it too.
     pub fn transport(&self) -> Arc<dyn Transport> {
         Arc::clone(&self.transport)
     }

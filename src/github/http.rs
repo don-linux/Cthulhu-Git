@@ -35,6 +35,7 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    /// The first header called `name`, compared without regard to ASCII case.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -53,6 +54,7 @@ pub enum HttpError {
     TimedOut,
     Connect,
     Tls(String),
+    /// A body over [`MAX_BODY`].
     TooLarge,
     /// Anything else the transport reported. The message is not matched on.
     Transport(String),
@@ -111,9 +113,14 @@ fn classify_io(error: &std::io::Error) -> HttpError {
 
 /// One GET that does not follow redirects. [`UreqTransport`] is the real one.
 pub trait Transport: Send + Sync {
+    /// Sends one GET of `url` with exactly `headers`. A redirect comes back as
+    /// the response: `http::get` decides whether to follow it, and which
+    /// headers go with it.
     fn get_once(&self, url: &str, headers: &[(&str, String)]) -> Result<HttpResponse, HttpError>;
 }
 
+/// The real [`Transport`]: HTTPS only, no redirect followed, one timeout for
+/// the whole request.
 pub struct UreqTransport {
     agent: ureq::Agent,
 }

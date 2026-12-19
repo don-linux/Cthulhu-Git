@@ -99,6 +99,7 @@ impl Person {
     }
 }
 
+/// The form two addresses are compared in: trimmed and lowercased.
 pub fn email_key(email: &str) -> String {
     email.trim().to_lowercase()
 }
@@ -220,6 +221,7 @@ pub struct CommitDetail {
     /// From the `Co-authored-by` trailers, without the author: the same
     /// block the history reads, so both list the same people.
     pub co_authors: Vec<Person>,
+    /// Author time in the local zone, `YYYY-MM-DD HH:MM`.
     pub authored_at: String,
     pub message: String,
 }
@@ -585,6 +587,8 @@ pub enum DiffKind {
     Meta,
 }
 
+/// One line of a [`FileDiff`]. `old` and `new` are its line numbers on
+/// each side, `None` on a side it is not on, a hunk header or a meta line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffLine {
     pub kind: DiffKind,
@@ -596,6 +600,9 @@ pub struct DiffLine {
 /// The unified diff of one file, or a sentence when there are no lines to paint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiff {
+    /// Why there are no lines to paint (binary, submodule, mode change, not
+    /// UTF-8, no line changes), or that only the first 50,000 lines are
+    /// kept.
     pub notice: Option<String>,
     pub lines: Vec<DiffLine>,
     /// Widest `text`, counting a tab as four columns. The gutter is extra.
@@ -872,6 +879,8 @@ fn spec_start(spec: &str) -> Option<u32> {
         .ok()
 }
 
+/// The first [`SHORT_OID_LEN`] characters of a hash, as the window shows it.
+/// A shorter input comes back whole.
 pub fn short_oid(oid: &str) -> &str {
     &oid[..oid.floor_char_boundary(SHORT_OID_LEN)]
 }

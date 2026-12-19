@@ -4,6 +4,7 @@
 //! branch, pull fast-forwards that branch, and switch checks out another local
 //! branch. No libgit2 or gitoxide: the app uses whatever git the user already
 //! has, so behavior (config, credentials, hooks) matches their terminal.
+//! How git is found, run and read: `docs/GIT.md`.
 
 mod branches;
 mod discover;

@@ -29,12 +29,15 @@ pub struct Branch {
     pub current: bool,
 }
 
+/// The upstream a branch tracks (`branch.<name>.merge`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Upstream {
+    /// No upstream is configured.
     None,
     /// `branch.<name>.merge` is set, but the upstream ref is gone.
     Gone {
         name: String,
+        /// The upstream was a remote-tracking ref, as in [`Upstream::Tracking`].
         remote: bool,
     },
     Tracking {

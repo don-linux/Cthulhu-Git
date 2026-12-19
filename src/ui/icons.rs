@@ -3,7 +3,7 @@
 //! the theme.
 //!
 //! [`app_logo`] is the application mark from the same build, in color. It is
-//! not one of the tinted interface icons.
+//! not one of the tinted interface icons. Adding an icon: `docs/ICONS.md`.
 
 use eframe::egui::{
     Button, Color32, ColorImage, Context, CursorIcon, Frame, Id, Image, Painter, Pos2, Rect,

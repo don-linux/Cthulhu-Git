@@ -44,6 +44,9 @@ impl Token {
         plausible.then(|| Self(value.to_owned()))
     }
 
+    /// The secret itself, for the `Authorization` header of a request to
+    /// `api.github.com`, the keychain and the GitHub Auth field. Never put it
+    /// in a log, an error or the settings file.
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -107,6 +110,7 @@ fn store_error(error: keyring::Error) -> TokenError {
 pub trait SecretStore: Send + 'static {
     /// `None` when nothing is stored.
     fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError>;
+    /// Replaces what is stored.
     fn set(&mut self, secret: &str) -> Result<(), TokenError>;
     /// Removing a secret that is not there succeeds.
     fn delete(&mut self) -> Result<(), TokenError>;
@@ -160,6 +164,7 @@ pub struct Keychain {
 }
 
 impl Keychain {
+    /// Starts the worker thread, the only one that touches `store`.
     pub fn new(mut store: impl SecretStore) -> Self {
         let (jobs, incoming) = mpsc::channel();
         let book = Arc::new(Mutex::new(CommitBook {
@@ -189,6 +194,8 @@ impl Keychain {
         }
     }
 
+    /// Blocks on the keychain; call it off the UI thread. A save that misses
+    /// its deadline is undone.
     pub fn save(&self, token: &Token) -> Result<(), TokenError> {
         self.finish(Kind::Save(token.clone()), KEYCHAIN_TIMEOUT)
     }

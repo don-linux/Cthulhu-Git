@@ -14,9 +14,13 @@ const EXE_NAME: &str = if cfg!(windows) { "git.exe" } else { "git" };
 /// the process environment.
 #[derive(Debug, Clone)]
 pub struct DiscoverInputs {
+    /// `CTHULHU_GIT`; empty counts as unset. When set, nothing else is searched.
     pub override_path: Option<OsString>,
+    /// `PATH` as inherited. Its empty and relative entries are skipped.
     pub path_var: Option<OsString>,
+    /// `git`, or `git.exe` on Windows.
     pub exe_name: &'static str,
+    /// The known install locations, tried after `PATH`.
     pub fallbacks: Vec<PathBuf>,
     /// Absolute executables removed from `PATH` candidates before fallbacks.
     ///
@@ -38,6 +42,8 @@ pub(crate) struct Candidates {
 }
 
 impl DiscoverInputs {
+    /// The running process's environment and this OS's install locations.
+    /// Tests build the inputs by hand instead.
     pub fn from_env() -> Self {
         Self {
             override_path: env::var_os(OVERRIDE_VAR).filter(|value| !value.is_empty()),
