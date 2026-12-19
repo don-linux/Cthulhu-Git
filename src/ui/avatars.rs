@@ -999,6 +999,15 @@ mod tests {
         miss_file: false,
     };
 
+    /// Turned off while the API, held, has not answered yet.
+    const TURNED_OFF_WHILE_ASKED: Lookup = Lookup {
+        hold: true,
+        steps: &[Step::Ask { repo: true }, Step::TurnOff],
+        asked: &[Host::Api],
+        end: End::RetryNow,
+        ..NOTHING_FOUND
+    };
+
     const LOOKUPS: &[Lookup] = &[
         Lookup {
             case: "nothing without a repository: not final, and not asked again without one",
@@ -1060,29 +1069,18 @@ mod tests {
             case: "turned off while the API answers one person: the queued one asks nothing",
             people: &["ada@miskatonic.test", "west@arkham.test"],
             api: Reply::Status(500),
-            hold: true,
-            steps: &[Step::Ask { repo: true }, Step::TurnOff],
-            asked: &[Host::Api],
-            end: End::RetryNow,
-            ..NOTHING_FOUND
+            ..TURNED_OFF_WHILE_ASKED
         },
         Lookup {
             case: "turned off while the API lists the head: the default branch is not listed",
-            hold: true,
-            steps: &[Step::Ask { repo: true }, Step::TurnOff],
-            asked: &[Host::Api],
-            end: End::RetryNow,
-            ..NOTHING_FOUND
+            ..TURNED_OFF_WHILE_ASKED
         },
         Lookup {
             case: "turned off while a token is rejected: the API is not asked again without it",
             api: Reply::Status(401),
             rejected_token: true,
-            hold: true,
-            steps: &[Step::Ask { repo: true }, Step::TurnOff],
             asked: &[Host::ApiWithToken],
-            end: End::RetryNow,
-            ..NOTHING_FOUND
+            ..TURNED_OFF_WHILE_ASKED
         },
         Lookup {
             case: "a rate limit already over by this clock: the next lookup asks the API again",

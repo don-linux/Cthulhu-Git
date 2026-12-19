@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, CommitHover, FileDiff, GraphCommit, GraphTip, Head, Person, RepoInfo,
-    Upstream, layout_graph,
+    Branch, CommitDetail, CommitFile, CommitHover, FileDiff, GraphCommit, GraphTip, Head, Person,
+    RepoInfo, Upstream, layout_graph,
 };
 use cthulhu_git::github::ApiStatus;
 use cthulhu_git::settings::HistoryColumns;
@@ -85,6 +85,21 @@ pub(super) fn ui_harness<'a>(show: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a
         .with_size(WINDOW_SIZE)
         .with_pixels_per_point(PIXELS_PER_POINT)
         .build_ui(show)
+}
+
+/// Presses or releases the primary button at `pos`, then runs a frame.
+pub(super) fn press_primary<State>(
+    harness: &mut Harness<'_, State>,
+    pos: egui::Pos2,
+    pressed: bool,
+) {
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
 }
 
 pub(super) fn count_text<State>(harness: &Harness<'_, State>, needle: &str) -> usize {
@@ -291,6 +306,29 @@ pub(super) fn drive_settings(
             *actions_ui.borrow_mut() = produced;
         });
     (harness, actions)
+}
+
+/// The Settings page with no job running.
+pub(super) fn settings_at_rest() -> Harness<'static, ()> {
+    let (harness, _) = drive_settings(&Rc::new(RefCell::new(false)), &Rc::new(RefCell::new(None)));
+    harness
+}
+
+/// The changes of commit `ccc…`, whose diffs are never read: the repository
+/// does not exist.
+pub(super) fn changes_modal(files: Vec<CommitFile>) -> Harness<'static, ()> {
+    let mut changes = super::changes::Changes::new("c".repeat(40), files);
+    let mut diffs = super::changes::DiffCache::default();
+    let palette = theme::DEFAULT_THEME.palette;
+    ui_harness(move |ui| {
+        let _ = super::changes::show(
+            ui.ctx(),
+            &mut changes,
+            &mut diffs,
+            std::path::Path::new("/no/such/cthulhu-repo"),
+            &palette,
+        );
+    })
 }
 
 pub(super) fn button_label(node: &egui_kittest::Node<'_>) -> String {

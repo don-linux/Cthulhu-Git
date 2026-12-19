@@ -268,10 +268,8 @@ pub(super) fn show_clipboard_toast(ctx: &Context) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
-    use std::rc::Rc;
+    use std::path::PathBuf;
 
     use cthulhu_git::git::{CommitFile, Head, Person};
     use eframe::egui;
@@ -280,10 +278,9 @@ mod tests {
 
     use crate::ui::home::tests::idle_home;
     use crate::ui::test_support::{
-        PIXELS_PER_POINT, WINDOW_SIZE, drive_settings, listed_branch, repo_at, seed_latest_hover,
-        show_repo, store_hover, ui_harness,
+        PIXELS_PER_POINT, WINDOW_SIZE, changes_modal, listed_branch, repo_at, seed_latest_hover,
+        settings_at_rest, show_repo, store_hover,
     };
-    use crate::ui::theme;
 
     use super::{CLIPBOARD_TOAST_SECS, centered_column, copy_commit_hash, show_clipboard_toast};
 
@@ -382,9 +379,7 @@ mod tests {
             .map(|index| Person::new(format!("Mob Member {index}"), "mob@example.invalid"))
             .collect();
 
-        let busy = Rc::new(RefCell::new(false));
-        let syncing = Rc::new(RefCell::new(None));
-        let (settings, _) = drive_settings(&busy, &syncing);
+        let settings = settings_at_rest();
 
         // The smallest window stacks Home in one column; a wide one puts the
         // recents beside the mark, in a list of their own.
@@ -432,19 +427,7 @@ mod tests {
         // The history scrolls sideways, with column dividers out of view.
         let narrow_repository = repository(900.0);
 
-        let oid = "c".repeat(40);
-        let mut changes = crate::ui::changes::Changes::new(oid, files);
-        let mut diffs = crate::ui::changes::DiffCache::default();
-        let palette = theme::DEFAULT_THEME.palette;
-        let modal = ui_harness(move |ui| {
-            let _ = crate::ui::changes::show(
-                ui.ctx(),
-                &mut changes,
-                &mut diffs,
-                Path::new("/no/such/cthulhu-repo"),
-                &palette,
-            );
-        });
+        let modal = changes_modal(files);
 
         // The branch menu lists more than its 60% of the window's height.
         let mut menu_branches = vec![listed_branch("main", true)];

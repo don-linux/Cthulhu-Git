@@ -13,10 +13,10 @@ use std::process::Output;
 use eframe::egui;
 
 use super::*;
-use crate::ui::SyncKind;
 use crate::ui::terminal::Terminal;
 use crate::ui::test_support::harness::child;
 use crate::ui::test_support::{click_labeled, quota_temp_root};
+use crate::ui::{SyncCommand, SyncKind};
 
 const CHILD_ENV: &str = "CTHULHU_UI_APP_CHILD";
 
@@ -72,6 +72,19 @@ fn assert_child_ok(output: &Output, marker: &str) {
     );
 }
 
+/// The window started on `command_line` with `settings` already saved,
+/// once that open has landed.
+fn opened_with(
+    config: &AppSettings,
+    settings: &Settings,
+    command_line: Option<PathBuf>,
+) -> Harness<'static, CthulhuApp> {
+    settings.save_to(&config.path).expect("seed settings");
+    let mut harness = config.harness(command_line);
+    settle_open(&mut harness);
+    harness
+}
+
 fn child_name(name: &str) -> String {
     format!("ui::app_tests::workers::{name}")
 }
@@ -103,9 +116,7 @@ fn child_a_broken_git_is_named_once_on_home_and_in_about() {
         recent_repositories: vec![recent.clone(), recent.join("second")],
         ..Settings::default()
     };
-    seeded.save_to(&config.path).expect("seed settings");
-    let mut harness = config.harness(None);
-    settle_open(&mut harness);
+    let mut harness = opened_with(&config, &seeded, None);
     settle_glances(&mut harness);
     harness.step();
     assert_eq!(
@@ -168,9 +179,7 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
         terminal_hidden: false,
         ..Settings::default()
     };
-    shown.save_to(&config.path).expect("seed settings");
-    let mut harness = config.harness(Some(repo.root.clone()));
-    settle_open(&mut harness);
+    let mut harness = opened_with(&config, &shown, Some(repo.root.clone()));
     let ctx = harness.ctx.clone();
     let kind =
         |harness: &Harness<'_, CthulhuApp>| harness.state().sync_job.as_ref().map(|job| job.kind);
@@ -277,8 +286,8 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
     // Another reload waits for the one running, and starts once it lands:
     // the shell may have changed the repository after the first read.
     let app = harness.state_mut();
-    app.start_sync(&ctx, crate::ui::SyncCommand::Reload);
-    app.start_sync(&ctx, crate::ui::SyncCommand::Reload);
+    app.start_sync(&ctx, SyncCommand::Reload);
+    app.start_sync(&ctx, SyncCommand::Reload);
     assert!(
         harness
             .state()
@@ -307,9 +316,9 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
 
     // A command takes the place of a running reload, and not the other way.
     let app = harness.state_mut();
-    app.start_sync(&ctx, crate::ui::SyncCommand::Reload);
-    app.start_sync(&ctx, crate::ui::SyncCommand::Checkout("main".to_owned()));
-    app.start_sync(&ctx, crate::ui::SyncCommand::Reload);
+    app.start_sync(&ctx, SyncCommand::Reload);
+    app.start_sync(&ctx, SyncCommand::Checkout("main".to_owned()));
+    app.start_sync(&ctx, SyncCommand::Reload);
     assert!(
         kind(&harness) == Some(Some(SyncKind::Checkout)),
         "the switch did not replace the reload, or a reload replaced it"
@@ -344,9 +353,7 @@ fn child_showing_the_terminal_shows_its_sidebar_and_closing_the_window_takes_it(
         detail_sidebar_hidden: true,
         ..Settings::default()
     };
-    hidden.save_to(&config.path).expect("seed settings");
-    let mut harness = config.harness(Some(repo.root.clone()));
-    settle_open(&mut harness);
+    let mut harness = opened_with(&config, &hidden, Some(repo.root.clone()));
 
     // The strip lives in the commit details, so showing it shows them too.
     click_labeled(&harness, "Show terminal");
@@ -1011,9 +1018,7 @@ fn child_a_failed_history_keeps_the_repository_open() {
     write_single_case(&link, "ok", "row-failure", "detail-failure");
     fs::write(sidecar(&link, ".feature"), "").expect("feature sidecar");
     let ctx = harness.ctx.clone();
-    harness
-        .state_mut()
-        .start_sync(&ctx, crate::ui::SyncCommand::Reload);
+    harness.state_mut().start_sync(&ctx, SyncCommand::Reload);
     settle_sync(&mut harness);
     if let Screen::Repo(repo) = &mut harness.state_mut().screen {
         for listed in &mut repo.branches {

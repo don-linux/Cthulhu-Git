@@ -19,9 +19,10 @@ use super::terminal::Terminal;
 use super::terminal::{begin_test_shell, end_test_shell, focus_id};
 use super::test_support::{
     ActionLog, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text, bar_buttons,
-    button_covering, button_dump, button_label, buttons_labeled, commit, describe_action,
-    describe_actions, drive_settings, hover_tooltip, label_rect, listed_branch, opened, repo_at,
-    seed_latest_hover, show_repo, temp_dir, top_bar_buttons, ui_harness, visible_text,
+    button_covering, button_dump, button_label, buttons_labeled, changes_modal, commit,
+    describe_action, describe_actions, hover_tooltip, label_rect, listed_branch, opened,
+    press_primary, repo_at, seed_latest_hover, settings_at_rest, show_repo, temp_dir,
+    top_bar_buttons, ui_harness, visible_text,
 };
 use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind, theme};
 
@@ -179,14 +180,17 @@ fn menu_rows<'a, State>(
 ) -> Vec<egui_kittest::Node<'a>> {
     buttons_labeled(harness, name)
         .into_iter()
-        .filter(|node| {
-            std::iter::successors(
-                node.accesskit_node().parent(),
-                kittest::AccessKitNode::parent,
-            )
-            .any(|parent| parent.role() == Role::Menu)
-        })
+        .filter(in_menu)
         .collect()
+}
+
+/// Whether `node` sits inside a menu.
+fn in_menu(node: &egui_kittest::Node<'_>) -> bool {
+    std::iter::successors(
+        node.accesskit_node().parent(),
+        kittest::AccessKitNode::parent,
+    )
+    .any(|parent| parent.role() == Role::Menu)
 }
 
 /// The opening frame is a sizing pass: rows sit at the origin and are disabled.
@@ -228,13 +232,7 @@ fn click_selected_row(harness: &mut Harness<'static, ()>, name: &str) {
         harness.hover_at(pos);
         harness.step();
         for pressed in [true, false] {
-            harness.event(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::default(),
-            });
-            harness.step();
+            press_primary(harness, pos, pressed);
         }
     }
 }
@@ -361,37 +359,21 @@ fn every_control_has_an_accessible_name() {
                 let _ = show_repo(ui, &mut repo, true, true, true);
             })
     };
-    let busy = Rc::new(RefCell::new(false));
-    let syncing = Rc::new(RefCell::new(None));
-    let (settings, _) = drive_settings(&busy, &syncing);
-    let mut changes = crate::ui::changes::Changes::new(
-        "c".repeat(40),
-        vec![
-            cthulhu_git::git::CommitFile {
-                path: "guide/setup.md".to_owned(),
-                previous: Some("docs/install.md".to_owned()),
-                insertions: Some(1),
-                deletions: Some(1),
-            },
-            cthulhu_git::git::CommitFile {
-                path: "README.md".to_owned(),
-                previous: None,
-                insertions: Some(2),
-                deletions: None,
-            },
-        ],
-    );
-    let mut diffs = crate::ui::changes::DiffCache::default();
-    let palette = crate::ui::theme::DEFAULT_THEME.palette;
-    let modal = ui_harness(move |ui| {
-        let _ = crate::ui::changes::show(
-            ui.ctx(),
-            &mut changes,
-            &mut diffs,
-            std::path::Path::new("/no/such/cthulhu-repo"),
-            &palette,
-        );
-    });
+    let settings = settings_at_rest();
+    let modal = changes_modal(vec![
+        cthulhu_git::git::CommitFile {
+            path: "guide/setup.md".to_owned(),
+            previous: Some("docs/install.md".to_owned()),
+            insertions: Some(1),
+            deletions: Some(1),
+        },
+        cthulhu_git::git::CommitFile {
+            path: "README.md".to_owned(),
+            previous: None,
+            insertions: Some(2),
+            deletions: None,
+        },
+    ]);
     let cases: [(&str, Harness<'_, ()>, Names); 4] = [
         (
             "the repository at the smallest window",
@@ -1001,13 +983,7 @@ fn the_branch_menu_checks_out_another_branch_and_not_the_current_one() {
     // The menu's scroll bar spans the part of the list on screen.
     let bars: Vec<egui::Rect> = harness
         .query_all_by_role(Role::ScrollBar)
-        .filter(|node| {
-            std::iter::successors(
-                node.accesskit_node().parent(),
-                kittest::AccessKitNode::parent,
-            )
-            .any(|parent| parent.role() == Role::Menu)
-        })
+        .filter(in_menu)
         .map(|node| node.rect())
         .collect();
     let button = bottom_row_nodes(&harness)[3].rect();

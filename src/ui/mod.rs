@@ -282,7 +282,31 @@ impl CthulhuApp {
         if settings.github_token_in_keyring {
             github.load(ctx);
         }
-        let mut app = Self {
+        let mut app = Self::idle(
+            settings,
+            settings_path,
+            settings_unread,
+            fonts,
+            avatars,
+            github,
+        );
+        if let Some((path, saved)) = startup {
+            app.open(ctx, path, saved);
+            app.poll_opening(ctx, STARTUP_OPEN_WAIT);
+        }
+        app
+    }
+
+    /// Home, with no repository, job or answer yet.
+    fn idle(
+        settings: Settings,
+        settings_path: Option<PathBuf>,
+        settings_unread: Option<String>,
+        fonts: fonts::FontService,
+        avatars: AvatarService,
+        github: GitHubAuth,
+    ) -> Self {
+        Self {
             settings,
             settings_path,
             settings_unread,
@@ -306,12 +330,7 @@ impl CthulhuApp {
             glance_scan: None,
             glance_git_error: None,
             was_home: false,
-        };
-        if let Some((path, saved)) = startup {
-            app.open(ctx, path, saved);
-            app.poll_opening(ctx, STARTUP_OPEN_WAIT);
         }
-        app
     }
 
     /// One `git --version` when Settings opens. A later visit reuses an answer;
@@ -1426,31 +1445,14 @@ mod settings_load_tests {
         settings_path: Option<PathBuf>,
         settings_unread: Option<String>,
     ) -> CthulhuApp {
-        CthulhuApp {
+        CthulhuApp::idle(
             settings,
             settings_path,
             settings_unread,
-            unsaved: Vec::new(),
-            screen: Screen::Home,
-            opening: None,
-            picker: None,
-            error: None,
-            opened_count: 0,
-            settings_open: false,
-            fonts: super::fonts::FontService::default(),
-            font_preview: None,
-            graph_load: None,
-            sync_job: None,
-            avatars: AvatarService::disabled(),
-            github: super::github_auth::tests::offline(),
-            git_version: None,
-            git_probe: None,
-            glances: std::collections::HashMap::new(),
-            glance_paths: Vec::new(),
-            glance_scan: None,
-            glance_git_error: None,
-            was_home: false,
-        }
+            super::fonts::FontService::default(),
+            AvatarService::disabled(),
+            super::github_auth::tests::offline(),
+        )
     }
 
     /// An app saving to `settings.json` in a new folder, first written as `initial`.
@@ -1836,6 +1838,30 @@ mod settings_load_tests {
         }
     }
 
+    /// A sync job of `kind` running for the repository on screen; the
+    /// sender answers for it.
+    fn run_job(app: &mut CthulhuApp, kind: Option<SyncKind>) -> mpsc::Sender<SyncOutcome> {
+        let (sender, receiver) = mpsc::channel();
+        app.sync_job = Some(SyncJob {
+            view_id: repo_on_screen(app).view_id,
+            kind,
+            receiver,
+            reread: false,
+        });
+        sender
+    }
+
+    /// A history load of the branches checked on screen; the sender answers
+    /// for it.
+    fn load_history(app: &mut CthulhuApp) -> mpsc::Sender<Result<HistoryGraph, GitError>> {
+        let (sender, receiver) = mpsc::channel();
+        app.graph_load = Some(GraphLoad {
+            selection: selected_tips(&repo_on_screen(app).branches, None),
+            receiver,
+        });
+        sender
+    }
+
     fn repo_on_screen(app: &CthulhuApp) -> &OpenedRepo {
         match &app.screen {
             Screen::Repo(repo) => repo,
@@ -1854,13 +1880,7 @@ mod settings_load_tests {
                 Path::new("/repos/first"),
                 Ok(refreshed("first", &[("main", true)])),
             );
-            let (sender, receiver) = mpsc::channel();
-            app.sync_job = Some(SyncJob {
-                view_id: repo_on_screen(&app).view_id,
-                kind: None,
-                receiver,
-                reread: false,
-            });
+            let sender = run_job(&mut app, None);
             if another_opens {
                 let second = refreshed("second", &[("trunk", true)]);
                 app.finish_open(Path::new("/repos/second"), Ok(second));
@@ -1963,13 +1983,7 @@ mod settings_load_tests {
         app.finish_open(&root(), Ok(opened));
         app.error = Some(EARLIER.to_owned());
         for (step, kind, command, refreshed, banner) in steps {
-            let (sender, receiver) = mpsc::channel();
-            app.sync_job = Some(SyncJob {
-                view_id: repo_on_screen(&app).view_id,
-                kind,
-                receiver,
-                reread: false,
-            });
+            let sender = run_job(&mut app, kind);
             sender
                 .send(SyncOutcome { command, refreshed })
                 .expect("send");
@@ -2056,11 +2070,7 @@ mod settings_load_tests {
             let mut app = app_for_save(Settings::default(), None, None);
             let opened = refreshed("slow", &[("main", true)]);
             app.finish_open(Path::new("/repos/slow"), Ok(opened));
-            let (_still_reading, receiver) = mpsc::channel();
-            app.graph_load = Some(GraphLoad {
-                selection: selected_tips(&repo_on_screen(&app).branches, None),
-                receiver,
-            });
+            let _still_reading = load_history(&mut app);
             let Screen::Repo(repo) = &mut app.screen else {
                 panic!("no repository on screen");
             };
@@ -2080,13 +2090,7 @@ mod settings_load_tests {
             let mut app = app_for_save(Settings::default(), None, None);
             let opened = refreshed("busy", &[("main", true)]);
             app.finish_open(Path::new("/repos/busy"), Ok(opened));
-            let (sender, receiver) = mpsc::channel();
-            app.sync_job = Some(SyncJob {
-                view_id: repo_on_screen(&app).view_id,
-                kind,
-                receiver,
-                reread: false,
-            });
+            let sender = run_job(&mut app, kind);
             app.start_sync(&ctx, SyncCommand::Reload);
             let job = app.sync_job.as_ref().expect("the job still runs");
             assert!(job.kind == kind, "{case}: the reload took its place");
@@ -2110,11 +2114,7 @@ mod settings_load_tests {
         let mut app = app_for_save(Settings::default(), None, None);
         let first = refreshed("first", &[("main", true)]);
         app.finish_open(Path::new("/repos/first"), Ok(first));
-        let (_still_reading, receiver) = mpsc::channel();
-        app.graph_load = Some(GraphLoad {
-            selection: selected_tips(&repo_on_screen(&app).branches, None),
-            receiver,
-        });
+        let _still_reading = load_history(&mut app);
         let mut unborn = refreshed("second", &[("trunk", true)]);
         unborn.branches.clear();
         app.finish_open(Path::new("/repos/second"), Ok(unborn));
@@ -2260,12 +2260,7 @@ mod settings_load_tests {
         app.error = Some(EARLIER.to_owned());
         for (step, (read, banner)) in steps.into_iter().enumerate() {
             let loaded = read.is_ok();
-            let (sender, receiver) = mpsc::channel();
-            sender.send(read).expect("send");
-            app.graph_load = Some(GraphLoad {
-                selection: selected_tips(&repo_on_screen(&app).branches, None),
-                receiver,
-            });
+            load_history(&mut app).send(read).expect("send");
             app.poll_graph();
             assert_eq!(app.error.as_deref(), Some(&*banner), "load {step}");
             let failed = repo_on_screen(&app).history_failure.is_some();

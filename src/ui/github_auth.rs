@@ -378,6 +378,18 @@ pub(crate) mod tests {
     use eframe::egui::Context;
     use zeroize::Zeroizing;
 
+    /// Polls until the worker has answered, for up to 5 s, and returns every
+    /// change it reported meanwhile.
+    fn settle(auth: &mut GitHubAuth, ctx: &Context) -> Vec<Change> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut changes = Vec::new();
+        while auth.busy() && Instant::now() < deadline {
+            changes.extend(auth.poll(ctx));
+            thread::sleep(Duration::from_millis(10));
+        }
+        changes
+    }
+
     const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz";
 
     /// The keychain of the interface tests: a value in memory, never the
@@ -481,11 +493,7 @@ pub(crate) mod tests {
         };
         let changes = auth.poll(&ctx);
         assert!(changes.contains(&Change::InKeychain(true)), "{changes:?}");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while auth.busy() && Instant::now() < deadline {
-            auth.poll(&ctx);
-            thread::sleep(Duration::from_millis(10));
-        }
+        settle(&mut auth, &ctx);
         assert_eq!(auth.user(), Some("ada"), "notice {:?}", auth.notice());
         assert_eq!(
             auth.rate().map(|rate| (rate.remaining, rate.limit)),
@@ -647,12 +655,7 @@ pub(crate) mod tests {
             ..offline()
         };
         auth.remove(&ctx);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut changes = Vec::new();
-        while auth.busy() && Instant::now() < deadline {
-            changes.extend(auth.poll(&ctx));
-            thread::sleep(Duration::from_millis(10));
-        }
+        let changes = settle(&mut auth, &ctx);
         assert!(!auth.has_token());
         assert_eq!(auth.stored(), Stored::None);
         assert!(!changes.contains(&Change::InKeychain(false)), "{changes:?}");
@@ -676,11 +679,7 @@ pub(crate) mod tests {
             let mut auth = GitHubAuth::new(Arc::new(Offline), |_| None, keychain);
             auth.load(&ctx);
             assert_eq!(auth.stored(), Stored::Unread, "{case:?}: while it reads");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while auth.busy() && Instant::now() < deadline {
-                auth.poll(&ctx);
-                thread::sleep(Duration::from_millis(10));
-            }
+            settle(&mut auth, &ctx);
             assert_eq!(auth.stored(), *stored, "{case:?}: {:?}", auth.notice());
         }
     }

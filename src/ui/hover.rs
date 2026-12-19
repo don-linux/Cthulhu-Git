@@ -705,6 +705,20 @@ mod tests {
 
     use super::*;
 
+    /// The URLs the last frame asked the platform to open.
+    fn opened_urls<'h, State>(harness: &'h egui_kittest::Harness<'_, State>) -> Vec<&'h str> {
+        harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::output::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn relative_times_read_naturally() {
         const DAY: i64 = 86_400;
@@ -815,16 +829,7 @@ mod tests {
         ] {
             harness.get_by_label(label).click();
             harness.step();
-            let opened: Vec<_> = harness
-                .output()
-                .platform_output
-                .commands
-                .iter()
-                .filter_map(|command| match command {
-                    egui::output::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
-                    _ => None,
-                })
-                .collect();
+            let opened = opened_urls(&harness);
             assert_eq!(opened, [url], "{label}");
         }
     }
@@ -856,16 +861,7 @@ mod tests {
             }
             harness.get_by_label(&shown).click();
             harness.step();
-            let opened: Vec<_> = harness
-                .output()
-                .platform_output
-                .commands
-                .iter()
-                .filter_map(|command| match command {
-                    egui::output::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
-                    _ => None,
-                })
-                .collect();
+            let opened = opened_urls(&harness);
             assert_eq!(opened, Vec::from_iter(url), "{email:?}");
         }
     }

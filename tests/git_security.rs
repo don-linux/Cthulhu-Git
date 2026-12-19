@@ -728,6 +728,10 @@ fn unrecognized_output_of_each_read_is_refused() {
         /// How the command the error names starts.
         named: &'static str,
     }
+    /// The branch list reads the refs, then each branch's commit count.
+    fn list_branches(git: &Git, root: &Path, _: &str) -> Result<(), GitError> {
+        branches(git, root, &Head::Branch("main".to_owned())).map(drop)
+    }
     const GARBAGE: &[u8] = b"not what git prints\n";
     let cases = [
         Garbled {
@@ -735,7 +739,7 @@ fn unrecognized_output_of_each_read_is_refused() {
             detached: false,
             read: "for-each-ref",
             printed: GARBAGE,
-            call: |git, root, _| branches(git, root, &Head::Branch("main".to_owned())).map(drop),
+            call: list_branches,
             named: "git for-each-ref",
         },
         Garbled {
@@ -743,7 +747,7 @@ fn unrecognized_output_of_each_read_is_refused() {
             detached: false,
             read: "rev-list --count",
             printed: GARBAGE,
-            call: |git, root, _| branches(git, root, &Head::Branch("main".to_owned())).map(drop),
+            call: list_branches,
             named: "git rev-list --count",
         },
         Garbled {
@@ -1419,12 +1423,9 @@ fn hover_and_file_diff_never_run_a_repo_textconv() {
 /// wrapper drops `GIT_NO_LAZY_FETCH`, which git before 2.45 does not know.
 #[test]
 fn reading_a_partial_clone_never_runs_its_ssh_command() {
-    let fixture = Fixture::init();
-    fixture.write("note.txt", "hello\n");
-    fixture.git(&["add", "note.txt"]);
-    fixture.git(&["commit", "-m", "one"]);
+    let fixture = Fixture::with_tracked_commit();
     let oid = fixture.git(&["rev-parse", "HEAD"]);
-    let blob = fixture.git(&["rev-parse", "HEAD:note.txt"]);
+    let blob = fixture.git(&["rev-parse", "HEAD:tracked.txt"]);
     let (folder, name) = blob.split_at(2);
     fs::remove_file(fixture.root.join(".git/objects").join(folder).join(name))
         .expect("leave the blob out");
@@ -1455,7 +1456,7 @@ fn reading_a_partial_clone_never_runs_its_ssh_command() {
     };
 
     let hover = commit_hover(&git, &fixture.root, &oid);
-    let diff = file_diff(&git, &fixture.root, &oid, "note.txt", None);
+    let diff = file_diff(&git, &fixture.root, &oid, "tracked.txt", None);
 
     assert!(!marker.exists(), "a read ran the repository's ssh command");
     assert!(hover.is_err() && diff.is_err(), "{hover:?} {diff:?}");
@@ -1478,10 +1479,7 @@ fn reading_a_partial_clone_never_runs_its_ssh_command() {
 /// Newer Git calls the second kind the inside of a `.git`, so it does not open.
 #[test]
 fn a_repository_planted_in_a_clone_refuses_every_write() {
-    let fixture = Fixture::init();
-    fixture.write("note.txt", "hello\n");
-    fixture.git(&["add", "note.txt"]);
-    fixture.git(&["commit", "-m", "one"]);
+    let fixture = Fixture::with_tracked_commit();
     for branch in ["linked", "other"] {
         fixture.git(&["branch", branch]);
     }

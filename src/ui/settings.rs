@@ -1243,25 +1243,16 @@ mod tests {
         ];
         for (case, from, scrolls) in cases {
             let before = harness.state().boxed.top();
-            let press = |harness: &mut Harness<'_, Page>, pos, pressed| {
-                harness.event(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::default(),
-                });
-                harness.step();
-            };
             harness.hover_at(from);
             harness.step();
-            press(&mut harness, from, true);
+            crate::ui::test_support::press_primary(&mut harness, from, true);
             let mut to = from;
             for _ in 0..4 {
                 to -= egui::vec2(0.0, 20.0);
                 harness.hover_at(to);
                 harness.step();
             }
-            press(&mut harness, to, false);
+            crate::ui::test_support::press_primary(&mut harness, to, false);
             harness.step();
             let moved = before - harness.state().boxed.top();
             assert_eq!(moved > 0.0, scrolls, "{case:?}: the page moved {moved}");

@@ -2534,9 +2534,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_strip_learns_when_the_shell_loop_ends_without_an_exit() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let ctx = egui::Context::default();
-        let (mut session, closer) = spawn_plain_sh(dir.path(), &ctx);
+        let (_dir, ctx, mut session, closer) = plain_sh_in_temp();
         let _ = session.io.send(Msg::Shutdown);
         closer.run();
         assert!(
@@ -2548,9 +2546,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn close_all_stops_the_shell_before_it_returns() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let ctx = egui::Context::default();
-        let (session, closer) = spawn_plain_sh(dir.path(), &ctx);
+        let (_dir, _ctx, session, closer) = plain_sh_in_temp();
         let pid = session.pid;
         let closed = thread::spawn(move || closer.run());
         let started = std::time::Instant::now();
@@ -2572,11 +2568,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn dropped_shell_kills_a_job_that_left_the_session() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
+        let (dir, _ctx, session, closer) = plain_sh_in_temp();
         let control = dir.path().join("control");
         let escaped = dir.path().join("escaped");
-        let ctx = egui::Context::default();
-        let (session, closer) = spawn_plain_sh(dir.path(), &ctx);
         let closed = thread::spawn(move || closer.run());
 
         wait_for_shell_output(&session);
@@ -2646,6 +2640,16 @@ mod tests {
     fn spawn_plain_sh(dir: &Path, ctx: &egui::Context) -> (ShellSession, Closer) {
         ShellSession::spawn(dir, ctx, &test_metrics(), plain_sh())
             .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// [`spawn_plain_sh`] in a temporary folder of its own, which lives as
+    /// long as the folder handed back.
+    #[cfg(unix)]
+    fn plain_sh_in_temp() -> (tempfile::TempDir, egui::Context, ShellSession, Closer) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let ctx = egui::Context::default();
+        let (session, closer) = spawn_plain_sh(dir.path(), &ctx);
+        (dir, ctx, session, closer)
     }
 
     #[cfg(unix)]
@@ -2927,9 +2931,7 @@ END
     #[cfg(unix)]
     #[test]
     fn the_shell_starts_in_the_repository_with_the_terminal_name_and_true_color() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let ctx = egui::Context::default();
-        let (session, closer) = spawn_plain_sh(dir.path(), &ctx);
+        let (dir, _ctx, session, closer) = plain_sh_in_temp();
         let closed = thread::spawn(move || closer.run());
         session.write(b"printf '%s|%s|end\\n%s|end\\n' \"$TERM\" \"$COLORTERM\" \"$(pwd -P)\"\n");
         let folder = dir.path().canonicalize().expect("canonical temp dir");
@@ -3241,9 +3243,7 @@ END
             (Before::AnExitAndItsPidTaken, false),
         ];
         for (case, resized) in cases {
-            let dir = tempfile::TempDir::new().expect("temp dir");
-            let ctx = egui::Context::default();
-            let (mut session, closer) = spawn_plain_sh(dir.path(), &ctx);
+            let (_dir, ctx, mut session, closer) = plain_sh_in_temp();
             let closed = thread::spawn(move || closer.run());
             wait_for_shell_output(&session);
             let mut taker = None;
@@ -3508,13 +3508,7 @@ END
         let click = |harness: &mut egui_kittest::Harness<'_, Option<Terminal>>| {
             harness.hover_at(inside);
             for pressed in [true, false] {
-                harness.event(Event::PointerButton {
-                    pos: inside,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                });
-                harness.step();
+                crate::ui::test_support::press_primary(harness, inside, pressed);
             }
             harness.step();
         };
