@@ -579,7 +579,9 @@ mod tests {
     fn a_rejected_token_is_dropped_and_the_request_retried_without_it() {
         let (fake, mut resolver) = resolver();
         fake.reply(&list_url(100, Some("aaa111")), 401, &[], b"{}");
-        resolver.set_token(Some(Token::new("ghp_revoked_token_0000000000")));
+        resolver.set_token(Some(
+            Token::parse("ghp_revoked_token_0000000000").expect("a valid test token"),
+        ));
         ask(&mut resolver, "someone@example.com", None, NOW);
         assert!(resolver.status().token_rejected);
         let other = RepoContext {
@@ -867,7 +869,7 @@ mod tests {
             Some(40)
         );
 
-        let fresh = Token::new("ghp_brand_new_token_value_012345");
+        let fresh = Token::parse("ghp_brand_new_token_value_012345").expect("a valid test token");
         resolver.set_token(Some(fresh.clone()));
         assert_eq!(resolver.status(), &ApiStatus::default());
 

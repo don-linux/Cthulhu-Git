@@ -1234,7 +1234,9 @@ mod tests {
                 .collect();
             let held = || net.held.load(Ordering::SeqCst);
             if row.rejected_token {
-                service.set_token(Some(Token::new("ghp_rejectedtokenvalue")));
+                service.set_token(Some(
+                    Token::parse("ghp_rejectedtokenvalue").expect("a valid test token"),
+                ));
                 until_applied(&service);
             }
             for step in row.steps {
@@ -1253,7 +1255,9 @@ mod tests {
                     }
                     Step::TurnOn => service.set_enabled(true),
                     Step::SetToken => {
-                        service.set_token(Some(Token::new("ghp_lanternkeeperstoken")));
+                        service.set_token(Some(
+                            Token::parse("ghp_lanternkeeperstoken").expect("a valid test token"),
+                        ));
                         until_applied(&service);
                     }
                     Step::RemoveToken => {
@@ -1346,7 +1350,9 @@ mod tests {
             let resolver = Arc::clone(&service.shared.resolver);
             let lookup = lock(&resolver);
             for _ in 0..10 {
-                service.set_token(Some(Token::new("ghp_removedtokenvalue")));
+                service.set_token(Some(
+                    Token::parse("ghp_removedtokenvalue").expect("a valid test token"),
+                ));
                 service.set_token(None);
             }
             drop(lookup);

@@ -260,7 +260,7 @@ pub(crate) mod fake {
     pub type Request = (String, Vec<(String, String)>);
 
     pub fn token() -> Token {
-        Token::new("ghp_test_token_value_0123456789")
+        Token::parse("ghp_test_token_value_0123456789").expect("a valid test token")
     }
 
     /// The `Authorization` header of a recorded request.

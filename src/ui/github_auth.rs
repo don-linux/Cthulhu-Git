@@ -481,7 +481,10 @@ pub(crate) mod tests {
         let api = Arc::new(UserEndpoint::default());
         let (sender, receiver) = mpsc::channel();
         sender
-            .send(Outcome::Saved(Token::new(TOKEN), Ok(())))
+            .send(Outcome::Saved(
+                Token::parse(TOKEN).expect("a valid test token"),
+                Ok(()),
+            ))
             .expect("send");
         let mut auth = GitHubAuth {
             task: Some(receiver),
@@ -616,7 +619,7 @@ pub(crate) mod tests {
             let (sender, receiver) = mpsc::channel();
             sender.send(Outcome::Removed(result)).expect("send");
             let mut auth = GitHubAuth {
-                token: Some(Token::new(TOKEN)),
+                token: Some(Token::parse(TOKEN).expect("a valid test token")),
                 stored: before,
                 task: Some(receiver),
                 ..offline()
@@ -646,10 +649,10 @@ pub(crate) mod tests {
         let ctx = Context::default();
         let keychain = Arc::new(memory_keychain());
         keychain
-            .save(&Token::new(SAVED))
+            .save(&Token::parse(SAVED).expect("a valid test token"))
             .expect("an earlier session saved it");
         let mut auth = GitHubAuth {
-            token: Some(Token::new(TOKEN)),
+            token: Some(Token::parse(TOKEN).expect("a valid test token")),
             stored: Stored::Session { older: false },
             keychain: Arc::clone(&keychain),
             ..offline()
@@ -796,7 +799,10 @@ pub(crate) mod tests {
         ] {
             let (sender, receiver) = mpsc::channel();
             sender
-                .send(Outcome::Saved(Token::new(TOKEN), Err(error.clone())))
+                .send(Outcome::Saved(
+                    Token::parse(TOKEN).expect("a valid test token"),
+                    Err(error.clone()),
+                ))
                 .expect("send");
             let mut auth = GitHubAuth {
                 task: Some(receiver),

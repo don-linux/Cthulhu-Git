@@ -33,10 +33,6 @@ pub const TOKEN_TEMPLATE_URL: &str = "https://github.com/settings/personal-acces
 pub struct Token(String);
 
 impl Token {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
     /// Trims pasted text. Refuses anything that cannot be a token: too short
     /// or long, or with spaces, control or non-ASCII characters inside.
     pub fn parse(input: &str) -> Option<Self> {
@@ -836,7 +832,12 @@ mod tests {
         // gives). Why gh could not start is the system's text, so it is not
         // compared.
         let cases = [
-            ("/bin/sh", TOKEN, 0, Ok(Token::new(TOKEN))),
+            (
+                "/bin/sh",
+                TOKEN,
+                0,
+                Ok(Token::parse(TOKEN).expect("a valid test token")),
+            ),
             ("/bin/sh", TOKEN, 1, Err(TokenError::GhNoToken)),
             ("/bin/sh", "", 0, Err(TokenError::GhNoToken)),
             (
@@ -1154,7 +1155,9 @@ mod tests {
             .expect("the keychain worker never ended");
         let calls: [(&str, Call); 3] = [
             ("a load", |keychain| keychain.load().map(drop)),
-            ("a save", |keychain| keychain.save(&Token::new(NEW))),
+            ("a save", |keychain| {
+                keychain.save(&Token::parse(NEW).expect("a valid test token"))
+            }),
             ("a delete", Keychain::delete),
         ];
         for (case, call) in calls {
