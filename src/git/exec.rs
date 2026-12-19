@@ -336,9 +336,10 @@ fn succeeded(cwd: &Path, args: &[&str], output: GitOutput) -> Result<GitOutput, 
 /// Whether the user turned `GIT_NO_LAZY_FETCH` off, with a value git reads as
 /// false: `false`, `no` or `off` in any case, or an integer that is zero as
 /// `strtoimax` reads it (leading spaces, a sign, `0x`, a `k`, `m` or `g`
-/// unit). Git reads an empty value as false too, but that is no choice a user
-/// makes: like any other value, it keeps the protocols off. A value git
-/// cannot read at all makes it stop anyway.
+/// unit). Git reads an empty value as false too, which is also what it does
+/// with no value at all: an empty one says no more than none, so it keeps the
+/// protocols off, as none does. A value git cannot read at all makes it stop
+/// anyway.
 fn lazy_fetch_allowed(value: Option<&OsStr>) -> bool {
     let Some(value) = value.and_then(OsStr::to_str) else {
         return false;
