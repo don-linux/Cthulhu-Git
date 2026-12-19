@@ -537,10 +537,7 @@ fn header(
         let width = layout.width[index];
         let title = Rect::from_min_max(
             Pos2::new(left + CELL_PAD, rect.top()),
-            Pos2::new(
-                (left + width - CELL_PAD).max(left + CELL_PAD),
-                rect.bottom(),
-            ),
+            Pos2::new(left + width - CELL_PAD, rect.bottom()),
         );
         if title.right() > rect.left() && title.left() < rect.right() {
             ui.scope_builder(
@@ -641,14 +638,12 @@ struct LitBranch {
     color: usize,
 }
 
-/// `cell` without its padding: where the content and the title start.
+/// `cell` without its padding: where the content and the title start. No
+/// column is narrower than both paddings.
 fn content(cell: Rect) -> Rect {
     Rect::from_min_max(
         Pos2::new(cell.left() + CELL_PAD, cell.top()),
-        Pos2::new(
-            (cell.right() - CELL_PAD).max(cell.left() + CELL_PAD),
-            cell.bottom(),
-        ),
+        Pos2::new(cell.right() - CELL_PAD, cell.bottom()),
     )
 }
 
@@ -1085,9 +1080,6 @@ fn paint_lanes(
     }
     for trace in &row.traces {
         let (start, end) = trace_ends(graph, trace.from_lane, trace.to_lane, dot, lane_width);
-        if start.distance(end) < 0.5 {
-            continue;
-        }
         painter.line_segment(
             [start, end],
             Stroke::new(LANE_STROKE, palette.graph_color(trace.color)),
@@ -1169,20 +1161,17 @@ struct Ribbon {
 }
 
 impl Ribbon {
-    /// `None` when the stroke is too short to light.
-    fn new(start: Pos2, end: Pos2) -> Option<Self> {
+    /// Every trace reaches a row edge, so it is at least half a row long.
+    fn new(start: Pos2, end: Pos2) -> Self {
         let delta = end - start;
         let length = delta.length();
-        if length < 0.5 {
-            return None;
-        }
         let tangent = delta / length;
-        Some(Self {
+        Self {
             start,
             delta,
             steps: (length / GLOW_SAMPLE).ceil().max(1.0) as usize,
             normal: Vec2::new(-tangent.y, tangent.x),
-        })
+        }
     }
 
     fn points(&self) -> impl Iterator<Item = Pos2> + '_ {
@@ -1260,14 +1249,12 @@ fn add_glow_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glo
         (GLOW_SHOULDER, GLOW_EDGE_SHARE),
         (GLOW_RADIUS, 0.0),
     ];
-    if let Some(ribbon) = Ribbon::new(start, end) {
-        ribbon.add(
-            mesh,
-            &STOPS,
-            |point| glow_alpha(glow.time, glow.origin + point.y),
-            |alpha, share| glow_color(color, glow_share(alpha, share)),
-        );
-    }
+    Ribbon::new(start, end).add(
+        mesh,
+        &STOPS,
+        |point| glow_alpha(glow.time, glow.origin + point.y),
+        |alpha, share| glow_color(color, glow_share(alpha, share)),
+    );
 }
 
 /// Ring outside the commit dot. `inner` is the opaque circle; `outer` is where
@@ -1321,9 +1308,8 @@ fn add_crest_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, gl
         (GLOW_CREST_RADIUS, 0.0),
     ];
     let lobe_at = |point: Pos2| crest_lobe(glow.time, glow.origin + point.y);
-    if let Some(ribbon) = Ribbon::new(start, end)
-        && ribbon.points().any(|point| lobe_at(point) > 0.02)
-    {
+    let ribbon = Ribbon::new(start, end);
+    if ribbon.points().any(|point| lobe_at(point) > 0.02) {
         ribbon.add(mesh, &STOPS, lobe_at, |lobe, share| {
             crest_color(color, lobe, share)
         });
@@ -1332,9 +1318,6 @@ fn add_crest_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, gl
 
 /// Soft spot on the commit dot, fading at `radius`.
 fn add_crest_disc(mesh: &mut Mesh, center: Pos2, radius: f32, color: Color32, lobe: f32) {
-    if radius < 0.5 {
-        return;
-    }
     let rings = [(0.0, 1.0), (0.55, 0.45), (1.0, 0.0)]
         .map(|(scale, share)| (scale, crest_color(color, lobe, share)));
     add_rings(mesh, center, radius, 12, rings);

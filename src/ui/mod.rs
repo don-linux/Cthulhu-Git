@@ -397,12 +397,13 @@ impl CthulhuApp {
         if disconnected {
             self.glance_scan = None;
         }
+        // `start_glance` drops the receiver of a list it replaces, so every
+        // message is about `glance_paths`.
         for msg in incoming {
             match msg {
-                Ok(msg) if self.glance_paths.contains(&msg.path) => {
+                Ok(msg) => {
                     self.glances.insert(msg.path, msg.glance);
                 }
-                Ok(_) => {}
                 Err(error) => self.glance_git_error = Some(error.to_string()),
             }
         }

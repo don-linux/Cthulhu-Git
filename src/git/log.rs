@@ -88,15 +88,13 @@ impl Person {
         email_key(&self.email)
     }
 
-    /// `email` first, then the aliases, without duplicates.
+    /// `email` first, then the aliases. `fold_with_recorded` adds an alias
+    /// only when its key is new, so no key repeats.
     pub fn emails(&self) -> Vec<String> {
-        // A commit's trailers can name the author with hundreds of thousands
-        // of addresses. Duplicates are found by hash, not by scanning the list.
-        let mut seen = HashSet::new();
         std::iter::once(&self.email)
             .chain(&self.aliases)
             .map(|email| email_key(email))
-            .filter(|key| !key.is_empty() && seen.insert(key.clone()))
+            .filter(|key| !key.is_empty())
             .collect()
     }
 }
@@ -764,7 +762,7 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
                 lines.push(DiffLine {
                     kind: DiffKind::Added,
                     old: None,
-                    new: (new_no > 0).then_some(new_no),
+                    new: Some(new_no),
                     text: line[1..].to_owned(),
                 });
                 new_no = new_no.saturating_add(1);
@@ -772,7 +770,7 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
             Some('-') => {
                 lines.push(DiffLine {
                     kind: DiffKind::Removed,
-                    old: (old_no > 0).then_some(old_no),
+                    old: Some(old_no),
                     new: None,
                     text: line[1..].to_owned(),
                 });
@@ -783,8 +781,8 @@ pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
             Some(' ') | None => {
                 lines.push(DiffLine {
                     kind: DiffKind::Context,
-                    old: (old_no > 0).then_some(old_no),
-                    new: (new_no > 0).then_some(new_no),
+                    old: Some(old_no),
+                    new: Some(new_no),
                     text: line.get(1..).unwrap_or_default().to_owned(),
                 });
                 old_no = old_no.saturating_add(1);

@@ -222,13 +222,8 @@ fn branch_name_is_switchable(name: &str) -> bool {
     if name.is_empty() || name == "@" {
         return false;
     }
-    if name.starts_with('/')
-        || name.ends_with('/')
-        || name.ends_with('.')
-        || name.contains("//")
-        || name.contains("..")
-        || name.contains("@{")
-    {
+    // A leading, trailing or doubled `/` leaves an empty component below.
+    if name.ends_with('.') || name.contains("..") || name.contains("@{") {
         return false;
     }
     if name.chars().any(ref_char_forbidden) {

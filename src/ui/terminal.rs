@@ -742,14 +742,14 @@ impl ShellSession {
         // alacritty exits the process if that ioctl fails. On a PTY master
         // neither Linux (`pty_resize`) nor macOS (`ttioctl_locked`) fails it,
         // for a zero size or after the slave hung up; other systems were not
-        // checked, so a child that is gone and a zero size are left alone.
-        // Compare cell pixels too, so a move between 1x and 2x still updates
-        // `ws_xpixel`.
+        // checked, so a child that is gone is left alone, and `window_size`
+        // never gives a zero size. Compare cell pixels too, so a move between
+        // 1x and 2x still updates `ws_xpixel`.
         if self.child_exited || !child_can_be_resized(self.pid) {
             return;
         }
         let size = window_size(metrics, pixels_per_point);
-        if !pty_size_is_safe(size) || same_window_size(self.size, size) {
+        if same_window_size(self.size, size) {
             return;
         }
         self.size = size;
@@ -780,24 +780,14 @@ fn window_size(metrics: &Metrics, pixels_per_point: f32) -> WindowSize {
     }
 }
 
+/// Rounded pixels. `as` saturates, and turns NaN into 0; [`clamp_cell_px`]
+/// raises a 0 to one pixel.
 fn px(points: f32) -> u16 {
-    // Rounded pixels, at least one, so a cell is never reported 0 pixels wide.
-    // `as u16` would turn NaN and infinities into 0.
-    if !points.is_finite() {
-        return 1;
-    }
-    let pixels = points.round();
-    if !pixels.is_finite() || pixels <= 1.0 {
-        1
-    } else if pixels >= f32::from(u16::MAX) {
-        u16::MAX
-    } else {
-        pixels as u16
-    }
+    points.round() as u16
 }
 
 /// `cols * cell_px` is stored in a `u16` by alacritty's `Winsize`. Clamp the
-/// product so it cannot wrap.
+/// product so it cannot wrap, and keep a cell at least one pixel wide.
 fn clamp_cell_px(cells: u16, cell_px: u16) -> u16 {
     let cells = u32::from(cells.max(1));
     let max_cell = u16::try_from(u32::from(u16::MAX) / cells).unwrap_or(1);
@@ -809,19 +799,6 @@ fn same_window_size(left: WindowSize, right: WindowSize) -> bool {
         && left.num_lines == right.num_lines
         && left.cell_width == right.cell_width
         && left.cell_height == right.cell_height
-}
-
-fn pty_size_is_safe(size: WindowSize) -> bool {
-    let cols = u32::from(size.num_cols);
-    let rows = u32::from(size.num_lines);
-    let width = u32::from(size.cell_width);
-    let height = u32::from(size.cell_height);
-    cols >= 1
-        && rows >= 1
-        && width >= 1
-        && height >= 1
-        && u16::try_from(cols * width).is_ok()
-        && u16::try_from(rows * height).is_ok()
 }
 
 fn child_can_be_resized(pid: u32) -> bool {
@@ -1143,15 +1120,13 @@ fn cell_holds_prompt(cell: &Cell) -> bool {
     !matches!(cell.bg, Color::Named(NamedColor::Background))
 }
 
-/// `filled[row]` is set when that screen row has prompt content.
+/// `filled[row]` is set when that screen row has prompt content, and
+/// `cursor_row` is one of those rows.
 ///
 /// The range always includes `cursor_row`. It walks up through filled rows
 /// and stops at the first blank. `max_lines` keeps the end nearest the cursor.
 fn prompt_rows(filled: &[bool], cursor_row: usize, max_lines: usize) -> Range<usize> {
-    if filled.is_empty() {
-        return 0..1;
-    }
-    let cursor = cursor_row.min(filled.len() - 1);
+    let cursor = cursor_row;
     let max_lines = max_lines.max(1);
     let mut start = cursor;
     while start > 0 && filled[start - 1] {
@@ -3005,6 +2980,22 @@ END
         }
     }
 
+    /// Every side at least one, and each product within alacritty's `u16`.
+    /// `resize` sends `window_size` as it is, and alacritty exits the process
+    /// if the resize fails.
+    fn fits_alacritty(size: WindowSize) -> bool {
+        let cols = u32::from(size.num_cols);
+        let rows = u32::from(size.num_lines);
+        let width = u32::from(size.cell_width);
+        let height = u32::from(size.cell_height);
+        cols >= 1
+            && rows >= 1
+            && width >= 1
+            && height >= 1
+            && u16::try_from(cols * width).is_ok()
+            && u16::try_from(rows * height).is_ok()
+    }
+
     #[test]
     fn window_size_never_reports_a_zero_grid() {
         let metrics = grid_metrics(80, 24, 8.0, 16.0);
@@ -3012,12 +3003,12 @@ END
             let size = window_size(&metrics, scale);
             assert!((1..=u16::MAX).contains(&size.num_cols), "cols at {scale}");
             assert!((1..=u16::MAX).contains(&size.num_lines), "rows at {scale}");
-            assert!(pty_size_is_safe(size), "unsafe size at {scale}: {size:?}");
+            assert!(fits_alacritty(size), "unsafe size at {scale}: {size:?}");
         }
 
         let huge = grid_metrics(1_000, 400, 1_000.0, 1_000.0);
         let size = window_size(&huge, 10.0);
-        assert!(pty_size_is_safe(size), "{size:?}");
+        assert!(fits_alacritty(size), "{size:?}");
         assert!(size.cell_width < 1_000, "cell width was not clamped");
     }
 

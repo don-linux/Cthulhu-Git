@@ -133,12 +133,12 @@ impl Lane {
     }
 }
 
+/// `next` is `None` for a [`Lane::Placeholder`], which holds its column open.
 struct BottomLane {
     next: Option<String>,
     color: usize,
     from: Option<usize>,
     continues_commit: bool,
-    placeholder: bool,
 }
 
 struct ExtraParent {
@@ -598,7 +598,6 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
                     color: commit_color,
                     from: Some(index),
                     continues_commit: true,
-                    placeholder: false,
                 });
             }
             for extra in &extras {
@@ -608,7 +607,6 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
                         color: extra.color,
                         from: None,
                         continues_commit: false,
-                        placeholder: false,
                     });
                 }
             }
@@ -618,7 +616,6 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
                 color: lane.color(),
                 from: None,
                 continues_commit: false,
-                placeholder: true,
             });
         } else if lane.next() == Some(commit.oid.as_str()) {
             merging_from.push(index);
@@ -628,7 +625,6 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
                 color: lane.color(),
                 from: Some(index),
                 continues_commit: false,
-                placeholder: false,
             });
         }
     }
@@ -636,7 +632,7 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
     let mut traces = Vec::new();
     let mut top_to_bottom = vec![None; top.len()];
     for (index, lane) in bottom.iter().enumerate() {
-        if lane.placeholder {
+        if lane.next.is_none() {
             continue;
         }
         if let Some(from) = lane.from {
@@ -701,11 +697,11 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
     *lanes = bottom
         .into_iter()
         .map(|lane| match lane.next {
-            Some(next) if !lane.placeholder => Lane::Waiting {
+            Some(next) => Lane::Waiting {
                 next,
                 color: lane.color,
             },
-            _ => Lane::Placeholder { color: lane.color },
+            None => Lane::Placeholder { color: lane.color },
         })
         .collect();
 

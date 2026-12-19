@@ -650,25 +650,17 @@ fn capture(
     loop {
         if exceeded.load(Ordering::Relaxed) {
             stop_group(pid, &mut child);
-            let _ = finish_reader(stdout_thread, READER_BUDGET);
-            let _ = finish_reader(stderr_thread, READER_BUDGET);
             return Err(output_limit(command_name));
         }
         match has_exited(&mut child) {
             Ok(true) => break,
             Ok(false) if started.elapsed() >= timeout => {
                 stop_group(pid, &mut child);
-                let _ = finish_reader(stdout_thread, READER_BUDGET);
-                let _ = finish_reader(stderr_thread, READER_BUDGET);
                 return Err(timed_out(command_name, timeout));
             }
             Ok(false) => thread::sleep(Duration::from_millis(5)),
             // The pid may no longer be git's. Do not signal it.
-            Err(error) => {
-                let _ = finish_reader(stdout_thread, READER_BUDGET);
-                let _ = finish_reader(stderr_thread, READER_BUDGET);
-                return Err(GitError::Spawn(error));
-            }
+            Err(error) => return Err(GitError::Spawn(error)),
         }
     }
 
@@ -792,10 +784,6 @@ fn recv_reader(pending: &PendingRead, budget: Duration) -> Option<CappedRead> {
         }),
         Err(_) => None,
     }
-}
-
-fn finish_reader(handle: thread::JoinHandle<CappedRead>, budget: Duration) -> Option<CappedRead> {
-    recv_reader(&pending_reader(handle), budget)
 }
 
 fn reader_abandoned() -> CappedRead {

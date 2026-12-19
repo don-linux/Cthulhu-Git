@@ -115,16 +115,11 @@ fn is_local_stamp(stamp: &[u8]) -> bool {
         })
 }
 
+/// `ahead\tbehind`. [`log::count`] takes digits only, so an empty count, a
+/// line break or a third field leaves the output unrecognized.
 fn parse_divergence(stdout: &[u8]) -> Option<Divergence> {
-    let record = log::trim_record_end(stdout);
-    if record.is_empty() || record.contains(&b'\n') || record.contains(&b'\r') {
-        return None;
-    }
-    let text = std::str::from_utf8(record).ok()?;
+    let text = std::str::from_utf8(log::trim_record_end(stdout)).ok()?;
     let (ahead, behind) = text.split_once('\t')?;
-    if ahead.is_empty() || behind.is_empty() || behind.contains('\t') {
-        return None;
-    }
     Some(Divergence {
         ahead: log::count(ahead)?,
         behind: log::count(behind)?,
