@@ -132,9 +132,10 @@ change, not in the test.
 - A fixture that runs git does not read the `~/.gitconfig`, the hooks or the
   inherited `GIT_*` variables of whoever runs the tests. Integration fixtures
   go through `tests/common/mod.rs` (`isolate`, `hermetic_git`); a repository
-  the window's own git opens sets its own `core.hooksPath`. What the client
-  must withstand from the user's config is tested by putting it in the
-  repository's config, which the client reads.
+  the window's own git opens sets its own `core.hooksPath` and
+  `core.attributesFile`. What the client must withstand from the user's
+  config is tested by putting it in the repository's config, which the
+  client reads.
 - Fixtures run on the declared minimum, git 2.15: `git init` plus
   `symbolic-ref HEAD`, never `init -b`, and `checkout`, never `switch`.
 - A script a test runs (a fake git or `gh`, a hook, a shell) is planted with

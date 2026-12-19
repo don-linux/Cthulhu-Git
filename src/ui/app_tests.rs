@@ -136,8 +136,14 @@ impl GitRepo {
         run_git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         // The window's own git reads the ~/.gitconfig of whoever runs the
         // tests. The repository's hooksPath wins over a global one, so that
-        // person's hooks never run here and a test's own hook does.
+        // person's hooks never run here and a test's own hook does. Its
+        // attributesFile, which names no file, wins too: theirs could mark
+        // every file binary, and a patch would show no lines.
         run_git(&root, &["config", "core.hooksPath", ".git/hooks"]);
+        run_git(
+            &root,
+            &["config", "core.attributesFile", ".git/no-attributes"],
+        );
         Self { _tmp: tmp, root }
     }
 

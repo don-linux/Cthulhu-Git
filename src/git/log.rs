@@ -926,6 +926,10 @@ mod tests {
             ("a real U+FFFD", "fffd-\u{FFFD}.txt".as_bytes(), None, 2),
         ];
         run(&["init", "-q"]);
+        // `file_diff` runs git with the HOME of whoever runs the tests. The
+        // repository's attributesFile, which names no file, wins over theirs,
+        // which could mark every file binary.
+        run(&["config", "core.attributesFile", ".git/no-attributes"]);
         for (_, name, ..) in cases {
             std::fs::write(dir.path().join(std::ffi::OsStr::from_bytes(name)), "hola\n")
                 .expect("write");
