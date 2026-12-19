@@ -30,14 +30,6 @@ pub struct FetchRequest {
 }
 
 impl FetchRequest {
-    pub fn remote(&self) -> &str {
-        &self.remote
-    }
-
-    pub fn refspec(&self) -> &str {
-        &self.refspec
-    }
-
     /// Argv after `git`. `--` keeps a strange remote from being read as an option.
     pub fn args(&self) -> [&str; 4] {
         ["fetch", "--", &self.remote, &self.refspec]
@@ -276,8 +268,6 @@ mod tests {
             ),
         ] {
             let request = fetch_request(remote, merge, tracking).expect(refspec);
-            assert_eq!(request.remote(), remote, "{refspec:?}");
-            assert_eq!(request.refspec(), refspec, "{refspec:?}");
             assert_eq!(
                 request.args(),
                 ["fetch", "--", remote, refspec],
@@ -297,7 +287,7 @@ mod tests {
         let ideographic = "refs/heads/idea\u{3000}1";
         let request = fetch_request("origin", ideographic, "refs/remotes/origin/idea\u{3000}1")
             .expect("ideographic space");
-        assert!(request.refspec().contains('\u{3000}'));
+        assert!(request.refspec.contains('\u{3000}'));
         for name in ["idea\u{00a0}1", "idea\u{2003}1", "idea\u{0085}1"] {
             assert!(
                 switch_request((2, 43, 0), name).is_some(),
