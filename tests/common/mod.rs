@@ -65,12 +65,6 @@ pub fn canonical(path: &Path) -> PathBuf {
         .unwrap_or_else(|error| panic!("canonicalize {}: {error}", path.display()))
 }
 
-/// Canonicalizes both paths, then compares them.
-#[track_caller]
-pub fn assert_same_path(actual: &Path, expected: &Path) {
-    assert_eq!(canonical(actual), canonical(expected));
-}
-
 /// Points `command` at empty config files under `scratch` and drops inherited
 /// `GIT_*` variables other than [`KEPT_GIT_VARS`].
 ///
@@ -124,14 +118,6 @@ pub fn isolate(command: &mut Command, scratch: &Path) {
             "-c",
         ])
         .arg(hooks_arg);
-}
-
-/// [`init_main`] in a new `repo` folder under `scratch`.
-pub fn init_repo(git: &Path, scratch: &Path) -> PathBuf {
-    let root = scratch.join("repo");
-    fs::create_dir_all(&root).unwrap_or_else(|error| panic!("repo dir: {error}"));
-    init_main(git, scratch, &root, &["init"]);
-    root
 }
 
 /// `git init`, with the options in `init`, in `cwd` through [`isolate`]; then
