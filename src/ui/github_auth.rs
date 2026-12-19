@@ -3,12 +3,13 @@
 //! Keychain reads and writes, `gh auth token` and the `GET /user` check all
 //! run on a worker thread: each can block, and a keychain may show a prompt.
 
+use std::ffi::OsString;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::github::{
-    self, ApiError, GitHubUser, RateLimit, Token, TokenStoreError, UreqTransport,
+    self, ApiError, GitHubUser, Keychain, RateLimit, Token, TokenError, Transport,
 };
 use eframe::egui::{Context, Id, TextEdit};
 use zeroize::Zeroize;
@@ -18,13 +19,19 @@ pub fn token_field_id() -> Id {
     Id::unique("settings-github-token")
 }
 
-/// Where the token in use lives.
+/// Where the token lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stored {
     None,
+    /// The settings say the keychain holds one, and it has not given it: the
+    /// read is running, or it failed.
+    Unread,
     Keychain,
-    /// No keychain could take it: it is forgotten when the app closes.
-    Session,
+    /// No keychain could take it: it is forgotten when the app closes. `older`
+    /// when the keychain may still hold one that was saved before.
+    Session {
+        older: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,14 +41,15 @@ pub enum Notice {
 }
 
 enum Outcome {
-    Loaded(Result<Option<Token>, TokenStoreError>),
-    Saved(Token, Result<(), TokenStoreError>),
+    Loaded(Result<Option<Token>, TokenError>),
+    Saved(Token, Result<(), TokenError>),
     /// Kept for this session. The settings cannot be written, so the flag
     /// that would send the next launch to the keychain is lost.
     Kept(Token),
-    Removed(Result<(), TokenStoreError>),
+    /// `None` when the keychain was not asked.
+    Removed(Option<Result<(), TokenError>>),
     Verified(Result<(GitHubUser, RateLimit), ApiError>),
-    Imported(Result<Token, String>),
+    Imported(Result<Token, TokenError>),
 }
 
 /// What the app must do after [`GitHubAuth::poll`].
@@ -62,10 +70,24 @@ pub struct GitHubAuth {
     user: Option<String>,
     rate: Option<RateLimit>,
     task: Option<Receiver<Outcome>>,
+    /// Verify goes through it.
+    transport: Arc<dyn Transport>,
+    env: Arc<Env>,
+    keychain: Arc<Keychain>,
 }
 
-impl Default for GitHubAuth {
-    fn default() -> Self {
+/// Reads `GH_TOKEN` and `GITHUB_TOKEN`, and the variables that say where
+/// Import looks for `gh`. Import reads them on its worker thread.
+type Env = dyn Fn(&str) -> Option<OsString> + Send + Sync;
+
+impl GitHubAuth {
+    /// The app passes `UreqTransport`, a call to `std::env::var_os` and the
+    /// system keychain.
+    pub fn new(
+        transport: Arc<dyn Transport>,
+        env: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
+        keychain: Keychain,
+    ) -> Self {
         Self {
             token: None,
             stored: Stored::None,
@@ -74,11 +96,12 @@ impl Default for GitHubAuth {
             user: None,
             rate: None,
             task: None,
+            transport,
+            env: Arc::new(env),
+            keychain: Arc::new(keychain),
         }
     }
-}
 
-impl GitHubAuth {
     pub fn stored(&self) -> Stored {
         self.stored
     }
@@ -115,7 +138,9 @@ impl GitHubAuth {
 
     /// Reads the token saved by an earlier session.
     pub fn load(&mut self, ctx: &Context) {
-        self.run(ctx, || Outcome::Loaded(github::load_token()));
+        self.stored = Stored::Unread;
+        let keychain = Arc::clone(&self.keychain);
+        self.run(ctx, move || Outcome::Loaded(keychain.load()));
     }
 
     /// Saves the pasted token. Something that cannot be a token is refused
@@ -135,19 +160,28 @@ impl GitHubAuth {
             self.run(ctx, move || Outcome::Kept(token));
             return;
         }
+        let keychain = Arc::clone(&self.keychain);
         self.run(ctx, move || {
-            let result = github::save_token(&token);
+            let result = keychain.save(&token);
             Outcome::Saved(token, result)
         });
     }
 
+    /// A token kept for this session only is dropped without asking the
+    /// keychain: none was written there, and what an earlier session saved
+    /// may be unknown, when the settings could not be read.
     pub fn remove(&mut self, ctx: &Context) {
         self.forget_draft(ctx);
-        self.run(ctx, || Outcome::Removed(github::delete_token()));
+        let session_only = self.stored == (Stored::Session { older: false });
+        let keychain = Arc::clone(&self.keychain);
+        self.run(ctx, move || {
+            Outcome::Removed((!session_only).then(|| keychain.delete()))
+        });
     }
 
-    /// Drops the typed text, its allocation, and the field's undo history,
-    /// where egui keeps earlier versions of the text.
+    /// Wipes the typed text in place, then drops the field's undo history,
+    /// where egui keeps earlier versions of the text. Buffers the field left
+    /// behind as it grew are not reached.
     fn forget_draft(&mut self, ctx: &Context) {
         // Overwrite the bytes, then drop the length. Replacing the `String`
         // frees the allocation with the token still in it.
@@ -163,33 +197,42 @@ impl GitHubAuth {
             return;
         };
         self.notice = Some(Notice::Info("Checking the token with GitHub…".to_owned()));
+        let transport = Arc::clone(&self.transport);
         self.run(ctx, move || {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_secs())
-                .unwrap_or(0);
-            Outcome::Verified(github::authenticated_user(
-                &UreqTransport::default(),
-                &token,
-                now,
-            ))
+            let now = super::now_unix();
+            Outcome::Verified(github::authenticated_user(&*transport, &token, now))
         });
     }
 
     pub fn import_gh(&mut self, ctx: &Context) {
         self.notice = Some(Notice::Info("Asking GitHub CLI…".to_owned()));
-        self.run(ctx, || Outcome::Imported(github::gh_cli_token()));
+        let env = Arc::clone(&self.env);
+        self.run(ctx, move || Outcome::Imported(github::gh_cli_token(&*env)));
+    }
+
+    /// Whether `GH_TOKEN` or `GITHUB_TOKEN` holds a token, for the button.
+    pub fn has_env_token(&self) -> bool {
+        github::token_from_env(&*self.env).is_some()
     }
 
     /// Fills the field from `GH_TOKEN` or `GITHUB_TOKEN`. Saving stays the
     /// user's choice.
     pub fn use_env(&mut self) {
-        if let Some((name, token)) = github::token_from_env() {
-            self.draft = token.expose().to_owned();
+        if let Some((name, token)) = github::token_from_env(&*self.env) {
+            self.fill_draft(&token);
             self.notice = Some(Notice::Info(format!(
                 "Filled from {name}. Press Save to keep it."
             )));
         }
+    }
+
+    /// Puts `token` in the field. The old text is wiped first and room is made
+    /// before the copy, so no buffer that held part of the token is freed
+    /// unwiped.
+    fn fill_draft(&mut self, token: &Token) {
+        self.draft.zeroize();
+        self.draft.reserve(token.expose().len());
+        self.draft.push_str(token.expose());
     }
 
     pub fn poll(&mut self, ctx: &Context) -> Vec<Change> {
@@ -216,6 +259,7 @@ impl GitHubAuth {
                 changes.push(Change::Token(Some(token)));
             }
             Outcome::Loaded(Ok(None)) => {
+                self.stored = Stored::None;
                 self.notice = Some(Notice::Info(
                     "The saved token is no longer in the keychain.".to_owned(),
                 ));
@@ -242,7 +286,7 @@ impl GitHubAuth {
                     // is not, even after a timeout: the keychain worker puts
                     // the previous value back if the write lands late.
                     Err(error) => {
-                        self.stored = Stored::Session;
+                        self.stored = self.for_this_session();
                         self.notice = Some(Notice::Error(format!(
                             "{error} The token is used until Cthulhu Git closes, and is not saved."
                         )));
@@ -253,7 +297,7 @@ impl GitHubAuth {
                 self.token = Some(token.clone());
                 self.user = None;
                 self.rate = None;
-                self.stored = Stored::Session;
+                self.stored = self.for_this_session();
                 changes.push(Change::Token(Some(token)));
                 self.notice = Some(Notice::Error(
                     "The settings could not be read at startup, so the token is used until \
@@ -267,14 +311,21 @@ impl GitHubAuth {
                 self.rate = None;
                 changes.push(Change::Token(None));
                 match result {
-                    Ok(()) => {
+                    Some(Ok(())) => {
                         self.stored = Stored::None;
                         changes.push(Change::InKeychain(false));
                         self.notice = Some(Notice::Info("The token was removed.".to_owned()));
                     }
-                    // The secret is still in the keychain. Clearing the flag
-                    // would make the next launch skip it.
-                    Err(error) => {
+                    // Only this session had it. The flag is left alone: it
+                    // may point to a token an earlier session saved.
+                    None => {
+                        self.stored = Stored::None;
+                        self.notice = Some(Notice::Info("The token was removed.".to_owned()));
+                    }
+                    // The secret may still be in the keychain, or a delete
+                    // that timed out may remove it later. Keeping the flag
+                    // lets the next launch find out.
+                    Some(Err(error)) => {
                         self.stored = Stored::Keychain;
                         self.notice = Some(Notice::Error(format!(
                             "The token is no longer used, but the keychain could not delete it. {error}"
@@ -297,92 +348,461 @@ impl GitHubAuth {
                 }));
             }
             Outcome::Imported(Ok(token)) => {
-                self.draft = token.expose().to_owned();
+                self.fill_draft(&token);
                 self.notice = Some(Notice::Info(
                     "Filled from GitHub CLI. Press Save to keep it.".to_owned(),
                 ));
             }
-            Outcome::Imported(Err(message)) => {
-                self.notice = Some(Notice::Error(message));
+            Outcome::Imported(Err(error)) => {
+                self.notice = Some(Notice::Error(error.to_string()));
             }
         }
         changes
     }
+
+    fn for_this_session(&self) -> Stored {
+        Stored::Session {
+            older: !matches!(self.stored, Stored::None | Stored::Session { older: false }),
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use eframe::egui::Context;
+pub(crate) mod tests {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
-    #[test]
-    fn forget_draft_wipes_the_typed_token() {
-        let ctx = Context::default();
-        let mut auth = GitHubAuth {
-            draft: "ghp_abcdefghijklmnopqrstuvwxyz".to_owned(),
-            ..GitHubAuth::default()
-        };
-        let capacity = auth.draft.capacity();
-        auth.forget_draft(&ctx);
-        assert!(auth.draft.is_empty());
-        assert!(
-            auth.draft.capacity() >= capacity,
-            "the allocation was freed with the token still in it"
-        );
+    use super::*;
+    use crate::ui::avatars::Offline;
+    use cthulhu_git::github::{HttpError, HttpResponse, SecretStore};
+    use eframe::egui::Context;
+    use zeroize::Zeroizing;
+
+    const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz";
+
+    /// The keychain of the interface tests: a value in memory, never the
+    /// user's keychain.
+    pub(crate) fn memory_keychain() -> Keychain {
+        #[derive(Default)]
+        struct Memory(Option<String>);
+        impl SecretStore for Memory {
+            fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
+                Ok(self.0.clone().map(Zeroizing::new))
+            }
+            fn set(&mut self, secret: &str) -> Result<(), TokenError> {
+                self.0 = Some(secret.to_owned());
+                Ok(())
+            }
+            fn delete(&mut self) -> Result<(), TokenError> {
+                self.0 = None;
+                Ok(())
+            }
+        }
+        Keychain::new(Memory::default())
     }
 
+    /// A keychain with fixed answers to a read and to a delete.
+    pub(crate) fn keychain_that_answers(
+        read: Result<Option<&'static str>, TokenError>,
+        delete: Result<(), TokenError>,
+    ) -> Keychain {
+        struct Fixed(
+            Result<Option<&'static str>, TokenError>,
+            Result<(), TokenError>,
+        );
+        impl SecretStore for Fixed {
+            fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
+                let token = self.0.clone()?;
+                Ok(token.map(|token| Zeroizing::new(token.to_owned())))
+            }
+            fn set(&mut self, _: &str) -> Result<(), TokenError> {
+                Ok(())
+            }
+            fn delete(&mut self) -> Result<(), TokenError> {
+                self.1.clone()
+            }
+        }
+        Keychain::new(Fixed(read, delete))
+    }
+
+    pub(crate) fn offline() -> GitHubAuth {
+        GitHubAuth::new(Arc::new(Offline), |_| None, memory_keychain())
+    }
+
+    /// Answers every request as `GET /user` for Ada, and records each URL
+    /// with the `Authorization` header it carried.
+    #[derive(Default)]
+    struct UserEndpoint {
+        requests: Mutex<Vec<(String, Option<String>)>>,
+    }
+
+    impl Transport for UserEndpoint {
+        fn get_once(
+            &self,
+            url: &str,
+            headers: &[(&str, String)],
+        ) -> Result<HttpResponse, HttpError> {
+            let authorization = headers
+                .iter()
+                .find(|(name, _)| *name == "Authorization")
+                .map(|(_, value)| value.clone());
+            self.requests
+                .lock()
+                .expect("requests")
+                .push((url.to_owned(), authorization));
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![
+                    ("x-ratelimit-limit".to_owned(), "5000".to_owned()),
+                    ("x-ratelimit-remaining".to_owned(), "4999".to_owned()),
+                ],
+                body: br#"{"login":"ada"}"#.to_vec(),
+            })
+        }
+    }
+
+    /// The token reaches only `api.github.com`, and Save checks it once. The
+    /// page then names the account and the requests it has left.
     #[test]
-    fn a_failed_delete_does_not_clear_the_keychain_flag() {
+    fn a_saved_token_is_verified_once_against_the_user_endpoint() {
         let ctx = Context::default();
+        let api = Arc::new(UserEndpoint::default());
         let (sender, receiver) = mpsc::channel();
         sender
-            .send(Outcome::Removed(Err(TokenStoreError::Locked(
-                "locked".to_owned(),
-            ))))
+            .send(Outcome::Saved(Token::new(TOKEN), Ok(())))
             .expect("send");
         let mut auth = GitHubAuth {
-            token: Some(Token::new("ghp_abcdefghijklmnopqrstuvwxyz")),
-            stored: Stored::Keychain,
             task: Some(receiver),
-            ..GitHubAuth::default()
+            ..GitHubAuth::new(
+                Arc::clone(&api) as Arc<dyn Transport>,
+                |_| None,
+                memory_keychain(),
+            )
         };
         let changes = auth.poll(&ctx);
-        assert!(
-            changes
-                .iter()
-                .any(|change| matches!(change, Change::Token(None)))
+        assert!(changes.contains(&Change::InKeychain(true)), "{changes:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while auth.busy() && Instant::now() < deadline {
+            auth.poll(&ctx);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(auth.user(), Some("ada"), "notice {:?}", auth.notice());
+        assert_eq!(
+            auth.rate().map(|rate| (rate.remaining, rate.limit)),
+            Some((Some(4999), Some(5000)))
         );
-        assert!(
-            !changes
-                .iter()
-                .any(|change| matches!(change, Change::InKeychain(false))),
-            "a failed delete must leave github_token_in_keyring set, got {changes:?}"
+        assert_eq!(
+            *api.requests.lock().expect("requests"),
+            [(
+                "https://api.github.com/user".to_owned(),
+                Some(format!("Bearer {TOKEN}"))
+            )]
         );
-        assert!(matches!(auth.notice, Some(Notice::Error(_))));
     }
 
-    /// A save that timed out is not kept either: the keychain worker puts the
-    /// previous value back if the write lands late.
+    /// The button reads GitHub CLI's names, `GH_TOKEN` first, and offers
+    /// only a value that is a token. Saving stays the user's choice.
     #[test]
-    fn a_failed_save_says_the_token_is_not_saved_and_keeps_the_flag() {
+    fn the_token_from_the_environment_fills_the_field() {
+        type Env = fn(&str) -> Option<OsString>;
+        let rows: [(&str, Env, Option<&str>); 5] = [
+            ("nothing set", |_| None, None),
+            (
+                "GH_TOKEN",
+                |name| (name == "GH_TOKEN").then(|| TOKEN.into()),
+                Some("GH_TOKEN"),
+            ),
+            (
+                "GITHUB_TOKEN",
+                |name| (name == "GITHUB_TOKEN").then(|| TOKEN.into()),
+                Some("GITHUB_TOKEN"),
+            ),
+            (
+                "both: GH_TOKEN wins",
+                |name| {
+                    Some(
+                        if name == "GH_TOKEN" {
+                            TOKEN
+                        } else {
+                            "ghp_zyxwvutsrqponmlkjihgfedcba"
+                        }
+                        .into(),
+                    )
+                },
+                Some("GH_TOKEN"),
+            ),
+            (
+                "a value that is not a token",
+                |_| Some("hunter2".into()),
+                None,
+            ),
+        ];
+        for (case, env, from) in rows {
+            let mut auth = GitHubAuth::new(Arc::new(Offline), env, memory_keychain());
+            assert_eq!(auth.has_env_token(), from.is_some(), "{case:?}");
+            auth.use_env();
+            assert_eq!(auth.draft, from.map_or("", |_| TOKEN), "{case:?}");
+            let notice = from
+                .map(|name| Notice::Info(format!("Filled from {name}. Press Save to keep it.")));
+            assert_eq!(auth.notice(), notice.as_ref(), "{case:?}");
+            assert!(
+                auth.user().is_none(),
+                "{case:?}: nothing is saved or checked"
+            );
+        }
+    }
+
+    /// Only a delete that worked clears `github_token_in_keyring`: after a
+    /// failed one the next launch checks the keychain again.
+    #[test]
+    fn a_delete_clears_the_keychain_flag_only_when_it_worked() {
         let ctx = Context::default();
-        for error in [
-            TokenStoreError::Locked("the keychain did not answer in time".to_owned()),
-            TokenStoreError::Locked("the collection is locked".to_owned()),
-            TokenStoreError::Failed("refused".to_owned()),
-            TokenStoreError::Unavailable("no keychain".to_owned()),
+        let locked = TokenError::Locked("locked".to_owned());
+        let unavailable = TokenError::Unavailable("no store".to_owned());
+        let removed = Notice::Info("The token was removed.".to_owned());
+        let kept = |error: &TokenError| {
+            Notice::Error(format!(
+                "The token is no longer used, but the keychain could not delete it. {error}"
+            ))
+        };
+        // (case, where the token was, keychain answer, where it is left, notice)
+        let rows = [
+            (
+                "deleted",
+                Stored::Keychain,
+                Some(Ok(())),
+                Stored::None,
+                removed.clone(),
+            ),
+            (
+                "locked",
+                Stored::Keychain,
+                Some(Err(locked.clone())),
+                Stored::Keychain,
+                kept(&locked),
+            ),
+            (
+                "saved before, and the keychain is gone",
+                Stored::Keychain,
+                Some(Err(unavailable.clone())),
+                Stored::Keychain,
+                kept(&unavailable),
+            ),
+            (
+                "kept for this session only: the keychain is not asked",
+                Stored::Session { older: false },
+                None,
+                Stored::None,
+                removed,
+            ),
+            (
+                "not saved, over one that was",
+                Stored::Session { older: true },
+                Some(Err(unavailable.clone())),
+                Stored::Keychain,
+                kept(&unavailable),
+            ),
+        ];
+        for (case, before, result, stored, notice) in rows {
+            let deleted = matches!(result, Some(Ok(())));
+            let (sender, receiver) = mpsc::channel();
+            sender.send(Outcome::Removed(result)).expect("send");
+            let mut auth = GitHubAuth {
+                token: Some(Token::new(TOKEN)),
+                stored: before,
+                task: Some(receiver),
+                ..offline()
+            };
+            let changes = auth.poll(&ctx);
+            assert!(!auth.has_token(), "{case:?}");
+            assert!(
+                changes.contains(&Change::Token(None)),
+                "{case:?}: {changes:?}"
+            );
+            assert_eq!(
+                changes.contains(&Change::InKeychain(false)),
+                deleted,
+                "{case:?}: {changes:?}"
+            );
+            assert_eq!(auth.stored(), stored, "{case:?}");
+            assert_eq!(auth.notice(), Some(&notice), "{case:?}");
+        }
+    }
+
+    /// A token kept for this session only was never written to the keychain,
+    /// and with settings that could not be read, nobody knows what an
+    /// earlier session saved there: removing it leaves the keychain alone.
+    #[test]
+    fn removing_a_token_kept_for_this_session_leaves_the_saved_one() {
+        const SAVED: &str = "ghp_savedbyanearliersessionXXXXXXXXXXXXX";
+        let ctx = Context::default();
+        let keychain = Arc::new(memory_keychain());
+        keychain
+            .save(&Token::new(SAVED))
+            .expect("an earlier session saved it");
+        let mut auth = GitHubAuth {
+            token: Some(Token::new(TOKEN)),
+            stored: Stored::Session { older: false },
+            keychain: Arc::clone(&keychain),
+            ..offline()
+        };
+        auth.remove(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut changes = Vec::new();
+        while auth.busy() && Instant::now() < deadline {
+            changes.extend(auth.poll(&ctx));
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!auth.has_token());
+        assert_eq!(auth.stored(), Stored::None);
+        assert!(!changes.contains(&Change::InKeychain(false)), "{changes:?}");
+        let kept = keychain.load().expect("load").expect("the saved token");
+        assert_eq!(kept.expose(), SAVED);
+    }
+
+    /// A keychain that does not answer is not an empty one, and neither is
+    /// one holding something that is not a token, such as a value another
+    /// program wrote. (what it answers, where the token is after the read)
+    #[test]
+    fn a_saved_token_the_keychain_does_not_give_is_unread() {
+        let ctx = Context::default();
+        for case @ (answer, stored) in &[
+            (Ok(Some(TOKEN)), Stored::Keychain),
+            (Ok(None), Stored::None),
+            (Err(TokenError::Locked("locked".to_owned())), Stored::Unread),
+            (Ok(Some("not a token")), Stored::Unread),
         ] {
+            let keychain = keychain_that_answers(answer.clone(), Ok(()));
+            let mut auth = GitHubAuth::new(Arc::new(Offline), |_| None, keychain);
+            auth.load(&ctx);
+            assert_eq!(auth.stored(), Stored::Unread, "{case:?}: while it reads");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while auth.busy() && Instant::now() < deadline {
+                auth.poll(&ctx);
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(auth.stored(), *stored, "{case:?}: {:?}", auth.notice());
+        }
+    }
+
+    /// A token check that fails says why, and names no account.
+    #[test]
+    fn a_failed_check_says_why() {
+        let ctx = Context::default();
+        let cases = [
+            (
+                ApiError::Unauthorized,
+                "GitHub rejected this token. It may be expired or revoked.",
+            ),
+            (
+                ApiError::RateLimited { until: None },
+                "Could not check the token: GitHub's rate limit was reached.",
+            ),
+            (
+                ApiError::Status(502),
+                "Could not check the token: GitHub answered 502.",
+            ),
+            (
+                ApiError::Forbidden,
+                "Could not check the token: GitHub refused the request.",
+            ),
+            (
+                ApiError::Malformed,
+                "Could not check the token: GitHub sent an unexpected answer.",
+            ),
+            // A 404, 409 or 422 from the token check names no repository and
+            // no commit.
+            (
+                ApiError::NotFound,
+                "Could not check the token: GitHub did not find what was asked for.",
+            ),
+            (
+                ApiError::UnknownCommit,
+                "Could not check the token: GitHub could not process the request.",
+            ),
+            (
+                ApiError::Http(github::HttpError::TimedOut),
+                "Could not check the token: the request timed out.",
+            ),
+            (
+                ApiError::Http(github::HttpError::TooManyRedirects),
+                "Could not check the token: too many redirects.",
+            ),
+            (
+                ApiError::Http(github::HttpError::Connect),
+                "Could not check the token: could not connect.",
+            ),
+            (
+                ApiError::Http(github::HttpError::Tls("bad certificate".to_owned())),
+                "Could not check the token: the TLS handshake failed: bad certificate.",
+            ),
+            (
+                ApiError::Http(github::HttpError::TooLarge),
+                "Could not check the token: the response is larger than the limit.",
+            ),
+            (
+                ApiError::Http(github::HttpError::Transport(
+                    "redirect without a location".to_owned(),
+                )),
+                "Could not check the token: redirect without a location.",
+            ),
+        ];
+        for case @ (error, shown) in &cases {
             let (sender, receiver) = mpsc::channel();
             sender
-                .send(Outcome::Saved(
-                    Token::new("ghp_abcdefghijklmnopqrstuvwxyz"),
-                    Err(error.clone()),
-                ))
+                .send(Outcome::Verified(Err(error.clone())))
                 .expect("send");
             let mut auth = GitHubAuth {
                 task: Some(receiver),
-                stored: Stored::Keychain,
-                ..GitHubAuth::default()
+                ..offline()
+            };
+            auth.poll(&ctx);
+            assert_eq!(
+                auth.notice(),
+                Some(&Notice::Error((*shown).to_owned())),
+                "{case:?}"
+            );
+            assert_eq!(auth.user(), None, "{case:?}");
+        }
+    }
+
+    /// A failed save, a timed-out one too, says the token is not saved and
+    /// leaves the keychain flag alone: the keychain worker puts the previous
+    /// value back if the write lands late. One saved before is not forgotten.
+    #[test]
+    fn a_failed_save_says_the_token_is_not_saved_and_keeps_the_flag() {
+        let ctx = Context::default();
+        let unavailable = || TokenError::Unavailable("no keychain".to_owned());
+        let older = |older| Stored::Session { older };
+        // (why the save failed, where the token was, whether one saved before
+        // may still be in the keychain)
+        for (error, before, kept) in [
+            (
+                TokenError::Locked("the keychain did not answer in time".to_owned()),
+                Stored::Keychain,
+                true,
+            ),
+            (
+                TokenError::Locked("the collection is locked".to_owned()),
+                older(true),
+                true,
+            ),
+            (
+                TokenError::Failed("refused".to_owned()),
+                Stored::None,
+                false,
+            ),
+            (unavailable(), Stored::Unread, true),
+            (unavailable(), older(false), false),
+        ] {
+            let (sender, receiver) = mpsc::channel();
+            sender
+                .send(Outcome::Saved(Token::new(TOKEN), Err(error.clone())))
+                .expect("send");
+            let mut auth = GitHubAuth {
+                task: Some(receiver),
+                stored: before,
+                ..offline()
             };
             let changes = auth.poll(&ctx);
             let Some(Notice::Error(notice)) = auth.notice() else {
@@ -392,7 +812,7 @@ mod tests {
                 );
             };
             assert!(notice.contains("not saved"), "{error:?}: {notice}");
-            assert!(matches!(auth.stored(), Stored::Session), "{error:?}");
+            assert_eq!(auth.stored(), older(kept), "{error:?} after {before:?}");
             assert!(
                 changes
                     .iter()
@@ -412,8 +832,8 @@ mod tests {
     fn an_unreadable_settings_file_does_not_claim_the_keychain() {
         let ctx = Context::default();
         let mut auth = GitHubAuth {
-            draft: "ghp_abcdefghijklmnopqrstuvwxyz".to_owned(),
-            ..GitHubAuth::default()
+            draft: TOKEN.to_owned(),
+            ..offline()
         };
         auth.save_draft(&ctx, false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -422,11 +842,7 @@ mod tests {
             changes = auth.poll(&ctx);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(
-            matches!(auth.stored(), Stored::Session),
-            "stored {:?}",
-            auth.stored()
-        );
+        assert_eq!(auth.stored(), Stored::Session { older: false });
         let Some(Notice::Error(text)) = auth.notice() else {
             panic!("expected an error notice, got {:?}", auth.notice());
         };

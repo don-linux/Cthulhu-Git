@@ -1,34 +1,35 @@
 //! Settings screen. It replaces the whole window, including the repository
-//! bottom bar. Back and Home sit at the left of the top bar, and the title
-//! at the right. Pages are listed on the left; the chosen page is a centered
-//! column on the right. Both columns scroll.
+//! bottom bar. Back, Home and the folder button sit at the left of the top
+//! bar, and the title at the right. Pages are listed on the left; the chosen
+//! page is a centered column on the right. Both columns scroll.
 //!
 //! Appearance chooses the interface typeface. Terminal chooses the typeface
 //! of the terminal only. Both lists are the faces compiled into the app.
 //!
-//! The Terminal page draws the shell prompt in the chosen font. That shell
-//! ignores pointer and keyboard, and it is not the repository terminal.
+//! With a repository open, the Terminal page draws the shell prompt in the
+//! chosen font. That shell ignores pointer and keyboard, and it is not the
+//! repository terminal.
 //!
 //! The History page turns author avatars on or off. The GitHub Auth page
 //! holds the optional read-only token.
 
+use std::cmp::Reverse;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use cthulhu_git::github::{ApiStatus, TOKEN_TEMPLATE_URL};
+use cthulhu_git::github::{ApiStatus, RateLimit, TOKEN_TEMPLATE_URL};
 use cthulhu_git::settings::{HistoryColumns, sanitize_font_name};
 use eframe::egui::{
     self, Align, Button, Color32, CursorIcon, FontId, Frame, Id, Key, Label, Layout, Margin,
     RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
 
-use super::Action;
 use super::fonts::{self, Face};
 use super::github_auth::{GitHubAuth, Notice, Stored, token_field_id};
 use super::icons::{self, Icon};
 use super::terminal::{self, Terminal};
 use super::theme::{self, Palette};
 use super::widgets;
+use super::{Action, SyncKind};
 
 const NAV_WIDTH: f32 = 260.0;
 const PAGE_WIDTH: f32 = 780.0;
@@ -68,9 +69,15 @@ pub struct SettingsView {
     pub api_status: ApiStatus,
     /// A folder dialog or a repository open is already in progress.
     pub busy: bool,
-    /// The settings file was read. When it was not, a token cannot be flagged
-    /// for the next launch.
-    pub settings_writable: bool,
+    /// A sync running against the repository underneath.
+    pub syncing: Option<SyncKind>,
+    /// Why the settings file was not read at startup. Every page says it,
+    /// since nothing changed here is saved, and a token cannot be flagged for
+    /// the next launch.
+    pub settings_unread: Option<String>,
+    /// The window's last error. A change made here can be the one that could
+    /// not be saved.
+    pub error: Option<String>,
     pub about: AboutInfo,
 }
 
@@ -102,7 +109,7 @@ impl AboutInfo {
     /// One block for a bug report. The repository URL is included as stored.
     pub fn copy_text(&self) -> String {
         format!(
-            "Cthulhu-Git {version}\nVersion date: {date}\nCommit: {commit}\nLicense: {license}\nGit: {git}\n{repository}",
+            "Cthulhu Git {version}\nVersion date: {date}\nCommit: {commit}\nLicense: {license}\nGit: {git}\n{repository}",
             version = self.version,
             date = self.version_date,
             commit = self.commit,
@@ -134,33 +141,17 @@ pub fn show(
         .unwrap_or(Page::Appearance);
 
     egui::Panel::top("settings-top-bar")
-        .frame(bar_frame(&palette))
+        .frame(widgets::bar_frame(&palette))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 if icons::icon_button(ui, Icon::ArrowLeft, palette.text, "Back").clicked() {
                     actions.push(Action::CloseSettings);
                 }
-                if icons::icon_button(ui, Icon::House, palette.text, "Open another repository")
-                    .clicked()
-                {
-                    actions.push(Action::Home);
-                }
-                let folder_tint = if view_state.busy {
-                    palette.text_muted
-                } else {
-                    palette.text
-                };
-                if icons::icon_button_enabled(
+                actions.extend(widgets::home_and_folder(
                     ui,
-                    Icon::Folder,
-                    folder_tint,
-                    "Open a folder",
-                    !view_state.busy,
-                )
-                .clicked()
-                {
-                    actions.push(Action::Browse);
-                }
+                    view_state.syncing,
+                    view_state.busy,
+                ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new("Settings")
@@ -212,38 +203,48 @@ pub fn show(
             .id_salt("settings-page")
             .auto_shrink(false)
             .show(ui, |ui| {
-                page_column(ui, |ui| match page {
-                    Page::Appearance => {
-                        appearance_page(ui, &palette, ui_font, &mut actions);
+                page_column(ui, |ui| {
+                    for message in [&view_state.settings_unread, &view_state.error]
+                        .into_iter()
+                        .flatten()
+                    {
+                        ui.add_space(PAGE_TOP);
+                        widgets::error_banner(ui, message);
                     }
-                    Page::Terminal => {
-                        terminal_page(ui, &palette, terminal_font, &mut actions);
-                        if let Some(cwd) = cwd {
-                            section(ui, |ui| {
-                                centered_text(
-                                    ui,
-                                    RichText::new("Terminal Live Preview")
-                                        .size(SUBTITLE_SIZE)
-                                        .color(palette.text_muted),
-                                );
-                                shell_preview(ui, &palette, preview, cwd);
-                            });
+                    match page {
+                        Page::Appearance => {
+                            appearance_page(ui, &palette, ui_font, &mut actions);
                         }
+                        Page::Terminal => {
+                            terminal_page(ui, &palette, terminal_font, &mut actions);
+                            if let Some(cwd) = cwd {
+                                section(ui, |ui| {
+                                    centered_text(
+                                        ui,
+                                        RichText::new("Terminal Live Preview")
+                                            .size(SUBTITLE_SIZE)
+                                            .color(palette.text_muted),
+                                    );
+                                    shell_preview(ui, &palette, preview, cwd);
+                                });
+                            }
+                        }
+                        Page::History => {
+                            history_page(ui, &palette, view_state.author_avatars, &mut actions);
+                        }
+                        Page::GitHubAuth => {
+                            github_page(
+                                ui,
+                                &palette,
+                                github,
+                                &view_state.api_status,
+                                view_state.settings_unread.is_none(),
+                            );
+                        }
+                        Page::About => about_page(ui, &palette, &view_state.about),
                     }
-                    Page::History => {
-                        history_page(ui, &palette, view_state.author_avatars, &mut actions);
-                    }
-                    Page::GitHubAuth => {
-                        github_page(
-                            ui,
-                            &palette,
-                            github,
-                            &view_state.api_status,
-                            view_state.settings_writable,
-                        );
-                    }
-                    Page::About => about_page(ui, &palette, &view_state.about),
                 });
+                widgets::reveal_focus(ui);
             });
     });
 
@@ -428,55 +429,45 @@ fn specimen_row(
         title_font,
         sample_font,
     } = row;
-    let response = ui
-        .scope_builder(UiBuilder::new().id_salt(id).sense(Sense::click()), |ui| {
-            let hovered = ui.response().hovered();
-            let fill = if selected {
-                palette.surface_active
-            } else if hovered {
-                palette.surface_hover
-            } else {
-                Color32::TRANSPARENT
-            };
-            Frame::new()
-                .fill(fill)
-                .corner_radius(widgets::CORNER_RADIUS)
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            Label::new(RichText::new(title).font(title_font).color(palette.text))
-                                .selectable(false),
-                        );
-                        ui.add(
-                            Label::new(
-                                RichText::new(note)
-                                    .size(HELP_SIZE)
-                                    .color(palette.text_muted),
-                            )
-                            .selectable(false),
-                        );
-                    });
-                    ui.add(
-                        Label::new(
-                            RichText::new(sample)
-                                .font(sample_font)
-                                .color(palette.text_muted),
-                        )
+    widgets::selectable_row(
+        ui,
+        palette,
+        id,
+        title,
+        selected,
+        Margin::symmetric(12, 10),
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    Label::new(RichText::new(title).font(title_font).color(palette.text))
                         .selectable(false),
-                    );
-                });
-        })
-        .response;
-    response.on_hover_cursor(CursorIcon::PointingHand)
+                );
+                ui.add(
+                    Label::new(
+                        RichText::new(note)
+                            .size(HELP_SIZE)
+                            .color(palette.text_muted),
+                    )
+                    .selectable(false),
+                );
+            });
+            ui.add(
+                Label::new(
+                    RichText::new(sample)
+                        .font(sample_font)
+                        .color(palette.text_muted),
+                )
+                .selectable(false),
+            );
+        },
+    )
 }
 
 fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
     ui.add_space(PAGE_TOP);
     centered_text(
         ui,
-        RichText::new("Cthulhu-Git")
+        RichText::new("Cthulhu Git")
             .size(TITLE_SIZE)
             .strong()
             .color(palette.text),
@@ -616,8 +607,41 @@ const POSSIBLE_LATER: [(&str, &str); 5] = [
 
 /// The green account line. Hidden once GitHub has rejected the token, so
 /// "Connected as" does not stay above the rejection.
-fn connected_login(login: Option<&str>, token_rejected: bool) -> Option<&str> {
-    login.filter(|_| !token_rejected)
+fn account_line(
+    login: Option<&str>,
+    checked: Option<RateLimit>,
+    api: &ApiStatus,
+    now: u64,
+) -> Option<String> {
+    let login = login.filter(|_| !api.token_rejected)?;
+    let left = requests_left(checked, api.rate, now).map_or_default(|(remaining, limit)| {
+        format!(" · {remaining}/{limit} requests left this hour")
+    });
+    Some(format!("Connected as {login}{left}"))
+}
+
+/// What the newer of two answers says: the one of the check, or the one of
+/// the last avatar lookup. GitHub counts down until the hour ends, so it is
+/// the one whose hour ends later, or the lower count. Once that hour is over
+/// every request is back.
+fn requests_left(
+    checked: Option<RateLimit>,
+    lookup: Option<RateLimit>,
+    now: u64,
+) -> Option<(u32, u32)> {
+    let (reset_at, Reverse(remaining), limit) = [checked, lookup]
+        .into_iter()
+        .flatten()
+        .filter_map(|rate| Some((rate.reset_at, Reverse(rate.remaining?), rate.limit?)))
+        .max()?;
+    let over = reset_at.is_some_and(|reset_at| reset_at <= now);
+    Some((if over { limit } else { remaining }, limit))
+}
+
+/// Whole minutes until the API is asked again, rounded up so the notice
+/// never says 0 while the pause lasts. `None` once it is over.
+fn pause_minutes(until: u64, now: u64) -> Option<u64> {
+    (until > now).then(|| (until - now).div_ceil(60))
 }
 
 fn github_page(
@@ -682,12 +706,12 @@ fn github_page(
         });
         ui.horizontal(|ui| {
             if text_button(ui, "Import from GitHub CLI", !busy)
-                .on_hover_text("Runs `gh auth token` and fills the field. Nothing is saved yet.")
+                .on_hover_text("Runs gh auth token and fills the field. Nothing is saved yet.")
                 .clicked()
             {
                 github.import_gh(ui.ctx());
             }
-            if cthulhu_git::github::token_from_env().is_some()
+            if github.has_env_token()
                 && text_button(ui, "Use GH_TOKEN", !busy)
                     .on_hover_text("Fills the field from GH_TOKEN or GITHUB_TOKEN.")
                     .clicked()
@@ -701,21 +725,14 @@ fn github_page(
         section_title(ui, palette, "Status");
         let stored = match github.stored() {
             Stored::None => "No token. Public repositories only.",
+            Stored::Unread => "A token is saved, but the keychain has not given it yet.",
             Stored::Keychain => "Token saved in the system keychain.",
-            Stored::Session => "Token used for this session only; it is not saved.",
+            Stored::Session { .. } => "Token used for this session only; it is not saved.",
         };
         body(ui, palette, stored);
-        if let Some(login) = connected_login(github.user(), api.token_rejected) {
-            let limit = github
-                .rate()
-                .and_then(|rate| Some((rate.remaining?, rate.limit?)))
-                .map(|(remaining, limit)| format!(" · {remaining}/{limit} requests left this hour"))
-                .unwrap_or_default();
-            colored(
-                ui,
-                &format!("Connected as {login}{limit}"),
-                palette.diff_added,
-            );
+        let now = super::now_unix();
+        if let Some(line) = account_line(github.user(), github.rate(), api, now) {
+            colored(ui, &line, palette.diff_added);
         }
         if api.token_rejected {
             colored(
@@ -724,21 +741,14 @@ fn github_page(
                 palette.warning,
             );
         }
-        if let Some(until) = api.paused_until {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_secs())
-                .unwrap_or(0);
-            if until > now {
-                let minutes = (until - now).div_ceil(60);
-                colored(
-                    ui,
-                    &format!(
-                        "GitHub's rate limit was reached. The API is asked again in {minutes} min."
-                    ),
-                    palette.warning,
-                );
-            }
+        if let Some(minutes) = api.paused_until.and_then(|until| pause_minutes(until, now)) {
+            colored(
+                ui,
+                &format!(
+                    "GitHub's rate limit was reached. The API is asked again in {minutes} min."
+                ),
+                palette.warning,
+            );
         }
         match github.notice() {
             Some(Notice::Info(text)) => help(ui, palette, text),
@@ -755,7 +765,10 @@ fn github_page(
             {
                 github.verify(ui.ctx());
             }
-            if text_button(ui, "Remove token", !busy && github.has_token()).clicked() {
+            // Without the token in hand too: a delete that failed, or a
+            // keychain that did not answer, leaves one to remove.
+            let removable = github.stored() != Stored::None;
+            if text_button(ui, "Remove token", !busy && removable).clicked() {
                 github.remove(ui.ctx());
             }
         });
@@ -772,8 +785,9 @@ fn github_page(
         section_title(ui, palette, "Possible later with this token");
         for (feature, permission) in POSSIBLE_LATER {
             ui.horizontal_wrapped(|ui| {
+                // Aspekta, one of the interface fonts, has no bullet.
                 ui.label(
-                    RichText::new(format!("• {feature}"))
+                    RichText::new(format!("– {feature}"))
                         .size(BODY_SIZE)
                         .color(palette.text),
                 );
@@ -800,7 +814,7 @@ fn github_page(
 /// Pointer and keyboard are ignored.
 fn shell_preview(ui: &mut Ui, palette: &Palette, preview: &mut Option<Terminal>, cwd: &Path) {
     let row = terminal_row_height(ui);
-    let lines = terminal::preview_line_count(preview) as f32;
+    let lines = terminal::preview_line_count(preview.as_ref()) as f32;
     let size = Vec2::new(ui.available_width(), row * lines + PREVIEW_PAD * 2.0);
     let drawn = ui.allocate_ui(size, |ui| {
         ui.set_min_size(size);
@@ -837,46 +851,33 @@ fn preview_view_id() -> Id {
 
 fn nav_button(ui: &mut Ui, label: &str, icon: Icon, selected: bool) -> egui::Response {
     let palette = theme::current(ui.ctx()).palette;
-    let response = ui
-        .scope_builder(
-            UiBuilder::new().id_salt(label).sense(Sense::click()),
-            |ui| {
-                let hovered = ui.response().hovered();
-                let fill = if selected {
-                    palette.surface_active
-                } else if hovered {
-                    palette.surface_hover
+    widgets::selectable_row(
+        ui,
+        &palette,
+        label,
+        label,
+        selected,
+        Margin::symmetric(14, 12),
+        |ui| {
+            ui.horizontal(|ui| {
+                let tint = if selected {
+                    palette.accent
                 } else {
-                    Color32::TRANSPARENT
+                    palette.text
                 };
-                Frame::new()
-                    .fill(fill)
-                    .corner_radius(widgets::CORNER_RADIUS)
-                    .inner_margin(Margin::symmetric(14, 12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let tint = if selected {
-                                palette.accent
-                            } else {
-                                palette.text
-                            };
-                            icons::icon(ui, icon, tint);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(label)
-                                        .size(NAV_LABEL_SIZE)
-                                        .color(palette.text),
-                                )
-                                .selectable(false)
-                                .truncate(),
-                            );
-                        });
-                    });
-            },
-        )
-        .response;
-    response.on_hover_cursor(CursorIcon::PointingHand)
+                icons::icon(ui, icon, tint);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(label)
+                            .size(NAV_LABEL_SIZE)
+                            .color(palette.text),
+                    )
+                    .selectable(false)
+                    .truncate(),
+                );
+            });
+        },
+    )
 }
 
 fn note(ui: &mut Ui, text: &str, color: Color32) {
@@ -885,14 +886,6 @@ fn note(ui: &mut Ui, text: &str, color: Color32) {
 
 fn page_id() -> Id {
     Id::unique("settings-page")
-}
-
-/// Same chrome as the repository bars.
-fn bar_frame(palette: &Palette) -> Frame {
-    Frame::new()
-        .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
-        .inner_margin(Margin::symmetric(12, 6))
 }
 
 fn nav_frame(palette: &Palette) -> Frame {
@@ -999,13 +992,116 @@ fn card(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui)) {
 
 #[cfg(test)]
 mod tests {
-    use super::{connected_login, fonts, stale_font, stale_terminal};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use egui_kittest::kittest::NodeT;
+
+    use crate::ui::SyncKind;
+    use crate::ui::test_support::{
+        WINDOW_SIZE, assert_exact, button_covering, button_dump, describe_actions, drive_settings,
+        hover_tooltip, top_bar_buttons,
+    };
+
+    use super::{
+        ApiStatus, RateLimit, account_line, fonts, pause_minutes, stale_font, stale_terminal,
+    };
+
+    /// The line names the account while the token works, with the requests
+    /// left by the newer answer: the check's or the last avatar lookup's.
+    #[test]
+    fn the_account_line_follows_the_token_and_the_newest_count() {
+        const NOW: u64 = 1_800_000_000;
+        let rate = |remaining, reset_at| {
+            Some(RateLimit {
+                limit: Some(5000),
+                remaining: Some(remaining),
+                reset_at: Some(reset_at),
+            })
+        };
+        let (this_hour, last_hour) = (NOW + 900, NOW - 900);
+        let left = |count: u32| format!("Connected as ada · {count}/5000 requests left this hour");
+        // (case, login, the check's answer, the last lookup's, rejected, line)
+        let cases = [
+            ("no account", None, rate(4999, this_hour), None, false, None),
+            (
+                "rejected",
+                Some("ada"),
+                rate(4999, this_hour),
+                None,
+                true,
+                None,
+            ),
+            (
+                "no count",
+                Some("ada"),
+                None,
+                None,
+                false,
+                Some("Connected as ada".to_owned()),
+            ),
+            (
+                "only the check",
+                Some("ada"),
+                rate(4999, this_hour),
+                None,
+                false,
+                Some(left(4999)),
+            ),
+            (
+                "a lookup after it",
+                Some("ada"),
+                rate(4999, this_hour),
+                rate(4210, this_hour),
+                false,
+                Some(left(4210)),
+            ),
+            (
+                "a check after it",
+                Some("ada"),
+                rate(4100, this_hour),
+                rate(4210, this_hour),
+                false,
+                Some(left(4100)),
+            ),
+            (
+                "a lookup in the hour before",
+                Some("ada"),
+                rate(4999, this_hour),
+                rate(12, last_hour),
+                false,
+                Some(left(4999)),
+            ),
+            (
+                "the hour is over",
+                Some("ada"),
+                rate(12, last_hour),
+                None,
+                false,
+                Some(left(5000)),
+            ),
+        ];
+        for (case, login, checked, lookup, token_rejected, line) in cases {
+            let api = ApiStatus {
+                rate: lookup,
+                token_rejected,
+                paused_until: None,
+            };
+            assert_eq!(account_line(login, checked, &api, NOW), line, "{case:?}");
+        }
+    }
 
     #[test]
-    fn a_rejected_token_is_no_longer_connected() {
-        assert_eq!(connected_login(Some("cthulhu"), false), Some("cthulhu"));
-        assert_eq!(connected_login(Some("cthulhu"), true), None);
-        assert_eq!(connected_login(None, false), None);
+    fn the_rate_limit_notice_rounds_the_pause_up_and_ends_with_it() {
+        const NOW: u64 = 1_800_000_000;
+        for (case, until, minutes) in [
+            ("90 s left", NOW + 90, Some(2)),
+            ("5 min left", NOW + 300, Some(5)),
+            ("ended a minute ago", NOW - 60, None),
+            ("ends now", NOW, None),
+        ] {
+            assert_eq!(pause_minutes(until, NOW), minutes, "{case:?}");
+        }
     }
 
     #[test]
@@ -1025,5 +1121,233 @@ mod tests {
         let terminal = stale_terminal(Some("\u{202E}Fira Code")).expect("warning");
         assert_eq!(terminal, "Fira Code");
         assert!(!terminal.contains('\u{202E}'));
+    }
+
+    /// The box grows to the prompt: both rows of a two-line prompt show, with
+    /// the same room above and below. On a touch screen a drag on the preview
+    /// does not scroll the page, as a drag beside it does.
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_preview_fits_the_prompt_block_and_keeps_the_pointer() {
+        use eframe::egui;
+        use egui_kittest::Harness;
+
+        use super::{Terminal, shell_preview, terminal, theme};
+
+        struct Page {
+            preview: Option<Terminal>,
+            cwd: std::path::PathBuf,
+            boxed: egui::Rect,
+        }
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let page = Page {
+            preview: None,
+            cwd: dir.path().to_owned(),
+            boxed: egui::Rect::NOTHING,
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::Vec2::new(640.0, 400.0))
+            .build_ui_state(
+                |ui, page: &mut Page| {
+                    theme::apply(ui.ctx(), theme::DEFAULT_THEME);
+                    let palette = theme::current(ui.ctx()).palette;
+                    // Output, the blank row Starship prints, then the prompt.
+                    if page.preview.is_none() {
+                        page.preview = Some(terminal::begin_test_shell(
+                            ui,
+                            &page.cwd,
+                            "output\n\none\ntwo two two> ",
+                        ));
+                    }
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        page.boxed = ui
+                            .scope(|ui| shell_preview(ui, &palette, &mut page.preview, &page.cwd))
+                            .response
+                            .rect;
+                        // Taller than the window, so the page scrolls.
+                        ui.add_space(2000.0);
+                    });
+                },
+                page,
+            );
+        // A bound for a hung shell, not a speed check.
+        for _ in 0..500 {
+            if terminal::preview_line_count(harness.state().preview.as_ref()) == 2 {
+                break;
+            }
+            harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // The box takes the line count of the frame before. Once it fits, the
+        // preview stops asking for frames.
+        harness.run_steps(2);
+        harness.run();
+        let check = |harness: &Harness<'_, Page>, case: &str| {
+            let boxed = harness.state().boxed;
+            let mut painted = String::new();
+            let mut rows = egui::Rect::NOTHING;
+            for clipped in &harness.output().shapes {
+                let egui::Shape::Text(text) = &clipped.shape else {
+                    continue;
+                };
+                let glyph = text.galley.rect.translate(text.pos.to_vec2());
+                if text.galley.text().trim().is_empty() || !clipped.clip_rect.intersects(glyph) {
+                    continue;
+                }
+                assert!(
+                    clipped.clip_rect.contains_rect(glyph),
+                    "{case}: {:?} at {glyph:?} is cut off by {:?} in the box {boxed:?}",
+                    text.galley.text(),
+                    clipped.clip_rect
+                );
+                painted.push_str(text.galley.text());
+                rows = rows.union(glyph);
+            }
+            assert_eq!(
+                painted, "onetwotwotwo>",
+                "{case}: the prompt in the box {boxed:?}"
+            );
+            let above = rows.top() - boxed.top();
+            let below = boxed.bottom() - rows.bottom();
+            assert!(
+                above > 0.0 && (above - below).abs() < 1.0,
+                "{case}: room above {above}, below {below}: rows {rows:?} in the box {boxed:?}"
+            );
+        };
+        check(&harness, "on one line");
+        // Too narrow for the last line: it wraps, and the box grows to hold it.
+        harness.set_size(egui::Vec2::new(90.0, 400.0));
+        harness.run();
+        check(&harness, "wrapped");
+        let boxed = harness.state().boxed;
+
+        // egui scrolls a page by dragging it only once it has seen a touch.
+        for phase in [egui::TouchPhase::Start, egui::TouchPhase::End] {
+            harness.event(egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(1),
+                phase,
+                pos: boxed.center(),
+                force: None,
+            });
+        }
+        harness.step();
+        // (case, where the drag starts, the page scrolls)
+        let cases = [
+            ("on the preview", boxed.center(), false),
+            (
+                "below it",
+                boxed.center_bottom() + egui::vec2(0.0, 100.0),
+                true,
+            ),
+        ];
+        for (case, from, scrolls) in cases {
+            let before = harness.state().boxed.top();
+            let press = |harness: &mut Harness<'_, Page>, pos, pressed| {
+                harness.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                });
+                harness.step();
+            };
+            harness.hover_at(from);
+            harness.step();
+            press(&mut harness, from, true);
+            let mut to = from;
+            for _ in 0..4 {
+                to -= egui::vec2(0.0, 20.0);
+                harness.hover_at(to);
+                harness.step();
+            }
+            press(&mut harness, to, false);
+            harness.step();
+            let moved = before - harness.state().boxed.top();
+            assert_eq!(moved > 0.0, scrolls, "{case:?}: the page moved {moved}");
+        }
+    }
+
+    #[test]
+    fn the_settings_folder_button_sits_right_of_home_and_browses() {
+        let busy = Rc::new(RefCell::new(false));
+        let syncing = Rc::new(RefCell::new(None));
+        let (mut harness, actions) = drive_settings(&busy, &syncing);
+        let row = top_bar_buttons(&harness);
+        assert!(
+            row.len() >= 3,
+            "settings top row has {} buttons\n{}",
+            row.len(),
+            button_dump(&harness)
+        );
+        assert_eq!(hover_tooltip(&mut harness, row[0]), "Back");
+        assert_eq!(
+            hover_tooltip(&mut harness, row[1]),
+            "Open another repository"
+        );
+        assert_eq!(hover_tooltip(&mut harness, row[2]), "Open a folder");
+        let row = top_bar_buttons(&harness);
+        assert!(
+            row[1].right() <= row[2].left() + 1.0,
+            "folder is not immediately right of home: {:?} then {:?}",
+            row[1],
+            row[2]
+        );
+        assert!(row[2].width() > 1.0, "folder width {:.2}", row[2].width());
+        assert!(
+            row[2].right() <= WINDOW_SIZE.x + 1.0,
+            "folder right {:.2}",
+            row[2].right()
+        );
+        button_covering(&harness, row[2]).click();
+        harness.step();
+        assert_exact(&actions.borrow(), &["Browse"]);
+
+        *busy.borrow_mut() = true;
+        harness.step();
+        let row = top_bar_buttons(&harness);
+        assert_eq!(
+            hover_tooltip(&mut harness, row[2]),
+            "A folder is already being opened."
+        );
+        {
+            let row = top_bar_buttons(&harness);
+            let folder = button_covering(&harness, row[2]);
+            assert!(folder.accesskit_node().is_disabled());
+            folder.click();
+        }
+        harness.step();
+        assert!(
+            actions.borrow().is_empty(),
+            "busy settings folder click emitted {}",
+            describe_actions(&actions.borrow())
+        );
+        let row = top_bar_buttons(&harness);
+        assert!(
+            button_covering(&harness, row[2])
+                .accesskit_node()
+                .is_disabled()
+        );
+
+        // A sync on the repository underneath keeps Home and the folder from
+        // leaving it.
+        *busy.borrow_mut() = false;
+        *syncing.borrow_mut() = Some(SyncKind::Pull);
+        harness.step();
+        let row = top_bar_buttons(&harness);
+        for index in [1, 2] {
+            assert_eq!(
+                hover_tooltip(&mut harness, row[index]),
+                "Wait for the pull to finish.",
+                "settings button {index}"
+            );
+            button_covering(&harness, row[index]).click();
+            harness.step();
+            assert!(
+                actions.borrow().is_empty(),
+                "settings button {index} left the repository during a pull: {}",
+                describe_actions(&actions.borrow())
+            );
+        }
     }
 }

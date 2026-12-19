@@ -1,6 +1,7 @@
-//! Shared fixtures for the integration tests.
+//! Shared fixtures for the integration tests and the window's unit tests
+//! (`src/ui/test_support.rs` includes this file as `harness`).
 //!
-//! Each integration-test crate compiles this file on its own. A helper that
+//! Each crate that compiles this file calls a different subset. A helper that
 //! one crate does not call is not dead code in the others, so unused items
 //! are allowed here.
 //!
@@ -8,19 +9,30 @@
 //! working directory. Git configuration is applied only to the [`Command`]
 //! passed to [`isolate`].
 
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "each crate that compiles this file calls a different subset"
+)]
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 #[cfg(not(target_os = "linux"))]
 use std::process::Stdio;
+use std::process::{Command, Output};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cthulhu_git::git::{
+    Branch, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph, RepoInfo, branch_graph,
+    branches, graph_tips, head_commit_oid, inspect,
+};
 use tempfile::TempDir;
+
+pub mod child;
+pub mod executable;
+
+pub use executable::write_executable;
 
 /// Inherited `GIT_*` variables a child git must still see. Everything else
 /// under that prefix is stripped so the runner's environment cannot redirect
@@ -32,7 +44,8 @@ const KEPT_GIT_VARS: &[&str] = &[
     "GIT_ASKPASS",
 ];
 
-/// Set by the fake git in `setsid_grandchild_of_a_timed_out_git_is_dead`.
+/// Set by a fake git in `tests/discover.rs` that starts a helper outside its
+/// process group.
 ///
 /// The value is the pid file. The fake re-execs the discover test binary,
 /// which calls [`become_setsid_sleeper`]. macOS does not guarantee perl, and
@@ -113,26 +126,54 @@ pub fn isolate(command: &mut Command, scratch: &Path) {
         .arg(hooks_arg);
 }
 
-/// `git init -b main` through [`isolate`], then a local `core.autocrlf=false`
-/// so later commands that do not pass `-c` still stay on LF.
+/// [`init_main`] in a new `repo` folder under `scratch`.
 pub fn init_repo(git: &Path, scratch: &Path) -> PathBuf {
     let root = scratch.join("repo");
     fs::create_dir_all(&root).unwrap_or_else(|error| panic!("repo dir: {error}"));
-    run_isolated(git, scratch, &root, &["init", "-b", "main"]);
-    run_isolated(
-        git,
-        scratch,
-        &root,
-        &["config", "--local", "core.autocrlf", "false"],
-    );
+    init_main(git, scratch, &root, &["init"]);
     root
 }
 
+/// `git init`, with the options in `init`, in `cwd` through [`isolate`]; then
+/// `HEAD` on `main` and a local `core.autocrlf=false` so later commands that
+/// do not pass `-c` still stay on LF. `symbolic-ref` names the branch because
+/// `init -b` needs git 2.28 and the client supports 2.15.
+pub fn init_main(git: &Path, scratch: &Path, cwd: &Path, init: &[&str]) {
+    run_isolated(git, scratch, cwd, init);
+    run_isolated(
+        git,
+        scratch,
+        cwd,
+        &["symbolic-ref", "HEAD", "refs/heads/main"],
+    );
+    run_isolated(
+        git,
+        scratch,
+        cwd,
+        &["config", "--local", "core.autocrlf", "false"],
+    );
+}
+
 fn run_isolated(git: &Path, scratch: &Path, cwd: &Path, args: &[&str]) {
+    git_output(git_command(git, scratch, cwd).args(args), args);
+}
+
+/// `git` started in `cwd` through [`isolate`]. The caller adds the subcommand.
+pub fn git_command(git: &Path, scratch: &Path, cwd: &Path) -> Command {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a fixture git under isolate(); the client's own git children are built in git::exec"
+    )]
     let mut command = Command::new(git);
     command.current_dir(cwd);
     isolate(&mut command, scratch);
-    command.args(args);
+    command
+}
+
+/// Runs `command`, which runs git `args`, and returns its output. A git that
+/// fails panics with its stderr.
+#[track_caller]
+pub fn git_output(command: &mut Command, args: &[&str]) -> Output {
     let output = command
         .output()
         .unwrap_or_else(|error| panic!("run git {args:?}: {error}"));
@@ -140,6 +181,117 @@ fn run_isolated(git: &Path, scratch: &Path, cwd: &Path, args: &[&str]) {
         output.status.success(),
         "git {args:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+/// The stdout of a git that succeeded, without surrounding whitespace.
+pub fn trimmed_stdout(output: Output) -> String {
+    String::from_utf8(output.stdout)
+        .expect("utf8")
+        .trim()
+        .to_owned()
+}
+
+/// A repository folder inside its own scratch directory, and the hermetic
+/// git the tests run there. [`isolate`] writes its empty config files to the
+/// scratch directory, outside the repository.
+pub struct TempRepo {
+    pub tmp: TempDir,
+    pub root: PathBuf,
+    pub git: Git,
+}
+
+impl TempRepo {
+    /// An empty folder `name` in a new scratch directory named with `prefix`.
+    pub fn in_scratch(prefix: &str, name: impl AsRef<Path>) -> Self {
+        let tmp = scratch(prefix);
+        let root = tmp.path().join(name);
+        fs::create_dir(&root)
+            .unwrap_or_else(|error| panic!("repo dir {}: {error}", root.display()));
+        Self {
+            tmp,
+            root,
+            git: hermetic_git(),
+        }
+    }
+
+    /// [`init_main`] in the folder with the options in `init`, and commit
+    /// signing off. Product git strips `GIT_CONFIG_GLOBAL` and reads `HOME`;
+    /// local config beats the values a hostile gitconfig there would apply.
+    pub fn on_main(self, init: &[&str]) -> Self {
+        let (git, scratch) = (&self.git.path, self.tmp.path());
+        init_main(git, scratch, &self.root, init);
+        let signing = ["config", "--local", "commit.gpgsign", "false"];
+        run_isolated(git, scratch, &self.root, &signing);
+        self
+    }
+}
+
+/// Graph tips for the sidebar rows in `listed` that `checked` switches on,
+/// and for detached `HEAD` at `detached`.
+pub fn sidebar_tips(
+    listed: &[Branch],
+    checked: fn(&Branch) -> bool,
+    detached: Option<&str>,
+) -> Vec<GraphTip> {
+    let candidates: Vec<GraphCandidate<'_>> = listed
+        .iter()
+        .map(|branch| GraphCandidate {
+            name: &branch.name,
+            oid: branch.oid.as_deref(),
+            current: branch.current,
+            committer_time: branch.committer_time,
+            checked: checked(branch),
+        })
+        .collect();
+    graph_tips(&candidates, detached)
+}
+
+/// The commits the window paints when it opens a repository: the
+/// checked-out branch, or detached `HEAD`. An unborn branch asks git for
+/// nothing.
+pub fn opened_history(
+    git: &Git,
+    root: &Path,
+    head: &Head,
+    limit: usize,
+) -> Result<HistoryGraph, GitError> {
+    if matches!(head, Head::Unborn(_)) {
+        return branch_graph(git, root, &[], limit);
+    }
+    let listed = branches(git, root, head)?;
+    let detached = match head {
+        Head::Detached { .. } => Some(head_commit_oid(git, root)?),
+        _ => None,
+    };
+    let tips = sidebar_tips(&listed, |branch| branch.current, detached.as_deref());
+    branch_graph(git, root, &tips, limit)
+}
+
+/// Opens `target` with the hermetic git, as a child re-executed under a
+/// hostile environment does, and checks that it found `root` on `branch`.
+#[track_caller]
+pub fn assert_opens(target: &Path, root: &Path, branch: &str) -> (Git, RepoInfo) {
+    let git = hermetic_git();
+    let info = inspect(&git, target).expect("inspect target");
+    assert_eq!(info.root, root);
+    assert_eq!(info.head, Head::Branch(branch.to_owned()));
+    (git, info)
+}
+
+/// Reads the pid a fake git recorded in `path` and waits for it to die.
+pub fn assert_recorded_pid_is_dead(path: &Path) {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("missing pid file {}: {error}", path.display()));
+    let pid: u32 = text
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("pid in {}: {text:?}", path.display()));
+    assert!(pid > 1, "refusing to treat pid {pid} as the grandchild");
+    assert!(
+        wait_dead(pid, Duration::from_secs(2)),
+        "grandchild pid {pid} is still alive after the git that spawned it was stopped"
     );
 }
 
@@ -180,6 +332,10 @@ fn linux_stat_state(text: &str) -> Option<&str> {
 #[cfg(target_os = "macos")]
 fn process_is_alive(pid: u32) -> bool {
     let pid_text = pid.to_string();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let kill = Command::new("/bin/kill")
         .args(["-0", &pid_text])
         .stdin(Stdio::null())
@@ -194,6 +350,10 @@ fn process_is_alive(pid: u32) -> bool {
             return false;
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let Ok(ps) = Command::new("/bin/ps")
         .args(["-o", "state=", "-p", &pid_text])
         .stdin(Stdio::null())
@@ -210,6 +370,10 @@ fn process_is_alive(pid: u32) -> bool {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn process_is_alive(pid: u32) -> bool {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stdin(Stdio::null())
@@ -227,11 +391,10 @@ pub fn sh_quote(path: &Path) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// One executable per `name` under `CARGO_TARGET_TMPDIR`, mode `0755`.
+/// One executable per `name` under `CARGO_TARGET_TMPDIR`, mode `0755`,
+/// installed by [`write_executable`].
 ///
-/// The body is POSIX `sh`. A missing shebang is given `#!/bin/sh`. The file
-/// is published with a rename so a concurrent exec keeps the previous inode
-/// (`ETXTBSY`).
+/// The body is POSIX `sh`. A missing shebang is given `#!/bin/sh`.
 pub fn shared_script(name: &str, body: &str) -> PathBuf {
     static SCRIPTS: OnceLock<Mutex<std::collections::HashMap<String, PathBuf>>> = OnceLock::new();
     let scripts = SCRIPTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
@@ -243,36 +406,42 @@ pub fn shared_script(name: &str, body: &str) -> PathBuf {
         panic!("CARGO_TARGET_TMPDIR is set when integration tests compile shared_script");
     });
     let path = Path::new(root).join(name);
-    let staged = path.with_extension("tmp");
     let text = if body.starts_with("#!") {
         body.to_owned()
     } else {
         format!("#!/bin/sh\n{body}")
     };
-    {
-        let mut file = File::create(&staged)
-            .unwrap_or_else(|error| panic!("write {}: {error}", staged.display()));
-        file.write_all(text.as_bytes())
-            .unwrap_or_else(|error| panic!("write {}: {error}", staged.display()));
-        let _ = file.sync_all();
-    }
-    set_executable(&staged);
-    fs::rename(&staged, &path)
-        .unwrap_or_else(|error| panic!("install {}: {error}", path.display()));
+    write_executable(&path, &text);
     guard.insert(name.to_owned(), path.clone());
     path
 }
 
-#[cfg(unix)]
-fn set_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .unwrap_or_else(|error| panic!("chmod {}: {error}", path.display()));
-}
-
-#[cfg(not(unix))]
-fn set_executable(path: &Path) {
-    let _ = path;
+/// The system git, as the client runs it, but blind to the developer's
+/// `~/.gitconfig`: on Unix it is a shared script that empties `HOME` and
+/// `XDG_CONFIG_HOME`, then `exec`s the real git. The client keeps both on
+/// purpose (credentials, `safe.directory`), so a test that needs a user
+/// setting puts it in the repository's config. System config is untouched:
+/// `kept_git_variables_are_ssh_and_askpass_only` (`src/git/exec.rs`) checks
+/// that the client drops an inherited `GIT_CONFIG_SYSTEM`.
+pub fn hermetic_git() -> cthulhu_git::git::Git {
+    let git = cthulhu_git::git::Git::discover().expect("system git");
+    if cfg!(windows) {
+        return git;
+    }
+    let root = option_env!("CARGO_TARGET_TMPDIR").unwrap_or_else(|| {
+        panic!("CARGO_TARGET_TMPDIR is set when integration tests compile hermetic_git");
+    });
+    let home = Path::new(root).join("hermetic-home");
+    fs::create_dir_all(&home).unwrap_or_else(|error| panic!("hermetic home: {error}"));
+    let home = sh_quote(&home);
+    let body = format!(
+        "export HOME={home} XDG_CONFIG_HOME={home}\nexec {} \"$@\"\n",
+        sh_quote(&git.path)
+    );
+    cthulhu_git::git::Git {
+        path: shared_script("cthulhu-hermetic-git.sh", &body),
+        version: git.version,
+    }
 }
 
 /// Drops ACLs that would grant access despite a mode of `000` or `0555`.
@@ -283,6 +452,10 @@ fn set_executable(path: &Path) {
 pub fn strip_acls(path: &Path) {
     #[cfg(target_os = "macos")]
     {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let _ = Command::new("/bin/chmod").arg("-N").arg(path).status();
     }
     #[cfg(target_os = "linux")]
@@ -292,6 +465,10 @@ pub fn strip_acls(path: &Path) {
             .map(Path::new)
             .find(|candidate| candidate.is_file());
         if let Some(setfacl) = setfacl {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let _ = Command::new(setfacl).args(["-b", "--"]).arg(path).status();
         }
     }
@@ -308,12 +485,14 @@ pub fn strip_acls(path: &Path) {
 /// shell keeps the group and this process can leave it.
 #[cfg(unix)]
 pub fn become_setsid_sleeper(pid_file: &Path) {
+    use std::io::Write;
+
     if let Err(error) = rustix::process::setsid() {
         eprintln!("setsid failed: {error}");
         std::process::exit(1);
     }
     let pid = std::process::id();
-    let mut file = match File::create(pid_file) {
+    let mut file = match fs::File::create(pid_file) {
         Ok(file) => file,
         Err(error) => {
             eprintln!("pid file {}: {error}", pid_file.display());

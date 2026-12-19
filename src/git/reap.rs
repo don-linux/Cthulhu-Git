@@ -1,4 +1,5 @@
-//! Stop a git process together with grandchildren that have left its group.
+//! Stop a process (a git child, or the terminal's shell) together with
+//! grandchildren that have left its group.
 //!
 //! `exec::command` starts git with `process_group(0)`. A grandchild that calls
 //! `setsid` leaves that group, so a later `killpg` cannot see it. The descendant
@@ -8,6 +9,8 @@
 
 #[cfg(unix)]
 use std::collections::HashMap;
+#[cfg(windows)]
+use std::path::{Path, PathBuf};
 
 /// How far to walk `PPid` before giving up. A cycle must not spin.
 #[cfg(unix)]
@@ -19,15 +22,60 @@ const MAX_PPID_STEPS: usize = 64;
 /// Descendants are signaled first, and twice: a child can fork in between the
 /// two snapshots. The parent is still alive for both, so a `setsid` grandchild
 /// is not reparented to init before its pid is recorded.
+///
+/// Windows has no process group here. `taskkill /T` follows each process to
+/// the ones it started, so one whose parent has exited is missed. Job Objects
+/// would not miss it, and they need `unsafe`, which this crate forbids.
 pub fn reap_process_tree(pid: u32) {
     #[cfg(unix)]
     {
         reap_unix(pid);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = pid;
+        taskkill_tree(pid);
     }
+}
+
+/// How long `taskkill` may take. It runs because a process did not end in
+/// time, so it must not be what the caller waits for.
+#[cfg(windows)]
+const TASKKILL_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(windows)]
+fn taskkill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let root = std::env::var_os("SystemRoot");
+    let Some(program) = taskkill_path(root, Path::is_file).filter(|_| pid > 1) else {
+        return;
+    };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
+    let started = std::process::Command::new(program)
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    if let Ok(mut taskkill) = started {
+        super::exec::reap(&mut taskkill, TASKKILL_LIMIT);
+        let _ = taskkill.kill();
+    }
+}
+
+/// A bare `taskkill`, or a `SystemRoot` relative to the current drive or
+/// folder, could run one planted in a repository.
+#[cfg(windows)]
+fn taskkill_path(
+    system_root: Option<std::ffi::OsString>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let path = PathBuf::from(system_root?).join(r"System32\taskkill.exe");
+    (path.is_absolute() && exists(&path)).then_some(path)
 }
 
 /// Kill the process group that `pid` led, after `pid` has exited and before
@@ -152,27 +200,24 @@ fn is_descendant(start: u32, root: u32, ppids: &HashMap<u32, u32>) -> bool {
     false
 }
 
+/// The pids listed in `/proc`. Lazy, so a caller reads each process right
+/// after its entry is listed, not after the whole directory.
+#[cfg(target_os = "linux")]
+pub fn proc_pids() -> impl Iterator<Item = u32> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok()?.parse().ok())
+}
+
 /// `comm` in `/proc/<pid>/stat` can contain parentheses, so the parent pid is
 /// the `PPid:` line of `status` instead.
 #[cfg(target_os = "linux")]
 fn snapshot_ppids() -> HashMap<u32, u32> {
-    let mut ppids = HashMap::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return ppids;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        let Some(ppid) = ppid_from_status(pid) else {
-            continue;
-        };
-        ppids.insert(pid, ppid);
-    }
-    ppids
+    proc_pids()
+        .filter_map(|pid| Some((pid, ppid_from_status(pid)?)))
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -190,6 +235,10 @@ fn ppid_from_status(pid: u32) -> Option<u32> {
 #[cfg(target_os = "macos")]
 fn snapshot_ppids() -> HashMap<u32, u32> {
     let mut ppids = HashMap::new();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let Ok(output) = std::process::Command::new("/bin/ps")
         .args(["-ax", "-o", "pid=,ppid="])
         .output()
@@ -221,74 +270,166 @@ fn snapshot_ppids() -> HashMap<u32, u32> {
     HashMap::new()
 }
 
-#[cfg(all(test, unix))]
+// Two attributes, not `all(test, unix)`: clippy allows `expect` in helpers
+// only under a bare `cfg(test)`.
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "../../tests/common/spawn.rs"]
+mod spawn;
+
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
-    #[test]
-    fn reap_returns_after_the_leader_has_exited() {
-        let mut child = std::process::Command::new("true")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("true");
-        let pid = child.id();
-        child.wait().expect("reap true");
+    use std::os::unix::process::CommandExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Child, ExitStatus};
+    use std::time::{Duration, Instant};
 
-        let raw = i32::try_from(pid).expect("pid fits in i32");
-        let parsed = rustix::process::Pid::from_raw(raw).expect("nonzero pid");
-        assert_eq!(
-            rustix::process::getpgid(Some(parsed)).expect_err("pid is gone"),
-            rustix::io::Errno::SRCH
-        );
-        // ESRCH must not skip the group signal: an exited leader can still
-        // have grandchildren. `kill_process_group` is a no-op when the group
-        // is already empty, which is this `true` process.
-        super::reap_process_tree(pid);
-    }
-
-    /// A process left in the group of a leader that has exited, and is not
-    /// reaped yet, is stopped: what `capture` does with git's helpers.
-    #[test]
-    fn killing_the_group_after_the_leader_has_exited_stops_what_is_left() {
-        use std::os::unix::process::CommandExt;
-        use std::os::unix::process::ExitStatusExt;
-
-        use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process, waitid};
-
-        let sleep = |group: u32| {
+    /// `sleep 600` in process group `group`; 0 makes it the leader of a new one.
+    fn sleep_in_group(group: u32) -> Child {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
+        super::spawn::spawn_silent(
             std::process::Command::new("sleep")
                 .arg("600")
-                .process_group(i32::try_from(group).expect("pgid"))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("sleep")
-        };
-        let mut leader = sleep(0);
-        let mut helper = sleep(leader.id());
-        let pid = rustix::process::Pid::from_child(&leader);
-        kill_process(pid, Signal::KILL).expect("stop the leader");
-        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-        let exited = waitid(WaitId::Pid(pid), options).expect("waitid");
-        assert!(exited.is_some(), "the leader has exited");
+                .process_group(i32::try_from(group).expect("pgid")),
+        )
+    }
 
-        super::kill_group(leader.id());
-
-        let started = std::time::Instant::now();
-        let status = loop {
-            if let Some(status) = helper.try_wait().expect("try_wait") {
+    /// `None` when `child` is still running after two seconds. It is then
+    /// killed, so a failing test does not leave a sleep behind.
+    fn wait_within_two_seconds(child: &mut Child) -> Option<ExitStatus> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
                 break Some(status);
             }
-            if started.elapsed() > std::time::Duration::from_secs(2) {
-                let _ = helper.kill();
-                let _ = helper.wait();
+            if started.elapsed() > Duration::from_secs(2) {
+                let _ = child.kill();
+                let _ = child.wait();
                 break None;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A process left in the group of a leader that has exited is stopped:
+    /// what `capture` does with git's helpers. Unreaped, the leader still owns
+    /// its pid. Reaped, the pid is free and `getpgid` answers ESRCH while the
+    /// group still has a member, which must not skip the signal.
+    #[test]
+    fn killing_the_group_after_the_leader_has_exited_stops_what_is_left() {
+        use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process, waitid};
+
+        for reaped in [false, true] {
+            let mut leader = sleep_in_group(0);
+            let mut helper = sleep_in_group(leader.id());
+            let pid = rustix::process::Pid::from_child(&leader);
+            kill_process(pid, Signal::KILL).expect("stop the leader");
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+            let exited = waitid(WaitId::Pid(pid), options).expect("waitid");
+            assert!(exited.is_some(), "reaped {reaped}: the leader has exited");
+            if reaped {
+                leader.wait().expect("reap the leader");
+            }
+
+            super::kill_group(leader.id());
+
+            let status = wait_within_two_seconds(&mut helper);
+            leader.wait().expect("reap the leader");
+            let signal = status.and_then(|status| status.signal());
+            assert_eq!(
+                signal,
+                Some(9),
+                "reaped {reaped}: the helper was left running: {status:?}"
+            );
+        }
+    }
+
+    /// The `PPid` walk over a snapshot, with no process and no signal: it
+    /// finds a descendant as deep as the step limit, none deeper, and a
+    /// cycle ends it.
+    #[test]
+    fn a_descendant_is_found_within_the_step_limit_and_a_cycle_ends() {
+        use std::collections::HashMap;
+
+        const ROOT: u32 = 1000;
+        // A chain of `hops` parents from the pid it returns down to ROOT.
+        let chain = |hops: usize| -> (u32, HashMap<u32, u32>) {
+            let start = ROOT + u32::try_from(hops).expect("hops");
+            (
+                start,
+                (ROOT + 1..=start).map(|pid| (pid, pid - 1)).collect(),
+            )
         };
-        leader.wait().expect("reap the leader");
-        let signal = status.and_then(|status| status.signal());
-        assert_eq!(signal, Some(9), "the helper was left running: {status:?}");
+        let (deepest, within) = chain(super::MAX_PPID_STEPS);
+        let (too_deep, beyond) = chain(super::MAX_PPID_STEPS + 1);
+        let cycle = HashMap::from([(10, 11), (11, 10)]);
+        // (case, the pid walked from, its snapshot, a descendant of ROOT)
+        let cases = [
+            ("as deep as the limit", deepest, &within, true),
+            ("one step past the limit", too_deep, &beyond, false),
+            ("a cycle that never reaches the root", 10, &cycle, false),
+        ];
+        for (case, start, ppids, descendant) in cases {
+            assert_eq!(
+                super::is_descendant(start, ROOT, ppids),
+                descendant,
+                "{case:?}"
+            );
+        }
+    }
+
+    /// A live leader is stopped with its group: a process that is in the
+    /// group but is not one of its descendants (here, a child of the test)
+    /// is only reached by the group signal.
+    #[test]
+    fn reaping_a_live_leader_stops_the_group_members_that_are_not_its_children() {
+        let mut leader = sleep_in_group(0);
+        let mut member = sleep_in_group(leader.id());
+
+        super::reap_process_tree(leader.id());
+
+        let member_status = wait_within_two_seconds(&mut member);
+        let leader_status = wait_within_two_seconds(&mut leader);
+        assert_eq!(
+            member_status.and_then(|status| status.signal()),
+            Some(9),
+            "the group member was left running: {member_status:?}"
+        );
+        assert_eq!(
+            leader_status.and_then(|status| status.signal()),
+            Some(9),
+            "the leader was left running: {leader_status:?}"
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::path::Path;
+
+    use super::taskkill_path;
+
+    /// A relative root is refused even where its `taskkill.exe` exists.
+    #[test]
+    fn taskkill_is_run_only_from_an_absolute_system_root() {
+        let real = std::env::var_os("SystemRoot").expect("SystemRoot");
+        assert!(
+            taskkill_path(Some(real), Path::is_file).is_some(),
+            "the real SystemRoot"
+        );
+        for root in [
+            None,
+            Some(""),
+            Some("Windows"),
+            Some(r"\Windows"),
+            Some("C:Windows"),
+        ] {
+            let found = taskkill_path(root.map(Into::into), |_| true);
+            assert_eq!(found, None, "{root:?}");
+        }
     }
 }

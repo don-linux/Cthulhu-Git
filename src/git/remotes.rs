@@ -2,12 +2,21 @@
 
 use std::path::Path;
 
-use super::exec::{Git, GitError};
+use super::exec::{Git, GitError, classify_failure};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
     pub url: String,
+}
+
+impl Remote {
+    pub fn new(name: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            url: url.into(),
+        }
+    }
 }
 
 /// Every `remote.<name>.url` of this repository, in config order. Only the
@@ -22,19 +31,20 @@ pub fn remotes(git: &Git, root: &Path) -> Result<Vec<Remote>, GitError> {
         "--get-regexp",
         r"^remote\..*\.url$",
     ];
-    let output = git.run(root, &args)?;
-    // `--get-regexp` exits 1 when nothing matches.
+    Ok(parse_remote_config(&config_read(git, root, &args)?))
+}
+
+/// What a `git config` read printed. Git exits 1 when the key or pattern
+/// matches nothing: that is no output, not a failure.
+pub(super) fn config_read(git: &Git, root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    let output = git.run(root, args)?;
     if output.status.code() == Some(1) {
         return Ok(Vec::new());
     }
     if !output.status.success() {
-        return Err(GitError::Command {
-            command: format!("git {}", args.join(" ")),
-            status: output.status,
-            stderr: output.stderr,
-        });
+        return Err(classify_failure(root, args, output.status, &output.stderr));
     }
-    Ok(parse_remote_config(&output.stdout))
+    Ok(output.stdout)
 }
 
 /// Parses `git config -z --get-regexp`: `key\nvalue\0` per entry. A remote
@@ -52,10 +62,7 @@ pub(crate) fn parse_remote_config(stdout: &[u8]) -> Vec<Remote> {
             if name.is_empty() || url.is_empty() {
                 return None;
             }
-            Some(Remote {
-                name: name.to_owned(),
-                url: url.to_owned(),
-            })
+            Some(Remote::new(name, url))
         })
         .collect()
 }
@@ -64,34 +71,33 @@ pub(crate) fn parse_remote_config(stdout: &[u8]) -> Vec<Remote> {
 mod tests {
     use super::*;
 
-    fn remote(name: &str, url: &str) -> Remote {
-        Remote {
-            name: name.to_owned(),
-            url: url.to_owned(),
-        }
-    }
-
     #[test]
     fn parses_names_with_dots_and_keeps_config_order() {
         let stdout = b"remote.origin.url\ngit@github.com:don-linux/Cthulhu-Git.git\0\
                        remote.my.fork.url\nhttps://github.com/someone/fork\0\
-                       remote.upstream.url\nhttps://example.invalid/a b.git\0";
+                       remote.upstream.url\nhttps://example.invalid/a b.git\0\
+                       remote.cr.url\nhttps://example.invalid/a\rb\r\0\
+                       remote.crlf.url\ngit@github.com:org/repo.git\r\nmore\0\
+                       remote.spaced.url\n  https://example.invalid/spaced  \0";
         assert_eq!(
             parse_remote_config(stdout),
             [
-                remote("origin", "git@github.com:don-linux/Cthulhu-Git.git"),
-                remote("my.fork", "https://github.com/someone/fork"),
-                remote("upstream", "https://example.invalid/a b.git"),
+                Remote::new("origin", "git@github.com:don-linux/Cthulhu-Git.git"),
+                Remote::new("my.fork", "https://github.com/someone/fork"),
+                Remote::new("upstream", "https://example.invalid/a b.git"),
+                Remote::new("cr", "https://example.invalid/a\rb"),
+                Remote::new("crlf", "git@github.com:org/repo.git\r\nmore"),
+                Remote::new("spaced", "https://example.invalid/spaced"),
             ]
         );
     }
 
     #[test]
     fn skips_malformed_entries() {
-        assert!(parse_remote_config(b"").is_empty());
-        assert!(parse_remote_config(b"remote.origin.url\0").is_empty());
-        assert!(parse_remote_config(b"remote..url\nx\0").is_empty());
-        assert!(parse_remote_config(b"remote.origin.url\n\0").is_empty());
-        assert!(parse_remote_config(b"core.editor\nvim\0").is_empty());
+        assert_eq!(parse_remote_config(b""), []);
+        assert_eq!(parse_remote_config(b"remote.origin.url\0"), []);
+        assert_eq!(parse_remote_config(b"remote..url\nx\0"), []);
+        assert_eq!(parse_remote_config(b"remote.origin.url\n\0"), []);
+        assert_eq!(parse_remote_config(b"core.editor\nvim\0"), []);
     }
 }

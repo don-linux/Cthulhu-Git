@@ -2,15 +2,20 @@
 
 Map of the bundled faces. Update this file when you change them.
 
-The app does not read fonts from the operating system. Each face below is
-compiled into the binary from `assets/fonts/`. A license file sits next to
-every face and has to stay there: the licenses require the notice to travel
-with the font.
+Each face below is compiled into the binary from `assets/fonts/`. A character
+none of them has, such as Chinese, Japanese or Arabic, is drawn with a font of
+the operating system, which eframe looks up. A license file sits next to every
+face and has to stay there: the licenses require the notice to travel with the
+font.
+
+Emoji are drawn from Noto Color Emoji (`assets/fonts/noto-color-emoji/`,
+SIL OFL 1.1), placed in front of egui's monochrome Noto Emoji. An emoji newer
+than that font may come from the system.
 
 ## How it works
 
 ```text
-settings.json "ui_font": "inter"
+settings.json "ui_font": "inter"   (ids are trimmed and matched without regard to case)
   -> fonts::resolve_ui            unknown or missing id -> ubuntu
   -> FontService::sync            egui proportional family
 
@@ -38,7 +43,7 @@ the Regular cut of each family is bundled.
 | `src/ui/fonts.rs` | `BUILTIN_TERMINAL_ID` | `builtin`, the monospace shipped with egui |
 | `src/ui/fonts.rs` | `FontService::sync` | Installs both choices with one `set_fonts` |
 | `src/ui/settings.rs` | Appearance page | Interface choice |
-| `src/ui/settings.rs` | Terminal page | Terminal choice, plus the one-line preview |
+| `src/ui/settings.rs` | Terminal page | Terminal choice, plus the live prompt preview while a repository is open |
 | `src/settings.rs` | `ui_font`, `terminal_font` | Saved ids |
 
 ## Interface

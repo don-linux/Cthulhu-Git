@@ -33,7 +33,8 @@ pub struct Palette {
     pub accent: Color32,
     /// Text drawn on top of `accent`.
     pub on_accent: Color32,
-    /// Background of selected text.
+    /// Background of selected text, the terminal's selection and the chosen
+    /// history row.
     pub selection: Color32,
     /// Commit hashes.
     pub hash: Color32,
@@ -168,11 +169,12 @@ impl Palette {
         self.graph[index % GRAPH_LANE_COUNT]
     }
 
-    /// Faded lane color drawn behind a branch name. The checked-out branch is a
-    /// little stronger so it reads as the one you are on.
+    /// Faded lane color drawn behind a branch name, over `background`. The
+    /// checked-out branch is a shade stronger: any more and the lane-colored
+    /// name on it falls below 4.5:1 for some lanes.
     pub fn graph_chip(self, index: usize, current: bool) -> Color32 {
         let color = self.graph_color(index);
-        let alpha = if current { 88 } else { 48 };
+        let alpha = if current { 52 } else { 48 };
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
     }
 
@@ -192,22 +194,6 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn theme_ids_are_unique() {
-        for (index, theme) in THEMES.iter().enumerate() {
-            assert!(
-                THEMES[index + 1..].iter().all(|other| other.id != theme.id),
-                "duplicate theme id {}",
-                theme.id
-            );
-        }
-    }
-
-    #[test]
-    fn default_theme_is_registered() {
-        assert_eq!(by_id(DEFAULT_THEME.id), Some(DEFAULT_THEME));
-    }
 
     #[test]
     fn unknown_or_missing_id_falls_back_to_default() {

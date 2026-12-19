@@ -1,17 +1,24 @@
-//! The card shown while the pointer rests on a commit, modeled on VS Code's
-//! Source Control Graph hover: author, date, co-authors, the full message,
-//! branches, tags, the short stat, the hash and a link to GitHub.
+//! The card shown while the pointer rests on a commit's author, modeled on
+//! VS Code's Source Control Graph hover: author, date, co-authors, the full
+//! message, branches, tags, the short stat, the hash and a link to GitHub.
 //!
 //! The details come from one `git show` per commit, run on a worker thread
-//! the first time that commit's card opens.
+//! the first time the card or the detail sidebar asks for that commit.
+//! [`Reads`] keeps the newest [`MAX_ENTRIES`] answers and asks again for one
+//! that failed, after [`RETRY_FAILED`] or a sync that worked. The patches of
+//! View changes use the same cache.
 
-use std::collections::HashMap;
+use std::borrow::Borrow;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use cthulhu_git::git::{self, CommitHover, CommitStats, Git, GraphBranch, GraphRow, Person};
+use super::task::{Stopped, Task};
+
+use cthulhu_git::git::{
+    self, CommitHover, CommitStats, Git, GitError, GraphBranch, GraphRow, Person,
+};
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use eframe::egui::{
     self, Context, CursorIcon, FontSelection, Label, RichText, Sense, Ui, Vec2, WidgetText,
@@ -24,131 +31,181 @@ use super::widgets;
 const CARD_WIDTH: f32 = 440.0;
 const AUTHOR_AVATAR: f32 = 40.0;
 const CO_AUTHOR_AVATAR: f32 = 22.0;
-/// Hovered commits whose details are kept, so the cache cannot grow without bound.
+/// Reads each cache keeps, so it cannot grow without bound. Going back to a
+/// commit, or to a file of one, does not ask git again.
 const MAX_ENTRIES: usize = 256;
+/// A failed read is asked again once this has passed: the cause, such as a
+/// git that was busy or an object not fetched yet, may be gone.
+const RETRY_FAILED: Duration = Duration::from_secs(5);
 
-enum State {
+pub(super) enum State<V> {
     Loading,
-    Ready(Box<CommitHover>),
-    Failed(String),
+    Ready(Box<V>),
+    /// The message, and when the read failed: it is asked again after
+    /// [`RETRY_FAILED`], or after a sync that worked.
+    Failed(String, Instant),
 }
 
-/// What [`HoverCache::cached`] found for one commit.
-pub(super) enum CachedCommit<'a> {
+/// What [`Reads::cached`] found for one key.
+pub(super) enum Cached<'a, V> {
     Pending,
-    Ready(&'a CommitHover),
+    Ready(&'a V),
     Failed(&'a str),
 }
 
-/// Details already read, and the one `git show` in flight.
-#[derive(Default)]
-pub struct HoverCache {
-    entries: HashMap<String, State>,
-    order: Vec<String>,
-    inflight: Option<(String, Receiver<Result<CommitHover, String>>)>,
+pub(super) type CachedCommit<'a> = Cached<'a, CommitHover>;
+
+/// Reads already done, the one git read in flight, and the newest asked for
+/// while it runs. `W` is what a request carries besides its key.
+pub struct Reads<K, V, W> {
+    entries: HashMap<K, State<V>>,
+    order: Vec<K>,
+    inflight: Option<(K, Task<Result<V, GitError>>)>,
     /// Asked for while another read was running. Only the newest is kept.
-    wanted: Option<String>,
+    wanted: Option<(K, W)>,
+    /// Read before the last [`Reads::refresh`]: asked again when wanted, and
+    /// shown until the new answer lands.
+    stale: HashSet<K>,
 }
 
-impl HoverCache {
-    /// Collects a finished read and starts the next one.
-    pub fn poll(&mut self, ctx: &Context, root: &Path) {
-        if let Some((oid, receiver)) = &self.inflight {
-            let result = match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => {
-                    Some(Err("The commit details stopped unexpectedly.".to_owned()))
-                }
+impl<K, V, W> Default for Reads<K, V, W> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: Vec::new(),
+            inflight: None,
+            wanted: None,
+            stale: HashSet::new(),
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
+    /// Collects a finished read and starts the next one with `start`.
+    /// `stopped` is the message for a worker that ended without an answer.
+    pub(super) fn advance(
+        &mut self,
+        stopped: &str,
+        start: impl FnOnce(&K, W) -> Task<Result<V, GitError>>,
+    ) {
+        if let Some((key, task)) = &self.inflight
+            && let Some(result) = task.poll()
+        {
+            let state = match result {
+                Ok(Ok(value)) => State::Ready(Box::new(value)),
+                Ok(Err(error)) => State::Failed(error.to_string(), Instant::now()),
+                Err(Stopped) => State::Failed(stopped.to_owned(), Instant::now()),
             };
-            if let Some(result) = result {
-                let state = match result {
-                    Ok(hover) => State::Ready(Box::new(hover)),
-                    Err(message) => State::Failed(message),
-                };
-                let oid = oid.clone();
-                self.inflight = None;
-                self.insert(oid, state);
-            }
+            let key = key.clone();
+            self.inflight = None;
+            self.stale.remove(&key);
+            self.insert(key, state);
         }
         if self.inflight.is_none()
-            && let Some(oid) = self.wanted.take()
+            && let Some((key, carried)) = self.wanted.take()
         {
-            self.start(ctx, root, oid);
+            let task = start(&key, carried);
+            // Record the key when the read starts. Recording it only when the
+            // read finishes finds the key already present and never queues it,
+            // so the cap never drops anything.
+            if !self.stale.contains(&key) {
+                self.insert(key.clone(), State::Loading);
+            }
+            self.inflight = Some((key, task));
         }
     }
 
-    fn insert(&mut self, oid: String, state: State) {
-        if !self.entries.contains_key(&oid) {
-            self.order.push(oid.clone());
+    pub(super) fn insert(&mut self, key: K, state: State<V>) {
+        if !self.entries.contains_key(&key) {
+            self.order.push(key.clone());
         }
-        self.entries.insert(oid, state);
+        self.entries.insert(key, state);
         while self.order.len() > MAX_ENTRIES {
             let old = self.order.remove(0);
             self.entries.remove(&old);
         }
     }
 
-    /// Starts a read unless this commit is already stored or in flight.
+    /// Starts a read unless `key` is in flight or already stored, other than
+    /// a failure older than [`RETRY_FAILED`].
     ///
-    /// Asking again moves the key to the recent end of the order. The card
-    /// and the sidebar ask for the commit on screen every frame, so that one
-    /// is not the entry the cap drops.
-    pub(super) fn request(&mut self, oid: &str) {
-        if self.entries.contains_key(oid) {
-            self.touch(oid);
+    /// Asking again moves the key to the recent end of the order. The screen
+    /// asks for what it shows every frame, so that is not the entry the cap
+    /// drops.
+    pub(super) fn want(&mut self, key: K, carried: W) {
+        if !self.stale.contains(&key)
+            && self.entries.get(&key).is_some_and(
+                |state| !matches!(state, State::Failed(_, at) if at.elapsed() >= RETRY_FAILED),
+            )
+        {
+            self.touch(&key);
             return;
         }
         let busy_with_it = self
             .inflight
             .as_ref()
-            .is_some_and(|(inflight, _)| inflight == oid);
+            .is_some_and(|(inflight, _)| *inflight == key);
         if busy_with_it {
             return;
         }
-        self.wanted = Some(oid.to_owned());
+        self.wanted = Some((key, carried));
     }
 
-    fn touch(&mut self, oid: &str) {
-        if let Some(index) = self.order.iter().position(|key| key == oid) {
-            let key = self.order.remove(index);
-            self.order.push(key);
+    /// Drops every failed read, so the next request asks git again. A sync
+    /// that worked may have fixed what they failed on.
+    pub(super) fn forget_failures(&mut self) {
+        self.entries
+            .retain(|_, state| !matches!(state, State::Failed(..)));
+        self.order.retain(|key| self.entries.contains_key(key));
+    }
+
+    /// Asks again for what was read, each key when it is next wanted. The read
+    /// in flight may have started before the change, so its answer is dropped.
+    pub(super) fn refresh(&mut self) {
+        self.inflight = None;
+        self.entries
+            .retain(|_, state| matches!(state, State::Ready(_)));
+        self.order.retain(|key| self.entries.contains_key(key));
+        self.stale = self.entries.keys().cloned().collect();
+    }
+
+    fn touch(&mut self, key: &K) {
+        if let Some(index) = self.order.iter().position(|stored| stored == key) {
+            let stored = self.order.remove(index);
+            self.order.push(stored);
         }
     }
 
-    fn start(&mut self, ctx: &Context, root: &Path, oid: String) {
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
-        let root: PathBuf = root.to_path_buf();
-        let worker_oid = oid.clone();
-        thread::spawn(move || {
-            let result = Git::discover()
-                .and_then(|git| git::commit_hover(&git, &root, &worker_oid))
-                .map_err(|error| error.to_string());
-            let _ = sender.send(result);
-            ctx.request_repaint();
-        });
-        // Record the key when the read starts. Recording it only when the
-        // read finishes finds the key already present and never queues it,
-        // so the cap never drops anything.
-        self.insert(oid.clone(), State::Loading);
-        self.inflight = Some((oid, receiver));
-    }
-
-    /// The read for `oid`, when one has been asked for.
-    pub(super) fn cached(&self, oid: &str) -> Option<CachedCommit<'_>> {
-        self.entries.get(oid).map(|state| match state {
-            State::Loading => CachedCommit::Pending,
-            State::Ready(hover) => CachedCommit::Ready(hover),
-            State::Failed(message) => CachedCommit::Failed(message),
+    /// The read for `key`, when one has been asked for.
+    pub(super) fn cached<Q>(&self, key: &Q) -> Option<Cached<'_, V>>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        self.entries.get(key).map(|state| match state {
+            State::Loading => Cached::Pending,
+            State::Ready(value) => Cached::Ready(value.as_ref()),
+            State::Failed(message, _) => Cached::Failed(message),
         })
     }
+}
 
-    /// Stores a finished read so a test can draw the sidebar without `git show`.
-    #[cfg(test)]
-    pub(super) fn store_ready(&mut self, hover: CommitHover) {
-        let oid = hover.oid.clone();
-        self.insert(oid, State::Ready(Box::new(hover)));
+/// Details already read, and the one `git show` in flight.
+pub type HoverCache = Reads<String, CommitHover, ()>;
+
+impl HoverCache {
+    pub fn poll(&mut self, ctx: &Context, root: &Path) {
+        self.advance("The commit details stopped unexpectedly.", |oid, ()| {
+            let root: PathBuf = root.to_path_buf();
+            let oid = oid.clone();
+            Task::spawn(ctx, move || {
+                Git::discover().and_then(|git| git::commit_hover(&git, &root, &oid))
+            })
+        });
+    }
+
+    pub(super) fn request(&mut self, oid: &str) {
+        self.want(oid.to_owned(), ());
     }
 }
 
@@ -161,9 +218,9 @@ pub struct CardContext<'a> {
 
 /// Opens the author card while the pointer rests on `response` or on the card.
 ///
-/// A hover tooltip never becomes clickable here, so the hash could not be
-/// copied. This popup takes clicks, and it stays up when the pointer moves
-/// from the author cell onto the hash.
+/// An egui tooltip closes when something scrolls, and this card scrolls. This
+/// popup takes clicks, so the hash can be copied, and it stays up when the
+/// pointer moves from the author cell onto the hash.
 pub fn show_card(
     response: &egui::Response,
     row: &GraphRow,
@@ -219,66 +276,75 @@ fn card(
     let author = detail.map_or(&row.author, |hover| &hover.author);
     let co_authors = detail.map_or(row.co_authors.as_slice(), |hover| &hover.co_authors);
 
-    ui.horizontal(|ui| {
-        avatar(ui, avatars, author, AUTHOR_AVATAR, context, Some(&row.oid));
-        ui.vertical(|ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(&author.name).strong().color(palette.text));
-                email_link(ui, &author.email, palette);
+    // A squash merge's message, a mob's co-authors or a release's tags can be
+    // taller than the window. That part scrolls, and the hash and the GitHub
+    // link stay below it, where the pointer can reach them.
+    let max_height = ui.ctx().content_rect().height() * 0.6;
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                avatar(ui, avatars, author, AUTHOR_AVATAR, context, Some(&row.oid));
+                ui.vertical(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new(&author.name).strong().color(palette.text));
+                        email_link(ui, &author.email, palette);
+                    });
+                    match (detail, cache.entries.get(&row.oid)) {
+                        (Some(hover), _) => {
+                            let when =
+                                relative_time(super::now_unix().cast_signed(), hover.authored_unix);
+                            ui.label(
+                                RichText::new(format!("{when} · {}", hover.authored_at))
+                                    .color(palette.text_muted),
+                            );
+                        }
+                        (None, Some(State::Failed(message, _))) => {
+                            ui.label(RichText::new(message).color(palette.error));
+                        }
+                        _ => {
+                            ui.label(RichText::new("Loading…").color(palette.text_muted));
+                        }
+                    }
+                });
             });
-            match (detail, cache.entries.get(&row.oid)) {
-                (Some(hover), _) => {
-                    let when = relative_time(now_unix(), hover.authored_unix);
+
+            for person in co_authors {
+                ui.horizontal(|ui| {
+                    ui.add_space((AUTHOR_AVATAR - CO_AUTHOR_AVATAR) / 2.0);
+                    avatar(ui, avatars, person, CO_AUTHOR_AVATAR, context, None);
+                    ui.label(RichText::new(&person.name).strong().color(palette.text));
+                    email_link(ui, &person.email, palette);
                     ui.label(
-                        RichText::new(format!("{when} · {}", hover.authored_at))
+                        RichText::new("Co-author")
+                            .italics()
                             .color(palette.text_muted),
                     );
-                }
-                (None, Some(State::Failed(message))) => {
-                    ui.label(RichText::new(message).color(palette.error));
-                }
-                _ => {
-                    ui.label(RichText::new("Loading…").color(palette.text_muted));
-                }
+                });
+            }
+
+            ui.separator();
+            let message = detail.map_or(row.summary.as_str(), |hover| hover.message.as_str());
+            message_with_links(ui, message, context.github, palette);
+
+            if !row.branches.is_empty() {
+                ui.separator();
+                branch_chips(ui, &row.branches, palette);
+            }
+
+            if let Some(tags) = detail.map(|hover| hover.tags.as_slice())
+                && !tags.is_empty()
+            {
+                ui.separator();
+                tag_chips(ui, tags, palette);
+            }
+
+            if let Some(stats) = detail.and_then(|hover| hover.stats) {
+                ui.separator();
+                commit_stats_line(ui, stats, palette);
             }
         });
-    });
-
-    for person in co_authors {
-        ui.horizontal(|ui| {
-            ui.add_space((AUTHOR_AVATAR - CO_AUTHOR_AVATAR) / 2.0);
-            avatar(ui, avatars, person, CO_AUTHOR_AVATAR, context, None);
-            ui.label(RichText::new(&person.name).strong().color(palette.text));
-            email_link(ui, &person.email, palette);
-            ui.label(
-                RichText::new("Co-author")
-                    .italics()
-                    .color(palette.text_muted),
-            );
-        });
-    }
-
-    ui.separator();
-    let message = detail.map_or(row.summary.as_str(), |hover| hover.message.as_str());
-    message_with_links(ui, message, context.github, palette);
-
-    if !row.branches.is_empty() {
-        ui.separator();
-        branch_chips(ui, &row.branches, palette);
-    }
-
-    if let Some(tags) = detail.map(|hover| hover.tags.as_slice())
-        && !tags.is_empty()
-    {
-        ui.separator();
-        tag_chips(ui, tags, palette);
-    }
-
-    if let Some(stats) = detail.and_then(|hover| hover.stats) {
-        ui.separator();
-        commit_stats_line(ui, stats, palette);
-    }
 
     ui.separator();
     ui.horizontal_wrapped(|ui| {
@@ -353,9 +419,13 @@ fn fitting_link(ui: &mut Ui, text: RichText, url: &str) {
     ui.hyperlink_to(galley, url);
 }
 
-fn fitting_galley(ui: &mut Ui, text: RichText) -> std::sync::Arc<egui::Galley> {
+/// `text` laid out to break anywhere inside `ui`'s width.
+pub(super) fn fitting_galley(
+    ui: &mut Ui,
+    text: impl Into<WidgetText>,
+) -> std::sync::Arc<egui::Galley> {
     let width = ui.available_width().max(0.0);
-    let mut job = std::sync::Arc::unwrap_or_clone(WidgetText::from(text).into_layout_job(
+    let mut job = std::sync::Arc::unwrap_or_clone(text.into().into_layout_job(
         ui.style(),
         FontSelection::Default,
         ui.text_valign(),
@@ -595,13 +665,6 @@ fn line_with_links(
     });
 }
 
-pub(super) fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 /// "just now", "5 minutes ago", "3 days ago", "2 years ago". A time in the
 /// future (clock skew) reads as "just now".
 pub(crate) fn relative_time(now: i64, then: i64) -> String {
@@ -616,6 +679,11 @@ pub(crate) fn relative_time(now: i64, then: i64) -> String {
     ];
     for (size, unit) in units {
         let count = seconds / size;
+        // Months are 30 days, so twelve of them fall five days short of a
+        // year; "12 months ago" would read as a slip.
+        if unit == "month" && count >= 12 {
+            return "1 year ago".to_owned();
+        }
         if count >= 1 {
             return if count == 1 {
                 format!("1 {unit} ago")
@@ -629,54 +697,97 @@ pub(crate) fn relative_time(now: i64, then: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread;
     use std::time::{Duration, Instant};
+
+    use egui_kittest::kittest::Queryable;
 
     use super::*;
 
     #[test]
     fn relative_times_read_naturally() {
+        const DAY: i64 = 86_400;
+        // (case, seconds before now, text)
+        const CASES: [(&str, i64, &str); 14] = [
+            ("the same second", 0, "just now"),
+            ("a time in the future", -500, "just now"),
+            ("under a minute", 59, "just now"),
+            ("one minute", 60, "1 minute ago"),
+            ("five minutes", 5 * 60, "5 minutes ago"),
+            ("three hours", 3 * 3600, "3 hours ago"),
+            ("one day", DAY, "1 day ago"),
+            ("fifteen days", 15 * DAY, "2 weeks ago"),
+            ("seventy days", 70 * DAY, "2 months ago"),
+            ("the last day of eleven months", 359 * DAY, "11 months ago"),
+            ("twelve 30-day months", 360 * DAY, "1 year ago"),
+            ("a day short of a year", 364 * DAY, "1 year ago"),
+            ("a year", 365 * DAY, "1 year ago"),
+            ("eight hundred days", 800 * DAY, "2 years ago"),
+        ];
         let now = 1_800_000_000;
-        assert_eq!(relative_time(now, now), "just now");
-        assert_eq!(relative_time(now, now + 500), "just now");
-        assert_eq!(relative_time(now, now - 59), "just now");
-        assert_eq!(relative_time(now, now - 60), "1 minute ago");
-        assert_eq!(relative_time(now, now - 5 * 60), "5 minutes ago");
-        assert_eq!(relative_time(now, now - 3 * 3600), "3 hours ago");
-        assert_eq!(relative_time(now, now - 86_400), "1 day ago");
-        assert_eq!(relative_time(now, now - 15 * 86_400), "2 weeks ago");
-        assert_eq!(relative_time(now, now - 70 * 86_400), "2 months ago");
-        assert_eq!(relative_time(now, now - 800 * 86_400), "2 years ago");
+        for (case, ago, text) in CASES {
+            assert_eq!(relative_time(now, now - ago), text, "{case:?}");
+        }
     }
 
     #[test]
     fn issue_references_follow_the_vs_code_rule() {
-        assert_eq!(
-            issue_segments("Fix #12 and GH-7, see octo/repo#3."),
-            [
-                Segment::Text("Fix "),
-                Segment::Issue {
-                    label: "#12",
-                    owner: None,
-                    repo: None,
-                    number: 12,
-                },
-                Segment::Text(" and "),
-                Segment::Issue {
-                    label: "GH-7",
-                    owner: None,
-                    repo: None,
-                    number: 7,
-                },
-                Segment::Text(", see "),
-                Segment::Issue {
-                    label: "octo/repo#3",
-                    owner: Some("octo"),
-                    repo: Some("repo"),
-                    number: 3,
-                },
-                Segment::Text("."),
-            ]
-        );
+        let issue = |label, owner, repo, number| Segment::Issue {
+            label,
+            owner,
+            repo,
+            number,
+        };
+        // (text, its segments). Every row has text around or between its
+        // references, so an empty `Text` would show as an extra segment.
+        let rows = [
+            (
+                "Fix #12 and GH-7, see octo/repo#3.",
+                vec![
+                    Segment::Text("Fix "),
+                    issue("#12", None, None, 12),
+                    Segment::Text(" and "),
+                    issue("GH-7", None, None, 7),
+                    Segment::Text(", see "),
+                    issue("octo/repo#3", Some("octo"), Some("repo"), 3),
+                    Segment::Text("."),
+                ],
+            ),
+            (
+                "#99999999999999999999999",
+                vec![Segment::Text("#99999999999999999999999")],
+            ),
+            (
+                "ünïcode #5 ✓",
+                vec![
+                    Segment::Text("ünïcode "),
+                    issue("#5", None, None, 5),
+                    Segment::Text(" ✓"),
+                ],
+            ),
+            // An empty repository name is no repository, and an empty
+            // owner no owner.
+            (
+                "a/#4",
+                vec![Segment::Text("a/"), issue("#4", None, None, 4)],
+            ),
+            (
+                "see /rlyeh#5",
+                vec![Segment::Text("see /rlyeh"), issue("#5", None, None, 5)],
+            ),
+            (
+                "#4 #5",
+                vec![
+                    issue("#4", None, None, 4),
+                    Segment::Text(" "),
+                    issue("#5", None, None, 5),
+                ],
+            ),
+        ];
+        for (text, segments) in rows {
+            assert_eq!(issue_segments(text), segments, "{text:?}");
+        }
         for plain in ["#0", "#012", "#12abc", "issue #", "C#", "##", ""] {
             assert!(
                 issue_segments(plain)
@@ -685,23 +796,104 @@ mod tests {
                 "{plain}"
             );
         }
-        assert_eq!(
-            issue_segments("#99999999999999999999999"),
-            [Segment::Text("#99999999999999999999999")]
-        );
-        assert_eq!(
-            issue_segments("ünïcode #5 ✓"),
-            [
-                Segment::Text("ünïcode "),
-                Segment::Issue {
-                    label: "#5",
-                    owner: None,
-                    repo: None,
-                    number: 5,
-                },
-                Segment::Text(" ✓"),
-            ]
-        );
+    }
+
+    /// `owner/repo#3` opens that repository's issue, and `#4` this one's.
+    #[test]
+    fn issue_links_open_the_repository_they_name() {
+        let github = GitHubRepo {
+            owner: "ada".to_owned(),
+            name: "notes".to_owned(),
+        };
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let mut harness = egui_kittest::Harness::builder().build_ui(|ui| {
+            message_with_links(ui, "see octo/repo#3 and #4", Some(&github), &palette);
+        });
+        for (label, url) in [
+            ("octo/repo#3", "https://github.com/octo/repo/issues/3"),
+            ("#4", "https://github.com/ada/notes/issues/4"),
+        ] {
+            harness.get_by_label(label).click();
+            harness.step();
+            let opened: Vec<_> = harness
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::output::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(opened, [url], "{label}");
+        }
+    }
+
+    /// A plain address opens mail. Any other address is shown as text that
+    /// opens nothing, and a missing one shows nothing.
+    #[test]
+    fn a_plain_address_opens_mail_and_any_other_stays_text() {
+        const CASES: [(&str, Option<&str>); 3] = [
+            (
+                "ada.voss@miskatonic.test",
+                Some("mailto:ada.voss@miskatonic.test"),
+            ),
+            ("a@b.com?bcc=attacker@evil.test&body=see", None),
+            ("", None),
+        ];
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        for (email, url) in CASES {
+            let mut harness = egui_kittest::Harness::builder().build_ui(move |ui| {
+                email_link(ui, email, &palette);
+            });
+            let shown = format!("<{email}>");
+            if email.is_empty() {
+                assert!(
+                    harness.query_by_label_contains("<").is_none(),
+                    "{email:?}: a missing address drew something"
+                );
+                continue;
+            }
+            harness.get_by_label(&shown).click();
+            harness.step();
+            let opened: Vec<_> = harness
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::output::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(opened, Vec::from_iter(url), "{email:?}");
+        }
+    }
+
+    /// A side of the change with nothing in it is left out of the line.
+    #[test]
+    fn the_stats_line_leaves_out_an_empty_side() {
+        const CASES: [((u64, u64, u64), &str); 3] = [
+            ((1, 2, 0), "1 file changed, 2 insertions(+)"),
+            ((3, 0, 1), "3 files changed, 1 deletion(-)"),
+            ((2, 0, 0), "2 files changed"),
+        ];
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        for ((files, insertions, deletions), line) in CASES {
+            let stats = CommitStats {
+                files,
+                insertions,
+                deletions,
+            };
+            let harness = egui_kittest::Harness::builder().build_ui(move |ui| {
+                commit_stats_line(ui, stats, &palette);
+            });
+            let shown: String = harness
+                .query_all_by_role(egui::accesskit::Role::Label)
+                .filter_map(|node| node.value())
+                .collect();
+            assert_eq!(shown, line, "{stats:?}");
+        }
     }
 
     #[test]
@@ -728,10 +920,10 @@ mod tests {
         }
     }
 
-    /// Every read goes through a worker. A commit asked for again, as the one
-    /// on screen is every frame, stays. The one asked for longest ago leaves.
-    /// Filling the map through `insert` skipped the bug: `start` stored the
-    /// loading entry without recording its order.
+    /// Every read goes through a worker, as in the app, so what is checked is
+    /// the order a read gets when `advance` starts it. A commit asked for
+    /// again, as the one on screen is every frame, stays. The one asked for
+    /// longest ago leaves.
     #[test]
     fn the_cache_forgets_the_commit_asked_for_longest_ago() {
         let ctx = egui::Context::default();
@@ -763,7 +955,10 @@ mod tests {
     fn the_cache_forgets_the_oldest_commits() {
         let mut cache = HoverCache::default();
         for index in 0..MAX_ENTRIES + 10 {
-            cache.insert(format!("{index:040x}"), State::Failed(String::new()));
+            cache.insert(
+                format!("{index:040x}"),
+                State::Failed(String::new(), Instant::now()),
+            );
         }
         assert_eq!(cache.entries.len(), MAX_ENTRIES);
         assert!(!cache.entries.contains_key(&format!("{:040x}", 0)));
@@ -774,15 +969,93 @@ mod tests {
         );
     }
 
+    /// A failed read is asked again after a sync that worked, or once
+    /// [`RETRY_FAILED`] has passed. Nothing else is dropped.
+    #[test]
+    fn a_failed_read_is_asked_again_after_a_good_sync_or_a_while() {
+        let now = Instant::now();
+        let long_ago = now
+            .checked_sub(RETRY_FAILED + Duration::from_secs(1))
+            .expect("the clock is past the retry delay");
+        let failed = |at| State::Failed(String::new(), at);
+        // (stored state, a good sync first, asked again)
+        let cases = [
+            (failed(now), false, false),
+            (failed(long_ago), false, true),
+            (failed(now), true, true),
+            (State::Loading, true, false),
+        ];
+        for (index, (state, synced, asked)) in cases.into_iter().enumerate() {
+            let mut cache = HoverCache::default();
+            let oid = "a".repeat(40);
+            cache.insert(oid.clone(), state);
+            if synced {
+                cache.forget_failures();
+            }
+            cache.request(&oid);
+            assert_eq!(cache.wanted.is_some(), asked, "case {index}");
+            assert_eq!(cache.order.len(), cache.entries.len(), "case {index}");
+        }
+    }
+
+    /// After a refresh every key is asked again, and one already read stays in
+    /// view until its new answer lands. An answer asked for before it is
+    /// dropped.
+    #[test]
+    fn a_refresh_asks_again_and_shows_the_old_answer_meanwhile() {
+        // (case, stored state, the key is in flight, shown after the refresh)
+        let cases = [
+            ("read", State::Ready(Box::new(1)), false, true),
+            (
+                "failed",
+                State::Failed(String::new(), Instant::now()),
+                false,
+                false,
+            ),
+            ("in flight", State::Loading, true, false),
+        ];
+        for (case, state, running, shown) in cases {
+            let mut reads: Reads<u8, i32, ()> = Reads::default();
+            let (old_answer, receiver) = mpsc::channel();
+            reads.insert(7, state);
+            reads.inflight = running.then(|| (7, Task::from_receiver(receiver)));
+            reads.refresh();
+            let _ = old_answer.send(Ok(1));
+
+            let (new_answer, receiver) = mpsc::channel();
+            reads.want(7, ());
+            reads.advance("stopped", |_, ()| Task::from_receiver(receiver));
+            assert_eq!(
+                matches!(reads.cached(&7), Some(Cached::Ready(1))),
+                shown,
+                "{case:?}: while it is read again"
+            );
+            reads.want(7, ());
+            assert!(reads.wanted.is_none(), "{case:?}: asked twice at once");
+            new_answer.send(Ok(2)).expect("send");
+            reads.advance("stopped", |_, ()| unreachable!("nothing is wanted"));
+            assert!(
+                matches!(reads.cached(&7), Some(Cached::Ready(2))),
+                "{case:?}"
+            );
+            reads.want(7, ());
+            assert!(
+                reads.wanted.is_none(),
+                "{case:?}: a fresh answer is asked again"
+            );
+        }
+    }
+
     #[test]
     fn only_the_newest_request_waits_while_one_is_running() {
         let mut cache = HoverCache::default();
-        let (_sender, receiver) = mpsc::channel();
-        cache.inflight = Some(("a".repeat(40), receiver));
+        let (sender, receiver) = mpsc::channel();
+        cache.inflight = Some(("a".repeat(40), Task::from_receiver(receiver)));
+        let _keep = sender;
         cache.request(&"a".repeat(40));
         assert_eq!(cache.wanted, None);
         cache.request(&"b".repeat(40));
         cache.request(&"c".repeat(40));
-        assert_eq!(cache.wanted, Some("c".repeat(40)));
+        assert_eq!(cache.wanted, Some(("c".repeat(40), ())));
     }
 }

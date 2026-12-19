@@ -1,4 +1,6 @@
-//! `inspect` against real temporary repositories and the system git.
+//! `inspect`, history, branches, remotes, the glance, the hover and the
+//! patch, fetch, pull and switch against real temporary repositories and the
+//! system git.
 
 #[path = "common/mod.rs"]
 mod common;
@@ -8,36 +10,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cthulhu_git::git::{
-    CommitFile, CommitStats, DiffKind, Divergence, Git, GitError, GraphCandidate, GraphTip, Head,
-    HistoryGraph, Person, Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches,
-    commit_hover, file_diff, glance, graph_tips, head_commit_oid, inspect, latest_commit,
-    pull_ff_only, remotes,
+    Branch, CommitFile, CommitStats, DiffKind, Divergence, GitError, Head, HistoryGraph, Person,
+    Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover, file_diff,
+    glance, head_commit_oid, inspect, latest_commit, pull_ff_only, remotes, switch_branch,
 };
-use tempfile::TempDir;
 
-struct Fixture {
-    _tmp: TempDir,
-    root: PathBuf,
-    git: Git,
-}
+type Fixture = common::TempRepo;
 
 impl Fixture {
     fn new() -> Self {
-        let git = Git::discover().expect("system git");
-        let tmp = TempDir::with_prefix("cthulhu-repo-").expect("temp dir");
-        let root = tmp.path().join("cthulhu-demo");
-        fs::create_dir(&root).expect("repo dir");
-        Self {
-            _tmp: tmp,
-            root,
-            git,
-        }
+        Self::in_scratch("cthulhu-repo-", "cthulhu-demo")
     }
 
     fn init() -> Self {
-        let fixture = Self::new();
-        fixture.git(&["init", "-b", "main"]);
-        fixture
+        Self::new().on_main(&["init"])
     }
 
     fn with_commit() -> Self {
@@ -54,24 +40,31 @@ impl Fixture {
         fs::write(path, contents).expect("write");
     }
 
-    fn git(&self, args: &[&str]) -> String {
-        let mut command = Command::new(&self.git.path);
-        command
-            .current_dir(&self.root)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE");
-        without_user_git_config(&mut command, self._tmp.path());
+    /// `git args` in this repository, isolated from the user's config.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = common::git_command(&self.git.path, self.tmp.path(), &self.root);
         command.args(args);
-        let output = command.output().expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("utf8")
-            .trim()
-            .to_owned()
+        command
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        common::trimmed_stdout(common::git_output(&mut self.command(args), args))
+    }
+
+    /// A clone of this repository, with `main` tracking it.
+    fn clone_local(&self) -> Self {
+        let local = Self::in_scratch("cthulhu-pull-", "local");
+        let origin = self.root.to_str().expect("utf8 origin");
+        self.git(&[
+            "clone",
+            "--",
+            origin,
+            local.root.to_str().expect("utf8 local"),
+        ]);
+        // Without an identity a pull that merged or rebased would stop before writing anything, and pass.
+        local.git(&["config", "user.name", "cthulhu"]);
+        local.git(&["config", "user.email", "cthulhu@example.invalid"]);
+        local
     }
 
     fn canonical_root(&self) -> PathBuf {
@@ -86,53 +79,30 @@ impl Fixture {
         self.inspect_at(&self.root).expect("inspect")
     }
 
+    /// What the window reads first when it opens this repository.
+    fn open_branches(&self) -> (RepoInfo, Vec<Branch>) {
+        let info = self.inspect();
+        let listed = branches(&self.git, &info.root, &info.head).expect("branches");
+        (info, listed)
+    }
+
     fn commit(&self, message: &str) {
         self.git(&["commit", "--allow-empty", "-m", message]);
     }
 
     fn commit_at(&self, message: &str, date: &str) {
-        let mut command = Command::new(&self.git.path);
-        command
-            .current_dir(&self.root)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE");
-        without_user_git_config(&mut command, self._tmp.path());
+        let args = ["commit", "--allow-empty", "-m", message];
+        let mut command = self.command(&args);
         command
             .env("GIT_AUTHOR_DATE", date)
-            .env("GIT_COMMITTER_DATE", date)
-            .args(["commit", "--allow-empty", "-m", message]);
-        let output = command.output().expect("run git");
-        assert!(
-            output.status.success(),
-            "commit {message:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+            .env("GIT_COMMITTER_DATE", date);
+        common::git_output(&mut command, &args);
     }
 
     fn history(&self, limit: usize) -> HistoryGraph {
         let info = self.inspect();
-        let listed = branches(&self.git, &info.root, &info.head).expect("branches");
-        let candidates: Vec<GraphCandidate<'_>> = listed
-            .iter()
-            .map(|branch| GraphCandidate {
-                name: &branch.name,
-                oid: branch.oid.as_deref(),
-                current: branch.current,
-                committer_time: branch.committer_time,
-                checked: branch.current,
-            })
-            .collect();
-        let detached = match &info.head {
-            Head::Detached { .. } => Some(head_commit_oid(&self.git, &info.root).expect("head")),
-            _ => None,
-        };
-        let tips = graph_tips(&candidates, detached.as_deref());
-        branch_graph(&self.git, &info.root, &tips, limit).expect("graph")
+        common::opened_history(&self.git, &info.root, &info.head, limit).expect("history")
     }
-}
-
-fn without_user_git_config(command: &mut Command, scratch: &Path) {
-    common::isolate(command, scratch);
 }
 
 #[test]
@@ -142,29 +112,7 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
     origin.git(&["add", "README.md"]);
     origin.git(&["commit", "-m", "base"]);
 
-    let local_tmp = TempDir::with_prefix("cthulhu-pull-").expect("temp dir");
-    let local_root = local_tmp.path().join("local");
-    let mut clone = Command::new(&origin.git.path);
-    clone.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
-    without_user_git_config(&mut clone, origin._tmp.path());
-    clone.args([
-        "clone",
-        "--",
-        origin.root.to_str().expect("utf8 origin"),
-        local_root.to_str().expect("utf8 local"),
-    ]);
-    let cloned = clone.output().expect("clone");
-    assert!(
-        cloned.status.success(),
-        "clone failed: {}",
-        String::from_utf8_lossy(&cloned.stderr)
-    );
-
-    let local = Fixture {
-        _tmp: local_tmp,
-        root: local_root,
-        git: origin.git.clone(),
-    };
+    let local = origin.clone_local();
     origin.write("README.md", "origin moved\n");
     origin.git(&["add", "README.md"]);
     origin.git(&["commit", "-m", "origin"]);
@@ -187,11 +135,47 @@ fn divergent_pull_with_rebase_config_does_not_rewrite_head() {
     assert!(!git_dir.join("MERGE_HEAD").exists());
 }
 
+/// A merge with an unresolved conflict, or a rebase stopped on one, still
+/// opens and reads its history. Pull and switch fail with git's own error
+/// and leave HEAD where it was.
 #[test]
-fn discovers_system_git() {
-    let git = Git::discover().expect("system git");
-    assert!(git.path.is_file());
-    assert!(git.version.is_supported(), "{}", git.version);
+fn a_half_finished_merge_or_rebase_opens_and_does_not_move() {
+    // (the command that stops halfway, what it leaves in .git)
+    let cases = [
+        (["merge", "--no-edit", "other"], "MERGE_HEAD"),
+        (["rebase", "--merge", "other"], "rebase-merge"),
+    ];
+    for case @ (stop, marker) in cases {
+        let local = Fixture::with_commit().clone_local();
+        local.git(&["checkout", "-b", "other"]);
+        local.write("README.md", "other\n");
+        local.git(&["commit", "-am", "other"]);
+        local.git(&["checkout", "main"]);
+        local.write("README.md", "main\n");
+        local.git(&["commit", "-am", "main"]);
+        let stopped = local.command(&stop).output().expect("run git");
+        assert!(!stopped.status.success(), "{case:?}: git did not stop");
+        assert!(local.root.join(".git").join(marker).exists(), "{case:?}");
+        let head = local.git(&["rev-parse", "HEAD"]);
+
+        let (info, _) = local.open_branches();
+        latest_commit(&local.git, &info.root, &info.head).expect("latest commit");
+        assert!(!local.history(10).rows.is_empty(), "{case:?}: no history");
+        for (command, result) in [
+            (
+                "switch",
+                switch_branch(&local.git, &local.root, "other").map(drop),
+            ),
+            ("pull", pull_ff_only(&local.git, &local.root)),
+        ] {
+            assert!(
+                matches!(&result, Err(GitError::Command { stderr, .. }) if !stderr.is_empty()),
+                "{case:?} {command}: {result:?}"
+            );
+        }
+        assert_eq!(local.git(&["rev-parse", "HEAD"]), head, "{case:?}");
+        assert!(local.root.join(".git").join(marker).exists(), "{case:?}");
+    }
 }
 
 #[test]
@@ -206,7 +190,7 @@ fn branch_repository_reports_name_root_and_branch() {
 #[test]
 fn branch_names_with_slashes_are_kept() {
     let fixture = Fixture::with_commit();
-    fixture.git(&["switch", "-c", "feature/necronomicon"]);
+    fixture.git(&["checkout", "-b", "feature/necronomicon"]);
     assert_eq!(
         fixture.inspect().head,
         Head::Branch("feature/necronomicon".to_owned())
@@ -243,32 +227,59 @@ fn subdirectory_resolves_the_parent_root() {
     assert_eq!(info.name, "cthulhu-demo");
 }
 
+/// A folder with no work tree says which folder to pick instead.
 #[test]
-fn plain_directory_is_not_a_repository() {
-    let fixture = Fixture::new();
-    let error = fixture.inspect_at(&fixture.root).expect_err("not a repo");
-    assert!(matches!(error, GitError::NotARepository(_)), "{error:?}");
-    assert!(error.to_string().contains("is not inside a Git repository"));
+fn a_folder_without_a_work_tree_is_not_opened() {
+    let plain = Fixture::new();
+    let repo = Fixture::with_commit();
+    let separate = Fixture::new();
+    let gitdir = separate.tmp.path().join("separate.git");
+    let gitdir = gitdir.to_str().expect("utf-8 temp path");
+    separate.git(&["init", "--separate-git-dir", gitdir]);
+    // (folder, git's own files, words of the message)
+    let cases = [
+        (plain.root.clone(), false, "is not inside a Git repository"),
+        (
+            repo.root.join(".git"),
+            true,
+            "Pick the folder that contains .git",
+        ),
+        (
+            repo.root.join(".git/refs"),
+            true,
+            "Pick the folder that contains .git",
+        ),
+        (
+            PathBuf::from(gitdir),
+            true,
+            "Pick the folder that contains .git",
+        ),
+    ];
+    for case @ (folder, inside_git_dir, words) in &cases {
+        let error = repo.inspect_at(folder).expect_err("opened");
+        let kind_ok = if *inside_git_dir {
+            matches!(error, GitError::InsideGitDir(_))
+        } else {
+            matches!(error, GitError::NotARepository(_))
+        };
+        assert!(kind_ok, "{case:?}: {error:?}");
+        assert!(error.to_string().contains(words), "{case:?}: {error}");
+    }
 }
 
+/// A deleted recent repository is the common missing path.
 #[test]
-fn file_path_is_not_a_directory() {
+fn file_or_missing_path_is_not_a_directory() {
     let fixture = Fixture::new();
     fixture.write("notes.txt", "The stars are right\n");
-    let file = fixture.root.join("notes.txt");
-    let error = fixture.inspect_at(&file).expect_err("file");
-    assert!(
-        matches!(&error, GitError::NotADirectory(path) if *path == file),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn missing_path_is_not_a_directory() {
-    let fixture = Fixture::new();
-    let missing = fixture.root.join("does-not-exist");
-    let error = fixture.inspect_at(&missing).expect_err("missing");
-    assert!(matches!(error, GitError::NotADirectory(_)), "{error:?}");
+    for case in ["notes.txt", "does-not-exist"] {
+        let path = fixture.root.join(case);
+        let error = fixture.inspect_at(&path).expect_err(case);
+        assert!(
+            matches!(&error, GitError::NotADirectory(got) if *got == path),
+            "{case:?}: {error:?}"
+        );
+    }
 }
 
 #[test]
@@ -332,8 +343,7 @@ fn empty_repository_has_empty_history() {
 #[test]
 fn unborn_repository_lists_its_branch_and_has_no_commit_detail() {
     let fixture = Fixture::init();
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = fixture.open_branches();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "main");
     assert!(listed[0].current);
@@ -351,12 +361,11 @@ fn unborn_repository_lists_its_branch_and_has_no_commit_detail() {
 fn branches_report_commit_counts_and_ahead_behind() {
     let fixture = Fixture::with_commit();
     fixture.git(&["branch", "feature"]);
-    fixture.git(&["switch", "feature"]);
+    fixture.git(&["checkout", "feature"]);
     fixture.commit("Second\n\nThe body is not part of the summary.");
     fixture.git(&["branch", "--set-upstream-to=main"]);
 
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = fixture.open_branches();
     assert_eq!(listed.len(), 2);
 
     let feature = &listed[0];
@@ -389,7 +398,7 @@ fn branches_report_commit_counts_and_ahead_behind() {
     assert_eq!(detail.oid, fixture.git(&["rev-parse", "HEAD"]));
     assert_eq!(detail.author.name, "cthulhu");
     assert_eq!(detail.author.email, "cthulhu@example.invalid");
-    assert!(detail.co_authors.is_empty());
+    assert_eq!(detail.co_authors, [] as [cthulhu_git::git::Person; 0]);
     assert!(
         detail
             .message
@@ -410,15 +419,15 @@ fn branches_report_commit_counts_and_ahead_behind() {
 fn graph_and_latest_commit_read_co_author_trailers() {
     let fixture = Fixture::with_commit();
     fixture.commit(
-        "Seal the vault\n\nThe body mentions Co-authored-by: inline, which is not a trailer.\n\n\
+        "Seal the vault\n\nCo-authored-by: Body Mention <body@miskatonic.test>\n\
+         opens a body paragraph, which is not the trailer block.\n\n\
          Co-authored-by: Ada Voss <ada@miskatonic.test>\n\
          Co-authored-by: cthulhu <old-address@example.invalid>\n\
          Co-authored-by: Ada Voss <ADA@miskatonic.test>",
     );
 
     let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
-    let graph = branch_graph(&fixture.git, &info.root, &tips_of(&listed), 10).expect("graph");
+    let graph = fixture.history(10);
     let sealed = graph
         .rows
         .iter()
@@ -436,8 +445,8 @@ fn graph_and_latest_commit_read_co_author_trailers() {
         .iter()
         .find(|row| row.summary == "Awaken")
         .expect("awaken row");
-    assert!(awaken.co_authors.is_empty());
-    assert!(awaken.author.aliases.is_empty());
+    assert_eq!(awaken.co_authors, [] as [cthulhu_git::git::Person; 0]);
+    assert_eq!(awaken.author.aliases, [] as [std::string::String; 0]);
 
     let detail = latest_commit(&fixture.git, &info.root, &info.head)
         .expect("detail")
@@ -492,18 +501,50 @@ fn commit_hover_reads_the_message_dates_and_short_stat() {
     let empty = commit_hover(&fixture.git, &info.root, &empty_oid).expect("empty commit");
     assert_eq!(empty.stats, None);
 
-    assert!(commit_hover(&fixture.git, &info.root, "--output=/tmp/x").is_err());
+    // An option-shaped hash must never reach git: `--output` writes a file.
+    let written = info.root.join("written");
+    let option = format!("--output={}", written.display());
+    assert!(commit_hover(&fixture.git, &info.root, &option).is_err());
+    assert!(file_diff(&fixture.git, &info.root, &option, "README.md", None).is_err());
+    assert!(!written.exists(), "git show ran with {option}");
 }
 
 #[test]
 fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
     let fixture = Fixture::with_commit();
+    // A user's `log.showRoot=false` must not hide the root commit's files
+    // or its patch.
+    fixture.git(&["config", "log.showRoot", "false"]);
     let info = fixture.inspect();
     let root = fixture.git(&["rev-parse", "HEAD"]);
     fixture.git(&["tag", "-a", "v1,0", "-m", "annotated", &root]);
 
     let hover = commit_hover(&fixture.git, &info.root, &root).expect("root");
     assert_eq!(hover.tags, ["v1,0".to_owned()]);
+    // A tag lookup that fails leaves the hover without its tags, not without
+    // the commit.
+    #[cfg(unix)]
+    {
+        let wrapper = fixture.tmp.path().join("tagless-git");
+        common::write_executable(
+            &wrapper,
+            &format!(
+                "#!/bin/sh\n\
+                 case \" $* \" in\n\
+                 *\" for-each-ref \"*) echo 'fatal: refs unreadable' >&2; exit 128 ;;\n\
+                 esac\n\
+                 exec {} \"$@\"\n",
+                common::sh_quote(&fixture.git.path)
+            ),
+        );
+        let git = cthulhu_git::git::Git {
+            path: wrapper,
+            version: fixture.git.version.clone(),
+        };
+        let tagless = commit_hover(&git, &info.root, &root).expect("a hover without tags");
+        assert_eq!(tagless.oid, root);
+        assert_eq!(tagless.tags, [] as [String; 0]);
+    }
     assert_eq!(
         hover.files,
         [CommitFile {
@@ -528,21 +569,36 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
     fixture.git(&["checkout", "main"]);
     fixture.git(&["merge", "--no-ff", "-m", "Merge topic", "topic"]);
     let merge = fixture.git(&["rev-parse", "HEAD"]);
-    let merged = commit_hover(&fixture.git, &info.root, &merge).expect("merge");
-    assert!(
-        merged.files.iter().any(|file| file.path == "topic.txt"),
-        "{:?}",
-        merged.files
-    );
-    assert!(merged.stats.is_some_and(|stats| stats.files >= 1));
-    assert!(merged.tags.is_empty());
+    // `off` would hide a merge's files, and `combined` the lines of its patch.
+    for shown in ["separate", "off", "combined"] {
+        fixture.git(&["config", "log.diffMerges", shown]);
+        let merged = commit_hover(&fixture.git, &info.root, &merge).expect("merge");
+        assert!(
+            merged.files.iter().any(|file| file.path == "topic.txt"),
+            "{shown:?}: {:?}",
+            merged.files
+        );
+        assert!(
+            merged.stats.is_some_and(|stats| stats.files >= 1),
+            "{shown:?}"
+        );
+        assert_eq!(merged.tags, [] as [std::string::String; 0], "{shown:?}");
+        let diff = file_diff(&fixture.git, &info.root, &merge, "topic.txt", None).expect("patch");
+        assert!(
+            diff.lines.iter().any(|line| line.kind == DiffKind::Added),
+            "{shown:?}: {diff:?}"
+        );
+    }
 }
 
 #[test]
 fn remotes_are_listed_in_config_order() {
     let fixture = Fixture::with_commit();
     let info = fixture.inspect();
-    assert!(remotes(&fixture.git, &info.root).expect("none").is_empty());
+    assert_eq!(
+        remotes(&fixture.git, &info.root).expect("none"),
+        [] as [cthulhu_git::git::Remote; 0]
+    );
 
     fixture.git(&[
         "remote",
@@ -570,6 +626,14 @@ fn remotes_are_listed_in_config_order() {
             },
         ]
     );
+
+    // A config git cannot read is an error, not a repository without remotes.
+    let config = info.root.join(".git").join("config");
+    let mut text = fs::read_to_string(&config).expect("config");
+    text.push_str("not a config line\n");
+    fs::write(&config, text).expect("broken config");
+    let error = remotes(&fixture.git, &info.root).expect_err("a broken config");
+    assert!(matches!(error, GitError::Command { .. }), "{error:?}");
 }
 
 #[test]
@@ -579,17 +643,14 @@ fn graph_authors_follow_the_mailmap() {
         ".mailmap",
         "Great Old One <great@rlyeh.test> cthulhu <cthulhu@example.invalid>\n",
     );
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
-    let graph = branch_graph(&fixture.git, &info.root, &tips_of(&listed), 10).expect("graph");
+    let graph = fixture.history(10);
     assert_eq!(graph.rows[0].author.name, "Great Old One");
     assert_eq!(graph.rows[0].author.email, "great@rlyeh.test");
     // The recorded address stays as an alias, for avatars and for folding.
     assert_eq!(graph.rows[0].author.aliases, ["cthulhu@example.invalid"]);
 
     fixture.commit("Rise\n\nCo-authored-by: cthulhu <cthulhu@example.invalid>");
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
-    let graph = branch_graph(&fixture.git, &info.root, &tips_of(&listed), 10).expect("graph");
+    let graph = fixture.history(10);
     let risen = graph
         .rows
         .iter()
@@ -602,32 +663,17 @@ fn graph_authors_follow_the_mailmap() {
     );
 }
 
-fn tips_of(listed: &[cthulhu_git::git::Branch]) -> Vec<GraphTip> {
-    let candidates: Vec<GraphCandidate<'_>> = listed
-        .iter()
-        .map(|branch| GraphCandidate {
-            name: branch.name.as_str(),
-            oid: branch.oid.as_deref(),
-            current: branch.current,
-            committer_time: branch.committer_time,
-            checked: true,
-        })
-        .collect();
-    graph_tips(&candidates, None)
-}
-
 #[test]
 fn graph_shows_where_a_branch_leaves_main() {
     let fixture = Fixture::init();
     fixture.commit_at("Awaken", "2020-01-01T00:00:00");
-    fixture.git(&["switch", "-c", "feature"]);
+    fixture.git(&["checkout", "-b", "feature"]);
     fixture.commit_at("Feature", "2020-01-02T00:00:00");
-    fixture.git(&["switch", "main"]);
+    fixture.git(&["checkout", "main"]);
     fixture.commit_at("On main", "2020-01-03T00:00:00");
 
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
-    let tips = tips_of(&listed);
+    let (info, listed) = fixture.open_branches();
+    let tips = common::sidebar_tips(&listed, |_| true, None);
     let graph = branch_graph(&fixture.git, &info.root, &tips, 100).expect("graph");
 
     let main = graph
@@ -660,7 +706,10 @@ fn graph_shows_where_a_branch_leaves_main() {
         .expect("feature row");
     assert_eq!(graph.rows[feature_at + 1].summary, "Awaken");
     assert_eq!(graph.rows[feature_at + 1].commit_lane, 0);
-    assert!(graph.rows[feature_at + 1].branches.is_empty());
+    assert_eq!(
+        graph.rows[feature_at + 1].branches,
+        [] as [cthulhu_git::git::GraphBranch; 0]
+    );
 
     let limited = branch_graph(&fixture.git, &info.root, &tips, 1).expect("limited graph");
     assert!(limited.truncated);
@@ -668,7 +717,7 @@ fn graph_shows_where_a_branch_leaves_main() {
     assert_eq!(limited.rows[0].summary, "On main");
 
     let empty = branch_graph(&fixture.git, &info.root, &[], 10).expect("no tips");
-    assert!(empty.rows.is_empty());
+    assert_eq!(empty.rows, [] as [cthulhu_git::git::GraphRow; 0]);
 }
 
 #[test]
@@ -677,12 +726,11 @@ fn a_newer_feature_joins_main_instead_of_taking_its_lane() {
     fixture.commit_at("Base", "2020-01-01T00:00:00");
     fixture.git(&["branch", "feature"]);
     fixture.commit_at("On main", "2020-01-02T00:00:00");
-    fixture.git(&["switch", "feature"]);
+    fixture.git(&["checkout", "feature"]);
     fixture.commit_at("On feature", "2020-01-03T00:00:00");
-    fixture.git(&["switch", "main"]);
+    fixture.git(&["checkout", "main"]);
 
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = fixture.open_branches();
     let feature_time = listed
         .iter()
         .find(|branch| branch.name == "feature")
@@ -693,7 +741,7 @@ fn a_newer_feature_joins_main_instead_of_taking_its_lane() {
         .and_then(|branch| branch.committer_time);
     assert!(feature_time > main_time);
 
-    let tips = tips_of(&listed);
+    let tips = common::sidebar_tips(&listed, |_| true, None);
     assert!(
         tips.iter()
             .any(|tip| tip.name == "main" && tip.principal && tip.color == 0)
@@ -732,22 +780,11 @@ fn detached_head_stays_on_the_graph() {
     fixture.commit("Second");
     fixture.git(&["checkout", "--detach", "HEAD~1"]);
 
-    let info = fixture.inspect();
-    let listed = branches(&fixture.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = fixture.open_branches();
     assert!(listed.iter().all(|branch| !branch.current));
     let head = head_commit_oid(&fixture.git, &info.root).expect("head oid");
     assert_eq!(head, fixture.git(&["rev-parse", "HEAD"]));
-    let candidates: Vec<GraphCandidate<'_>> = listed
-        .iter()
-        .map(|branch| GraphCandidate {
-            name: branch.name.as_str(),
-            oid: branch.oid.as_deref(),
-            current: branch.current,
-            committer_time: branch.committer_time,
-            checked: true,
-        })
-        .collect();
-    let tips = graph_tips(&candidates, Some(head.as_str()));
+    let tips = common::sidebar_tips(&listed, |_| true, Some(&head));
     // main is still checked, so it keeps the blue lane. Detached HEAD stays
     // on the graph beside it.
     assert!(
@@ -780,10 +817,14 @@ const CHILD_TARGET_VAR: &str = "CTHULHU_TEST_INSPECT_TARGET";
 #[test]
 fn inherited_git_dir_does_not_redirect_inspection() {
     let target = Fixture::with_commit();
-    target.git(&["switch", "-c", "feature/necronomicon"]);
+    target.git(&["checkout", "-b", "feature/necronomicon"]);
     let decoy = Fixture::with_commit();
-    decoy.git(&["switch", "-c", "decoy"]);
+    decoy.git(&["checkout", "-b", "decoy"]);
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
     let output = Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
@@ -798,13 +839,7 @@ fn inherited_git_dir_does_not_redirect_inspection() {
         .output()
         .expect("spawn child test");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "child failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(stdout.contains("1 passed"), "child did not run:\n{stdout}");
+    common::child::assert_child_ok(&output, "inherited GIT_DIR");
 }
 
 #[test]
@@ -818,10 +853,9 @@ fn child_inspects_target_from_env() {
         "parent must set GIT_DIR"
     );
 
-    let git = Git::discover().expect("system git");
-    let info = inspect(&git, Path::new(&target)).expect("inspect target");
-    assert_eq!(info.root, dunce::canonicalize(&target).expect("canonical"));
-    assert_eq!(info.head, Head::Branch("feature/necronomicon".to_owned()));
+    let target = Path::new(&target);
+    let root = dunce::canonicalize(target).expect("canonical");
+    common::assert_opens(target, &root, "feature/necronomicon");
 }
 
 #[test]
@@ -872,17 +906,31 @@ fn glance_without_an_upstream_leaves_that_line_empty() {
 }
 
 /// `%(refname:short)` prints `heads/v1` and `heads/HEAD` when those names are
-/// ambiguous. The repository must still open, under the real branch names.
+/// ambiguous, and git refuses a revision that is also the name of a file in
+/// the work tree unless `--` follows it. The repository must still open,
+/// under the real branch names, and Home must still count the divergence.
 #[test]
-fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
+fn a_branch_whose_name_or_hash_is_also_a_tag_head_or_file_still_opens() {
     let repo = Fixture::with_commit();
     repo.git(&["tag", "v1"]);
     repo.git(&["branch", "v1"]);
     // `git branch HEAD` refuses the name. The ref can still exist.
     repo.git(&["update-ref", "refs/heads/HEAD", "HEAD"]);
+    repo.git(&["branch", "tracked"]);
+    repo.git(&["branch", "--set-upstream-to=tracked"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    for name in [tip.as_str(), "HEAD...@{upstream}"] {
+        repo.write(name, "a file, not a revision\n");
+    }
+    assert_eq!(
+        glance(&repo.git, &repo.root).expect("glance").upstream,
+        Some(Divergence {
+            ahead: 0,
+            behind: 0
+        })
+    );
 
-    let info = repo.inspect();
-    let listed = branches(&repo.git, &info.root, &info.head).expect("branches");
+    let (info, listed) = repo.open_branches();
     let names: Vec<&str> = listed.iter().map(|branch| branch.name.as_str()).collect();
     assert!(names.contains(&"main"), "{names:?}");
     assert!(names.contains(&"v1"), "{names:?}");
@@ -904,74 +952,207 @@ fn a_branch_that_shares_its_name_with_a_tag_or_head_still_opens() {
     );
 }
 
-/// A clone can track a bare repository that carries its own hook. Fetch must
-/// refuse that folder instead of running the hook.
-#[cfg(unix)]
+/// The patch of one file holds that file's lines and no other file's.
 #[test]
-fn fetch_refuses_a_bare_repository_and_does_not_run_its_hook() {
-    use cthulhu_git::git::fetch;
-    use std::os::unix::fs::PermissionsExt;
-
-    let origin = Fixture::with_commit();
-    let bare = origin._tmp.path().join("vendored.git");
-    origin.git(&[
-        "clone",
-        "--bare",
-        "--",
-        origin.root.to_str().expect("utf8"),
-        bare.to_str().expect("utf8"),
-    ]);
-    for (key, value) in [
-        ("branch.main.remote", "origin"),
-        ("branch.main.merge", "refs/heads/main"),
-        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
-    ] {
-        let mut command = Command::new(&origin.git.path);
-        command.current_dir(&bare).args(["config", key, value]);
-        let output = command.output().expect("config");
-        assert!(output.status.success(), "{key}");
-    }
-    let marker = origin._tmp.path().join("hook-ran");
-    let hook = bare.join("hooks/reference-transaction");
-    fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).expect("hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
-
-    let refused = fetch(&origin.git, &bare, "main");
-    assert!(
-        refused.is_err(),
-        "fetch accepted a bare repository: {refused:?}"
-    );
-    assert!(!marker.exists(), "the bare repository's hook ran");
-}
-
-#[test]
-fn a_renamed_file_patch_includes_the_old_path() {
+fn a_file_patch_holds_only_that_files_lines() {
     let repo = Fixture::init();
     repo.write("old.txt", "one\ntwo\n");
     repo.git(&["add", "old.txt"]);
     repo.git(&["commit", "-m", "add"]);
     repo.git(&["mv", "old.txt", "new.txt"]);
-    fs::write(repo.root.join("new.txt"), "one\nthree\n").expect("edit");
+    repo.write("new.txt", "one\nthree\n");
     repo.git(&["add", "new.txt"]);
     repo.git(&["commit", "-m", "rename"]);
-    let oid = repo.git(&["rev-parse", "HEAD"]);
+    let renamed = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("fx", "a\nb\n");
+    repo.git(&["add", "fx"]);
+    repo.git(&["commit", "-m", "file"]);
+    repo.git(&["rm", "-q", "fx"]);
+    repo.write("fx/y", "y1\ny2\n");
+    repo.git(&["add", "fx/y"]);
+    repo.git(&["commit", "-m", "folder"]);
+    let foldered = repo.git(&["rev-parse", "HEAD"]);
+    let forty = (1..=40)
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    repo.write("mv", &forty);
+    repo.git(&["add", "mv"]);
+    repo.git(&["commit", "-m", "file to move"]);
+    repo.git(&["rm", "-q", "mv"]);
+    repo.write("mv/mv", &forty.replace("\n40\n", "\nforty\n"));
+    repo.git(&["add", "mv/mv"]);
+    repo.git(&["commit", "-m", "into its own folder"]);
+    let moved_in = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("big", &forty);
+    repo.git(&["add", "big"]);
+    repo.git(&["commit", "-m", "big file"]);
+    repo.git(&["mv", "big", "moved"]);
+    repo.write("moved", &forty.replace("\n20\n", "\ntwenty\n"));
+    repo.git(&["add", "moved"]);
+    repo.git(&["commit", "-m", "rename big"]);
+    let renamed_big = repo.git(&["rev-parse", "HEAD"]);
+    // With copies on, git lists a copy as a rename of its source unless told
+    // to look for renames only.
+    repo.git(&["config", "diff.renames", "copies"]);
+    repo.write("base", &forty);
+    repo.git(&["add", "base"]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.write("clone", &forty);
+    repo.write("base", &format!("{forty}extra\n"));
+    repo.git(&["add", "base", "clone"]);
+    repo.git(&["commit", "-m", "copy"]);
+    let copied = repo.git(&["rev-parse", "HEAD"]);
     let info = repo.inspect();
-    let only_new = file_diff(&repo.git, &info.root, &oid, "new.txt", None).expect("new path");
-    let both =
-        file_diff(&repo.git, &info.root, &oid, "new.txt", Some("old.txt")).expect("both paths");
-    let removed = |diff: &cthulhu_git::git::FileDiff| {
-        diff.lines
-            .iter()
-            .any(|line| line.kind == DiffKind::Removed && line.text == "two")
+    let clone_previous = commit_hover(&repo.git, &info.root, &copied)
+        .expect("hover")
+        .files
+        .into_iter()
+        .find(|file| file.path == "clone")
+        .expect("clone is listed")
+        .previous;
+    repo.git(&["config", "diff.renames", "false"]);
+    let moved_previous = commit_hover(&repo.git, &info.root, &renamed_big)
+        .expect("hover")
+        .files
+        .into_iter()
+        .find(|file| file.path == "moved")
+        .expect("moved is listed")
+        .previous;
+    assert_eq!(
+        moved_previous.as_deref(),
+        Some("big"),
+        "the hover lists a rename whatever diff.renames says"
+    );
+
+    let cases = [
+        (
+            "the new path alone is a brand new file",
+            "copies",
+            &renamed,
+            "new.txt",
+            None,
+            (DiffKind::Added, "three"),
+            (DiffKind::Removed, "two"),
+        ),
+        (
+            "a rename includes the old path",
+            "copies",
+            &renamed,
+            "new.txt",
+            Some("old.txt"),
+            (DiffKind::Removed, "two"),
+            (DiffKind::Added, "two"),
+        ),
+        (
+            "a file a folder replaced",
+            "copies",
+            &foldered,
+            "fx",
+            None,
+            (DiffKind::Removed, "a"),
+            (DiffKind::Added, "y1"),
+        ),
+        (
+            "a file in the folder that replaced a file",
+            "copies",
+            &foldered,
+            "fx/y",
+            None,
+            (DiffKind::Added, "y1"),
+            (DiffKind::Removed, "a"),
+        ),
+        (
+            "a copy, with the previous path the hover listed",
+            "copies",
+            &copied,
+            "clone",
+            clone_previous.as_deref(),
+            (DiffKind::Added, "40"),
+            (DiffKind::Added, "extra"),
+        ),
+        (
+            "a file renamed into a folder of its own name",
+            "copies",
+            &moved_in,
+            "mv/mv",
+            Some("mv"),
+            (DiffKind::Added, "forty"),
+            (DiffKind::Removed, "1"),
+        ),
+        (
+            "a rename the hover listed, with renames off in the config",
+            "false",
+            &renamed_big,
+            "moved",
+            moved_previous.as_deref(),
+            (DiffKind::Added, "twenty"),
+            (DiffKind::Removed, "1"),
+        ),
+    ];
+    for (case, renames, oid, path, previous, shown, hidden) in cases {
+        repo.git(&["config", "diff.renames", renames]);
+        let diff = file_diff(&repo.git, &info.root, oid, path, previous).expect(case);
+        let has = |(kind, text): (DiffKind, &str)| {
+            diff.lines
+                .iter()
+                .any(|line| line.kind == kind && line.text == text)
+        };
+        assert!(has(shown), "{case:?}: {shown:?} is missing from {diff:?}");
+        assert!(!has(hidden), "{case:?}: {hidden:?} is in {diff:?}");
+    }
+}
+
+/// A submodule has no lines to show: its patch names it as one, whatever
+/// `diff.submodule` asks git to print. One that `.gitmodules` asks to ignore
+/// is listed like any other.
+#[test]
+fn a_submodule_change_is_named() {
+    let repo = Fixture::init();
+    repo.write(
+        ".gitmodules",
+        "[submodule \"module\"]\n\tpath = module\n\turl = ./module\n\tignore = all\n",
+    );
+    repo.git(&["add", ".gitmodules"]);
+    repo.git(&["commit", "-m", "file"]);
+    let point_at = |oid: &str, message: &str| {
+        let entry = format!("160000,{oid},module");
+        repo.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        repo.git(&["commit", "-m", message]);
+        repo.git(&["rev-parse", "HEAD"])
     };
-    assert!(
-        !removed(&only_new),
-        "the new path alone is a brand new file: {only_new:?}"
-    );
-    assert!(
-        removed(&both),
-        "the old path must be in the patch: {both:?}"
-    );
+    let added = point_at(&repo.git(&["rev-parse", "HEAD"]), "add a submodule");
+    let moved = point_at(&added, "move the submodule");
+    repo.git(&["rm", "-q", "--cached", "module"]);
+    repo.write("module/file.txt", "copied in\n");
+    repo.git(&["add", "module/file.txt"]);
+    repo.git(&["commit", "-m", "a folder in place of the submodule"]);
+    let replaced = repo.git(&["rev-parse", "HEAD"]);
+    let info = repo.inspect();
+
+    let cases = [
+        ("a submodule added", &added),
+        ("a submodule moved to another commit", &moved),
+        ("a submodule a folder replaced", &replaced),
+    ];
+    for format in ["short", "log", "diff"] {
+        repo.git(&["config", "diff.submodule", format]);
+        for (case, oid) in cases {
+            let hover = commit_hover(&repo.git, &info.root, oid).expect(case);
+            assert!(
+                hover.files.iter().any(|file| file.path == "module"),
+                "{case:?}: {:?}",
+                hover.files
+            );
+            let diff = file_diff(&repo.git, &info.root, oid, "module", None).expect(case);
+            assert_eq!(
+                diff.notice.as_deref(),
+                Some("Submodule update."),
+                "{case:?} with diff.submodule={format}"
+            );
+        }
+    }
 }
 
 fn is_local_stamp(stamp: &str) -> bool {

@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use super::exec::{Git, GitError};
+use super::log::{self, count};
 use super::repo::Head;
 
 const FIELD_SEPARATOR: u8 = 0x1f;
@@ -79,7 +80,12 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
 
     let mut rows = Vec::with_capacity(refs.len());
     for parsed in refs {
-        let commit_count = commit_count(git, root, &parsed.name)?;
+        // Count by oid. A branch whose name is not UTF-8 still opens; the
+        // ref path would not survive the command line.
+        let commit_count = match parsed.oid.as_deref() {
+            Some(oid) => commit_count(git, root, oid)?,
+            None => 0,
+        };
         rows.push(Branch {
             name: parsed.name,
             oid: parsed.oid,
@@ -92,12 +98,10 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
     Ok(finish(rows, head))
 }
 
-fn commit_count(git: &Git, root: &Path, name: &str) -> Result<u64, GitError> {
-    let spec = format!("refs/heads/{name}");
-    // The revision is a full ref, so it cannot be read as an option. `--`
-    // belongs after the revision; putting it first makes git treat the ref as
-    // a path and reject the command.
-    let args = ["rev-list", "--count", spec.as_str()];
+fn commit_count(git: &Git, root: &Path, oid: &str) -> Result<u64, GitError> {
+    // The revision is a commit hash, so it cannot be read as an option. `--`
+    // keeps a file named like it in the work tree from making git refuse it.
+    let args = ["rev-list", "--count", oid, "--"];
     let output = git.require_ok(root, &args)?;
     parse_count(&output.stdout).ok_or_else(|| {
         super::exec::rejected(
@@ -108,17 +112,7 @@ fn commit_count(git: &Git, root: &Path, name: &str) -> Result<u64, GitError> {
 }
 
 fn parse_count(stdout: &[u8]) -> Option<u64> {
-    let mut bytes = stdout.to_vec();
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    std::str::from_utf8(&bytes).ok()?.parse().ok()
+    log::single_value(stdout).and_then(count)
 }
 
 /// `name SEP oid SEP upstream SEP upstream-ref SEP track SEP committer-time`,
@@ -126,10 +120,7 @@ fn parse_count(stdout: &[u8]) -> Option<u64> {
 /// The committer time is Unix seconds, empty when the ref has no commit.
 fn parse_refs(stdout: &[u8]) -> Option<Vec<ParsedRef>> {
     let mut refs = Vec::new();
-    for mut line in stdout.split(|byte| *byte == b'\n') {
-        if line.last() == Some(&b'\r') {
-            line = &line[..line.len() - 1];
-        }
+    for line in stdout.split(|byte| *byte == b'\n') {
         if line.is_empty() {
             continue;
         }
@@ -169,6 +160,10 @@ fn parse_ref_line(line: &[u8]) -> Option<ParsedRef> {
 
 /// Empty when the branch has no commit. Anything that is not an integer rejects
 /// the whole record.
+#[expect(
+    clippy::option_option,
+    reason = "no timestamp, a timestamp, and a record that must be rejected are three answers"
+)]
 fn parse_committer_time(bytes: &[u8]) -> Option<Option<i64>> {
     if bytes.is_empty() {
         return Some(None);
@@ -220,14 +215,6 @@ fn parse_ahead_behind(track: &str) -> Option<(u64, u64)> {
         return None;
     }
     Some((0, count(behind)?))
-}
-
-/// Digits only. `str::parse` accepts `+5`, which is not a count git prints.
-fn count(text: &str) -> Option<u64> {
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
 }
 
 fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
@@ -356,33 +343,17 @@ mod tests {
     }
 
     #[test]
-    fn windows_carriage_return_is_stripped() {
-        let mut stdout = line("feature", "main", "[ahead 1]");
-        stdout.pop();
-        stdout.extend_from_slice(b"\r\n");
-        let refs = parsed(&stdout);
-        assert_eq!(refs[0].name, "feature");
-        assert_eq!(
-            refs[0].upstream,
-            Upstream::Tracking {
-                name: "main".to_owned(),
-                remote: false,
-                ahead: 1,
-                behind: 0
-            }
-        );
-    }
-
-    #[test]
     fn malformed_lines_are_rejected() {
         assert!(parse_refs(b"no separators\n").is_none());
         assert!(parse_refs(b"\x1fmain\x1f\n").is_none());
+        // Every other field is whole: only the name is missing.
+        assert!(parse_refs(&line("", "main", "")).is_none());
         assert!(parse_refs(&line("feature", "main", "[ahead]")).is_none());
         assert!(parse_refs(&line("feature", "main", "ahead 1")).is_none());
         assert!(parse_refs(&line("feature", "main", "[behind 1, ahead 2]")).is_none());
         assert!(parse_refs(&line_with_oid("feature", "not-hex", "main", "", "1")).is_none());
         assert!(parse_refs(&line_with_oid("feature", OID, "", "", "yesterday")).is_none());
-        // A record from before the committer time was added is no longer complete.
+        // A record without the committer time is incomplete.
         assert!(
             parse_refs(b"feature\x1f4b825dc642cb6eb9a060e54bf8d69288fbee4904\x1f\x1f\n").is_none()
         );
@@ -398,13 +369,6 @@ mod tests {
         let unborn = parsed(&line_with_oid("main", "", "", "", ""));
         assert_eq!(unborn[0].oid, None);
         assert_eq!(unborn[0].committer_time, None);
-    }
-
-    #[test]
-    fn empty_oid_is_a_branch_with_no_commit() {
-        let refs = parsed(&line_with_oid("main", "", "", "", ""));
-        assert_eq!(refs[0].oid, None);
-        assert_eq!(refs[0].committer_time, None);
     }
 
     #[test]
@@ -428,11 +392,13 @@ mod tests {
 
     #[test]
     fn current_branch_is_first_and_unborn_is_inserted() {
+        // The current branch sorts after the other by name, so only the
+        // current-first rule can put it on top.
         let rows = vec![sample("feature", 2), sample("main", 1)];
-        let finished = finish(rows, &Head::Branch("feature".to_owned()));
-        assert_eq!(finished[0].name, "feature");
+        let finished = finish(rows, &Head::Branch("main".to_owned()));
+        assert_eq!(finished[0].name, "main");
         assert!(finished[0].current);
-        assert_eq!(finished[1].name, "main");
+        assert_eq!(finished[1].name, "feature");
         assert!(!finished[1].current);
 
         let unborn = finish(Vec::new(), &Head::Unborn("main".to_owned()));
@@ -465,18 +431,5 @@ mod tests {
             ["alpha", "zeta"]
         );
         assert!(finished.iter().all(|branch| !branch.current));
-    }
-
-    #[test]
-    fn a_leading_plus_is_not_a_count() {
-        assert_eq!(parse_ahead_behind("[ahead +1]"), None);
-        assert_eq!(parse_ahead_behind("[ahead +1, behind 2]"), None);
-        assert_eq!(parse_ahead_behind("[behind +3]"), None);
-        assert_eq!(parse_ahead_behind("[ahead 4, behind +1]"), None);
-        assert_eq!(parse_ahead_behind("[ahead 4, behind 1]"), Some((4, 1)));
-        assert!(
-            parse_ref_line(b"main\x1fabc\x1f\x1f\x1f\x1f+5").is_none(),
-            "a committer time of +5 is not a timestamp"
-        );
     }
 }

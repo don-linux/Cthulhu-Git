@@ -6,23 +6,26 @@
 //! (a menu that checks out another local branch), fetch and pull, and the
 //! terminal toggle at the right end.
 
-use cthulhu_git::git::{Branch, CommitFile, CommitStats, GraphBranch, Head, Person, Upstream};
+use cthulhu_git::git::{
+    Branch, CommitFile, CommitStats, Divergence, GraphBranch, Head, Person, Upstream,
+};
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{
-    self, Align, Button, Color32, CursorIcon, FontSelection, Frame, Label, Layout, Margin, Pos2,
-    Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, WidgetText, containers::menu::MenuButton,
+    self, Align, Button, Color32, CursorIcon, Frame, Label, Layout, Margin, Pos2, Rect, RichText,
+    ScrollArea, Sense, Stroke, Ui, Vec2, WidgetText, containers::menu::MenuButton,
 };
 
 use super::avatars::{self, AvatarService};
 use super::changes;
 use super::history;
+use super::home;
 use super::hover::{self, CachedCommit};
 use super::icons::{self, Icon};
 use super::terminal;
 use super::theme::{self, Palette};
 use super::widgets;
-use super::{Action, ListedBranch, OpenedRepo, SyncKind};
+use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind};
 
 const LANE_DOT: f32 = 8.0;
 /// Each sidebar's default share of the window, so the history keeps a fair
@@ -67,40 +70,20 @@ pub fn show(
     let sidebar_default =
         (ui.available_width() * SIDEBAR_DEFAULT_SHARE).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
     // Replies from the shell have to land even while the strip is hidden.
-    terminal::service(ui.ctx(), &mut repo.terminal);
+    let mut left_terminal = terminal::service(ui.ctx(), &mut repo.terminal);
 
     // Top and bottom bars come first so they span the whole window width.
     egui::Panel::top("repo-top-bar")
-        .frame(bar_frame(&palette))
+        .frame(widgets::bar_frame(&palette))
         .show(ui, |ui| {
             top_bar(ui, repo, &palette, &mut branches_open, &mut detail_open);
         });
 
     egui::Panel::bottom("repo-bottom-bar")
-        .frame(bar_frame(&palette))
+        .frame(widgets::bar_frame(&palette))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if icons::icon_button(ui, Icon::House, palette.text, "Open another repository")
-                    .clicked()
-                {
-                    actions.push(Action::Home);
-                }
-                let folder_tint = if state.busy {
-                    palette.text_muted
-                } else {
-                    palette.text
-                };
-                if icons::icon_button_enabled(
-                    ui,
-                    Icon::Folder,
-                    folder_tint,
-                    "Open a folder",
-                    !state.busy,
-                )
-                .clicked()
-                {
-                    actions.push(Action::Browse);
-                }
+                actions.extend(widgets::home_and_folder(ui, syncing, state.busy));
                 if icons::icon_button(ui, Icon::Settings, palette.text, "Settings").clicked() {
                     actions.push(Action::OpenSettings);
                 }
@@ -123,6 +106,11 @@ pub fn show(
                             false,
                             "Switching…",
                         ),
+                        // The folder being opened replaces this repository when
+                        // it lands, and a command started now would run on.
+                        None if state.busy => {
+                            (false, false, FOLDER_BUSY, FOLDER_BUSY, false, FOLDER_BUSY)
+                        }
                         None => (
                             offer.fetch_branch.is_some(),
                             offer.pull,
@@ -132,7 +120,9 @@ pub fn show(
                             "Switch branch",
                         ),
                     };
-                let (terminal_tint, terminal_hover) = if terminal_open {
+                // The strip lives in the detail sidebar: hiding that hides it too.
+                let terminal_shown = terminal_open && detail_open;
+                let (terminal_tint, terminal_hover) = if terminal_shown {
                     (palette.accent, "Hide terminal")
                 } else {
                     (palette.text_muted, "Show terminal")
@@ -190,8 +180,8 @@ pub fn show(
                     })
                     .inner;
                 if terminal_toggle.clicked() {
-                    terminal_open = !terminal_open;
-                    // The strip lives in the right sidebar, so showing it opens that too.
+                    terminal_open = !terminal_shown;
+                    // Showing the strip opens the sidebar it lives in.
                     if terminal_open {
                         detail_open = true;
                     }
@@ -215,7 +205,7 @@ pub fn show(
         .size_range(SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH)
         .frame(side)
         .show_collapsible(ui, &mut detail_open, |ui| {
-            detail_column(ui, repo, &palette, terminal_open, avatars);
+            left_terminal |= detail_column(ui, repo, &palette, terminal_open, avatars);
         });
 
     egui::CentralPanel::default()
@@ -246,7 +236,7 @@ pub fn show(
     if branches_open != branches_were_open {
         actions.push(Action::ToggleBranchesSidebar);
     }
-    if detail_open != detail_was_open && !(terminal_open && !terminal_was_open) {
+    if detail_open != detail_was_open && (!terminal_open || terminal_was_open) {
         actions.push(Action::ToggleDetailSidebar);
     }
     close_changes_for_other_commit(ui.ctx(), repo);
@@ -266,23 +256,30 @@ pub fn show(
     if terminal_open != terminal_was_open {
         actions.push(Action::ToggleTerminal);
     }
+    // A button that hides the strip is drawn before it, so a strip that had
+    // the keyboard is not drawn to see it go.
     if !terminal_open || !detail_open {
-        terminal::surrender_focus(ui.ctx(), repo.view_id);
+        left_terminal |= terminal::surrender_focus(ui.ctx(), &mut repo.terminal, repo.view_id);
+    }
+    // A command typed in the shell may have switched branch or committed.
+    if left_terminal {
+        actions.push(Action::Reload);
     }
     widgets::show_clipboard_toast(ui.ctx());
     actions
 }
 
+/// True on the frame the terminal beneath the detail loses the keyboard.
 fn detail_column(
     ui: &mut Ui,
     repo: &mut OpenedRepo,
     palette: &Palette,
     terminal_open: bool,
     avatars: &mut AvatarService,
-) {
+) -> bool {
     if !terminal_open {
         detail_panel(ui, repo, palette, avatars);
-        return;
+        return false;
     }
 
     let available = ui.available_height();
@@ -292,6 +289,9 @@ fn detail_column(
         detail_panel(ui, repo, palette, avatars);
     });
     let splitter = ui.allocate_response(Vec2::new(ui.available_width(), splitter_h), Sense::drag());
+    splitter.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize the terminal")
+    });
     if splitter.hovered() || splitter.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
     }
@@ -310,15 +310,9 @@ fn detail_column(
             repo.view_id,
             palette,
             true,
-        );
-    });
-}
-
-fn bar_frame(palette: &Palette) -> Frame {
-    Frame::new()
-        .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
-        .inner_margin(Margin::symmetric(12, 6))
+        )
+    })
+    .inner
 }
 
 fn side_frame(palette: &Palette) -> Frame {
@@ -417,6 +411,7 @@ fn branches_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) {
                     .map(|tip| tip.color);
                 branch_row(ui, listed, lane, palette);
             }
+            widgets::reveal_focus(ui);
         });
 }
 
@@ -424,7 +419,7 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
     let width = ui.available_width();
     ui.push_id(&listed.branch.name, |ui| {
         ui.set_max_width(width);
-        ui.horizontal(|ui| {
+        let name_left = ui.horizontal(|ui| {
             let checkbox = ui.add(egui::Checkbox::without_text(&mut listed.checked));
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(LANE_DOT), Sense::hover());
             if let Some(color) = lane {
@@ -455,11 +450,13 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
             if response.clicked() {
                 listed.checked = !listed.checked;
             }
+            response.rect.left()
         });
 
-        let indent = ui.spacing().icon_width + LANE_DOT + ui.spacing().item_spacing.x * 2.0;
+        // The counts start under the name. The checkbox's width comes from
+        // egui's style, so measure where the name landed.
         ui.horizontal(|ui| {
-            ui.add_space(indent);
+            ui.add_space((name_left.inner - ui.cursor().left()).max(0.0));
             ui.add(
                 Label::new(
                     RichText::new(branch_metrics(&listed.branch))
@@ -488,12 +485,10 @@ fn branch_metrics(branch: &Branch) -> String {
             behind,
             ..
         } => {
-            let relation = match (*ahead, *behind) {
-                (0, 0) => "in sync".to_owned(),
-                (ahead, 0) => format!("{ahead} ahead"),
-                (0, behind) => format!("{behind} behind"),
-                (ahead, behind) => format!("{ahead} ahead, {behind} behind"),
-            };
+            let relation = home::upstream_line(Divergence {
+                ahead: *ahead,
+                behind: *behind,
+            });
             if name.is_empty() {
                 format!("{commits} · {relation}")
             } else {
@@ -533,11 +528,11 @@ fn detail_panel(
         .id_salt(repo.view_id.with("detail"))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if let Some(oid) = selected.as_deref() {
-                paint_selected(ui, repo, palette, avatars, oid)
-            } else {
-                paint_latest(ui, repo, palette, avatars)
-            }
+            let open = commit_body(repo, selected.as_deref()).is_some_and(|body| {
+                paint_commit(ui, repo.github.as_ref(), palette, avatars, &body)
+            });
+            widgets::reveal_focus(ui);
+            open
         })
         .inner;
     if open_changes
@@ -564,124 +559,69 @@ fn close_changes_for_other_commit(ctx: &egui::Context, repo: &mut OpenedRepo) {
     }
 }
 
-/// The latest commit. Its date and message are already known; the hover read
-/// only adds the relative time and the short stat.
-fn paint_latest(
-    ui: &mut Ui,
-    repo: &OpenedRepo,
-    palette: &Palette,
-    avatars: &mut AvatarService,
-) -> bool {
-    let Some(commit) = repo.latest.as_ref() else {
-        return false;
-    };
-    let cached = repo.hover.cached(&commit.oid);
-    let (unix, stats, failed) = hover_extras(cached.as_ref());
-    let (tags, files) = hover_files(cached.as_ref());
-    let branches = repo
-        .graph
-        .rows
-        .iter()
-        .find(|row| row.oid == commit.oid)
-        .map(|row| row.branches.as_slice())
-        .unwrap_or(&[]);
-    paint_commit(
-        ui,
-        repo.github.as_ref(),
-        palette,
-        avatars,
-        CommitBody {
-            oid: &commit.oid,
-            author: Some(&commit.author),
-            co_authors: &commit.co_authors,
-            message: Some(&commit.message),
-            date: DetailDate::Known {
-                absolute: &commit.authored_at,
-                unix,
-            },
-            notice: failed,
-            branches,
-            tags,
-            files,
-            stats,
-        },
-    )
-}
-
-/// A commit chosen from its hash or message. The row paints immediately; the
-/// date stays on "Loading…" until `git show` returns.
-fn paint_selected(
-    ui: &mut Ui,
-    repo: &OpenedRepo,
-    palette: &Palette,
-    avatars: &mut AvatarService,
-    oid: &str,
-) -> bool {
+/// What the sidebar shows: the commit chosen from its hash or message, or
+/// else the latest one.
+///
+/// The latest commit's date and message are already known; the hover read
+/// adds the relative time, the tags, the short stat and the files for View
+/// changes, or says why it failed. A chosen commit paints from its row
+/// immediately, and its date stays on "Loading…" until `git show` returns.
+fn commit_body<'a>(repo: &'a OpenedRepo, selected: Option<&'a str>) -> Option<CommitBody<'a>> {
+    let latest = repo.latest.as_ref().filter(|_| selected.is_none());
+    let oid = selected.or(latest.map(|commit| commit.oid.as_str()))?;
     let row = repo.graph.rows.iter().find(|row| row.oid == oid);
     let (ready, failed) = match repo.hover.cached(oid) {
         Some(CachedCommit::Ready(hover)) => (Some(hover), None),
         Some(CachedCommit::Failed(message)) => (None, Some(message)),
         Some(CachedCommit::Pending) | None => (None, None),
     };
-    let author = ready
-        .map(|hover| &hover.author)
-        .or_else(|| row.map(|row| &row.author));
-    let co_authors = ready
-        .map(|hover| hover.co_authors.as_slice())
-        .or_else(|| row.map(|row| row.co_authors.as_slice()))
-        .unwrap_or(&[]);
-    let message = ready
-        .map(|hover| hover.message.as_str())
-        .or_else(|| row.map(|row| row.summary.as_str()));
-    let date = if let Some(hover) = ready {
-        DetailDate::Known {
-            absolute: &hover.authored_at,
-            unix: Some(hover.authored_unix),
-        }
-    } else if let Some(message) = failed {
-        DetailDate::Failed(message)
-    } else {
-        DetailDate::Pending
-    };
-    let stats = ready.and_then(|hover| hover.stats);
-    let tags = ready.map(|hover| hover.tags.as_slice()).unwrap_or(&[]);
-    let files = ready.map(|hover| hover.files.as_slice()).unwrap_or(&[]);
-    let branches = row.map(|row| row.branches.as_slice()).unwrap_or(&[]);
-    paint_commit(
-        ui,
-        repo.github.as_ref(),
-        palette,
-        avatars,
-        CommitBody {
-            oid,
-            author,
-            co_authors,
-            message,
+    let (author, co_authors, message, date, notice) = if let Some(commit) = latest {
+        let date = DetailDate::Known {
+            absolute: &commit.authored_at,
+            unix: ready.map(|hover| hover.authored_unix),
+        };
+        (
+            Some(&commit.author),
+            commit.co_authors.as_slice(),
+            Some(commit.message.as_str()),
             date,
-            notice: None,
-            branches,
-            tags,
-            files,
-            stats,
-        },
-    )
-}
-
-fn hover_extras<'a>(
-    cached: Option<&'a CachedCommit<'a>>,
-) -> (Option<i64>, Option<CommitStats>, Option<&'a str>) {
-    match cached {
-        Some(CachedCommit::Ready(hover)) => (Some(hover.authored_unix), hover.stats, None),
-        Some(CachedCommit::Failed(message)) => (None, None, Some(message)),
-        Some(CachedCommit::Pending) | None => (None, None, None),
-    }
-}
-
-fn hover_files<'a>(cached: Option<&'a CachedCommit<'a>>) -> (&'a [String], &'a [CommitFile]) {
-    match cached {
-        Some(CachedCommit::Ready(hover)) => (hover.tags.as_slice(), hover.files.as_slice()),
-        Some(CachedCommit::Failed(_) | CachedCommit::Pending) | None => (&[], &[]),
-    }
+            failed,
+        )
+    } else {
+        let date = if let Some(hover) = ready {
+            DetailDate::Known {
+                absolute: &hover.authored_at,
+                unix: Some(hover.authored_unix),
+            }
+        } else if let Some(message) = failed {
+            DetailDate::Failed(message)
+        } else {
+            DetailDate::Pending
+        };
+        let author = ready
+            .map(|hover| &hover.author)
+            .or_else(|| row.map(|row| &row.author));
+        let co_authors = ready
+            .map(|hover| hover.co_authors.as_slice())
+            .or_else(|| row.map(|row| row.co_authors.as_slice()))
+            .unwrap_or(&[]);
+        let message = ready
+            .map(|hover| hover.message.as_str())
+            .or_else(|| row.map(|row| row.summary.as_str()));
+        (author, co_authors, message, date, None)
+    };
+    Some(CommitBody {
+        oid,
+        author,
+        co_authors,
+        message,
+        date,
+        notice,
+        branches: row.map_or(&[][..], |row| row.branches.as_slice()),
+        tags: ready.map_or(&[][..], |hover| hover.tags.as_slice()),
+        files: ready.map_or(&[][..], |hover| hover.files.as_slice()),
+        stats: ready.and_then(|hover| hover.stats),
+    })
 }
 
 struct CommitBody<'a> {
@@ -713,7 +653,7 @@ fn paint_commit(
     github: Option<&GitHubRepo>,
     palette: &Palette,
     avatars: &mut AvatarService,
-    body: CommitBody<'_>,
+    body: &CommitBody<'_>,
 ) -> bool {
     let context = github.map(|github| RepoContext {
         repo: github.clone(),
@@ -753,7 +693,7 @@ fn paint_commit(
                 Some(unix) => {
                     format!(
                         "{} · {absolute}",
-                        hover::relative_time(hover::now_unix(), unix)
+                        hover::relative_time(super::now_unix().cast_signed(), unix)
                     )
                 }
                 None => absolute.to_owned(),
@@ -834,6 +774,7 @@ fn open_on_github(ui: &mut Ui, palette: &Palette, url: &str) {
         let mark = ui
             .add(icons::tinted(ui, Icon::GitHub, palette.accent).sense(Sense::click()))
             .on_hover_cursor(CursorIcon::PointingHand);
+        mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "GitHub"));
         ui.hyperlink_to("Open on GitHub", url);
         let new_tab = mark.clicked_with_open_in_background();
         if new_tab || mark.clicked() {
@@ -889,18 +830,7 @@ fn sidebar_text(ui: &mut Ui, text: impl Into<WidgetText>) {
 /// `clickable` makes the line a click target and turns text selection off, so
 /// the click is the action.
 fn place_sidebar_text(ui: &mut Ui, text: impl Into<WidgetText>, clickable: bool) -> egui::Response {
-    let width = ui.available_width().max(0.0);
-    let mut job = std::sync::Arc::unwrap_or_clone(text.into().into_layout_job(
-        ui.style(),
-        FontSelection::Default,
-        ui.text_valign(),
-    ));
-    job.wrap.max_width = width;
-    job.wrap.break_anywhere = true;
-    job.wrap.max_rows = usize::MAX;
-    job.wrap.overflow_character = None;
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    let mut label = Label::new(galley);
+    let mut label = Label::new(hover::fitting_galley(ui, text));
     if clickable {
         label = label.selectable(false).sense(Sense::click());
     }
@@ -1013,7 +943,9 @@ fn branch_menu(
     } else {
         (ui.add_enabled(false, button), None)
     };
-    let response = response.on_hover_text(hover);
+    // While a sync runs or a folder opens the menu is disabled, and only the
+    // disabled hover says why.
+    let response = response.on_hover_text(hover).on_disabled_hover_text(hover);
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand);
     }
@@ -1027,13 +959,22 @@ fn pick_branch(ui: &mut Ui, repo: &OpenedRepo) -> Option<String> {
     }
     ui.set_min_width(160.0);
     let mut chosen = None;
-    for listed in &repo.branches {
-        let current = listed.branch.current;
-        if ui.selectable_label(current, &listed.branch.name).clicked() && !current {
-            ui.close();
-            chosen = Some(listed.branch.name.clone());
-        }
-    }
+    // egui's menus do not scroll. This menu is the only way to switch branch,
+    // and without a scroll area the branches past the window's edge could not
+    // be picked.
+    let max_height = ui.ctx().content_rect().height() * 0.6;
+    ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            for listed in &repo.branches {
+                let current = listed.branch.current;
+                if ui.selectable_label(current, &listed.branch.name).clicked() && !current {
+                    ui.close();
+                    chosen = Some(listed.branch.name.clone());
+                }
+            }
+            widgets::reveal_focus(ui);
+        });
     chosen
 }
 

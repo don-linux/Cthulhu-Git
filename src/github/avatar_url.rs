@@ -3,7 +3,8 @@
 
 use sha2::{Digest, Sha256};
 
-/// Pixels asked for. Twice the 40-point hover avatar, so it stays sharp at 2x.
+/// Pixels asked for: more than twice the 40-point hover avatar, so it stays
+/// sharp at 2x.
 pub const AVATAR_PX: u32 = 96;
 
 const NOREPLY_DOMAIN: &str = "@users.noreply.github.com";
@@ -14,10 +15,13 @@ const KNOWN_ACCOUNTS: [(&str, &str); 1] = [("cursoragent@cursor.com", "199161495
 
 /// Lowercase hex SHA-256 of `text`.
 pub fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(text.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// `{id}+{login}@users.noreply.github.com`, the form GitHub has used since
