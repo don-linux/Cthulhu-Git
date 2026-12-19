@@ -1,32 +1,37 @@
-//! Kittest coverage for the commit-history table: title order and alignment,
-//! horizontal scroll, divider drag, double-click reset, virtualization,
-//! cells that must stay inside their columns, and the opening line while
-//! history is still loading.
+//! Kittest coverage for the commit-history table: titles and their columns,
+//! horizontal scroll, divider drag and reset, virtualization, long cells,
+//! the empty and loading lines, choosing a commit (click, Up and Down,
+//! reloads), branch tags and the lit lane, the author card, View changes,
+//! copying the hash, and every interface face.
 
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff,
-    GraphBranch, GraphCommit, GraphRow, GraphTip, Head, HistoryGraph, Person, RepoInfo,
-    SHORT_OID_LEN, Upstream, layout_graph,
+    CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, GraphBranch, GraphCommit,
+    GraphRow, GraphTip, HistoryGraph, Person, SHORT_OID_LEN, layout_graph,
 };
-use cthulhu_git::github::GitHubRepo;
+use cthulhu_git::github::{GitHubRepo, HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::HistoryColumns;
-use eframe::egui::accesskit::Role;
+use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::output::OutputCommand;
 use eframe::egui::{self, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
 
 use super::avatars::AvatarService;
-use super::hover::HoverCache;
+use super::fonts::{FontService, UI_FACES};
 use super::repo_view::{self, ViewState};
+use super::test_support::{
+    FixtureCommit, bar_buttons, describe_action, describe_actions, opened, opened_graph,
+    store_diff, store_hover,
+};
 use super::theme;
-use super::{Action, ListedBranch, OpenedRepo};
+use super::{Action, OpenedRepo, changes};
 
 const PIXELS_PER_POINT: f32 = 1.0;
 const HEIGHT: f32 = 640.0;
-/// The app's minimum inner size, and the window the narrow-history kittest uses.
+/// The app's minimum inner size (`main.rs`), the smallest window of the width table.
 const MIN_WINDOW: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
 /// Titles and cells are aligned when their left edges differ by at most a point.
 const TOL: f32 = 1.0;
@@ -40,13 +45,18 @@ struct Screen {
     /// This repository's history graph is still being read.
     history_loading: bool,
     actions: Vec<Action>,
+    avatars: AvatarService,
+    /// The bundled interface face to install, as the app does each frame.
+    /// `None` keeps egui's own fonts.
+    face: Option<&'static str>,
+    fonts: FontService,
 }
 
-struct RowText<'a> {
-    summary: &'a str,
-    short_oid: &'a str,
-    author: &'a str,
-    branch: &'a str,
+struct RowText {
+    summary: String,
+    short_oid: String,
+    author: String,
+    branch: String,
 }
 
 struct Edge {
@@ -68,6 +78,9 @@ fn screen(
         detail_open,
         history_loading: false,
         actions: Vec::new(),
+        avatars: AvatarService::disabled(),
+        face: None,
+        fonts: FontService::default(),
     }
 }
 
@@ -86,8 +99,10 @@ fn harness_from(
         .with_step_dt(1.0 / 60.0)
         .build_ui_state(
             |ui, screen| {
+                if let Some(face) = screen.face {
+                    screen.fonts.sync(ui.ctx(), Some(face), None);
+                }
                 theme::apply(ui.ctx(), theme::DEFAULT_THEME);
-                let mut avatars = AvatarService::disabled();
                 let produced = repo_view::show(
                     ui,
                     &mut screen.repo,
@@ -101,7 +116,7 @@ fn harness_from(
                         history_loading: screen.history_loading,
                         busy: false,
                     },
-                    &mut avatars,
+                    &mut screen.avatars,
                 );
                 for action in &produced {
                     match action {
@@ -124,115 +139,6 @@ fn person(name: &str, email: &str) -> Person {
 
 fn short_oid(oid: &str) -> &str {
     &oid[..oid.len().min(SHORT_OID_LEN)]
-}
-
-fn tip(oid: &str) -> GraphTip {
-    GraphTip {
-        name: "main".to_owned(),
-        oid: oid.to_owned(),
-        color: 0,
-        principal: true,
-        current: true,
-    }
-}
-
-/// A commit the history fixtures name. The window paints [`GraphCommit`].
-struct FixtureCommit {
-    oid: String,
-    summary: String,
-}
-
-fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> OpenedRepo {
-    let author = person("Ada Lovelace", "ada@example.invalid");
-    let mut graph = linear_graph(commits, &author);
-    graph.truncated = truncated;
-    let oid = commits.first().map(|commit| commit.oid.clone());
-    let tips = oid.iter().map(|oid| tip(oid)).collect::<Vec<_>>();
-    OpenedRepo {
-        info: RepoInfo {
-            root: std::path::PathBuf::from("/repos").join(name),
-            name: name.to_owned(),
-            head: Head::Branch("main".to_owned()),
-        },
-        graph,
-        graph_selection: tips.clone(),
-        graph_requested: tips,
-        detached_oid: None,
-        branches: vec![ListedBranch {
-            branch: Branch {
-                name: "main".to_owned(),
-                oid,
-                committer_time: Some(1_700_000_000),
-                commit_count: commits.len() as u64,
-                upstream: Upstream::None,
-                current: true,
-            },
-            checked: true,
-        }],
-        latest: commits.first().map(|commit| CommitDetail {
-            oid: commit.oid.clone(),
-            author: author.clone(),
-            co_authors: Vec::new(),
-            authored_at: "2026-01-01 00:00".to_owned(),
-            message: commit.summary.clone(),
-        }),
-        view_id: egui::Id::unique(("agent-history", name)),
-        terminal: None,
-        github: None,
-        hover: HoverCache::default(),
-        diffs: super::changes::DiffCache::default(),
-        changes: None,
-    }
-}
-
-fn opened_graph(name: &str, graph: HistoryGraph) -> OpenedRepo {
-    let mut repo = opened(
-        name,
-        &[FixtureCommit {
-            oid: graph
-                .rows
-                .first()
-                .map(|row| row.oid.clone())
-                .unwrap_or_else(|| "0".repeat(40)),
-            summary: "placeholder".to_owned(),
-        }],
-        false,
-    );
-    if let Some(row) = graph.rows.first() {
-        repo.latest = Some(CommitDetail {
-            oid: row.oid.clone(),
-            author: row.author.clone(),
-            co_authors: row.co_authors.clone(),
-            authored_at: "2026-01-01 00:00".to_owned(),
-            message: row.summary.clone(),
-        });
-    }
-    repo.graph = graph;
-    repo
-}
-
-/// One lane, each commit the parent of the one above it, `main` on the newest.
-fn linear_graph(commits: &[FixtureCommit], author: &Person) -> HistoryGraph {
-    let inputs: Vec<GraphCommit> = commits
-        .iter()
-        .enumerate()
-        .map(|(index, commit)| GraphCommit {
-            oid: commit.oid.clone(),
-            summary: commit.summary.clone(),
-            parents: commits
-                .get(index + 1)
-                .map(|parent| vec![parent.oid.clone()])
-                .unwrap_or_default(),
-            author: author.clone(),
-            co_authors: Vec::new(),
-        })
-        .collect();
-    let tips = commits
-        .first()
-        .map(|commit| tip(&commit.oid))
-        .into_iter()
-        .collect::<Vec<_>>();
-    layout_graph(&inputs, &tips)
 }
 
 /// Branch list and latest commit are already known; the graph has no rows.
@@ -265,24 +171,22 @@ fn one_commit(summary: &str) -> OpenedRepo {
     )
 }
 
-fn row_text(repo: &OpenedRepo) -> (String, String, String, String) {
+fn row_text(repo: &OpenedRepo) -> RowText {
     let row = &repo.graph.rows[0];
-    let branch = row
-        .branches
-        .iter()
-        .map(|branch| branch.name.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let author = std::iter::once(row.author.name.as_str())
-        .chain(row.co_authors.iter().map(|person| person.name.as_str()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    (
-        row.summary.clone(),
-        short_oid(&row.oid).to_owned(),
-        author,
-        branch,
-    )
+    RowText {
+        summary: row.summary.clone(),
+        short_oid: short_oid(&row.oid).to_owned(),
+        author: std::iter::once(row.author.name.as_str())
+            .chain(row.co_authors.iter().map(|person| person.name.as_str()))
+            .collect::<Vec<_>>()
+            .join(", "),
+        branch: row
+            .branches
+            .iter()
+            .map(|branch| branch.name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
 }
 
 fn message_min() -> f32 {
@@ -362,12 +266,12 @@ fn header_names(headers: &[(&'static str, egui::Rect)]) -> String {
         .join(" ")
 }
 
-fn column_text<'a>(title: &str, row: &RowText<'a>) -> Option<&'a str> {
+fn column_text<'a>(title: &str, row: &'a RowText) -> Option<&'a str> {
     match title {
-        "Branch" => Some(row.branch),
-        "Commit Hash" => Some(row.short_oid),
-        "Commit Message" => Some(row.summary),
-        "Author" => Some(row.author),
+        "Branch" => Some(&row.branch),
+        "Commit Hash" => Some(&row.short_oid),
+        "Commit Message" => Some(&row.summary),
+        "Author" => Some(&row.author),
         _ => None,
     }
 }
@@ -380,13 +284,49 @@ fn closest_x(rects: &[egui::Rect], title_left: f32) -> Option<egui::Rect> {
     })
 }
 
+/// The history's branch tags: toggle buttons named after their branches.
+fn chip_rects(harness: &Harness<'_, Screen>, names: &str) -> Vec<egui::Rect> {
+    harness
+        .query_all_by_role_and_label(Role::Button, names)
+        .filter(|node| node.accesskit_node().toggled().is_some())
+        .map(|node| node.rect())
+        .collect()
+}
+
+/// Names of the branch tags that are lit.
+fn lit_tags(harness: &Harness<'_, Screen>) -> Vec<String> {
+    harness
+        .query_all_by_role(Role::Button)
+        .filter(|node| node.accesskit_node().toggled() == Some(Toggled::True))
+        .filter_map(|node| node.accesskit_node().label())
+        .collect()
+}
+
 fn content_rect(
     harness: &Harness<'_, Screen>,
     text: &str,
     title: egui::Rect,
     row_y: Option<f32>,
 ) -> egui::Rect {
-    let rects = label_rects(harness, text);
+    nearest_cell(harness, label_rects(harness, text), text, title, row_y)
+}
+
+fn chip_rect(
+    harness: &Harness<'_, Screen>,
+    names: &str,
+    title: egui::Rect,
+    row_y: Option<f32>,
+) -> egui::Rect {
+    nearest_cell(harness, chip_rects(harness, names), names, title, row_y)
+}
+
+fn nearest_cell(
+    harness: &Harness<'_, Screen>,
+    rects: Vec<egui::Rect>,
+    text: &str,
+    title: egui::Rect,
+    row_y: Option<f32>,
+) -> egui::Rect {
     let filtered: Vec<_> = match row_y {
         Some(row_y) => rects
             .into_iter()
@@ -412,7 +352,7 @@ fn content_rect(
 fn aligned_edges(
     harness: &Harness<'_, Screen>,
     case: &str,
-    row: &RowText<'_>,
+    row: &RowText,
     prefix: bool,
     author_off_screen: bool,
 ) -> Vec<Edge> {
@@ -425,7 +365,11 @@ fn aligned_edges(
     let names: Vec<_> = headers.iter().map(|(name, _)| *name).collect();
     let mut previous = -1isize;
     for name in &names {
-        let index = TITLES.iter().position(|title| title == name).unwrap() as isize;
+        let index = TITLES
+            .iter()
+            .position(|title| title == name)
+            .unwrap()
+            .cast_signed();
         assert!(
             index > previous,
             "{case}: titles out of order: {}",
@@ -468,7 +412,11 @@ fn aligned_edges(
         let Some(text) = column_text(name, row) else {
             continue;
         };
-        let content = content_rect(harness, text, *title, row_y);
+        let content = if *name == "Branch" {
+            chip_rect(harness, text, *title, row_y)
+        } else {
+            content_rect(harness, text, *title, row_y)
+        };
         row_y.get_or_insert(content.center().y);
         assert!(
             (title.left() - content.left()).abs() <= TOL,
@@ -494,8 +442,8 @@ fn aligned_edges(
         headers.iter().find(|(name, _)| *name == "Graph"),
         headers.iter().find(|(name, _)| *name == "Commit Hash"),
     ) {
-        let chip = content_rect(harness, row.branch, branch.1, row_y);
-        let hash_cell = content_rect(harness, row.short_oid, hash.1, row_y);
+        let chip = chip_rect(harness, &row.branch, branch.1, row_y);
+        let hash_cell = content_rect(harness, &row.short_oid, hash.1, row_y);
         let graph_column_left = graph.1.left() - super::history::CELL_PAD;
         assert!(
             chip.right() <= graph_column_left + TOL,
@@ -517,21 +465,20 @@ fn pointer_over_history(harness: &Harness<'_, Screen>, height: f32) -> Pos2 {
     let title = headers
         .iter()
         .find(|(name, _)| *name == "Commit Hash" || *name == "Branch" || *name == "Graph")
-        .map(|(_, rect)| *rect)
-        .unwrap_or_else(|| panic!("no visible column\n{}", labels(harness)));
+        .map_or_else(
+            || panic!("no visible column\n{}", labels(harness)),
+            |(_, rect)| *rect,
+        );
     // A few points into the title keeps the pointer over the history body
     // and off the sidebars, below the single commit row.
     Pos2::new(title.left() + 8.0, height - 120.0)
 }
 
-/// Horizontal wheel. `Start` then `Move` makes egui apply `delta_x` on this
-/// frame instead of smoothing a notch over later frames. Negative `delta_x`
-/// scrolls the table to the right.
-fn wheel_x(harness: &mut Harness<'_, Screen>, at: Pos2, delta_x: f32) {
-    harness
-        .input_mut()
-        .events
-        .push(egui::Event::PointerMoved(at));
+/// Wheel by `delta` points. `Start` then `Move` makes egui apply it on this
+/// frame instead of smoothing a notch over later frames. Negative x scrolls
+/// the table to the right, negative y scrolls it down.
+fn wheel(harness: &mut Harness<'_, Screen>, at: Pos2, delta: egui::Vec2) {
+    move_pointer(harness, at);
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit: MouseWheelUnit::Point,
         source: egui::MouseWheelSource::Unknown,
@@ -542,7 +489,7 @@ fn wheel_x(harness: &mut Harness<'_, Screen>, at: Pos2, delta_x: f32) {
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit: MouseWheelUnit::Point,
         source: egui::MouseWheelSource::Unknown,
-        delta: egui::vec2(delta_x, 0.0),
+        delta,
         phase: TouchPhase::Move,
         modifiers: Modifiers::default(),
     });
@@ -594,26 +541,6 @@ fn double_click_at(harness: &mut Harness<'_, Screen>, at: Pos2) {
     click_at(harness, at);
 }
 
-fn action_name(action: &Action) -> String {
-    match action {
-        Action::Browse => "Browse".to_owned(),
-        Action::Open(path) => format!("Open({})", path.display()),
-        Action::Home => "Home".to_owned(),
-        Action::OpenSettings => "OpenSettings".to_owned(),
-        Action::CloseSettings => "CloseSettings".to_owned(),
-        Action::ToggleBranchesSidebar => "ToggleBranchesSidebar".to_owned(),
-        Action::ToggleDetailSidebar => "ToggleDetailSidebar".to_owned(),
-        Action::ToggleTerminal => "ToggleTerminal".to_owned(),
-        Action::SetUiFont(font) => format!("SetUiFont({font:?})"),
-        Action::SetTerminalFont(font) => format!("SetTerminalFont({font:?})"),
-        Action::Fetch(branch) => format!("Fetch({branch})"),
-        Action::Pull => "Pull".to_owned(),
-        Action::Checkout(name) => format!("Checkout({name})"),
-        Action::SetHistoryColumns(columns) => format!("SetHistoryColumns({columns:?})"),
-        Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
-    }
-}
-
 fn take_column_change(harness: &mut Harness<'_, Screen>) -> HistoryColumns {
     let actions = std::mem::take(&mut harness.state_mut().actions);
     let changes: Vec<_> = actions
@@ -623,20 +550,16 @@ fn take_column_change(harness: &mut Harness<'_, Screen>) -> HistoryColumns {
             _ => None,
         })
         .collect();
-    let described = actions
-        .iter()
-        .map(action_name)
-        .collect::<Vec<_>>()
-        .join(", ");
     assert_eq!(
         changes.len(),
         1,
-        "expected one SetHistoryColumns, actions: {described}"
+        "expected one SetHistoryColumns, actions: {}",
+        describe_actions(&actions)
     );
     let others: Vec<_> = actions
         .iter()
         .filter(|action| !matches!(action, Action::SetHistoryColumns(_)))
-        .map(action_name)
+        .map(describe_action)
         .collect();
     assert!(
         others.is_empty(),
@@ -724,55 +647,62 @@ fn assert_scrolled_together(before: &[Edge], after: &[Edge], expect_movement: bo
 #[test]
 fn titles_line_up_with_their_cells_at_several_widths() {
     let summary = "field notes from the estuary";
-    for width in [2600.0, 1400.0, 900.0] {
+    for size in [
+        egui::vec2(2600.0, HEIGHT),
+        egui::vec2(1400.0, HEIGHT),
+        egui::vec2(900.0, HEIGHT),
+        MIN_WINDOW,
+    ] {
+        let width = size.x;
         for branches_open in [false, true] {
             for detail_open in [false, true] {
                 let repo = one_commit(summary);
-                let (summary, short_oid, author, branch) = row_text(&repo);
-                let row = RowText {
-                    summary: &summary,
-                    short_oid: &short_oid,
-                    author: &author,
-                    branch: &branch,
-                };
+                let row = row_text(&repo);
                 let harness = harness(
-                    egui::vec2(width, HEIGHT),
+                    size,
                     screen(repo, HistoryColumns::default(), branches_open, detail_open),
                 );
-                let case = format!("width {width}, branches {branches_open}, detail {detail_open}");
+                let case = format!("size {size:?}, branches {branches_open}, detail {detail_open}");
                 let _ = aligned_edges(
                     &harness,
                     &case,
                     &row,
                     true,
-                    width == 900.0 && branches_open && detail_open,
+                    (width - 900.0).abs() < 0.5 && branches_open && detail_open,
+                );
+                // aligned_edges checks only the titles it finds. At these
+                // widths three fit, so one lost from the header shows.
+                if width >= 1400.0 {
+                    let titles = header_row(&harness);
+                    assert!(titles.len() >= 3, "{case}: only {}", header_names(&titles));
+                }
+                assert!(
+                    painted_counts(&harness).is_empty(),
+                    "{case}: one author on one branch hides nobody"
                 );
             }
         }
     }
 }
 
+/// Both sidebars on a 900px window force the minimums past the panel, so the
+/// table can actually scroll sideways.
 #[test]
-fn titles_stay_aligned_after_the_history_scrolls_right() {
-    let summary = "field notes from the estuary";
-    let repo = one_commit(summary);
-    let (summary, short_oid, author, branch) = row_text(&repo);
-    let row = RowText {
-        summary: &summary,
-        short_oid: &short_oid,
-        author: &author,
-        branch: &branch,
-    };
-    // Both sidebars on a 900px window force the minimums past the panel,
-    // so the table can actually scroll sideways.
+fn titles_stay_aligned_while_the_history_scrolls_right() {
+    let repo = one_commit("field notes from the estuary");
+    let row = row_text(&repo);
     let mut harness = harness(
         egui::vec2(900.0, HEIGHT),
         screen(repo, HistoryColumns::default(), true, true),
     );
     let before = aligned_edges(&harness, "before scroll", &row, true, true);
     let at = pointer_over_history(&harness, HEIGHT);
-    wheel_x(&mut harness, at, -80.0);
-    // The wheel is consumed while the rows of this frame are already placed.
+    wheel(&mut harness, at, egui::vec2(-80.0, 0.0));
+    // The wheel changes the scroll offset after the rows are placed, and the
+    // header uses that same placement. Titles and cells must still agree on
+    // this frame; the movement shows up on the next one.
+    let during = aligned_edges(&harness, "wheel frame", &row, false, false);
+    assert_scrolled_together(&before, &during, false);
     // One more frame paints the rows at the offset the header just adopted.
     move_pointer(&mut harness, Pos2::new(2.0, 2.0));
     harness.step();
@@ -780,44 +710,40 @@ fn titles_stay_aligned_after_the_history_scrolls_right() {
     assert_scrolled_together(&before, &after, true);
 }
 
-#[test]
-fn titles_match_cells_on_the_frame_the_wheel_is_applied() {
-    let summary = "field notes from the estuary";
-    let repo = one_commit(summary);
-    let (summary, short_oid, author, branch) = row_text(&repo);
-    let row = RowText {
-        summary: &summary,
-        short_oid: &short_oid,
-        author: &author,
-        branch: &branch,
-    };
-    let mut harness = harness(
-        egui::vec2(900.0, HEIGHT),
-        screen(repo, HistoryColumns::default(), true, true),
-    );
-    let before = aligned_edges(&harness, "before wheel frame", &row, true, false);
-    let at = pointer_over_history(&harness, HEIGHT);
-    wheel_x(&mut harness, at, -80.0);
-    // The wheel changes the scroll offset after the rows are placed, and the
-    // header uses that same placement. Titles and cells must still agree on
-    // this frame; the movement shows up on the next one.
-    let during = aligned_edges(&harness, "wheel frame", &row, false, false);
-    assert_scrolled_together(&before, &during, false);
+/// One commit on a 1700 px window, wide enough that no column is at its
+/// minimum.
+fn wide_history(columns: HistoryColumns) -> Harness<'static, Screen> {
+    harness(
+        egui::vec2(1700.0, HEIGHT),
+        screen(
+            one_commit("field notes from the estuary"),
+            columns,
+            false,
+            false,
+        ),
+    )
 }
 
 #[test]
 fn dragging_the_message_divider_widens_only_that_column() {
-    let mut harness = harness(
-        egui::vec2(1700.0, HEIGHT),
-        screen(
-            one_commit("field notes from the estuary"),
-            HistoryColumns::default(),
-            false,
-            false,
-        ),
-    );
+    let mut harness = wide_history(HistoryColumns::default());
     let before = header_row(&harness);
     let panel = panel_width(&before);
+    for (title, text) in [
+        ("Commit Hash", "0123456789ab"),
+        ("Commit Message", "field notes from the estuary"),
+    ] {
+        let left = title_left(&before, title);
+        let painted = painted_text(&harness, text);
+        let cell = painted
+            .iter()
+            .find(|painted| (painted.bounds.left() - left).abs() <= TOL)
+            .unwrap_or_else(|| panic!("{text:?} is not painted under {title}"));
+        assert!(
+            !cell.elided && cell.clip.contains_rect(cell.bounds),
+            "{text:?} is cut on a 1700 px window"
+        );
+    }
     let from = harness
         .get_by_label("Resize Commit Message")
         .rect()
@@ -848,6 +774,75 @@ fn dragging_the_message_divider_widens_only_that_column() {
     );
 }
 
+/// The last divider usually sits on the panel's right edge, and all of its
+/// grab zone stays inside the panel. A divider scrolled past that edge has
+/// none there, but one dragged past it still ends in a resize.
+#[test]
+fn the_last_divider_is_grabbed_inside_the_panel_edge() {
+    // (case, window width, both sidebars, press this far left of the panel's
+    // right, drag, resizes). The scrolled table sits at its minimums, so only
+    // a wider column would show a grabbed divider.
+    for (case, width, sidebars, inset, drag_x, resizes) in [
+        ("right - 7", 1700.0, false, 7.0, -40.0, true),
+        ("right - 1", 1700.0, false, 1.0, -40.0, true),
+        (
+            "right - 7, released past the edge",
+            1700.0,
+            false,
+            7.0,
+            120.0,
+            true,
+        ),
+        ("scrolled table, right - 4", 900.0, true, 4.0, 120.0, false),
+    ] {
+        let mut harness = harness(
+            egui::vec2(width, HEIGHT),
+            screen(
+                one_commit("field notes from the estuary"),
+                HistoryColumns::default(),
+                sidebars,
+                sidebars,
+            ),
+        );
+        let headers = header_row(&harness);
+        let right = if sidebars {
+            // The table is wider than the panel: the message title is cut
+            // where the panel ends.
+            painted_text(&harness, "Commit Message")
+                .into_iter()
+                .find(|title| title.clip.right() < title.bounds.right())
+                .unwrap_or_else(|| panic!("{case:?}: the table fits the panel"))
+                .clip
+                .right()
+        } else {
+            title_left(&headers, "Branch") - super::history::CELL_PAD + panel_width(&headers)
+        };
+        let at = Pos2::new(right - inset, headers[0].1.center().y);
+        // egui also takes a press up to a few points off a widget, which
+        // would blur where the zone ends.
+        harness
+            .ctx
+            .all_styles_mut(|style| style.interaction.interact_radius = 0.0);
+        harness.state_mut().actions.clear();
+        drag(&mut harness, at, at + egui::vec2(drag_x, 0.0));
+        if resizes {
+            let changed = take_column_change(&mut harness);
+            assert_ne!(
+                changed.author,
+                HistoryColumns::default().author,
+                "{case:?}: the press did not take the Author divider"
+            );
+        } else {
+            let actions = &harness.state().actions;
+            assert!(
+                actions.is_empty(),
+                "{case:?}: {}",
+                describe_actions(actions)
+            );
+        }
+    }
+}
+
 struct Shrink {
     changed: HistoryColumns,
     panel: f32,
@@ -857,15 +852,7 @@ struct Shrink {
 }
 
 fn drag_message_below_its_minimum() -> Shrink {
-    let mut harness = harness(
-        egui::vec2(1700.0, HEIGHT),
-        screen(
-            one_commit("field notes from the estuary"),
-            HistoryColumns::default(),
-            false,
-            false,
-        ),
-    );
+    let mut harness = wide_history(HistoryColumns::default());
     let before = header_row(&harness);
     let panel = panel_width(&before);
     let minimum = message_min();
@@ -917,20 +904,13 @@ fn dragging_below_the_minimum_keeps_the_painted_width() {
 }
 
 #[test]
-fn dragging_below_the_minimum_stores_the_minimum_share() {
+fn dragging_below_the_minimum_stores_the_smallest_share() {
     let shrink = drag_message_below_its_minimum();
-    let minimum = message_min();
-    let implied = super::history::per_mille_for(minimum, shrink.panel);
-    assert!(
-        shrink.changed.message >= implied,
-        "message per-mille {} is below the minimum width's share {implied} (min {minimum:.1}px, panel {:.1}px)",
+    assert_eq!(
         shrink.changed.message,
+        *HistoryColumns::RANGE.start(),
+        "a message column released against its minimum on a {:.1}px panel",
         shrink.panel
-    );
-    assert!(
-        shrink.changed.message < HistoryColumns::default().message,
-        "stored message {} did not shrink",
-        shrink.changed.message
     );
 }
 
@@ -943,15 +923,7 @@ fn double_clicking_a_divider_resets_only_that_column() {
         message: 520,
         author: 160,
     };
-    let mut harness = harness(
-        egui::vec2(1700.0, HEIGHT),
-        screen(
-            one_commit("field notes from the estuary"),
-            columns,
-            false,
-            false,
-        ),
-    );
+    let mut harness = wide_history(columns);
     let before = header_row(&harness);
     let at = harness
         .get_by_label("Resize Commit Message")
@@ -991,8 +963,10 @@ fn double_clicking_a_divider_resets_only_that_column() {
     );
 }
 
+/// Only the rows in view exist as widgets, before and after the table
+/// scrolls.
 #[test]
-fn a_thousand_commits_stay_virtualized() {
+fn a_thousand_commits_show_the_cap_and_only_the_rows_in_view() {
     let commits: Vec<FixtureCommit> = (0..1000)
         .map(|index| FixtureCommit {
             oid: format!("{index:040x}"),
@@ -1000,17 +974,8 @@ fn a_thousand_commits_stay_virtualized() {
         })
         .collect();
     let repo = opened("bulk-history", &commits, true);
-    let (summary, short_oid, author, branch) = row_text(&repo);
-    let row = RowText {
-        summary: &summary,
-        short_oid: &short_oid,
-        author: &author,
-        branch: &branch,
-    };
-    let harness = harness(
-        egui::vec2(1400.0, HEIGHT),
-        screen(repo, HistoryColumns::default(), false, false),
-    );
+    let row = row_text(&repo);
+    let mut harness = history_window(repo, false);
     assert!(
         harness
             .query_by_label_contains("Commit history (1000+)")
@@ -1030,6 +995,39 @@ fn a_thousand_commits_stay_virtualized() {
     assert!(harness.query_by_label("row-0000").is_some());
     assert!(harness.query_by_label("row-0400").is_none());
     assert!(harness.query_by_label("row-0999").is_none());
+
+    harness.run_steps(2);
+    let at = Pos2::new(505.0, HEIGHT / 2.0);
+    move_pointer(&mut harness, at);
+    harness.step();
+    for _ in 0..20 {
+        wheel(&mut harness, at, egui::vec2(0.0, -400.0));
+    }
+    for _ in 0..40 {
+        harness.step();
+    }
+    let shown: Vec<usize> = harness
+        .query_all_by_role(Role::Label)
+        .filter_map(|node| node.value()?.strip_prefix("row-")?.parse().ok())
+        .collect();
+    assert!(
+        (1..40).contains(&shown.len()),
+        "expected a few dozen message labels, found {}\n{}",
+        shown.len(),
+        labels(&harness)
+    );
+    let first = *shown.iter().min().unwrap();
+    assert!(
+        first >= 100,
+        "scrolled down, the table still shows row-{first:04}\n{}",
+        labels(&harness)
+    );
+    let span = shown.iter().max().unwrap() - first;
+    assert!(
+        span < 40,
+        "the shown rows are not one window: row-{first:04} .. +{span}\n{}",
+        labels(&harness)
+    );
 }
 
 #[test]
@@ -1076,17 +1074,12 @@ fn long_cells_stay_inside_their_columns() {
         }],
         truncated: false,
         columns: 1,
+        tips_left_out: 0,
     };
     let repo = opened_graph("long-cells", graph);
-    let (summary, short_oid, author_label, branch_label) = row_text(&repo);
-    let row = RowText {
-        summary: &summary,
-        short_oid: &short_oid,
-        author: &author_label,
-        branch: &branch_label,
-    };
-    // Shares of 20 sit under every minimum, so each column is as narrow as
-    // it is allowed to be and the long text has to be elided.
+    let row = row_text(&repo);
+    // Shares of 20 sit under the minimum of every text column, so each one is
+    // as narrow as it is allowed to be and the long text has to be elided.
     let columns = HistoryColumns {
         branch: 20,
         graph: 20,
@@ -1118,7 +1111,7 @@ fn long_cells_stay_inside_their_columns() {
     let author_edge = harness.get_by_label("Resize Author").rect().center().x;
     let row_y = content_rect(
         &harness,
-        &summary,
+        &row.summary,
         headers
             .iter()
             .find(|(name, _)| *name == "Commit Message")
@@ -1129,9 +1122,9 @@ fn long_cells_stay_inside_their_columns() {
     .center()
     .y;
 
-    let chip = content_rect(
+    let chip = chip_rect(
         &harness,
-        &branch_label,
+        &row.branch,
         headers
             .iter()
             .find(|(name, _)| *name == "Branch")
@@ -1141,7 +1134,7 @@ fn long_cells_stay_inside_their_columns() {
     );
     let hash_cell = content_rect(
         &harness,
-        &short_oid,
+        &row.short_oid,
         headers
             .iter()
             .find(|(name, _)| *name == "Commit Hash")
@@ -1151,7 +1144,7 @@ fn long_cells_stay_inside_their_columns() {
     );
     let message_cell = content_rect(
         &harness,
-        &summary,
+        &row.summary,
         headers
             .iter()
             .find(|(name, _)| *name == "Commit Message")
@@ -1161,7 +1154,7 @@ fn long_cells_stay_inside_their_columns() {
     );
     let author_cell = content_rect(
         &harness,
-        &author_label,
+        &row.author,
         headers
             .iter()
             .find(|(name, _)| *name == "Author")
@@ -1202,31 +1195,167 @@ fn long_cells_stay_inside_their_columns() {
         "the long summary was not elided (accessibility width {:.1})",
         message_cell.width()
     );
+    // The hash column's minimum is its twelve digits and their padding, so
+    // even at that minimum none of them is cut.
+    let hash = painted_text(&harness, &row.short_oid);
+    assert!(
+        hash.len() == 1 && !hash[0].elided,
+        "the hash is cut at its minimum column (elided: {:?})",
+        hash.iter()
+            .map(|painted| painted.elided)
+            .collect::<Vec<_>>()
+    );
+    // A title wider than its column is cut at the column's edge.
+    for title in TITLES {
+        let clip = sole_clip(&harness, title);
+        let edge = harness
+            .get_by_label(&format!("Resize {title}"))
+            .rect()
+            .center()
+            .x;
+        assert!(
+            clip.right() <= edge + TOL,
+            "{title:?} is drawn up to {:.2}, past its column edge at {edge:.2}",
+            clip.right()
+        );
+    }
+    // One tag for four branches, three avatars for nine people.
+    assert_eq!(painted_counts(&harness), ["+3", "+6"]);
+    // The tag's name is cut before its +3, and both sit inside the tag.
+    let tag_name = painted_text(&harness, &branch_names[0]);
+    let tag_more = painted_text(&harness, "+3");
+    assert!(
+        tag_name.len() == 1 && tag_more.len() == 1,
+        "expected one tag name and one +3, found {} and {}",
+        tag_name.len(),
+        tag_more.len()
+    );
+    for (what, bounds) in [("name", tag_name[0].bounds), ("+3", tag_more[0].bounds)] {
+        assert!(
+            chip.expand(TOL).contains_rect(bounds),
+            "the tag's {what} at {bounds:?} is outside the tag at {chip:?}"
+        );
+    }
+    assert!(
+        tag_name[0].bounds.right() <= tag_more[0].bounds.left(),
+        "the tag's name at {:?} covers its +3 at {:?}",
+        tag_name[0].bounds,
+        tag_more[0].bounds
+    );
+    // No picture loads in a test: the three avatars are initials.
+    let initials = painted_where(&harness, &|text| text == "AE" || text == "CN");
+    assert_eq!(initials.len(), 3, "the avatars are not drawn");
+    let more = &painted_text(&harness, "+6")[0];
+    let names = painted_text(&harness, &row.author);
+    assert_eq!(names.len(), 1, "the names are not painted once");
+    assert!(
+        names[0].bounds.left() >= more.bounds.right(),
+        "the names at {:?} cover the +6 at {:?}",
+        names[0].bounds,
+        more.bounds
+    );
+}
+
+/// A tag name with room beside its icon and its `+1` is painted whole, in the
+/// narrowest branch column as in the default one.
+#[test]
+fn a_tag_name_that_fits_is_painted_whole() {
+    const NAMES: [&str; 2] = ["hotfix", "main"];
+    let narrowest = HistoryColumns {
+        branch: 20,
+        graph: 20,
+        hash: 20,
+        message: 20,
+        author: 20,
+    };
+    for (case, columns) in [
+        ("the narrowest column", narrowest),
+        ("the default column", HistoryColumns::default()),
+    ] {
+        let branches = NAMES
+            .iter()
+            .enumerate()
+            .map(|(index, name)| GraphBranch {
+                name: (*name).to_owned(),
+                color: index,
+                current: index == 0,
+            })
+            .collect();
+        let graph = HistoryGraph {
+            rows: vec![GraphRow {
+                oid: "c".repeat(40),
+                summary: "cut the release".to_owned(),
+                author: person("Ada Lovelace", "ada@example.invalid"),
+                co_authors: Vec::new(),
+                branches,
+                commit_lane: 0,
+                commit_color: 0,
+                traces: Vec::new(),
+            }],
+            truncated: false,
+            columns: 1,
+            tips_left_out: 0,
+        };
+        let harness = harness(
+            egui::vec2(1600.0, HEIGHT),
+            screen(opened_graph("short-tag", graph), columns, false, false),
+        );
+        let painted = painted_text(&harness, NAMES[0]);
+        assert!(
+            painted.len() == 1 && !painted[0].elided,
+            "{case:?}: the tag's name is cut or missing (elided: {:?})",
+            painted
+                .iter()
+                .map(|painted| painted.elided)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(painted_counts(&harness), ["+1"], "{case:?}");
+    }
 }
 
 struct PaintedText {
+    text: String,
     clip: egui::Rect,
     bounds: egui::Rect,
     elided: bool,
 }
 
-fn painted_text(harness: &Harness<'_, Screen>, exact: &str) -> Vec<PaintedText> {
+/// Every painted text whose whole string (before eliding) passes `keep`.
+fn painted_where(harness: &Harness<'_, Screen>, keep: &dyn Fn(&str) -> bool) -> Vec<PaintedText> {
     let mut found = Vec::new();
     for clipped in &harness.output().shapes {
-        collect_painted_text(&clipped.shape, clipped.clip_rect, exact, &mut found);
+        collect_painted_text(&clipped.shape, clipped.clip_rect, keep, &mut found);
     }
     found
+}
+
+fn painted_text(harness: &Harness<'_, Screen>, exact: &str) -> Vec<PaintedText> {
+    painted_where(harness, &|text| text == exact)
+}
+
+/// The `+N` counts painted for hidden branches and people.
+fn painted_counts(harness: &Harness<'_, Screen>) -> Vec<String> {
+    let mut counts: Vec<_> = painted_where(harness, &|text| {
+        text.strip_prefix('+')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+    .into_iter()
+    .map(|painted| painted.text)
+    .collect();
+    counts.sort();
+    counts
 }
 
 fn collect_painted_text(
     shape: &egui::Shape,
     clip: egui::Rect,
-    exact: &str,
+    keep: &dyn Fn(&str) -> bool,
     found: &mut Vec<PaintedText>,
 ) {
     match shape {
-        egui::Shape::Text(text) if text.galley.text() == exact => {
+        egui::Shape::Text(text) if keep(text.galley.text()) => {
             found.push(PaintedText {
+                text: text.galley.text().to_owned(),
                 clip,
                 bounds: text.galley.rect.translate(text.pos.to_vec2()),
                 elided: text.galley.elided,
@@ -1234,7 +1363,7 @@ fn collect_painted_text(
         }
         egui::Shape::Vec(shapes) => {
             for shape in shapes {
-                collect_painted_text(shape, clip, exact, found);
+                collect_painted_text(shape, clip, keep, found);
             }
         }
         _ => {}
@@ -1314,55 +1443,11 @@ fn assert_opening_line_inside_panel(harness: &Harness<'_, Screen>, window: egui:
     }
 }
 
-fn assert_titles_do_not_move(
-    loading: &[(&'static str, egui::Rect)],
-    idle: &[(&'static str, egui::Rect)],
-) {
-    let loading_names: Vec<_> = loading.iter().map(|(name, _)| *name).collect();
-    let idle_names: Vec<_> = idle.iter().map(|(name, _)| *name).collect();
-    assert_eq!(
-        loading_names,
-        idle_names,
-        "column titles changed while history was opening: loading {}, idle {}",
-        header_names(loading),
-        header_names(idle)
-    );
-    let mut previous = -1isize;
-    for name in &loading_names {
-        let index = TITLES
-            .iter()
-            .position(|title| title == name)
-            .unwrap_or_else(|| panic!("unexpected title {name}")) as isize;
-        assert!(
-            index > previous,
-            "titles out of left-to-right order: {}",
-            header_names(loading)
-        );
-        previous = index;
-    }
-    for pair in loading.windows(2) {
-        assert!(
-            pair[0].1.left() < pair[1].1.left(),
-            "{} is not left of {}",
-            pair[0].0,
-            pair[1].0
-        );
-        let idle_gap = title_left(idle, pair[1].0) - title_left(idle, pair[0].0);
-        let loading_gap = pair[1].1.left() - pair[0].1.left();
-        assert!(
-            (loading_gap - idle_gap).abs() <= TOL,
-            "{} to {} gap changed from {idle_gap:.2} to {loading_gap:.2}",
-            pair[0].0,
-            pair[1].0
-        );
-    }
-}
-
 #[test]
 fn opening_history_stays_inside_the_minimum_window() {
-    // Same 520×400 window as the narrow-history kittest, with both sidebars
-    // open. An empty graph draws no columns, so the opening line itself has
-    // to stay inside the history panel.
+    // The app's minimum window, with both sidebars open. An empty graph
+    // draws no columns, so the opening line itself has to stay inside the
+    // history panel.
     let mut loading_screen = screen(
         opened_while_history_loads("opening"),
         HistoryColumns::default(),
@@ -1408,11 +1493,49 @@ fn opening_history_stays_inside_the_minimum_window() {
     );
 
     assert_opening_line_inside_panel(&loading, MIN_WINDOW);
+}
 
-    let loading_titles = header_row(&loading);
-    let idle_titles = header_row(&idle);
-    if !loading_titles.is_empty() || !idle_titles.is_empty() {
-        assert_titles_do_not_move(&loading_titles, &idle_titles);
+/// A table with fewer commits than the repository has says which branches
+/// it leaves out.
+#[test]
+fn the_history_says_which_branches_it_does_not_follow() {
+    type Setup = fn(&mut OpenedRepo);
+    const CASES: [(&str, Setup, &str); 3] = [
+        (
+            "every branch unchecked",
+            |repo| {
+                repo.graph = HistoryGraph::default();
+                repo.branches[0].checked = false;
+            },
+            "No branches selected.",
+        ),
+        (
+            "a detached HEAD with every branch unchecked",
+            |repo| {
+                repo.graph = HistoryGraph::default();
+                repo.branches[0].checked = false;
+                repo.detached_oid = repo.branches[0].branch.oid.clone();
+            },
+            "No commits yet.",
+        ),
+        (
+            "more checked branches than the history follows",
+            |repo| repo.graph.tips_left_out = 3,
+            "uncheck some to follow the other 3 checked branches.",
+        ),
+    ];
+    for (case, setup, says) in CASES {
+        let mut repo = one_commit(case);
+        setup(&mut repo);
+        let harness = harness(
+            egui::vec2(1280.0, HEIGHT),
+            screen(repo, HistoryColumns::default(), true, false),
+        );
+        assert!(
+            harness.query_by_label_contains(says).is_some(),
+            "{case:?}: the history does not say {says:?}\n{}",
+            labels(&harness)
+        );
     }
 }
 
@@ -1474,7 +1597,6 @@ fn hovering_a_panel_toggle_does_not_grow_the_top_bar() {
     }
 }
 
-/// The two icon buttons in the top bar, not the ones in the bottom bar.
 /// `main` on the spine and `feature` on its own color, joined at the root.
 fn fork_graph() -> HistoryGraph {
     let author = person("Ada Lovelace", "ada@example.invalid");
@@ -1495,26 +1617,36 @@ fn fork_graph() -> HistoryGraph {
             commit(2, "mid main", &[4]),
             commit(4, "base", &[]),
         ],
-        &[
-            GraphTip {
-                name: "main".to_owned(),
-                oid: format!("{:040x}", 1),
-                color: 0,
-                principal: true,
-                current: true,
-            },
-            GraphTip {
-                name: "feature".to_owned(),
-                oid: format!("{:040x}", 3),
-                color: 3,
-                principal: false,
-                current: false,
-            },
-        ],
+        &main_and_feature(3),
     )
 }
 
+/// `main` on commit 1, current, and `feature` on its own color at `feature`.
+fn main_and_feature(feature: u32) -> [GraphTip; 2] {
+    [
+        GraphTip {
+            name: "main".to_owned(),
+            oid: format!("{:040x}", 1),
+            color: 0,
+            principal: true,
+            current: true,
+        },
+        GraphTip {
+            name: "feature".to_owned(),
+            oid: format!("{feature:040x}"),
+            color: 3,
+            principal: false,
+            current: false,
+        },
+    ]
+}
+
 fn history_chip_center(harness: &Harness<'_, Screen>, name: &str) -> Pos2 {
+    history_chip(harness, name).center()
+}
+
+/// The one tag named `name` in the history's branch column.
+fn history_chip(harness: &Harness<'_, Screen>, name: &str) -> egui::Rect {
     let headers = header_row(harness);
     let branch_left = title_left(&headers, "Branch");
     let graph_left = title_left(&headers, "Graph");
@@ -1522,7 +1654,7 @@ fn history_chip_center(harness: &Harness<'_, Screen>, name: &str) -> Pos2 {
         .iter()
         .map(|(_, rect)| rect.bottom())
         .fold(0.0_f32, f32::max);
-    let chips: Vec<_> = label_rects(harness, name)
+    let chips: Vec<_> = chip_rects(harness, name)
         .into_iter()
         .filter(|rect| {
             rect.center().x >= branch_left
@@ -1536,7 +1668,35 @@ fn history_chip_center(harness: &Harness<'_, Screen>, name: &str) -> Pos2 {
         "expected one {name} tag in the history, labels:\n{}",
         labels(harness)
     );
-    chips[0].center()
+    chips[0]
+}
+
+/// The fill a history tag shows: the last one painted over its whole rect.
+fn tag_fill(harness: &Harness<'_, Screen>, name: &str) -> egui::Color32 {
+    fn walk(shape: &egui::Shape, tag: egui::Rect, fills: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::Rect(rect)
+                if (rect.rect.min - tag.min).length() <= TOL
+                    && (rect.rect.max - tag.max).length() <= TOL =>
+            {
+                fills.push(rect.fill);
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, tag, fills);
+                }
+            }
+            _ => {}
+        }
+    }
+    let tag = history_chip(harness, name);
+    let mut fills = Vec::new();
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, tag, &mut fills);
+    }
+    *fills
+        .last()
+        .unwrap_or_else(|| panic!("nothing fills the {name} tag at {tag:?}"))
 }
 
 fn click_branch(harness: &mut Harness<'_, Screen>, name: &str) {
@@ -1546,176 +1706,137 @@ fn click_branch(harness: &mut Harness<'_, Screen>, name: &str) {
     harness.step();
 }
 
-fn glow_vertices(harness: &Harness<'_, Screen>) -> Vec<egui::epaint::Vertex> {
-    let mut found = Vec::new();
+/// What the graph column paints on one row.
+struct LaneRow {
+    clip: egui::Rect,
+    /// Centers and fills in paint order: the ring around the dot, then the dot.
+    circles: Vec<(Pos2, egui::Color32)>,
+    lines: Vec<egui::Color32>,
+    /// Meshes: the halo and the spark of a lit branch.
+    glows: usize,
+}
+
+/// The graph column's shapes, top row first. Each row's lanes are clipped
+/// to that row's graph cell, which runs between the Branch and Graph
+/// dividers.
+fn lane_rows(harness: &Harness<'_, Screen>) -> Vec<LaneRow> {
+    let left = harness.get_by_label("Resize Branch").rect().center().x;
+    let right = harness.get_by_label("Resize Graph").rect().center().x;
+    let mut rows: Vec<LaneRow> = Vec::new();
     for clipped in &harness.output().shapes {
-        collect_glow(&clipped.shape, &mut found);
-    }
-    found
-}
-
-fn collect_glow(shape: &egui::Shape, found: &mut Vec<egui::epaint::Vertex>) {
-    match shape {
-        egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() => {
-            found.extend(mesh.vertices.iter().copied());
+        let clip = clipped.clip_rect;
+        if (clip.left() - left).abs() > TOL || (clip.right() - right).abs() > TOL {
+            continue;
         }
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_glow(shape, found);
-            }
-        }
-        _ => {}
-    }
-}
-
-struct LaneMarks {
-    segments: Vec<[Pos2; 2]>,
-    dots: Vec<Pos2>,
-}
-
-fn lane_marks(harness: &Harness<'_, Screen>, color: egui::Color32) -> LaneMarks {
-    let mut marks = LaneMarks {
-        segments: Vec::new(),
-        dots: Vec::new(),
-    };
-    for clipped in &harness.output().shapes {
-        collect_lane_marks(&clipped.shape, color, &mut marks);
-    }
-    marks
-}
-
-fn collect_lane_marks(shape: &egui::Shape, color: egui::Color32, marks: &mut LaneMarks) {
-    match shape {
-        egui::Shape::LineSegment { points, stroke } if stroke.color == color => {
-            marks.segments.push(*points);
-        }
-        egui::Shape::Circle(circle) if circle.fill == color => {
-            marks.dots.push(circle.center);
-        }
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_lane_marks(shape, color, marks);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn distance_to_segment(point: Pos2, start: Pos2, end: Pos2) -> f32 {
-    let delta = end - start;
-    let len2 = delta.length_sq();
-    if len2 <= f32::EPSILON {
-        return point.distance(start);
-    }
-    let t = ((point - start).dot(delta) / len2).clamp(0.0, 1.0);
-    point.distance(start + delta * t)
-}
-
-/// The commit dot is 8 points and the aura extends 5 past a stroke, plus a point of slack.
-const HALO_REACH: f32 = 14.0;
-
-fn near_lane(point: Pos2, marks: &LaneMarks) -> bool {
-    marks
-        .segments
-        .iter()
-        .any(|segment| distance_to_segment(point, segment[0], segment[1]) <= HALO_REACH)
-        || marks
-            .dots
+        let at = rows
             .iter()
-            .any(|dot| point.distance(*dot) <= HALO_REACH)
-}
-
-/// Glow vertices of `lane` that sit on that lane. The open detail sidebar
-/// paints other meshes, so an empty mesh list is not the signal.
-fn lane_glow_near(harness: &Harness<'_, Screen>, lane: egui::Color32) -> usize {
-    let marks = lane_marks(harness, lane);
-    glow_vertices(harness)
-        .into_iter()
-        .filter(|vertex| {
-            vertex.color.a() > 0
-                && is_lane_glow(vertex.color, lane)
-                && near_lane(vertex.pos, &marks)
-        })
-        .count()
-}
-
-fn assert_no_glow(harness: &Harness<'_, Screen>) {
-    assert!(
-        glow_vertices(harness).is_empty(),
-        "a halo is drawn with no branch lit"
-    );
-}
-
-/// The halo is the lane color. The traveling spark is that color pushed
-/// toward white. Both are stored premultiplied, and a low alpha does not
-/// round-trip, so compare in that space against the lane and against white.
-fn is_lane_glow(color: egui::Color32, lane: egui::Color32) -> bool {
-    let alpha = color.a();
-    if alpha == 0 {
-        return true;
+            .position(|row| row.clip == clip)
+            .unwrap_or_else(|| {
+                rows.push(LaneRow {
+                    clip,
+                    circles: Vec::new(),
+                    lines: Vec::new(),
+                    glows: 0,
+                });
+                rows.len() - 1
+            });
+        let row = &mut rows[at];
+        match &clipped.shape {
+            egui::Shape::Circle(circle) => row.circles.push((circle.center, circle.fill)),
+            egui::Shape::LineSegment { stroke, .. } => row.lines.push(stroke.color),
+            egui::Shape::Mesh(_) => row.glows += 1,
+            _ => {}
+        }
     }
-    let floor = egui::Color32::from_rgba_unmultiplied(lane.r(), lane.g(), lane.b(), alpha);
-    let ceil = egui::Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
-    let within =
-        |channel: u8, low: u8, high: u8| channel + 1 >= low && channel <= high.saturating_add(1);
-    within(color.r(), floor.r(), ceil.r())
-        && within(color.g(), floor.g(), ceil.g())
-        && within(color.b(), floor.b(), ceil.b())
+    rows.sort_by(|a, b| a.clip.top().total_cmp(&b.clip.top()));
+    rows
 }
 
-fn assert_glow_is(harness: &Harness<'_, Screen>, lane: egui::Color32) {
-    let vertices = glow_vertices(harness);
-    let colored: Vec<_> = vertices
-        .iter()
-        .filter(|vertex| vertex.color.a() > 0)
-        .copied()
-        .collect();
-    assert!(!colored.is_empty(), "the lit branch has no halo");
-    for vertex in &colored {
-        assert!(
-            is_lane_glow(vertex.color, lane),
-            "halo vertex {:?} is not the lit lane color",
-            vertex.color
-        );
-    }
-    let marks = lane_marks(harness, lane);
-    assert!(
-        !marks.segments.is_empty(),
-        "the lit lane has no stroke to follow"
-    );
-    for vertex in &vertices {
-        assert!(
-            near_lane(vertex.pos, &marks),
-            "halo point {:?} is away from the lit lane",
-            vertex.pos
-        );
-    }
-}
-
+/// Each commit's dot sits in the graph column in its branch's color, and each
+/// line has the color of the branch it carries.
 #[test]
-fn clicking_a_branch_tag_lights_only_that_lanes_halo() {
-    let repo = opened_graph("lane-glow", fork_graph());
-    let mut harness = harness(
-        egui::vec2(1400.0, HEIGHT),
-        screen(repo, HistoryColumns::default(), false, false),
-    );
+fn the_graph_draws_each_commit_and_line_in_its_branch_color() {
     let palette = theme::DEFAULT_THEME.palette;
-    let main = palette.graph_color(0);
-    let feature = palette.graph_color(3);
+    let rows = fork_graph().rows;
+    let harness = history_window(opened_graph("lane-colors", fork_graph()), false);
+    let painted = lane_rows(&harness);
+    assert_eq!(painted.len(), rows.len(), "rows with lanes");
+    for (row, lanes) in rows.iter().zip(&painted) {
+        let case = &row.summary;
+        assert_eq!(
+            lanes.circles.last().map(|(_, fill)| *fill),
+            Some(palette.graph_color(row.commit_color)),
+            "{case:?}: the dot's color"
+        );
+        for (center, _) in &lanes.circles {
+            assert!(
+                lanes.clip.x_range().contains(center.x),
+                "{case:?}: a dot at {center:?} is outside the graph column {:?}",
+                lanes.clip
+            );
+        }
+        // A line that starts and ends on the dot has no length to draw.
+        let mut lines: Vec<_> = row
+            .traces
+            .iter()
+            .filter(|trace| trace.from_lane.is_some() || trace.to_lane.is_some())
+            .map(|trace| palette.graph_color(trace.color).to_array())
+            .collect();
+        let mut drawn: Vec<_> = lanes.lines.iter().map(egui::Color32::to_array).collect();
+        lines.sort_unstable();
+        drawn.sort_unstable();
+        assert_eq!(drawn, lines, "{case:?}: the lines' colors");
+        assert_eq!(lanes.glows, 0, "{case:?}: glows with nothing lit");
+    }
+}
 
-    assert_no_glow(&harness);
-
-    click_branch(&mut harness, "main");
-    assert_glow_is(&harness, main);
-
-    click_branch(&mut harness, "main");
-    assert_no_glow(&harness);
-
-    click_branch(&mut harness, "feature");
-    assert_glow_is(&harness, feature);
-
-    click_branch(&mut harness, "main");
-    assert_glow_is(&harness, main);
+/// A tag lights its branch, another click puts it out, and only one branch
+/// is lit at a time.
+#[test]
+fn clicking_a_branch_tag_lights_only_that_branch() {
+    let repo = opened_graph("lane-glow", fork_graph());
+    let mut harness = history_window(repo, false);
+    assert!(lit_tags(&harness).is_empty(), "lit before any click");
+    let tags = ["main", "feature"];
+    let out = tags.map(|name| tag_fill(&harness, name));
+    // The rows, top first, are on main, on feature, mid main and base. The
+    // feature line crosses mid main and ends on base.
+    for (click, lit, glowing) in [
+        ("main", Some("main"), [true; 4]),
+        ("main", None, [false; 4]),
+        ("feature", Some("feature"), [false, true, true, true]),
+        ("main", Some("main"), [true; 4]),
+    ] {
+        click_branch(&mut harness, click);
+        assert_eq!(
+            lit_tags(&harness),
+            Vec::from_iter(lit.map(str::to_owned)),
+            "after a click on {click}"
+        );
+        let glows: Vec<bool> = lane_rows(&harness)
+            .iter()
+            .map(|row| row.glows > 0)
+            .collect();
+        assert_eq!(
+            glows, glowing,
+            "after a click on {click}: the rows that glow"
+        );
+        for (name, unlit) in tags.into_iter().zip(out) {
+            let fill = tag_fill(&harness, name);
+            if lit == Some(name) {
+                assert!(
+                    fill.a() > unlit.a(),
+                    "after a click on {click}: the lit {name} tag is filled {fill:?}, \
+                     no stronger than {unlit:?} while out"
+                );
+            } else {
+                assert_eq!(
+                    fill, unlit,
+                    "after a click on {click}: the {name} tag that is out"
+                );
+            }
+        }
+    }
 }
 
 fn repaint_delay(harness: &Harness<'_, Screen>) -> Duration {
@@ -1723,30 +1844,7 @@ fn repaint_delay(harness: &Harness<'_, Screen>) -> Duration {
         .output()
         .viewport_output
         .get(&egui::ViewportId::ROOT)
-        .map(|viewport| viewport.repaint_delay)
-        .unwrap_or(Duration::MAX)
-}
-
-fn wheel_y(harness: &mut Harness<'_, Screen>, at: Pos2, delta_y: f32) {
-    harness
-        .input_mut()
-        .events
-        .push(egui::Event::PointerMoved(at));
-    harness.input_mut().events.push(egui::Event::MouseWheel {
-        unit: MouseWheelUnit::Point,
-        source: egui::MouseWheelSource::Unknown,
-        delta: egui::Vec2::ZERO,
-        phase: TouchPhase::Start,
-        modifiers: Modifiers::default(),
-    });
-    harness.input_mut().events.push(egui::Event::MouseWheel {
-        unit: MouseWheelUnit::Point,
-        source: egui::MouseWheelSource::Unknown,
-        delta: egui::vec2(0.0, delta_y),
-        phase: TouchPhase::Move,
-        modifiers: Modifiers::default(),
-    });
-    harness.step();
+        .map_or(Duration::MAX, |viewport| viewport.repaint_delay)
 }
 
 /// `feature` is one commit on top of a long `main`, so scrolling the table
@@ -1766,25 +1864,7 @@ fn feature_above_a_long_main() -> HistoryGraph {
         commits.push(commit(id, "on main", Some(id + 1)));
     }
     commits.push(commit(30, "root", None));
-    layout_graph(
-        &commits,
-        &[
-            GraphTip {
-                name: "main".to_owned(),
-                oid: format!("{:040x}", 1),
-                color: 0,
-                principal: true,
-                current: true,
-            },
-            GraphTip {
-                name: "feature".to_owned(),
-                oid: format!("{:040x}", 100),
-                color: 3,
-                principal: false,
-                current: false,
-            },
-        ],
-    )
+    layout_graph(&commits, &main_and_feature(100))
 }
 
 #[test]
@@ -1821,7 +1901,7 @@ fn a_lit_lane_asks_for_frames_only_while_it_is_visible_and_focused() {
     move_pointer(&mut harness, at);
     harness.step();
     for _ in 0..40 {
-        wheel_y(&mut harness, at, -200.0);
+        wheel(&mut harness, at, egui::vec2(0.0, -200.0));
     }
     // The scrollbar's fade asks for frames on its own. Let that finish.
     for _ in 0..40 {
@@ -1835,28 +1915,44 @@ fn a_lit_lane_asks_for_frames_only_while_it_is_visible_and_focused() {
     );
 }
 
-fn two_commits() -> (OpenedRepo, String, String) {
-    let newer = "a".repeat(40);
-    let older = "b".repeat(40);
-    let repo = opened(
+const NEWER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OLDER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// [`NEWER`] on top of [`OLDER`].
+fn two_commits() -> OpenedRepo {
+    opened(
         "pick-commit",
         &[
             FixtureCommit {
-                oid: newer.clone(),
+                oid: NEWER.to_owned(),
                 summary: "newer estuary note".to_owned(),
             },
             FixtureCommit {
-                oid: older.clone(),
+                oid: OLDER.to_owned(),
                 summary: "older estuary note".to_owned(),
             },
         ],
         false,
-    );
-    (repo, newer, older)
+    )
 }
 
-fn history_window() -> egui::Vec2 {
-    egui::vec2(1400.0, HEIGHT)
+/// The window most history tests open.
+const HISTORY_WINDOW: egui::Vec2 = egui::Vec2::new(1400.0, HEIGHT);
+
+/// `repo` on [`HISTORY_WINDOW`] with the branch sidebar closed.
+fn history_window(repo: OpenedRepo, detail_open: bool) -> Harness<'static, Screen> {
+    harness(
+        HISTORY_WINDOW,
+        screen(repo, HistoryColumns::default(), false, detail_open),
+    )
+}
+
+/// The GitHub repository the history links to.
+fn ada_notes() -> GitHubRepo {
+    GitHubRepo {
+        owner: "ada".to_owned(),
+        name: "notes".to_owned(),
+    }
 }
 
 /// One frame later the sidebar and the row fill show the click.
@@ -1868,15 +1964,17 @@ fn header_title(harness: &Harness<'_, Screen>, name: &str) -> egui::Rect {
     header_row(harness)
         .into_iter()
         .find(|(title, _)| *title == name)
-        .map(|(_, rect)| rect)
-        .unwrap_or_else(|| panic!("missing {name} title\n{}", labels(harness)))
+        .map_or_else(
+            || panic!("missing {name} title\n{}", labels(harness)),
+            |(_, rect)| rect,
+        )
 }
 
-/// Right-hand padding of the hash column, past the glyphs.
-fn hash_padding(harness: &Harness<'_, Screen>, short_oid: &str) -> Pos2 {
+/// Right-hand padding of `oid`'s hash cell, past the glyphs.
+fn hash_padding(harness: &Harness<'_, Screen>, oid: &str) -> Pos2 {
     let hash = header_title(harness, "Commit Hash");
     let message = header_title(harness, "Commit Message");
-    let text = content_rect(harness, short_oid, hash, None);
+    let text = content_rect(harness, short_oid(oid), hash, None);
     let column_right = message.left() - super::history::CELL_PAD;
     let x = column_right - 2.0;
     assert!(
@@ -1892,32 +1990,15 @@ fn graph_point(harness: &Harness<'_, Screen>, row_y: f32) -> Pos2 {
     let hash = header_title(harness, "Commit Hash");
     let left = graph.left() - super::history::CELL_PAD;
     let right = hash.left() - super::history::CELL_PAD;
-    Pos2::new((left + right) / 2.0, row_y)
+    Pos2::new(f32::midpoint(left, right), row_y)
 }
 
+/// Row-sized fills of the selection color.
 fn selection_rows(harness: &Harness<'_, Screen>) -> Vec<egui::Rect> {
-    let color = theme::DEFAULT_THEME.palette.selection;
-    let mut found = Vec::new();
-    for clipped in &harness.output().shapes {
-        collect_selection(&clipped.shape, color, &mut found);
-    }
-    found
-}
-
-fn collect_selection(shape: &egui::Shape, color: egui::Color32, found: &mut Vec<egui::Rect>) {
-    match shape {
-        egui::Shape::Rect(rect)
-            if rect.fill == color && rect.rect.height() >= 30.0 && rect.rect.width() >= 80.0 =>
-        {
-            found.push(rect.rect);
-        }
-        egui::Shape::Vec(shapes) => {
-            for shape in shapes {
-                collect_selection(shape, color, found);
-            }
-        }
-        _ => {}
-    }
+    rects_filled(harness, theme::DEFAULT_THEME.palette.selection)
+        .into_iter()
+        .filter(|rect| rect.height() >= 30.0 && rect.width() >= 80.0)
+        .collect()
 }
 
 fn assert_selected(harness: &Harness<'_, Screen>, oid: &str) {
@@ -1966,23 +2047,35 @@ fn copied_notice(oid: &str) -> String {
     format!("Copied {}", short_oid(oid))
 }
 
+/// Picks [`NEWER`] by the padding of its hash cell. A single click copies
+/// nothing, and one frame later the sidebar shows the commit.
+fn select_newer(harness: &mut Harness<'_, Screen>) -> Pos2 {
+    let at = hash_padding(harness, NEWER);
+    click_at(harness, at);
+    assert!(
+        copied_texts(harness).is_empty(),
+        "a single hash click copied {:?}",
+        copied_texts(harness)
+    );
+    settle(harness);
+    assert_selected(harness, NEWER);
+    at
+}
+
+/// Picks [`OLDER`] by its message.
+fn select_older(harness: &mut Harness<'_, Screen>) -> Pos2 {
+    let message = harness.get_by_label("older estuary note").rect().center();
+    click_at(harness, message);
+    settle(harness);
+    assert_selected(harness, OLDER);
+    message
+}
+
 #[test]
 fn clicking_hash_padding_selects_that_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
+    let mut harness = history_window(two_commits(), true);
     let before = harness.state().actions.len();
-    click_at(&mut harness, at);
-    assert!(
-        copied_texts(&harness).is_empty(),
-        "a single hash click copied {:?}",
-        copied_texts(&harness)
-    );
-    settle(&mut harness);
-    assert_selected(&harness, &newer);
+    select_newer(&mut harness);
     assert_eq!(
         detail_toggles(&harness.state().actions[before..]),
         0,
@@ -1992,20 +2085,11 @@ fn clicking_hash_padding_selects_that_commit() {
 
 #[test]
 fn clicking_another_message_switches_the_selected_commit() {
-    let (repo, newer, older) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    settle(&mut harness);
-    let message = harness.get_by_label("older estuary note").rect().center();
-    click_at(&mut harness, message);
-    settle(&mut harness);
-    assert_selected(&harness, &older);
+    let mut harness = history_window(two_commits(), true);
+    select_newer(&mut harness);
+    let message = select_older(&mut harness);
     assert!(
-        harness.query_by_label(&newer).is_none(),
+        harness.query_by_label(NEWER).is_none(),
         "the sidebar kept the previous commit"
     );
     assert!(
@@ -2016,62 +2100,91 @@ fn clicking_another_message_switches_the_selected_commit() {
     );
 }
 
+/// Only the rows in view exist as widgets, so Tab cannot reach the rest.
+/// Up and Down on a focused hash or message cell choose the next commit,
+/// keep the focus in that column and bring the row into view.
 #[test]
-fn clicking_the_selected_cell_again_keeps_the_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    settle(&mut harness);
-    let before = harness.state().actions.len();
-    click_at(&mut harness, at);
-    settle(&mut harness);
-    assert_selected(&harness, &newer);
-    assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
+fn arrow_keys_walk_the_selection_past_the_visible_rows() {
+    let oid = |index: usize| format!("{index:02x}{}", "e".repeat(38));
+    for case in ["message", "hash"] {
+        let label = |index: usize| match case {
+            "hash" => short_oid(&oid(index)).to_owned(),
+            _ => format!("row-{index:02}"),
+        };
+        let commits: Vec<FixtureCommit> = (0..60)
+            .map(|index| FixtureCommit {
+                oid: oid(index),
+                summary: format!("row-{index:02}"),
+            })
+            .collect();
+        let mut harness = history_window(opened("arrow-history", &commits, false), true);
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::Cell, &label(0)).focus();
+        settle(&mut harness);
+        // Rows scroll under the column titles.
+        let visible = egui::Rect::from_x_y_ranges(
+            harness.ctx.content_rect().x_range(),
+            header_title(&harness, "Commit Message").bottom()..=HEIGHT,
+        );
+        for (key, presses, row) in [
+            (egui::Key::ArrowDown, 70, 59),
+            (egui::Key::ArrowUp, 20, 39),
+            (egui::Key::ArrowUp, 70, 0),
+        ] {
+            // One frame per press. A screen reader follows the focus, so it
+            // must not visit another widget on the way.
+            for _ in 0..presses {
+                harness.key_press(key);
+                settle(&mut harness);
+                assert!(
+                    harness
+                        .query_all_by_role(Role::Cell)
+                        .any(|node| node.is_focused()),
+                    "{case}: {key:?} moved the focus out of the history"
+                );
+            }
+            settle(&mut harness);
+            assert_selected(&harness, &oid(row));
+            let text = label(row);
+            let cell = harness.get_by_role_and_label(Role::Cell, &text);
+            assert!(
+                cell.is_focused(),
+                "{case}: after {presses} × {key:?} row {row} lost the focus"
+            );
+            assert!(
+                visible.contains_rect(cell.rect()),
+                "{case}: row {row} is at {:?}, outside {visible:?}",
+                cell.rect()
+            );
+        }
+    }
 }
 
 #[test]
 fn clicking_the_graph_leaves_the_selected_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let hash = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, hash);
-    settle(&mut harness);
+    let mut harness = history_window(two_commits(), true);
+    let hash = select_newer(&mut harness);
     let graph = graph_point(&harness, hash.y);
     click_at(&mut harness, graph);
     settle(&mut harness);
-    assert_selected(&harness, &newer);
-    let lane = theme::DEFAULT_THEME.palette.graph_color(0);
-    assert_eq!(
-        lane_glow_near(&harness, lane),
-        0,
+    assert_selected(&harness, NEWER);
+    assert!(
+        lit_tags(&harness).is_empty(),
         "clicking the graph lit a branch"
     );
 }
 
 #[test]
 fn clicking_the_author_returns_to_the_latest_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    settle(&mut harness);
+    let mut harness = history_window(two_commits(), true);
+    select_newer(&mut harness);
     let author = header_title(&harness, "Author");
     let at = content_rect(&harness, "Ada Lovelace", author, None).center();
     click_at(&mut harness, at);
     settle(&mut harness);
     assert_latest(&harness);
     // The author card stays open under the pointer and repeats this hash.
-    let shown = harness.query_all_by_label(&newer).count();
+    let shown = harness.query_all_by_label(NEWER).count();
     assert!(
         (1..=2).contains(&shown),
         "the latest hash should be on the sidebar, found {shown}"
@@ -2080,75 +2193,243 @@ fn clicking_the_author_returns_to_the_latest_commit() {
 
 #[test]
 fn clicking_the_branch_tag_returns_to_the_latest_commit() {
-    let (repo, newer, older) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
+    let mut harness = history_window(two_commits(), true);
+    select_older(&mut harness);
+    // Beside the short tag, still in the branch column, nothing is clicked.
+    let headers = header_row(&harness);
+    let tag = chip_rect(&harness, "main", header_title(&harness, "Branch"), None);
+    let beside = Pos2::new(tag.right() + 60.0, tag.center().y);
+    let graph_column = title_left(&headers, "Graph") - super::history::CELL_PAD;
+    assert!(
+        beside.x < graph_column,
+        "{beside:?} is past the branch column"
     );
-    let message = harness.get_by_label("older estuary note").rect().center();
-    click_at(&mut harness, message);
+    click_at(&mut harness, beside);
     settle(&mut harness);
-    assert_selected(&harness, &older);
+    assert_selected(&harness, OLDER);
+    assert!(
+        lit_tags(&harness).is_empty(),
+        "a click beside the tag lit it"
+    );
     click_branch(&mut harness, "main");
     assert_latest(&harness);
-    harness.get_by_label(&newer);
-    let lane = theme::DEFAULT_THEME.palette.graph_color(0);
-    assert!(
-        lane_glow_near(&harness, lane) > 0,
-        "clicking the branch tag did not light its lane"
+    harness.get_by_label(NEWER);
+    assert_eq!(
+        lit_tags(&harness),
+        ["main"],
+        "the tag did not light its branch"
     );
 }
 
+/// A reload keeps the chosen commit while it still lists it, or while its
+/// table is empty because it has not landed yet. Any other reload sends the
+/// sidebar back to the latest commit, even once the commit is listed again,
+/// and closes the changes open for the chosen one.
+#[test]
+fn a_reload_keeps_the_chosen_commit_and_its_changes_only_while_it_can_still_come_back() {
+    type Reload = fn(&mut Vec<GraphRow>);
+    let without_it: Reload = |rows| rows.retain(|row| row.oid != OLDER);
+    // (case, the reload's rows, still loading, the commit stays chosen)
+    let cases: [(&str, Reload, bool, bool); 5] = [
+        (
+            "a reload that lists only it",
+            |rows| rows.retain(|row| row.oid == OLDER),
+            false,
+            true,
+        ),
+        ("a reload without it", without_it, false, false),
+        ("an empty table still loading", Vec::clear, true, true),
+        ("an empty table done loading", Vec::clear, false, false),
+        ("a table still loading without it", without_it, true, false),
+    ];
+    for (case, reload, loading, kept) in cases {
+        let mut harness = history_window(two_commits(), true);
+        select_older(&mut harness);
+        open_planted_changes(&mut harness.state_mut().repo, OLDER);
+        let listed = harness.state().repo.graph.rows.clone();
+        reload(&mut harness.state_mut().repo.graph.rows);
+        harness.state_mut().history_loading = loading;
+        harness.step();
+        harness.state_mut().repo.graph.rows = listed;
+        harness.state_mut().history_loading = false;
+        harness.step();
+        settle(&mut harness);
+        let title = if kept {
+            "Selected commit"
+        } else {
+            "Latest commit"
+        };
+        assert!(
+            harness.query_by_label(title).is_some(),
+            "{case:?}: the sidebar should say {title:?}\n{}",
+            labels(&harness)
+        );
+        assert_eq!(
+            selection_rows(&harness).len(),
+            usize::from(kept),
+            "{case:?}: rows filled as chosen"
+        );
+        assert_eq!(
+            harness.state().repo.changes.is_some(),
+            kept,
+            "{case:?}: the changes of the chosen commit stay open"
+        );
+    }
+}
+
+/// Opens the changes of `oid`, with one file whose patch is already read, so
+/// no git runs for it.
+fn open_planted_changes(repo: &mut OpenedRepo, oid: &str) {
+    let file = CommitFile {
+        path: "notes/tide.txt".to_owned(),
+        previous: None,
+        insertions: Some(1),
+        deletions: Some(0),
+    };
+    store_diff(
+        repo,
+        oid,
+        &file.path,
+        FileDiff {
+            notice: None,
+            columns: "high tide".len(),
+            lines: vec![DiffLine {
+                kind: DiffKind::Added,
+                old: None,
+                new: Some(1),
+                text: "high tide".to_owned(),
+            }],
+        },
+    );
+    repo.changes = Some(changes::Changes::new(oid.to_owned(), vec![file]));
+}
+
+/// Only a newly chosen commit opens it: one already chosen leaves a sidebar
+/// closed by hand closed, and stays chosen.
 #[test]
 fn selecting_a_commit_opens_a_closed_detail_sidebar() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, false),
-    );
+    let mut harness = history_window(two_commits(), false);
     assert!(harness.query_by_label("Latest commit").is_none());
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
+    let at = hash_padding(&harness, NEWER);
     let before = harness.state().actions.len();
     click_at(&mut harness, at);
     assert_eq!(detail_toggles(&harness.state().actions[before..]), 1);
     settle(&mut harness);
-    assert_selected(&harness, &newer);
+    assert_selected(&harness, NEWER);
+
+    harness.state_mut().detail_open = false;
+    let before = harness.state().actions.len();
+    click_at(&mut harness, at);
+    settle(&mut harness);
+    assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
+    assert!(
+        !selection_rows(&harness).is_empty(),
+        "the commit was released"
+    );
+}
+
+/// GitHub's API with one commit, by Ada, and her picture. Gravatar has
+/// nobody. Reports each URL asked for.
+struct AdasCommit {
+    oid: String,
+    asked: Mutex<mpsc::Sender<String>>,
+}
+
+impl Transport for AdasCommit {
+    fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
+        let _ = self.asked.lock().unwrap().send(url.to_owned());
+        let (status, body) = if url.starts_with("https://api.github.com/") {
+            let commit = format!(
+                r#"[{{"sha": "{}", "commit": {{"author": {{"email": "ada@example.invalid"}}, "committer": null}},
+                    "author": {{"avatar_url": "https://avatars.githubusercontent.com/u/1?v=4"}}, "committer": null}}]"#,
+                self.oid
+            );
+            (200, commit.into_bytes())
+        } else if url.starts_with("https://avatars.githubusercontent.com/") {
+            let mut picture = Vec::new();
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]))
+                .write_to(
+                    &mut std::io::Cursor::new(&mut picture),
+                    image::ImageFormat::Png,
+                )
+                .expect("encode");
+            (200, picture)
+        } else {
+            (404, Vec::new())
+        };
+        Ok(HttpResponse {
+            status,
+            headers: Vec::new(),
+            body,
+        })
+    }
+}
+
+/// The row's commit is the author's, so GitHub's account for it says nothing
+/// about a co-author: theirs is looked up by address alone.
+#[test]
+fn a_co_author_is_not_given_the_authors_picture() {
+    let mut repo = one_commit("field notes from the estuary");
+    repo.github = Some(ada_notes());
+    repo.graph.rows[0].co_authors = vec![person("Grace Hopper", "grace@example.invalid")];
+    let (sender, asked) = mpsc::channel();
+    let transport = AdasCommit {
+        oid: repo.graph.rows[0].oid.clone(),
+        asked: Mutex::new(sender),
+    };
+    let mut screen = screen(repo, HistoryColumns::default(), false, false);
+    screen.avatars = AvatarService::with_transport(Arc::new(transport), None, true);
+    let mut harness = harness(HISTORY_WINDOW, screen);
+    harness.step();
+    // One listing, Ada's picture, and Gravatar for Grace.
+    let mut hosts: Vec<String> = (0..3)
+        .map(|_| {
+            let url = asked
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a lookup stalled");
+            url.split('/').nth(2).unwrap_or_default().to_owned()
+        })
+        .collect();
+    hosts.sort();
+    assert_eq!(
+        hosts,
+        [
+            "api.github.com",
+            "avatars.githubusercontent.com",
+            "gravatar.com"
+        ]
+    );
 }
 
 #[test]
 fn selected_commit_shows_the_hover_details() {
-    let (mut repo, newer, _) = two_commits();
-    repo.github = Some(GitHubRepo {
-        owner: "ada".to_owned(),
-        name: "notes".to_owned(),
-    });
+    let mut repo = two_commits();
+    repo.github = Some(ada_notes());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_secs() as i64;
-    repo.hover.store_ready(CommitHover {
-        oid: newer.clone(),
-        author: person("Ada Lovelace", "ada@example.invalid"),
-        co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
-        authored_unix: now,
-        authored_at: "2024-05-01 09:30".to_owned(),
-        message: "newer estuary note\n\nFixes #12".to_owned(),
-        files: Vec::new(),
-        stats: Some(CommitStats {
-            files: 2,
-            insertions: 4,
-            deletions: 1,
-        }),
-        tags: Vec::new(),
-    });
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
+        .as_secs()
+        .cast_signed();
+    store_hover(
+        &mut repo,
+        CommitHover {
+            oid: NEWER.to_owned(),
+            author: person("Ada Lovelace", "ada@example.invalid"),
+            co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
+            authored_unix: now,
+            authored_at: "2024-05-01 09:30".to_owned(),
+            message: "newer estuary note\n\nFixes #12".to_owned(),
+            files: Vec::new(),
+            stats: Some(CommitStats {
+                files: 2,
+                insertions: 4,
+                deletions: 1,
+            }),
+            tags: Vec::new(),
+        },
     );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    settle(&mut harness);
-    assert_selected(&harness, &newer);
+    let mut harness = history_window(repo, true);
+    select_newer(&mut harness);
     harness.get_by_label("just now · 2024-05-01 09:30");
     harness.get_by_label("2 files changed");
     harness.get_by_label("4 insertions(+)");
@@ -2176,18 +2457,21 @@ fn selected_commit_shows_the_hover_details() {
 
 #[test]
 fn double_clicking_the_hash_copies_it_and_keeps_the_commit() {
-    let (repo, newer, _) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
+    let mut harness = history_window(two_commits(), true);
+    let at = hash_padding(&harness, NEWER);
     let before = harness.state().actions.len();
     double_click_at(&mut harness, at);
-    assert_eq!(copied_texts(&harness), vec![newer.clone()]);
+    assert_eq!(copied_texts(&harness), [NEWER]);
     settle(&mut harness);
-    assert_selected(&harness, &newer);
-    harness.get_by_label(&copied_notice(&newer));
+    assert_selected(&harness, NEWER);
+    // The notice sits above the bottom bar, not over it.
+    let notice = harness.get_by_label(&copied_notice(NEWER)).rect();
+    let bar = bar_buttons(&harness, false);
+    let bar_top = bar.iter().map(egui::Rect::top).fold(f32::MAX, f32::min);
+    assert!(
+        !bar.is_empty() && notice.bottom() <= bar_top,
+        "the notice at {notice:?} covers the bottom bar {bar:?}"
+    );
     assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
     assert!(
         !harness.state().actions[before..]
@@ -2203,18 +2487,14 @@ fn double_clicking_the_hash_copies_it_and_keeps_the_commit() {
         copied_texts(&harness)
     );
     settle(&mut harness);
-    assert_selected(&harness, &newer);
+    assert_selected(&harness, NEWER);
     assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
-    harness.get_by_label(&copied_notice(&newer));
+    harness.get_by_label(&copied_notice(NEWER));
 }
 
 #[test]
 fn double_clicking_the_message_does_not_copy_the_hash() {
-    let (repo, _, older) = two_commits();
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
+    let mut harness = history_window(two_commits(), true);
     let message = harness.get_by_label("older estuary note").rect().center();
     double_click_at(&mut harness, message);
     assert!(
@@ -2223,38 +2503,52 @@ fn double_clicking_the_message_does_not_copy_the_hash() {
         copied_texts(&harness)
     );
     settle(&mut harness);
-    assert_selected(&harness, &older);
+    assert_selected(&harness, OLDER);
     assert!(harness.query_by_label_contains("Copied ").is_none());
 }
 
 #[test]
-fn clicking_the_sidebar_hash_copies_it() {
-    let (mut repo, newer, _) = two_commits();
-    repo.github = Some(GitHubRepo {
-        owner: "ada".to_owned(),
-        name: "notes".to_owned(),
-    });
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    let at = hash_padding(&harness, &newer[..SHORT_OID_LEN]);
-    click_at(&mut harness, at);
-    assert!(copied_texts(&harness).is_empty());
-    settle(&mut harness);
-    assert_selected(&harness, &newer);
+fn the_sidebar_hash_copies_and_its_github_mark_opens_the_commit() {
+    let mut repo = two_commits();
+    repo.github = Some(ada_notes());
+    let mut harness = history_window(repo, true);
+    select_newer(&mut harness);
     assert!(
         harness.query_by_label("Copy").is_none(),
         "the sidebar hash still has a copy button\n{}",
         labels(&harness)
     );
     harness.get_by_label("Open on GitHub");
-    let hash = harness.get_by_label(&newer).rect().center();
+    let hash = harness.get_by_label(NEWER).rect().center();
     click_at(&mut harness, hash);
-    assert_eq!(copied_texts(&harness), vec![newer.clone()]);
+    assert_eq!(copied_texts(&harness), [NEWER]);
     settle(&mut harness);
-    harness.get_by_label(&copied_notice(&newer));
-    assert_selected(&harness, &newer);
+    harness.get_by_label(&copied_notice(NEWER));
+    assert_selected(&harness, NEWER);
+
+    // A plain click on the mark opens the commit where a link click would.
+    let mark = harness
+        .get_by_role_and_label(Role::Link, "GitHub")
+        .rect()
+        .center();
+    click_at(&mut harness, mark);
+    let opened: Vec<_> = harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            OutputCommand::OpenUrl(open) => Some((open.url.clone(), open.new_tab)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        [(
+            format!("https://github.com/ada/notes/commit/{NEWER}"),
+            false
+        )]
+    );
 }
 
 /// Rest on `at` until `label` is shown, then one more frame so a card with a
@@ -2271,71 +2565,135 @@ fn hover_until(harness: &mut Harness<'_, Screen>, at: Pos2, label: &str) {
     panic!("never showed {label}\n{}", labels(harness));
 }
 
+/// A squash merge's message, a mob's co-authors or a release's tags make the
+/// card taller than the window. Its top part scrolls, so the hash and the
+/// GitHub link below it stay where the pointer can reach them.
 #[test]
 fn clicking_the_author_card_hash_copies_it() {
-    let (mut repo, _, older) = two_commits();
-    repo.github = Some(GitHubRepo {
-        owner: "ada".to_owned(),
-        name: "notes".to_owned(),
-    });
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, false),
-    );
-    let message = harness.get_by_label("older estuary note").rect();
-    let author = header_title(&harness, "Author");
-    let at = content_rect(&harness, "Ada Lovelace", author, Some(message.center().y)).center();
-    hover_until(&mut harness, at, &older);
-    harness.get_by_label("Open on GitHub");
-    assert!(
-        harness.query_by_label("Copy").is_none(),
-        "the author card still has a copy button\n{}",
-        labels(&harness)
-    );
-    let hashes = label_rects(&harness, &older);
-    assert_eq!(
-        hashes.len(),
-        1,
-        "expected the card hash once\n{}",
-        labels(&harness)
-    );
-    click_at(&mut harness, hashes[0].center());
-    assert_eq!(
-        copied_texts(&harness),
-        vec![older.clone()],
-        "clicked {:?}\nlabels:\n{}",
-        hashes[0],
-        labels(&harness)
-    );
-    settle(&mut harness);
-    harness.get_by_label(&copied_notice(&older));
+    let long_message = (1..=60)
+        .map(|line| format!("squashed change {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mob: Vec<_> = (1..=8)
+        .map(|index| person(&format!("Mob Member {index}"), "mob@example.invalid"))
+        .collect();
+    let tags: Vec<_> = (1..=50).map(|index| format!("pkg-{index}@1.0.0")).collect();
+    // (case, the read's message, co-authors, tags, a line the wheel reaches);
+    // `None` keeps the graph's summary on a card whose read never finishes.
+    let cases = [
+        ("the graph's summary", None, Vec::new(), Vec::new(), None),
+        (
+            "a 60-line message",
+            Some(long_message),
+            Vec::new(),
+            Vec::new(),
+            Some("squashed change 60"),
+        ),
+        (
+            "8 co-authors and 50 tags",
+            Some("release".to_owned()),
+            mob,
+            tags,
+            None,
+        ),
+    ];
+    for (case, message, co_authors, tags, last_line) in cases {
+        let mut repo = two_commits();
+        repo.github = Some(ada_notes());
+        if let Some(message) = message {
+            store_hover(
+                &mut repo,
+                CommitHover {
+                    oid: OLDER.to_owned(),
+                    author: person("Ada Lovelace", "ada@example.invalid"),
+                    co_authors,
+                    authored_unix: 1_700_000_000,
+                    authored_at: "2024-05-01 09:30".to_owned(),
+                    message,
+                    files: Vec::new(),
+                    stats: None,
+                    tags,
+                },
+            );
+        }
+        let mut harness = history_window(repo, false);
+        let message = harness.get_by_label("older estuary note").rect();
+        let author = header_title(&harness, "Author");
+        let at = content_rect(&harness, "Ada Lovelace", author, Some(message.center().y)).center();
+        hover_until(&mut harness, at, OLDER);
+        let window = egui::Rect::from_min_size(Pos2::ZERO, HISTORY_WINDOW);
+        if let Some(last_line) = last_line {
+            let first = harness.get_by_label("squashed change 1").rect();
+            wheel(&mut harness, first.center(), egui::vec2(0.0, -4000.0));
+            for _ in 0..40 {
+                harness.step();
+            }
+            let last = harness.get_by_label(last_line).rect();
+            assert!(
+                window.contains_rect(last),
+                "{case}: the wheel over the card did not reach {last_line:?} at {last:?}"
+            );
+        }
+        let link = harness.get_by_label("Open on GitHub").rect();
+        assert!(
+            window.contains_rect(link),
+            "{case}: the GitHub link at {link:?} is out of the window"
+        );
+        assert!(
+            harness.query_by_label("Copy").is_none(),
+            "{case}: the author card still has a copy button\n{}",
+            labels(&harness)
+        );
+        let hashes = label_rects(&harness, OLDER);
+        assert_eq!(
+            hashes.len(),
+            1,
+            "{case}: expected the card hash once\n{}",
+            labels(&harness)
+        );
+        click_at(&mut harness, hashes[0].center());
+        assert_eq!(
+            copied_texts(&harness),
+            [OLDER],
+            "{case}: clicked {:?}\nlabels:\n{}",
+            hashes[0],
+            labels(&harness)
+        );
+        settle(&mut harness);
+        harness.get_by_label(&copied_notice(OLDER));
+    }
 }
 
-#[test]
-fn view_changes_shows_tags_and_a_colored_diff() {
+/// One commit with a co-author, a tag, an issue reference and one renamed
+/// file whose patch is ready.
+fn estuary_commit() -> OpenedRepo {
     let mut repo = one_commit("field notes from the estuary");
     let oid = repo.latest.as_ref().expect("commit").oid.clone();
-    repo.hover.store_ready(CommitHover {
-        oid: oid.clone(),
-        author: person("Ada Lovelace", "ada@example.invalid"),
-        co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
-        authored_unix: 1_700_000_000,
-        authored_at: "2024-05-01 09:30".to_owned(),
-        message: "field notes from the estuary".to_owned(),
-        files: vec![CommitFile {
-            path: "notes/seal.txt".to_owned(),
-            previous: None,
-            insertions: Some(1),
-            deletions: Some(1),
-        }],
-        stats: Some(CommitStats {
-            files: 1,
-            insertions: 1,
-            deletions: 1,
-        }),
-        tags: vec!["v1,0".to_owned()],
-    });
-    repo.diffs.store_ready(
+    store_hover(
+        &mut repo,
+        CommitHover {
+            oid: oid.clone(),
+            author: person("Ada Lovelace", "ada@example.invalid"),
+            co_authors: vec![person("Grace Hopper", "grace@example.invalid")],
+            authored_unix: 1_700_000_000,
+            authored_at: "2024-05-01 09:30".to_owned(),
+            message: "field notes from the estuary\n\nFixes #12".to_owned(),
+            files: vec![CommitFile {
+                path: "notes/seal.txt".to_owned(),
+                previous: Some("notes/old-seal.txt".to_owned()),
+                insertions: Some(1),
+                deletions: Some(1),
+            }],
+            stats: Some(CommitStats {
+                files: 1,
+                insertions: 1,
+                deletions: 1,
+            }),
+            tags: vec!["v1,0".to_owned()],
+        },
+    );
+    store_diff(
+        &mut repo,
         &oid,
         "notes/seal.txt",
         FileDiff {
@@ -2357,31 +2715,91 @@ fn view_changes_shows_tags_and_a_colored_diff() {
             ],
         },
     );
-    let mut harness = harness(
-        history_window(),
-        screen(repo, HistoryColumns::default(), false, true),
-    );
-    harness.get_by_label("v1,0");
-    harness.get_by_label("1 file changed");
-    let author_title = header_title(&harness, "Author");
-    let row_author = label_rects(&harness, "Ada Lovelace")
+    repo
+}
+
+const RENAMED_HEADING: &str = "notes/seal.txt (was notes/old-seal.txt)";
+
+/// Rests on the history row's author until the card names the co-author.
+fn hover_row_author(harness: &mut Harness<'_, Screen>, case: &str) {
+    let author_title = header_title(harness, "Author");
+    let row_author = label_rects(harness, "Ada Lovelace")
         .into_iter()
         .find(|rect| (rect.left() - author_title.left()).abs() < 80.0)
-        .expect("history author");
-    hover_until(&mut harness, row_author.center(), "Co-author");
+        .unwrap_or_else(|| panic!("{case}: no history author"));
+    hover_until(harness, row_author.center(), "Co-author");
+}
+
+/// The author card can cover the sidebar. Leave it, then click View changes.
+fn open_changes(harness: &mut Harness<'_, Screen>) {
+    move_pointer(harness, egui::pos2(8.0, 8.0));
+    harness.step();
+    let button = harness.get_by_label("View changes").rect().center();
+    click_at(harness, button);
+    settle(harness);
+}
+
+#[test]
+fn view_changes_shows_tags_and_a_colored_diff() {
+    const ADDRESS: &str = "<ada@example.invalid>";
+    const DATE: &str = " · 2024-05-01 09:30";
+    let mut harness = history_window(estuary_commit(), true);
+    harness.get_by_label("v1,0");
+    harness.get_by_label("1 file changed");
+    let sidebar_branches = label_rects(&harness, "main").len();
+    let addresses = harness.query_all_by_label(ADDRESS).count();
+    let dates = harness.query_all_by_label_contains(DATE).count();
+    let people = ["AL", "GH"].map(|initials| (initials, painted_text(&harness, initials).len()));
+    hover_row_author(&mut harness, "egui's fonts");
+    // The card repeats the sidebar's address and date, and draws an avatar
+    // for the author and one for the co-author.
+    assert_eq!(
+        harness.query_all_by_label(ADDRESS).count(),
+        addresses + 1,
+        "the card should give the author's address\n{}",
+        labels(&harness)
+    );
+    assert_eq!(
+        harness.query_all_by_label_contains(DATE).count(),
+        dates + 1,
+        "the card should give the read commit's date\n{}",
+        labels(&harness)
+    );
+    // The commit is from 2023: both count the years since then, which takes
+    // the clock, where a missing one reads "just now".
+    for node in harness.query_all_by_label_contains(DATE) {
+        let access = node.accesskit_node();
+        let text = access
+            .label()
+            .or_else(|| access.value())
+            .unwrap_or_default();
+        assert!(
+            text.strip_suffix(DATE)
+                .is_some_and(|age| age.ends_with(" years ago")),
+            "{text:?} should say how many years ago"
+        );
+    }
+    for (initials, before) in people {
+        assert_eq!(
+            painted_text(&harness, initials).len(),
+            before + 1,
+            "the card should draw {initials}'s avatar"
+        );
+    }
     assert!(
         label_rects(&harness, "v1,0").len() >= 2,
         "the tag should be on the sidebar and the card\n{}",
         labels(&harness)
     );
-    // The author card can cover the sidebar. Leave it before clicking.
-    move_pointer(&mut harness, egui::pos2(8.0, 8.0));
-    harness.step();
-    let button = harness.get_by_label("View changes").rect().center();
-    click_at(&mut harness, button);
-    settle(&mut harness);
+    assert_eq!(
+        label_rects(&harness, "main").len(),
+        sidebar_branches + 1,
+        "the card should name the commit's branch\n{}",
+        labels(&harness)
+    );
+    open_changes(&mut harness);
     assert!(
-        !label_rects(&harness, "notes/seal.txt").is_empty(),
+        !label_rects(&harness, RENAMED_HEADING).is_empty(),
         "the file list did not open\n{}",
         labels(&harness)
     );
@@ -2400,6 +2818,29 @@ fn view_changes_shows_tags_and_a_colored_diff() {
             .any(|rect| rect.contains(removed.center())),
         "the removed line has no red background"
     );
+}
+
+/// kittest panics on a glyph no loaded face has. Each interface face draws
+/// the history, the branches, the commit sidebar, the author card and a
+/// renamed file's patch.
+#[test]
+fn every_interface_face_draws_the_repository() {
+    for face in UI_FACES {
+        let mut repo = estuary_commit();
+        repo.github = Some(ada_notes());
+        let mut screen = screen(repo, HistoryColumns::default(), true, true);
+        screen.face = Some(face.id);
+        let mut harness = harness(egui::vec2(1800.0, HEIGHT), screen);
+        hover_row_author(&mut harness, face.id);
+        assert!(
+            harness.query_by_label_contains("#12").is_some(),
+            "{}: the card has no issue link\n{}",
+            face.id,
+            labels(&harness)
+        );
+        open_changes(&mut harness);
+        harness.get_by_label(RENAMED_HEADING);
+    }
 }
 
 fn rects_filled(harness: &Harness<'_, Screen>, color: egui::Color32) -> Vec<egui::Rect> {
@@ -2422,6 +2863,7 @@ fn collect_filled(shape: &egui::Shape, color: egui::Color32, found: &mut Vec<egu
     }
 }
 
+/// The two icon buttons in the top bar, not the ones in the bottom bar.
 fn panel_toggle_rects(harness: &Harness<'_, Screen>) -> Vec<egui::Rect> {
     let buttons: Vec<_> = harness
         .query_all_by_role(Role::Button)
@@ -2429,7 +2871,7 @@ fn panel_toggle_rects(harness: &Harness<'_, Screen>) -> Vec<egui::Rect> {
         .collect();
     let top = buttons
         .iter()
-        .map(|rect| rect.top())
+        .map(eframe::egui::Rect::top)
         .fold(f32::MAX, f32::min);
     buttons
         .into_iter()

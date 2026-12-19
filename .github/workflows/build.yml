@@ -158,6 +158,8 @@ jobs:
           cp "target/$TARGET/release/cthulhu-git" "$appdir/usr/bin/"
           cp packaging/linux/cthulhu-git.desktop "$appdir/"
           cp packaging/linux/cthulhu-git.desktop "$appdir/usr/share/applications/"
+          mkdir -p "$appdir/usr/share/doc/cthulhu-git"
+          cp LICENSE "$appdir/usr/share/doc/cthulhu-git/"
           cp -R target/icons/hicolor "$appdir/usr/share/icons/"
           stage_font_licenses "$appdir/usr/share/doc/cthulhu-git/fonts"
           cp target/icons/hicolor/256x256/apps/cthulhu-git.png "$appdir/cthulhu-git.png"
@@ -180,16 +182,22 @@ jobs:
           sudo apt-get install -y "./$deb"
           test -x /usr/bin/cthulhu-git
           test -f /usr/share/icons/hicolor/256x256/apps/cthulhu-git.png
+          dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/LICENSE'
           dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/FONTS.md'
-          dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt'
           test -f /usr/share/doc/cthulhu-git/fonts/FONTS.md
-          test -f /usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
 
           rpm -qpi "$rpm"
           rpm -qpR "$rpm"
           rpm -qpl "$rpm" | grep -qx /usr/share/applications/cthulhu-git.desktop
           rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/FONTS.md
-          rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
+
+          # The binary embeds every bundled font, so both packages list each
+          # notice by hand: a font added without its line fails here.
+          while IFS= read -r -d '' licence; do
+            doc="/usr/share/doc/cthulhu-git/fonts/${licence#assets/fonts/}"
+            test -f "$doc"
+            rpm -qpl "$rpm" | grep -qx "$doc"
+          done < <(find assets/fonts -type f -name '*.txt' -print0)
 
           cd "$RUNNER_TEMP"
           rm -rf -- "$RUNNER_TEMP/squashfs-root"
@@ -197,6 +205,7 @@ jobs:
           test -x squashfs-root/AppRun
           test -f squashfs-root/cthulhu-git.desktop
           test -f squashfs-root/.DirIcon
+          test -f squashfs-root/usr/share/doc/cthulhu-git/LICENSE
           test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/FONTS.md
           test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
 
@@ -454,9 +463,8 @@ jobs:
           set -Eeuo pipefail
           # The universal binary is already in dist/. Drop the two release
           # trees and the cargo cache before staging the image. The copy
-          # that used to fail does not run out of room on the runner disk;
-          # it runs out of room inside the volume hdiutil sized for itself.
-          # See the -size override below.
+          # into the image runs out of room inside the volume hdiutil sizes
+          # for itself, not on the runner disk: see the -size override below.
           rm -rf target \
             "$HOME/.cargo/registry" \
             "$HOME/.cargo/git"

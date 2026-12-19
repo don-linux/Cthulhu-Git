@@ -9,10 +9,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::exec::{Git, GitError, classify_failure, rejected};
+use super::exec::{Git, GitError, rejected};
+use super::remotes::config_read;
 
-/// Fetch and pull talk to a network. A local read stays on the shorter limit.
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+/// Fetch and pull talk to a network, and a switch killed halfway leaves the
+/// work tree half written. A read stays on the shorter limit.
+const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
 
 /// `git pull --ff-only --no-rebase`, with no remote and no branch: git uses
 /// the upstream. `--no-rebase` skips `pull.rebase` and `branch.<name>.rebase`
@@ -78,19 +80,6 @@ fn refspec_forbidden(ch: char) -> bool {
         || matches!(ch, ':' | '?' | '*' | '[' | '\\' | '^' | '~')
 }
 
-/// `safe.bareRepository=explicit` refuses a bare repository git finds on its
-/// own. A clone can track one, with its own hooks and `core.sshCommand`, and
-/// a write would run them. Reads stay without it, so opening a bare
-/// repository still works. Git older than 2.38 ignores the key.
-const BARE_GUARD: &[&str] = &["-c", "safe.bareRepository=explicit"];
-
-fn network_args<'a>(tail: &[&'a str]) -> Vec<&'a str> {
-    let mut args = Vec::with_capacity(BARE_GUARD.len() + tail.len());
-    args.extend_from_slice(BARE_GUARD);
-    args.extend_from_slice(tail);
-    args
-}
-
 /// Fetches the upstream of local `branch` into its remote-tracking ref.
 pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
     // `%(upstream)` comes from the last `remote` and the first `merge`, the
@@ -117,25 +106,14 @@ pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
                 "the branch has no upstream that can be fetched",
             )
         })?;
-    let fetch_args = request.args();
-    let args = network_args(&fetch_args);
-    git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
+    git.require_ok_online(root, &request.args(), NETWORK_TIMEOUT)?;
     Ok(())
 }
 
 /// Every value of `key`, in the order git reads them. Empty when the key is
 /// not set; any other failure, such as a broken config file, is an error.
 fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitError> {
-    let args = ["config", "--get-all", "-z", key];
-    let output = git.run(root, &args)?;
-    if output.status.code() == Some(1) {
-        return Ok(Vec::new());
-    }
-    if !output.status.success() {
-        return Err(classify_failure(root, &args, output.status, &output.stderr));
-    }
-    let mut values: Vec<String> = output
-        .stdout
+    let mut values: Vec<String> = config_read(git, root, &["config", "--get-all", "-z", key])?
         .split(|byte| *byte == 0)
         .map(|value| String::from_utf8_lossy(value).into_owned())
         .collect();
@@ -144,11 +122,11 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
     Ok(values)
 }
 
-/// Fast-forwards the current branch to its upstream. Anything else is an error
-/// and git leaves the repository as it was.
+/// Fast-forwards the current branch to its upstream. Anything else is an
+/// error, and the branch and the work tree stay as they were; the fetch
+/// before it may still have moved the remote-tracking refs and `FETCH_HEAD`.
 pub fn pull_ff_only(git: &Git, root: &Path) -> Result<(), GitError> {
-    let args = network_args(PULL_FF_ONLY_ARGS);
-    git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
+    git.require_ok_online(root, PULL_FF_ONLY_ARGS, NETWORK_TIMEOUT)?;
     Ok(())
 }
 
@@ -176,10 +154,6 @@ pub struct SwitchRequest {
 }
 
 impl SwitchRequest {
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
     /// Argv after `git`. The branch is one argument after `--` on Git 2.23+,
     /// so a name such as `-switch` is not an option.
     pub fn args(&self) -> Vec<&str> {
@@ -211,13 +185,15 @@ pub fn switch_request(version: (u32, u32, u32), name: &str) -> Option<SwitchRequ
     })
 }
 
-/// Checks out a local branch and leaves `HEAD` attached to it.
+/// Checks out a local branch and leaves `HEAD` attached to it. Returns git's
+/// stderr: a switch away from a detached `HEAD` with commits of its own
+/// succeeds and warns there that they are left behind.
 ///
 /// No `--force`. A dirty file that would be overwritten, or a branch checked
 /// out in another worktree, is an error and the repository stays as it was.
 /// Checkout rewrites the work tree, so it gets the same three minutes as
 /// fetch and pull. The 60s local limit kills a slow checkout halfway.
-pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError> {
+pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<String, GitError> {
     let Some(request) = switch_request(git.version.numbers(), name) else {
         return Err(rejected(
             "git switch",
@@ -234,8 +210,8 @@ pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<(), GitError>
         }
     }
     let args = request.args();
-    git.require_ok_for(root, &args, NETWORK_TIMEOUT)?;
-    Ok(())
+    let output = git.require_ok_online(root, &args, NETWORK_TIMEOUT)?;
+    Ok(output.stderr)
 }
 
 /// `git check-ref-format` rules for `refs/heads/<name>`, except a leading `-`.
@@ -246,20 +222,20 @@ fn branch_name_is_switchable(name: &str) -> bool {
     if name.is_empty() || name == "@" {
         return false;
     }
-    if name.starts_with('/')
-        || name.ends_with('/')
-        || name.ends_with('.')
-        || name.contains("//")
-        || name.contains("..")
-        || name.contains("@{")
-    {
+    // A leading, trailing or doubled `/` leaves an empty component below.
+    if name.ends_with('.') || name.contains("..") || name.contains("@{") {
         return false;
     }
     if name.chars().any(ref_char_forbidden) {
         return false;
     }
     name.split('/').all(|component| {
-        !component.is_empty() && !component.starts_with('.') && !component.ends_with(".lock")
+        #[expect(
+            clippy::case_sensitive_file_extension_comparisons,
+            reason = "git refuses only a lowercase `.lock`: `a.LOCK` is a legal name"
+        )]
+        let locked = component.ends_with(".lock");
+        !component.is_empty() && !component.starts_with('.') && !locked
     })
 }
 
@@ -278,32 +254,14 @@ mod tests {
 
     #[test]
     fn fetch_request_updates_the_remote_tracking_ref() {
-        let request = fetch_request("origin", MAIN, ORIGIN_MAIN).expect("origin/main");
-        assert_eq!(request.remote(), "origin");
-        assert_eq!(
-            request.refspec(),
-            "+refs/heads/main:refs/remotes/origin/main"
-        );
-        assert_eq!(
-            request.args(),
-            [
-                "fetch",
-                "--",
-                "origin",
-                "+refs/heads/main:refs/remotes/origin/main"
-            ]
-        );
-        assert!(
-            !request
-                .args()
-                .iter()
-                .any(|arg| { arg.contains("prune") || arg == &"--all" || arg.contains("--all") })
-        );
-    }
-
-    #[test]
-    fn fetch_request_keeps_slashes_in_the_remote_and_the_branch() {
+        // A slash may be in the remote or in the branch, so neither is split off the other.
         for (remote, merge, tracking, refspec) in [
+            (
+                "origin",
+                MAIN,
+                ORIGIN_MAIN,
+                "+refs/heads/main:refs/remotes/origin/main",
+            ),
             (
                 "origin",
                 "refs/heads/feature/foo",
@@ -317,9 +275,20 @@ mod tests {
                 "+refs/heads/main:refs/remotes/team/origin/main",
             ),
         ] {
-            let request = fetch_request(remote, merge, tracking).expect(remote);
-            assert_eq!(request.remote(), remote);
-            assert_eq!(request.refspec(), refspec);
+            let request = fetch_request(remote, merge, tracking).expect(refspec);
+            assert_eq!(request.remote(), remote, "{refspec:?}");
+            assert_eq!(request.refspec(), refspec, "{refspec:?}");
+            assert_eq!(
+                request.args(),
+                ["fetch", "--", remote, refspec],
+                "{refspec:?}"
+            );
+            assert!(
+                !request.args().iter().any(|arg| {
+                    arg.contains("prune") || arg == &"--all" || arg.contains("--all")
+                }),
+                "{refspec:?}"
+            );
         }
     }
 
@@ -362,6 +331,7 @@ mod tests {
         }
     }
 
+    // The only test that sees `--no-rebase` in CI: it changes git 2.15–2.33, and CI runs a newer git.
     #[test]
     fn pull_is_fast_forward_only() {
         assert_eq!(PULL_FF_ONLY_ARGS, ["pull", "--ff-only", "--no-rebase"]);
@@ -382,9 +352,11 @@ mod tests {
         }
     }
 
+    /// The branch follows `--`. Git 2.15 has no `switch` and its `checkout`
+    /// would read a leading dash as an option, so there the name is refused.
     #[test]
-    fn checkout_args_prefix_the_branch_after_end_of_options() {
-        let modern = (2, 23, 0);
+    fn checkout_args_end_the_options_before_the_branch() {
+        let (new, old) = ((2, 23, 0), (2, 15, 0));
         for name in [
             "main",
             "feature/necronomicon",
@@ -392,17 +364,13 @@ mod tests {
             "--upload-pack=evil",
             "--force",
         ] {
-            assert_switch_args(modern, name, &["switch", "--no-guess", "--", name]);
+            assert_switch_args(new, name, &["switch", "--no-guess", "--", name]);
+            if name.starts_with('-') {
+                assert!(switch_request(old, name).is_none(), "{name}");
+            } else {
+                assert_switch_args(old, name, &["checkout", name, "--"]);
+            }
         }
-    }
-
-    #[test]
-    fn checkout_args_on_git_2_15_use_checkout_and_refuse_a_leading_dash() {
-        let old = (2, 15, 0);
-        assert_switch_args(old, "main", &["checkout", "main", "--"]);
-        assert_switch_args(old, "feature/foo", &["checkout", "feature/foo", "--"]);
-        assert!(switch_request(old, "-switch").is_none());
-        assert!(switch_request(old, "--upload-pack=evil").is_none());
     }
 
     #[test]
@@ -413,8 +381,10 @@ mod tests {
             " ",
             "ma\nin",
             "..",
+            "a..b",
             "../../.git",
             "foo/../../.git",
+            "foo.",
             "foo.lock",
             ".hidden",
             "a@{1}",
@@ -429,7 +399,12 @@ mod tests {
                     "{name:?} on {version:?}"
                 );
             }
-            assert!(switch_request(version, "HEAD").is_some());
+            for name in ["HEAD", "a.LOCK"] {
+                assert!(
+                    switch_request(version, name).is_some(),
+                    "{name:?} on {version:?}"
+                );
+            }
         }
     }
 
@@ -440,19 +415,16 @@ mod tests {
     fn switch_keeps_running_past_the_one_minute_limit() {
         let dir = tempfile::TempDir::new().expect("temp");
         let root = dir.path().join("repo");
-        std::fs::create_dir(&root).expect("repo");
+        std::fs::create_dir_all(root.join(".git")).expect("repo");
         let pidfile = dir.path().join("pid");
         let script = dir.path().join("git");
-        std::fs::write(
+        crate::git::test_executable::write_executable(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\necho $$ > '{}'\nexec sleep 180\n",
                 pidfile.display()
             ),
-        )
-        .expect("script");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        );
         let git = Git {
             path: script,
             version: super::super::exec::GitVersion {
@@ -472,16 +444,25 @@ mod tests {
                 {
                     break pid;
                 }
-                if started.elapsed() > std::time::Duration::from_secs(5) {
-                    panic!("switch never started");
-                }
+                assert!(
+                    started.elapsed() <= std::time::Duration::from_secs(5),
+                    "switch never started"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(20));
             };
             std::thread::sleep(std::time::Duration::from_secs(70));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let alive = std::process::Command::new("kill")
                 .args(["-0", &pid.to_string()])
                 .status()
                 .is_ok_and(|status| status.success());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
             let _ = std::process::Command::new("kill")
                 .args(["-TERM", &pid.to_string()])
                 .status();

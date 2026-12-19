@@ -85,6 +85,7 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
     let candidates = find_git_in(inputs);
     let mut too_old = None;
     let mut silent = Vec::new();
+    let mut broken = None;
 
     for candidate in &candidates.existing {
         match Git::probe(candidate) {
@@ -93,14 +94,17 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
                 too_old.get_or_insert(git.version);
             }
             Err(GitError::TimedOut { .. }) => silent.push(candidate.clone()),
-            Err(_) => {}
+            Err(error) => {
+                broken.get_or_insert((candidate.clone(), error));
+            }
         }
     }
 
-    Err(match too_old {
+    Err(match (too_old, broken) {
         _ if !silent.is_empty() => GitError::NoAnswer(silent),
-        Some(version) => GitError::TooOld(version),
-        None => GitError::NotFound {
+        (Some(version), _) => GitError::TooOld(version),
+        (None, Some((path, error))) => GitError::Broken(path, Box::new(error)),
+        (None, None) => GitError::NotFound {
             tried: candidates.searched,
         },
     })
@@ -113,19 +117,6 @@ fn anchored_override(requested: &Path) -> Result<PathBuf, GitError> {
     match std::path::absolute(requested) {
         Ok(path) if is_executable(&path) => Ok(path),
         _ => Err(GitError::BadOverride(requested.to_path_buf())),
-    }
-}
-
-/// Some Windows launchers leave the quotes around a PATH element that contains
-/// spaces. A quoted absolute directory would otherwise look relative and be skipped.
-fn unquote_path_entry(dir: PathBuf) -> PathBuf {
-    let Some(text) = dir.to_str() else {
-        return dir;
-    };
-    if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
-        PathBuf::from(&text[1..text.len() - 1])
-    } else {
-        dir
     }
 }
 
@@ -148,7 +139,6 @@ pub(crate) fn find_git_in(inputs: &DiscoverInputs) -> Candidates {
         .path_var
         .iter()
         .flat_map(env::split_paths)
-        .map(unquote_path_entry)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(inputs.exe_name))
         .filter(|path| !is_skipped_path(path, &inputs.skip_paths));
@@ -171,7 +161,8 @@ fn is_skipped_path(path: &Path, skip: &[PathBuf]) -> bool {
 }
 
 /// Literal equality, then the canonical path so a symlink and its target match.
-/// A path that is not absolute, or that does not exist, matches only literally.
+/// A path that is not absolute matches nothing; one that does not exist matches
+/// only literally.
 fn same_absolute_path(left: &Path, right: &Path) -> bool {
     if !left.is_absolute() || !right.is_absolute() {
         return false;
@@ -186,14 +177,14 @@ fn same_absolute_path(left: &Path, right: &Path) -> bool {
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.metadata()
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
@@ -202,6 +193,8 @@ const MACOS_USR_LOCAL_GIT: &str = "/usr/local/bin/git";
 const MACOS_MACPORTS_GIT: &str = "/opt/local/bin/git";
 const MACOS_CLT_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 const MACOS_XCODE_GIT: &str = "/Applications/Xcode.app/Contents/Developer/usr/bin/git";
+/// `xcode-select -p` when the selected Xcode is not named Xcode.app.
+const MACOS_SELECTED_GIT: &str = "/var/db/xcode_select_link/usr/bin/git";
 const MACOS_SHIM_GIT: &str = "/usr/bin/git";
 
 /// Finder starts the app with a `PATH` that has no Homebrew. `/usr/bin/git`
@@ -209,10 +202,17 @@ const MACOS_SHIM_GIT: &str = "/usr/bin/git";
 /// never exits, so it is searched only when a real developer git is already
 /// installed. MacPorts lives at `/opt/local/bin/git`, after Homebrew and
 /// `/usr/local`. `exists` is injected so Linux tests can lock the table.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    all(not(test), not(target_os = "macos")),
+    expect(
+        dead_code,
+        reason = "macOS search paths run on macOS, and tests call them on every OS"
+    )
+)]
 fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let clt = Path::new(MACOS_CLT_GIT);
     let xcode = Path::new(MACOS_XCODE_GIT);
+    let selected = Path::new(MACOS_SELECTED_GIT);
     let mut paths = vec![
         PathBuf::from(MACOS_HOMEBREW_GIT),
         PathBuf::from(MACOS_USR_LOCAL_GIT),
@@ -224,13 +224,16 @@ fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     if exists(xcode) {
         paths.push(xcode.to_path_buf());
     }
-    if exists(clt) || exists(xcode) {
+    if exists(selected) {
+        paths.push(selected.to_path_buf());
+    }
+    if exists(clt) || exists(xcode) || exists(selected) {
         paths.push(PathBuf::from(MACOS_SHIM_GIT));
     }
     paths
 }
 
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn linux_fallback_paths() -> Vec<PathBuf> {
     ["/usr/bin/git", "/usr/local/bin/git"]
         .into_iter()
@@ -240,7 +243,7 @@ fn linux_fallback_paths() -> Vec<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn platform_fallbacks() -> Vec<PathBuf> {
-    macos_fallback_paths(|path| path.is_file())
+    macos_fallback_paths(Path::is_file)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -286,19 +289,15 @@ fn platform_fallbacks() -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
+#[path = "../../tests/common/discover_inputs.rs"]
+mod test_inputs;
 
-    fn inputs(path_dirs: &[&Path], fallbacks: Vec<PathBuf>) -> DiscoverInputs {
-        DiscoverInputs {
-            override_path: None,
-            path_var: Some(env::join_paths(path_dirs).expect("joinable PATH")),
-            exe_name: "git",
-            fallbacks,
-            skip_paths: Vec::new(),
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::test_inputs::inputs;
+    use super::*;
+    use crate::git::test_executable::write_executable;
+    use tempfile::TempDir;
 
     #[test]
     fn missing_override_is_reported_before_searching() {
@@ -332,7 +331,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let name = if cfg!(windows) { "git.exe" } else { "git" };
         let program = dir.join(name);
-        fs_write_executable(&program);
+        write_executable(&program, "#!/bin/sh\nprintf '%s\\n' 'git version 2.43.0'\n");
 
         let relative = PathBuf::from("target/cthulhu-override-rel").join(name);
         assert!(relative.is_relative(), "{}", relative.display());
@@ -373,15 +372,6 @@ mod tests {
         }
     }
 
-    fn fs_write_executable(path: &Path) {
-        std::fs::write(path, b"#!/bin/sh\nprintf '%s\\n' 'git version 2.43.0'\n").expect("write");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        }
-    }
-
     #[test]
     fn relative_and_empty_path_entries_are_not_searched() {
         // `/usr/bin` is not absolute on Windows, so the one absolute entry has
@@ -391,17 +381,23 @@ mod tests {
         } else {
             PathBuf::from("/usr/bin")
         };
+        let mut path_var = env::join_paths([
+            Path::new("."),
+            Path::new(""),
+            Path::new("bin"),
+            absolute.as_path(),
+        ])
+        .expect("PATH");
+        // Unquoting must not turn a quoted relative entry into a searched one.
+        // `join_paths` refuses a quote on Windows, so it is appended by hand.
+        path_var.push(if cfg!(windows) {
+            ";\"bin\""
+        } else {
+            ":\"bin\""
+        });
         let inputs = DiscoverInputs {
             override_path: None,
-            path_var: Some(
-                env::join_paths([
-                    Path::new("."),
-                    Path::new(""),
-                    Path::new("bin"),
-                    absolute.as_path(),
-                ])
-                .expect("PATH"),
-            ),
+            path_var: Some(path_var),
             exe_name: "git",
             fallbacks: Vec::new(),
             skip_paths: Vec::new(),
@@ -422,31 +418,113 @@ mod tests {
         );
     }
 
+    /// The window shows the message, so it names every place it looked, and
+    /// no list at all when there was nowhere to look.
     #[test]
     fn not_found_lists_every_searched_location() {
         let empty = TempDir::with_prefix("cthulhu-empty-").expect("temp dir");
         let fallback = empty.path().join("fallback").join("git");
-        let error = discover_with(&inputs(&[empty.path()], vec![fallback.clone()]))
-            .expect_err("nothing to find");
-        let GitError::NotFound { tried } = error else {
-            panic!("expected NotFound, got {error:?}");
-        };
-        assert_eq!(tried, vec![empty.path().join("git"), fallback]);
+        // (case, PATH folders, fallbacks, the places named)
+        let cases = [
+            (
+                "a folder and a fallback",
+                vec![empty.path()],
+                vec![fallback.clone()],
+                vec![empty.path().join("git"), fallback.clone()],
+            ),
+            (
+                "no PATH and no fallback",
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
+        ];
+        for (case, dirs, fallbacks, named) in cases {
+            let error = discover_with(&inputs(&dirs, fallbacks)).expect_err(case);
+            let message = error.to_string();
+            let GitError::NotFound { tried } = error else {
+                panic!("{case:?}: expected NotFound, got {error:?}");
+            };
+            assert_eq!(tried, named, "{case:?}");
+            assert!(
+                message.starts_with("Git was not found."),
+                "{case:?}: {message}"
+            );
+            let list = named
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if named.is_empty() {
+                assert!(!message.contains("Searched"), "{case:?}: {message}");
+            } else {
+                assert!(
+                    message.ends_with(&format!(" Searched: {list}")),
+                    "{case:?}: {message}"
+                );
+            }
+        }
     }
 
     /// A candidate that never answers `--version` is not "Git was not found".
     #[cfg(unix)]
     #[test]
     fn a_version_probe_that_times_out_is_not_a_missing_git() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::with_prefix("cthulhu-slow-git-").expect("temp dir");
         let program = dir.path().join("git");
-        std::fs::write(&program, b"#!/bin/sh\nsleep 30\n").expect("write");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        write_executable(&program, "#!/bin/sh\nsleep 30\n");
         let error = discover_with(&inputs(&[dir.path()], Vec::new())).expect_err("slow git");
         match error {
             GitError::NoAnswer(paths) => assert_eq!(paths, vec![program]),
             other => panic!("expected NoAnswer, got {other:?}"),
+        }
+    }
+
+    /// Home and Settings show a probe failure: what the program said, an
+    /// unrecognized answer or the error of one that failed, is cut to the
+    /// start of its first line.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_version_probe_said_is_cut_to_its_first_line() {
+        let long = "x".repeat(200);
+        let kept = "x".repeat(80 - "not a git ".len());
+        // (what the program prints, whether it prints it as an error and
+        // fails, how the message ends)
+        let cases = [
+            (
+                format!("not a git {long}"),
+                false,
+                format!("unrecognized version output: not a git {kept}…"),
+            ),
+            (
+                "not a git\nsecond line".to_owned(),
+                false,
+                "unrecognized version output: not a git".to_owned(),
+            ),
+            (
+                format!("not a git {long}"),
+                true,
+                format!(": not a git {kept}…"),
+            ),
+            (
+                "not a git\nsecond line".to_owned(),
+                true,
+                ": not a git".to_owned(),
+            ),
+        ];
+        for case @ (printed, fails, shown) in &cases {
+            let dir = TempDir::with_prefix("cthulhu-odd-git-").expect("temp dir");
+            let program = dir.path().join("git");
+            let script = if *fails {
+                format!("#!/bin/sh\nprintf '%s\\n' '{printed}' >&2\nexit 1\n")
+            } else {
+                format!("#!/bin/sh\nprintf '%s\\n' '{printed}'\n")
+            };
+            write_executable(&program, &script);
+            let mut inputs = inputs(&[], Vec::new());
+            inputs.override_path = Some(program.into_os_string());
+            let message = discover_with(&inputs).expect_err("odd git").to_string();
+            assert!(message.ends_with(shown.as_str()), "{case:?}: {message}");
         }
     }
 
@@ -470,68 +548,69 @@ mod tests {
         assert_eq!(found.searched.len(), 2);
     }
 
+    /// (case, the developer git that exists, what follows Homebrew,
+    /// `/usr/local` and MacPorts).
     #[test]
-    fn linux_fallbacks_are_usr_then_usr_local() {
-        assert_eq!(
-            linux_fallback_paths(),
-            vec![
-                PathBuf::from("/usr/bin/git"),
-                PathBuf::from("/usr/local/bin/git")
-            ]
-        );
+    fn macos_fallbacks_put_the_xcode_stub_last_and_only_behind_a_developer_git() {
+        let cases: [(&str, Option<&str>, &[&str]); 4] = [
+            ("none", None, &[]),
+            (
+                "command line tools",
+                Some(MACOS_CLT_GIT),
+                &[MACOS_CLT_GIT, MACOS_SHIM_GIT],
+            ),
+            (
+                "xcode-select under another name",
+                Some(MACOS_SELECTED_GIT),
+                &[MACOS_SELECTED_GIT, MACOS_SHIM_GIT],
+            ),
+            (
+                "Xcode.app",
+                Some(MACOS_XCODE_GIT),
+                &[MACOS_XCODE_GIT, MACOS_SHIM_GIT],
+            ),
+        ];
+        for (case, present, tail) in cases {
+            let paths = macos_fallback_paths(|path| {
+                present.is_some_and(|present| path == Path::new(present))
+            });
+            let expected: Vec<PathBuf> =
+                [MACOS_HOMEBREW_GIT, MACOS_USR_LOCAL_GIT, MACOS_MACPORTS_GIT]
+                    .iter()
+                    .chain(tail)
+                    .map(PathBuf::from)
+                    .collect();
+            assert_eq!(paths, expected, "{case:?}");
+        }
     }
 
+    /// A desktop launcher can start the app with no `PATH` at all; the
+    /// distribution's git is still found where packages install it.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
-    fn macos_fallbacks_skip_the_xcode_stub_without_a_developer_git() {
-        let paths = macos_fallback_paths(|_| false);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-            ]
-        );
-        assert!(!paths.iter().any(|path| path == Path::new(MACOS_SHIM_GIT)));
-    }
-
-    #[test]
-    fn macos_fallbacks_keep_homebrew_ahead_of_the_stub_when_clt_exists() {
-        let clt = Path::new(MACOS_CLT_GIT);
-        let paths = macos_fallback_paths(|path| path == clt);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-                PathBuf::from(MACOS_CLT_GIT),
-                PathBuf::from(MACOS_SHIM_GIT),
-            ]
-        );
-    }
-
-    #[test]
-    fn macos_fallbacks_include_xcode_git_only_when_that_file_exists() {
-        let xcode = Path::new(MACOS_XCODE_GIT);
-        let paths = macos_fallback_paths(|path| path == xcode);
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(MACOS_HOMEBREW_GIT),
-                PathBuf::from(MACOS_USR_LOCAL_GIT),
-                PathBuf::from(MACOS_MACPORTS_GIT),
-                PathBuf::from(MACOS_XCODE_GIT),
-                PathBuf::from(MACOS_SHIM_GIT),
-            ]
+    fn without_a_path_the_distribution_git_is_still_found() {
+        let found = discover_with(&DiscoverInputs {
+            override_path: None,
+            path_var: None,
+            exe_name: "git",
+            fallbacks: platform_fallbacks(),
+            skip_paths: Vec::new(),
+        })
+        .expect("git in /usr/bin or /usr/local/bin");
+        assert!(
+            ["/usr/bin/git", "/usr/local/bin/git"]
+                .iter()
+                .any(|known| found.path == Path::new(known)),
+            "{}",
+            found.path.display()
         );
     }
 
     #[test]
     fn from_env_skips_usr_bin_git_only_on_macos() {
-        let skips = DiscoverInputs::from_env().skip_paths;
+        let skips = path_skips_from_env();
         if cfg!(target_os = "macos") {
-            assert_eq!(skips, vec![PathBuf::from(MACOS_SHIM_GIT)]);
+            assert_eq!(skips, [Path::new("/usr/bin/git")]);
         } else {
             assert!(skips.is_empty(), "{skips:?}");
         }
@@ -555,17 +634,23 @@ mod tests {
         let tmp = TempDir::with_prefix("cthulhu-skip-").expect("temp dir");
         let shim_dir = tmp.path().join("usr").join("bin");
         let shim = touch_executable(&shim_dir, "git");
+        let other_dir = tmp.path().join("usr").join("local").join("bin");
+        let other = touch_executable(&other_dir, "git");
         let fallback_dir = tmp.path().join("opt").join("homebrew").join("bin");
         let fallback = touch_executable(&fallback_dir, "git");
+        let bare_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bare_dir).expect("dir");
 
-        let mut skipped = inputs(&[&shim_dir], vec![fallback.clone()]);
+        // Only the skipped file drops out: another PATH entry is still a
+        // candidate, and a folder without git is still named as searched.
+        let mut skipped = inputs(&[&shim_dir, &bare_dir, &other_dir], vec![fallback.clone()]);
         skipped.skip_paths = vec![shim.clone()];
         let found = find_git_in(&skipped);
-        assert_eq!(found.existing, vec![fallback.clone()]);
-        assert!(
-            !found.searched.iter().any(|path| path == &shim),
-            "skipped PATH entry was still searched: {:?}",
-            found.searched
+        assert_eq!(found.existing, vec![other.clone(), fallback.clone()]);
+        assert_eq!(
+            found.searched,
+            vec![bare_dir.join("git"), other, fallback.clone()],
+            "skipped PATH entry was still searched, or another was not"
         );
 
         let kept = DiscoverInputs {
@@ -604,36 +689,6 @@ mod tests {
             found.existing
         );
         assert!(found.searched.is_empty(), "{:?}", found.searched);
-    }
-
-    #[test]
-    fn quoted_absolute_path_entry_is_unquoted_and_searched() {
-        let tmp = TempDir::with_prefix("cthulhu-quoted-").expect("temp dir");
-        let dir = tmp.path().join("Program Files");
-        let git = touch_executable(&dir, "git");
-        let quoted = format!("\"{}\"", dir.display());
-        assert!(!Path::new(&quoted).is_absolute());
-
-        let inputs = DiscoverInputs {
-            override_path: None,
-            path_var: Some(OsString::from(quoted)),
-            exe_name: "git",
-            fallbacks: Vec::new(),
-            skip_paths: Vec::new(),
-        };
-        assert_eq!(find_git_in(&inputs).existing, vec![git]);
-    }
-
-    #[test]
-    fn quoted_relative_path_entry_is_not_searched() {
-        let inputs = DiscoverInputs {
-            override_path: None,
-            path_var: Some(OsString::from("\"bin\"")),
-            exe_name: "git",
-            fallbacks: Vec::new(),
-            skip_paths: Vec::new(),
-        };
-        assert!(find_git_in(&inputs).searched.is_empty());
     }
 
     #[test]
@@ -681,37 +736,6 @@ mod tests {
         assert!(
             full.iter().any(|path| path.starts_with(&program_files)),
             "ProgramFiles must stay in the table: {full:?}"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn quoted_path_element_and_git_cmd_lose_to_git_exe() {
-        use std::fs;
-
-        let tmp = TempDir::with_prefix("cthulhu-win-git-").expect("temp dir");
-        let dir = tmp.path().join("Program Files").join("Git").join("cmd");
-        fs::create_dir_all(&dir).expect("dir");
-        fs::write(dir.join("git.cmd"), b"@echo off\r\n").expect("git.cmd");
-        fs::write(dir.join("git.exe"), b"").expect("git.exe");
-        let quoted = format!("\"{}\"", dir.display());
-        assert!(!Path::new(&quoted).is_absolute());
-
-        let inputs = DiscoverInputs {
-            override_path: None,
-            path_var: Some(OsString::from(quoted)),
-            exe_name: "git.exe",
-            fallbacks: Vec::new(),
-            skip_paths: Vec::new(),
-        };
-        let found = find_git_in(&inputs);
-        assert_eq!(found.existing, vec![dir.join("git.exe")]);
-        assert!(
-            found.searched.iter().all(|path| path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))),
-            "git.cmd was searched: {:?}",
-            found.searched
         );
     }
 }

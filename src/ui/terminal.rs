@@ -1,12 +1,18 @@
 //! Interactive shell for the open repository.
 //!
 //! The PTY is `alacritty_terminal`, not `Git::run`. The child is not killed
-//! after 60 seconds. On Unix it does not inherit `GIT_*` (except ssh and
-//! askpass) or `GH_TOKEN` / `GITHUB_TOKEN`. Windows ConPTY merges
-//! `Options.env` with the parent environment, so those names cannot be
-//! removed there. It is given `TERM` and `COLORTERM` so `clear`
-//! and Ctrl+L erase the screen. It starts the first time the strip is shown
-//! and dies with the [`OpenedRepo`](super::OpenedRepo).
+//! after 60 seconds. On Unix it does not see `GIT_*` (except ssh and
+//! askpass), `GH_TOKEN` / `GITHUB_TOKEN`, or the window ids alacritty sets.
+//! Windows ConPTY merges `Options.env` with the parent environment, so no
+//! name can be removed there: the two token names are given empty, and
+//! `GIT_*` are inherited. It is given `TERM` and `COLORTERM` so `clear` and
+//! Ctrl+L erase the screen, and `LANG` when no locale is set. It starts the
+//! first time the strip is shown. Closing the [`OpenedRepo`](super::OpenedRepo)
+//! or the app ([`close_all`]) stops the shell and its descendants, and on
+//! Linux what is left in its session. After the shell exits on its own, Unix
+//! stops nothing: its jobs live or die by the shell's rules, as in any
+//! terminal, and its pid may already name another process. Windows, where
+//! the PTY keeps the pid, still runs `taskkill` on it.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -53,6 +59,24 @@ pub enum HostOs {
     Windows,
 }
 
+/// Why the shell could not start, which the strip shows.
+#[derive(Debug, thiserror::Error)]
+pub enum TerminalError {
+    #[error("Could not find PowerShell.")]
+    NoPowerShell,
+    #[cfg(unix)]
+    #[error("Cannot enter {}: {reason}", .path.display())]
+    CannotEnter {
+        path: PathBuf,
+        reason: rustix::io::Errno,
+    },
+    #[cfg(not(unix))]
+    #[error("Cannot enter {}.", .0.display())]
+    NotAFolder(PathBuf),
+    #[error("Could not start the shell: {0}")]
+    Spawn(io::Error),
+}
+
 /// Program and arguments for the PTY child.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellArgv {
@@ -75,7 +99,7 @@ pub fn shell_argv(
     shell: Option<&OsStr>,
     passwd_shell: Option<&str>,
     unset: &[&str],
-) -> Result<ShellArgv, String> {
+) -> Result<ShellArgv, TerminalError> {
     let argv = bare_shell(host, shell, passwd_shell)?;
     if host == HostOs::Windows || unset.is_empty() {
         // Windows `tty::Options.env` cannot drop inherited names.
@@ -105,7 +129,7 @@ fn bare_shell(
     host: HostOs,
     shell: Option<&OsStr>,
     passwd_shell: Option<&str>,
-) -> Result<ShellArgv, String> {
+) -> Result<ShellArgv, TerminalError> {
     if host == HostOs::Windows {
         // `Command` searches the working directory before `PATH`. A bare
         // `powershell.exe` would run a binary planted in the repository.
@@ -184,7 +208,7 @@ fn windows_shell_argv(
     system_root: Option<&str>,
     _comspec: Option<&str>,
     exists: impl Fn(&str) -> bool,
-) -> Result<ShellArgv, String> {
+) -> Result<ShellArgv, TerminalError> {
     let candidates = [
         program_files.map(|root| windows_join(root, r"PowerShell\7\pwsh.exe")),
         system_root
@@ -198,7 +222,7 @@ fn windows_shell_argv(
             });
         }
     }
-    Err("Could not find an absolute PowerShell.".to_owned())
+    Err(TerminalError::NoPowerShell)
 }
 
 /// alacritty builds the ConPTY command line by pasting the program in
@@ -225,22 +249,6 @@ fn windows_path_is_absolute(path: &str) -> bool {
         return true;
     }
     bytes.len() >= 3 && bytes[0] == b'\\' && bytes[1] == b'\\'
-}
-
-#[cfg(any(windows, test))]
-fn windows_taskkill_path(
-    system_root: Option<&str>,
-    exists: impl Fn(&str) -> bool,
-) -> Result<String, String> {
-    let Some(root) = system_root.filter(|root| windows_path_is_absolute(root)) else {
-        return Err("SystemRoot is unset or not absolute.".to_owned());
-    };
-    let path = windows_join(root, r"System32\taskkill.exe");
-    if windows_path_is_absolute(&path) && exists(&path) {
-        Ok(path)
-    } else {
-        Err(format!("taskkill is not at {path}."))
-    }
 }
 
 /// Absolute Unix path. On Unix this is [`Path::is_absolute`].
@@ -272,9 +280,13 @@ fn this_host() -> HostOs {
     }
 }
 
-/// Inherited names the shell must not see: what git commands scrub, plus the
-/// GitHub token variables. A name that is not Unicode is skipped, as the git
-/// scrub does; a value that is not Unicode does not matter.
+/// Names the shell must not see: the inherited ones git commands scrub, the
+/// GitHub token variables, and on Unix the window ids alacritty sets. The
+/// `GIT_*` ones are not a security rule here: they keep a `GIT_DIR` the app
+/// inherited, such as from a hook, from pointing the user's git at another
+/// repository. A preference such as `GIT_EDITOR` goes with them. A name
+/// that is not Unicode is skipped, as the git scrub does; a value that is not
+/// Unicode does not matter.
 fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<String> {
     let mut names: Vec<String> = vars
         .into_iter()
@@ -285,6 +297,7 @@ fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<St
                     .iter()
                     .any(|token| cthulhu_git::git::env_names_match(token, name))
         })
+        .chain(alacritty_window_vars())
         .collect();
     names.sort();
     names
@@ -294,20 +307,25 @@ fn vars_to_unset(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<St
 fn passwd_shell() -> Option<String> {
     let uid = rustix::process::getuid().as_raw().to_string();
     let text = std::fs::read_to_string("/etc/passwd").ok()?;
-    for line in text.lines() {
-        let mut parts = line.splitn(7, ':');
-        let _name = parts.next()?;
-        let _password = parts.next()?;
-        let id = parts.next()?;
-        let _gid = parts.next()?;
-        let _gecos = parts.next()?;
-        let _home = parts.next()?;
-        let shell = parts.next()?;
-        if id == uid && !shell.is_empty() {
-            return Some(shell.to_owned());
+    shell_in_passwd(&text, &uid)
+}
+
+/// The shell of `uid` in the text of `/etc/passwd`. A line with fewer than
+/// seven fields, such as a NIS `+` entry, is skipped, not the end of the
+/// file. An empty shell field is no shell.
+#[cfg(unix)]
+fn shell_in_passwd(text: &str, uid: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let fields: Vec<&str> = line.splitn(7, ':').collect();
+        match fields[..] {
+            [_name, _password, id, _gid, _gecos, _home, shell]
+                if id == uid && !shell.is_empty() =>
+            {
+                Some(shell.to_owned())
+            }
+            _ => None,
         }
-    }
-    None
+    })
 }
 
 #[cfg(not(unix))]
@@ -315,18 +333,22 @@ fn passwd_shell() -> Option<String> {
     None
 }
 
-fn ensure_cwd(path: &Path) -> Result<(), String> {
+fn ensure_cwd(path: &Path) -> Result<(), TerminalError> {
     #[cfg(unix)]
     {
-        rustix::fs::access(path, rustix::fs::Access::EXEC_OK)
-            .map_err(|error| format!("Cannot enter {}: {error}", path.display()))
+        rustix::fs::access(path, rustix::fs::Access::EXEC_OK).map_err(|reason| {
+            TerminalError::CannotEnter {
+                path: path.to_path_buf(),
+                reason,
+            }
+        })
     }
     #[cfg(not(unix))]
     {
         if path.is_dir() {
             Ok(())
         } else {
-            Err(format!("Cannot enter {}.", path.display()))
+            Err(TerminalError::NotAFolder(path.to_path_buf()))
         }
     }
 }
@@ -347,11 +369,12 @@ fn shell_env() -> HashMap<String, String> {
     )
 }
 
-/// `TERM` and `COLORTERM` for the PTY child.
+/// `TERM`, `COLORTERM`, a `LANG` when no locale is set, and on Windows the
+/// two token names, empty.
 ///
-/// A Dock launch leaves `LANG`, `LC_ALL`, and `LC_CTYPE` unset, and the shell
-/// then treats the stream as ASCII. An existing locale is left alone so the
-/// child inherits it.
+/// A Dock launch, or a Linux session without a locale, leaves `LANG`,
+/// `LC_ALL` and `LC_CTYPE` unset, and the shell then treats the stream as
+/// ASCII. An existing locale is left alone so the child inherits it.
 fn shell_env_from(
     alacritty_installed: bool,
     lang: Option<&str>,
@@ -362,14 +385,43 @@ fn shell_env_from(
     env.insert("TERM".to_owned(), term_name(alacritty_installed).to_owned());
     env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
     if locale_is_unset(lang, lc_all, lc_ctype) {
-        env.insert("LANG".to_owned(), "en_US.UTF-8".to_owned());
+        // Linux ships `C.UTF-8` without a generated locale. `en_US.UTF-8`
+        // exists only where it was generated, and bash warns when it is
+        // missing. macOS ships `en_US.UTF-8`.
+        let locale = if cfg!(target_os = "linux") {
+            "C.UTF-8"
+        } else {
+            "en_US.UTF-8"
+        };
+        env.insert("LANG".to_owned(), locale.to_owned());
+    }
+    // ConPTY cannot drop an inherited name. An empty value is what gh reads
+    // as no token. An empty `GIT_DIR` is not an unset one, so those stay.
+    if cfg!(windows) {
+        env.insert("GH_TOKEN".to_owned(), String::new());
+        env.insert("GITHUB_TOKEN".to_owned(), String::new());
     }
     env
 }
 
+/// What alacritty would set from the window id passed to `tty::new`. The
+/// strip has no window of its own, so both would be `0`.
+fn alacritty_window_vars() -> impl Iterator<Item = String> {
+    #[cfg(unix)]
+    {
+        ["ALACRITTY_WINDOW_ID", "WINDOWID"]
+            .into_iter()
+            .map(str::to_owned)
+    }
+    #[cfg(not(unix))]
+    {
+        std::iter::empty()
+    }
+}
+
 fn locale_is_unset(lang: Option<&str>, lc_all: Option<&str>, lc_ctype: Option<&str>) -> bool {
     fn blank(value: Option<&str>) -> bool {
-        value.is_none_or(|text| text.is_empty())
+        value.is_none_or(str::is_empty)
     }
     blank(lang) && blank(lc_all) && blank(lc_ctype)
 }
@@ -384,28 +436,29 @@ fn term_name(alacritty_installed: bool) -> &'static str {
 }
 
 fn alacritty_terminfo_installed() -> bool {
-    terminfo_installed("alacritty")
+    terminfo_installed("alacritty", |key| std::env::var_os(key))
 }
 
 /// Same lookup as `alacritty_terminal::tty::setup_env`: `TERMINFO`, otherwise
 /// `~/.terminfo`, then `TERMINFO_DIRS`, `PREFIX`, and the system databases.
-fn terminfo_installed(name: &str) -> bool {
+/// `var` reads the environment.
+fn terminfo_installed(name: &str, var: impl Fn(&str) -> Option<OsString>) -> bool {
     let Some(first) = name.chars().next() else {
         return false;
     };
     let letter = first.to_string();
     let hex = format!("{:x}", u32::from(first));
+    let text = |key: &str| var(key).and_then(|value| value.into_string().ok());
     let mut dirs = Vec::new();
-    if let Some(dir) = std::env::var_os("TERMINFO") {
+    if let Some(dir) = var("TERMINFO") {
         dirs.push(PathBuf::from(dir));
-    } else if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-    {
+    } else if let Some(home) = var("HOME").or_else(|| var("USERPROFILE")) {
         dirs.push(PathBuf::from(home).join(".terminfo"));
     }
-    if let Ok(list) = std::env::var("TERMINFO_DIRS") {
+    if let Some(list) = text("TERMINFO_DIRS") {
         dirs.extend(list.split(':').map(PathBuf::from));
     }
-    if let Ok(prefix) = std::env::var("PREFIX") {
+    if let Some(prefix) = text("PREFIX") {
         let prefix = PathBuf::from(prefix);
         dirs.push(prefix.join("etc/terminfo"));
         dirs.push(prefix.join("lib/terminfo"));
@@ -430,7 +483,7 @@ pub enum Terminal {
 }
 
 pub(crate) struct StartingShell {
-    rx: Receiver<Result<ShellSession, String>>,
+    rx: Receiver<Result<ShellSession, TerminalError>>,
 }
 
 /// What the keyboard and the pointer leave for later frames.
@@ -456,8 +509,9 @@ pub struct ShellSession {
     pid: u32,
     size: WindowSize,
     notices: Receiver<Notice>,
-    /// Set once the PTY child has exited. A later `TIOCSWINSZ` on the hung-up
-    /// slave makes alacritty call `process::exit`.
+    /// Set once the PTY child has exited. A resize after that is skipped:
+    /// alacritty exits the process if `TIOCSWINSZ` fails, and only Linux and
+    /// macOS were checked not to fail it once the slave hung up.
     child_exited: bool,
     /// Keyboard and pointer state that lasts across frames.
     input: InputState,
@@ -472,7 +526,7 @@ struct Closer {
     pid: u32,
     reaped: Arc<AtomicBool>,
     /// Dropped when [`Closer::run`] returns, so [`close_all`] can wait.
-    _stopped: mpsc::Sender<()>,
+    stopped: mpsc::Sender<()>,
     ctx: egui::Context,
     /// Tells the strip the shell is gone, including when the loop ended
     /// without alacritty reaping an exit.
@@ -574,7 +628,7 @@ impl Closer {
             // child before that child can be reaped.
             drop(event_loop);
         }
-        drop(self._stopped);
+        drop(self.stopped);
         // alacritty reports only an exit it reaped. A loop that ended on a
         // PTY error, or whose thread panicked, would leave the strip live.
         let _ = self.notices.send(Notice::Exited);
@@ -583,7 +637,12 @@ impl Closer {
 }
 
 impl ShellSession {
-    fn spawn(cwd: &Path, ctx: &egui::Context, metrics: &Metrics) -> Result<(Self, Closer), String> {
+    fn spawn(
+        cwd: &Path,
+        ctx: &egui::Context,
+        metrics: &Metrics,
+        argv: ShellArgv,
+    ) -> Result<(Self, Closer), TerminalError> {
         let (tx, notices) = mpsc::channel();
         let reaped = Arc::new(AtomicBool::new(false));
         let bridge = Bridge {
@@ -600,14 +659,6 @@ impl ShellSession {
             &grid,
             bridge.clone(),
         )));
-        let unset = vars_to_unset(std::env::vars_os());
-        let unset_refs: Vec<&str> = unset.iter().map(String::as_str).collect();
-        let argv = shell_argv(
-            this_host(),
-            std::env::var_os("SHELL").as_deref(),
-            passwd_shell().as_deref(),
-            &unset_refs,
-        )?;
         let program = if cfg!(windows) {
             conpty_program(&argv.program)
         } else {
@@ -620,11 +671,11 @@ impl ShellSession {
             ..tty::Options::default()
         };
         let size = window_size(metrics, ctx.pixels_per_point());
-        let pty = tty::new(&options, size, 0).map_err(|error| spawn_error(&error))?;
+        let pty = tty::new(&options, size, 0).map_err(TerminalError::Spawn)?;
         let pid = pty_pid(&pty);
         let notices_tx = bridge.tx.clone();
         let event_loop = EventLoop::new(Arc::clone(&term), bridge, pty, false, false)
-            .map_err(|error| spawn_error(&error))?;
+            .map_err(TerminalError::Spawn)?;
         let io = event_loop.channel();
         let join = event_loop.spawn();
         let (stopped_tx, stopped) = mpsc::channel();
@@ -644,7 +695,7 @@ impl ShellSession {
                 join,
                 pid,
                 reaped,
-                _stopped: stopped_tx,
+                stopped: stopped_tx,
                 ctx: ctx.clone(),
                 notices: notices_tx,
             },
@@ -687,15 +738,18 @@ impl ShellSession {
     }
 
     fn resize(&mut self, metrics: &Metrics, pixels_per_point: f32) {
-        // `Msg::Resize` runs `TIOCSWINSZ` on the event-loop thread. alacritty
-        // exits the process when that ioctl fails: EINVAL for a 0-size, EIO
-        // after the slave hangs up. Compare cell pixels too, so a move
-        // between 1x and 2x still updates `ws_xpixel`.
+        // `Msg::Resize` runs `TIOCSWINSZ` on the event-loop thread, and
+        // alacritty exits the process if that ioctl fails. On a PTY master
+        // neither Linux (`pty_resize`) nor macOS (`ttioctl_locked`) fails it,
+        // for a zero size or after the slave hung up; other systems were not
+        // checked, so a child that is gone is left alone, and `window_size`
+        // never gives a zero size. Compare cell pixels too, so a move between
+        // 1x and 2x still updates `ws_xpixel`.
         if self.child_exited || !child_can_be_resized(self.pid) {
             return;
         }
         let size = window_size(metrics, pixels_per_point);
-        if !pty_size_is_safe(size) || same_window_size(self.size, size) {
+        if same_window_size(self.size, size) {
             return;
         }
         self.size = size;
@@ -715,10 +769,6 @@ fn term_config() -> TermConfig {
     }
 }
 
-fn spawn_error(error: &io::Error) -> String {
-    format!("Could not start the shell: {error}")
-}
-
 fn window_size(metrics: &Metrics, pixels_per_point: f32) -> WindowSize {
     let num_lines = u16::try_from(metrics.rows).unwrap_or(u16::MAX).max(1);
     let num_cols = u16::try_from(metrics.cols).unwrap_or(u16::MAX).max(1);
@@ -730,24 +780,14 @@ fn window_size(metrics: &Metrics, pixels_per_point: f32) -> WindowSize {
     }
 }
 
+/// Rounded pixels. `as` saturates, and turns NaN into 0; [`clamp_cell_px`]
+/// raises a 0 to one pixel.
 fn px(points: f32) -> u16 {
-    // `as u16` turns NaN and infinities into 0. A zero cell size makes
-    // `TIOCSWINSZ` fail and alacritty exit the process.
-    if !points.is_finite() {
-        return 1;
-    }
-    let pixels = points.round();
-    if !pixels.is_finite() || pixels <= 1.0 {
-        1
-    } else if pixels >= f32::from(u16::MAX) {
-        u16::MAX
-    } else {
-        pixels as u16
-    }
+    points.round() as u16
 }
 
 /// `cols * cell_px` is stored in a `u16` by alacritty's `Winsize`. Clamp the
-/// product so it cannot wrap.
+/// product so it cannot wrap, and keep a cell at least one pixel wide.
 fn clamp_cell_px(cells: u16, cell_px: u16) -> u16 {
     let cells = u32::from(cells.max(1));
     let max_cell = u16::try_from(u32::from(u16::MAX) / cells).unwrap_or(1);
@@ -759,19 +799,6 @@ fn same_window_size(left: WindowSize, right: WindowSize) -> bool {
         && left.num_lines == right.num_lines
         && left.cell_width == right.cell_width
         && left.cell_height == right.cell_height
-}
-
-fn pty_size_is_safe(size: WindowSize) -> bool {
-    let cols = u32::from(size.num_cols);
-    let rows = u32::from(size.num_lines);
-    let width = u32::from(size.cell_width);
-    let height = u32::from(size.cell_height);
-    cols >= 1
-        && rows >= 1
-        && width >= 1
-        && height >= 1
-        && cols * width <= u32::from(u16::MAX)
-        && rows * height <= u32::from(u16::MAX)
 }
 
 fn child_can_be_resized(pid: u32) -> bool {
@@ -810,7 +837,7 @@ fn linux_pid_is_alive(pid: u32) -> bool {
         return false;
     };
     let state = rest.split_whitespace().next().unwrap_or("");
-    // A zombie still owns the pid, but the slave has hung up.
+    // A zombie still owns the pid, but no shell runs to take a new size.
     !state.is_empty() && !matches!(state, "Z" | "X" | "x")
 }
 
@@ -823,8 +850,7 @@ fn pty_pid(pty: &Pty) -> u32 {
     {
         pty.child_watcher()
             .pid()
-            .map(std::num::NonZeroU32::get)
-            .unwrap_or(0)
+            .map_or(0, std::num::NonZeroU32::get)
     }
 }
 
@@ -835,7 +861,7 @@ fn should_signal(pid: u32) -> bool {
     if pid <= 1 {
         return false;
     }
-    let Some(parsed) = rustix::process::Pid::from_raw(pid as i32) else {
+    let Some(parsed) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
         return false;
     };
     if parsed == rustix::process::getpid() || parsed == rustix::process::getpgrp() {
@@ -872,7 +898,7 @@ fn stop_session(leader: u32) {
     }
     #[cfg(windows)]
     {
-        let _ = kill_process_tree(leader);
+        cthulhu_git::git::reap_process_tree(leader);
     }
 }
 
@@ -888,7 +914,7 @@ fn signal_pid(pid: u32, signal: rustix::process::Signal) {
     if !should_signal(pid) {
         return;
     }
-    let Some(pid) = rustix::process::Pid::from_raw(pid as i32) else {
+    let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
         return;
     };
     let _ = rustix::process::kill_process(pid, signal);
@@ -915,7 +941,7 @@ fn session_of(pid: u32) -> Option<i32> {
     }
     // No session sweep off Linux. On macOS `ps -o sess` prints a kernel
     // pointer that XNU leaves at 0 for every process, so it tells no session
-    // apart. A failed read of our own session used to sweep that 0.
+    // apart, and a sweep of that 0 would reach every process.
     #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
@@ -925,22 +951,9 @@ fn session_of(pid: u32) -> Option<i32> {
 
 #[cfg(target_os = "linux")]
 fn processes_in_session(session: i32) -> Vec<u32> {
-    let mut pids = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return pids;
-    };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        if session_of(pid) == Some(session) {
-            pids.push(pid);
-        }
-    }
-    pids
+    cthulhu_git::git::proc_pids()
+        .filter(|&pid| session_of(pid) == Some(session))
+        .collect()
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -948,42 +961,24 @@ fn processes_in_session(_session: i32) -> Vec<u32> {
     Vec::new()
 }
 
-#[cfg(windows)]
-fn kill_process_tree(pid: u32) -> Result<(), String> {
-    if pid <= 1 {
-        return Ok(());
-    }
-    // A bare `taskkill` searches the working directory and flashes a console.
-    let program = windows_taskkill_path(std::env::var("SystemRoot").ok().as_deref(), |path| {
-        Path::new(path).is_file()
-    })?;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let status = std::process::Command::new(&program)
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|error| format!("Could not run {program}: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("taskkill exited with {status}"))
-    }
-}
-
 pub fn focus_id(view_id: Id) -> Id {
     view_id.with("terminal")
 }
 
-pub fn surrender_focus(ctx: &egui::Context, view_id: Id) {
+/// Takes the keyboard from the terminal. True when it had it as this frame
+/// began: a click elsewhere may have taken it earlier in the frame.
+pub fn surrender_focus(ctx: &egui::Context, terminal: &mut Option<Terminal>, view_id: Id) -> bool {
+    if let Some(Terminal::Live(session)) = terminal {
+        report_focus(session, false);
+    }
     let id = focus_id(view_id);
-    ctx.memory_mut(|memory| memory.surrender_focus(id));
+    ctx.memory_mut(|memory| {
+        let had = memory.had_focus_last_frame(id) || memory.has_focus(id);
+        memory.surrender_focus(id);
+        had
+    })
 }
 
-/// Apply PTY replies and notice a shell that exited on its own.
 /// Stops every shell the way closing its panel does, and waits up to `limit`
 /// in all for the closers to finish. Once `main` returns, those threads die
 /// with the process, and a job that ignores SIGHUP or left the session
@@ -1011,16 +1006,21 @@ pub fn close_all(terminals: impl IntoIterator<Item = Terminal>, limit: Duration)
     }
 }
 
-pub fn service(ctx: &egui::Context, terminal: &mut Option<Terminal>) {
+/// Applies PTY replies and notices a shell that exited on its own. Returns
+/// true on the frame it did, so the caller can read again what its commands
+/// may have changed.
+pub fn service(ctx: &egui::Context, terminal: &mut Option<Terminal>) -> bool {
     adopt_starting(terminal);
     let Some(Terminal::Live(session)) = terminal else {
-        return;
+        return false;
     };
-    if session.poll(ctx) {
+    let exited = session.poll(ctx);
+    if exited {
         *terminal = Some(Terminal::Exited {
             message: "The shell exited.".to_owned(),
         });
     }
+    exited
 }
 
 fn adopt_starting(terminal: &mut Option<Terminal>) {
@@ -1029,7 +1029,11 @@ fn adopt_starting(terminal: &mut Option<Terminal>) {
     };
     match starting.rx.try_recv() {
         Ok(Ok(session)) => *terminal = Some(Terminal::Live(session)),
-        Ok(Err(message)) => *terminal = Some(Terminal::Exited { message }),
+        Ok(Err(error)) => {
+            *terminal = Some(Terminal::Exited {
+                message: error.to_string(),
+            });
+        }
         Err(TryRecvError::Empty) => {}
         Err(TryRecvError::Disconnected) => {
             *terminal = Some(Terminal::Exited {
@@ -1053,12 +1057,17 @@ const PREVIEW_MAX_LINES: usize = 8;
 ///
 /// One row until the shell is on screen. A live shell reports the prompt
 /// block that ends at the cursor.
-pub fn preview_line_count(terminal: &Option<Terminal>) -> usize {
+pub fn preview_line_count(terminal: Option<&Terminal>) -> usize {
     let Some(Terminal::Live(session)) = terminal else {
         return 1;
     };
     let term = session.term.lock();
     prompt_span(&term).len().max(1)
+}
+
+/// A grid coordinate. A terminal taller than `i32::MAX` rows is not a real window.
+fn grid_i32(value: usize) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 /// Screen rows of the prompt block, ending at the cursor.
@@ -1073,7 +1082,7 @@ fn prompt_span<T: EventListener>(term: &Term<T>) -> Range<usize> {
         return 0..1;
     }
     let content = term.renderable_content();
-    let offset = content.display_offset as i32;
+    let offset = grid_i32(content.display_offset);
     let cursor_line = content.cursor.point.line.0;
     let mut filled = vec![false; rows];
     for indexed in content.display_iter {
@@ -1084,14 +1093,14 @@ fn prompt_span<T: EventListener>(term: &Term<T>) -> Range<usize> {
             continue;
         }
         let row = indexed.point.line.0 + offset;
-        if row < 0 || row >= rows as i32 {
+        if row < 0 || row >= grid_i32(rows) {
             continue;
         }
         if cell_holds_prompt(indexed.cell) {
             filled[row as usize] = true;
         }
     }
-    let cursor_row = (cursor_line + offset).clamp(0, rows as i32 - 1) as usize;
+    let cursor_row = (cursor_line + offset).clamp(0, grid_i32(rows) - 1) as usize;
     prompt_rows(&filled, cursor_row, PREVIEW_MAX_LINES)
 }
 
@@ -1111,15 +1120,13 @@ fn cell_holds_prompt(cell: &Cell) -> bool {
     !matches!(cell.bg, Color::Named(NamedColor::Background))
 }
 
-/// `filled[row]` is set when that screen row has prompt content.
+/// `filled[row]` is set when that screen row has prompt content, and
+/// `cursor_row` is one of those rows.
 ///
 /// The range always includes `cursor_row`. It walks up through filled rows
 /// and stops at the first blank. `max_lines` keeps the end nearest the cursor.
 fn prompt_rows(filled: &[bool], cursor_row: usize, max_lines: usize) -> Range<usize> {
-    if filled.is_empty() {
-        return 0..1;
-    }
-    let cursor = cursor_row.min(filled.len() - 1);
+    let cursor = cursor_row;
     let max_lines = max_lines.max(1);
     let mut start = cursor;
     while start > 0 && filled[start - 1] {
@@ -1132,7 +1139,10 @@ fn prompt_rows(filled: &[bool], cursor_row: usize, max_lines: usize) -> Range<us
     start..cursor + 1
 }
 
-/// Paint the strip and, the first time, start the shell.
+/// Paint the strip and, the first time, start the shell. Returns true on the
+/// frame the strip loses the keyboard, to another widget or with the window's
+/// focus, so the caller can read again what a command typed there may have
+/// changed.
 ///
 /// When `interactive` is false the shell still runs, so the prompt uses the
 /// current face, but pointer and keyboard are ignored. The widget shows the
@@ -1145,7 +1155,7 @@ pub fn show(
     view_id: Id,
     palette: &Palette,
     interactive: bool,
-) {
+) -> bool {
     let visible = ui.available_rect_before_wrap();
     let mut metrics = metrics(ui, visible);
     if !interactive {
@@ -1156,7 +1166,7 @@ pub fn show(
 
     adopt_starting(terminal);
     if terminal.is_none() {
-        *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics));
+        *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics, user_shell));
         adopt_starting(terminal);
     }
     if matches!(terminal, Some(Terminal::Starting(_))) {
@@ -1171,16 +1181,17 @@ pub fn show(
     }
 
     if !interactive {
-        surrender_focus(ui.ctx(), view_id);
+        surrender_focus(ui.ctx(), terminal, view_id);
     }
 
     let mut restart = false;
+    let mut left = false;
     match terminal {
         Some(Terminal::Exited { message }) => {
             restart = exited_prompt(ui, visible, message, palette, interactive);
         }
         Some(Terminal::Live(session)) => {
-            let mut origin = visible;
+            let mut origin = visible.min;
             if interactive {
                 // Before `interact`: egui moves focus when the focused widget
                 // registers, and Tab itself belongs to the shell.
@@ -1190,13 +1201,24 @@ pub fn show(
                     ui.memory_mut(|memory| memory.move_focus(direction));
                 }
                 let response = ui.interact(visible, focus_id(view_id), Sense::click_and_drag());
+                // Only the name: the screen's text, which can hold a token, stays
+                // out of the accessibility tree.
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Terminal, true, "Terminal")
+                });
                 let response = response.on_hover_cursor(CursorIcon::Text);
                 if response.hovered() && ui.input(|input| input.pointer.primary_pressed()) {
                     response.request_focus();
                 }
                 session.resize(&metrics, ui.pixels_per_point());
                 let focused = response.has_focus();
-                report_focus(session, focused);
+                // A click that brings the window back can land elsewhere in
+                // the same frame, so the widget is asked too. Once: egui's
+                // `lost_focus` stays true for two frames.
+                let moved = ui.memory(|memory| {
+                    memory.had_focus_last_frame(response.id) && !memory.has_focus(response.id)
+                });
+                left = report_focus(session, focused) || moved;
                 handle_pointer(ui, session, &response, visible, &metrics);
                 if focused {
                     // egui moves focus on Tab and the arrows and drops it on
@@ -1216,16 +1238,7 @@ pub fn show(
                     let term = session.term.lock();
                     prompt_span(&term)
                 };
-                origin = Rect::from_min_size(
-                    Pos2::new(
-                        visible.min.x,
-                        visible.min.y - span.start as f32 * metrics.cell_h,
-                    ),
-                    Vec2::new(
-                        visible.width().max(1.0),
-                        metrics.rows as f32 * metrics.cell_h,
-                    ),
-                );
+                origin.y -= span.start as f32 * metrics.cell_h;
                 // A column change reflows the prompt after the box was sized.
                 let reserved = visible.height() / metrics.cell_h;
                 if (reserved - span.len() as f32).abs() > 0.5 {
@@ -1234,14 +1247,15 @@ pub fn show(
             }
             {
                 let term = session.term.lock();
-                paint(&painter, &term, origin.min, &metrics, palette);
+                paint(&painter, &term, origin, &metrics, palette);
             }
         }
         Some(Terminal::Starting(_)) | None => {}
     }
     if restart {
-        *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics));
+        *terminal = Some(begin_shell(ui.ctx(), cwd, &metrics, user_shell));
     }
+    left
 }
 
 /// Ctrl+Tab and Ctrl+Shift+Tab move focus out of the terminal, as they do
@@ -1258,15 +1272,37 @@ fn leave_direction(ui: &mut Ui) -> Option<FocusDirection> {
     })
 }
 
-fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
-    if let Err(message) = ensure_cwd(cwd) {
-        return Terminal::Exited { message };
+/// The user's shell, from `SHELL` and the passwd entry of this process.
+fn user_shell() -> Result<ShellArgv, TerminalError> {
+    let unset = vars_to_unset(std::env::vars_os());
+    let unset_refs: Vec<&str> = unset.iter().map(String::as_str).collect();
+    shell_argv(
+        this_host(),
+        std::env::var_os("SHELL").as_deref(),
+        passwd_shell().as_deref(),
+        &unset_refs,
+    )
+}
+
+/// `shell` runs on the worker: the app passes [`user_shell`], which reads
+/// `/etc/passwd`.
+fn begin_shell(
+    ctx: &egui::Context,
+    cwd: &Path,
+    metrics: &Metrics,
+    shell: impl FnOnce() -> Result<ShellArgv, TerminalError> + Send + 'static,
+) -> Terminal {
+    if let Err(error) = ensure_cwd(cwd) {
+        return Terminal::Exited {
+            message: error.to_string(),
+        };
     }
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
     let cwd = cwd.to_path_buf();
     let metrics = metrics.clone();
-    thread::spawn(move || match ShellSession::spawn(&cwd, &ctx, &metrics) {
+    let started = move || shell().and_then(|argv| ShellSession::spawn(&cwd, &ctx, &metrics, argv));
+    thread::spawn(move || match started() {
         Ok((session, closer)) => {
             // A dropped receiver means the repository closed first. Drop the
             // session on this worker, not on the egui thread.
@@ -1278,6 +1314,29 @@ fn begin_shell(ctx: &egui::Context, cwd: &Path, metrics: &Metrics) -> Terminal {
         }
     });
     Terminal::Starting(StartingShell { rx })
+}
+
+/// For a test of another screen: `/bin/sh` prints `prompt` and waits, as a
+/// shell does after its prompt. Never the developer's shell, and nothing that
+/// redraws on a resize, as readline does.
+#[cfg(all(test, unix))]
+pub(crate) fn begin_test_shell(ui: &Ui, cwd: &Path, prompt: &str) -> Terminal {
+    let metrics = metrics(ui, ui.available_rect_before_wrap());
+    let script = r#"printf %s "$1"; exec cat"#;
+    let args = ["-u", "ENV", "--", "/bin/sh", "-c", script, "sh", prompt];
+    let argv = ShellArgv {
+        program: "/usr/bin/env".to_owned(),
+        args: args.map(str::to_owned).to_vec(),
+    };
+    begin_shell(ui.ctx(), cwd, &metrics, move || Ok(argv))
+}
+
+/// Ends the shell of [`begin_test_shell`] as Ctrl+D does.
+#[cfg(all(test, unix))]
+pub(crate) fn end_test_shell(terminal: Option<&Terminal>) {
+    if let Some(Terminal::Live(session)) = terminal {
+        session.write(b"\x04");
+    }
 }
 
 fn exited_prompt(
@@ -1544,10 +1603,10 @@ const BUTTONS: [PointerButton; 3] = [
 
 /// Tells a program that asked (`?1004h`, as tmux and vim do) when the
 /// terminal gains or loses the keyboard. egui's `has_focus` already counts the
-/// window's focus.
-fn report_focus(session: &mut ShellSession, focused: bool) {
+/// window's focus. Returns true when the terminal has just lost it.
+fn report_focus(session: &mut ShellSession, focused: bool) -> bool {
     if session.input.focused == focused {
-        return;
+        return false;
     }
     session.input.focused = focused;
     if session.term.lock().mode().contains(TermMode::FOCUS_IN_OUT) {
@@ -1557,6 +1616,7 @@ fn report_focus(session: &mut ShellSession, focused: bool) {
             b"\x1b[O"
         });
     }
+    !focused
 }
 
 fn handle_pointer(
@@ -2132,8 +2192,6 @@ fn clamp_fraction(fraction: f32, usable: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::time::Instant;
 
     #[cfg(unix)]
     use alacritty_terminal::index::Line;
@@ -2142,135 +2200,159 @@ mod tests {
     use alacritty_terminal::vte::ansi::Processor;
     #[cfg(unix)]
     use egui::PointerButton::{Middle, Primary, Secondary};
-    #[cfg(unix)]
     use egui_kittest::Harness;
-    #[cfg(unix)]
     use egui_kittest::kittest::Queryable;
 
+    #[cfg(target_os = "linux")]
+    use crate::ui::test_support::spawn::spawn_silent;
+
+    /// Each side keeps its minimum while there is room for both, and below
+    /// that they share the column.
     #[test]
-    fn shell_argv_follows_shell_login_and_unset() {
-        let bash =
-            shell_argv(HostOs::Linux, Some(OsStr::new("/bin/bash")), None, &[]).expect("bash");
-        assert_eq!(bash.program, "/bin/bash");
-        assert!(bash.args.is_empty());
-
-        let login =
-            shell_argv(HostOs::Macos, Some(OsStr::new("/bin/bash")), None, &[]).expect("login");
-        assert_eq!(login.program, "/bin/bash");
-        assert_eq!(login.args, ["-l"]);
-
-        let scrubbed = shell_argv(
-            HostOs::Macos,
-            Some(OsStr::new("/bin/bash")),
-            None,
-            &["GIT_DIR", "GH_TOKEN"],
-        )
-        .expect("scrubbed");
-        assert_eq!(scrubbed.program, "/usr/bin/env");
-        assert_eq!(
-            scrubbed.args,
-            ["-u", "GIT_DIR", "-u", "GH_TOKEN", "--", "/bin/bash", "-l"]
-        );
-
-        let passwd =
-            shell_argv(HostOs::Linux, None, Some("/bin/bash"), &["GIT_EXEC_PATH"]).expect("passwd");
-        assert_eq!(passwd.program, "/usr/bin/env");
-        assert_eq!(passwd.args, ["-u", "GIT_EXEC_PATH", "--", "/bin/bash"]);
-
-        let fallback =
-            shell_argv(HostOs::Linux, Some(OsStr::new("")), None, &[]).expect("fallback");
-        assert_eq!(fallback.program, "/bin/sh");
-
-        let windows = shell_argv(
-            HostOs::Windows,
-            Some(OsStr::new("/bin/bash")),
-            None,
-            &["GIT_DIR"],
-        );
-        assert_windows_shell(windows);
-    }
-
-    #[test]
-    fn shell_argv_skips_an_unsafe_unset_name() {
-        let argv = shell_argv(
-            HostOs::Linux,
-            Some(OsStr::new("/bin/sh")),
-            None,
-            &["GIT_DIR;touch /tmp/x", "GH_TOKEN"],
-        )
-        .expect("argv");
-        assert_eq!(argv.args, ["-u", "GH_TOKEN", "--", "/bin/sh"]);
-    }
-
-    #[test]
-    fn shell_argv_rejects_a_relative_shell() {
-        for relative in ["./sh", "bash", "bin/zsh", "../sh"] {
-            let argv =
-                shell_argv(HostOs::Linux, Some(OsStr::new(relative)), None, &[]).expect("relative");
-            assert_eq!(argv.program, "/bin/sh", "{relative}");
-            assert!(argv.args.iter().all(|arg| arg != relative), "{relative}");
-
-            let wrapped = shell_argv(
-                HostOs::Linux,
-                Some(OsStr::new(relative)),
-                None,
-                &["GIT_DIR"],
-            )
-            .expect("wrapped");
-            assert_eq!(wrapped.program, "/usr/bin/env", "{relative}");
-            let rendered = format!("{} {}", wrapped.program, wrapped.args.join(" "));
-            assert!(
-                !rendered.contains(relative),
-                "{relative} leaked into {rendered}"
-            );
-            assert_eq!(
-                wrapped.args,
-                ["-u", "GIT_DIR", "--", "/bin/sh"],
-                "{relative}"
-            );
+    fn the_terminal_split_keeps_both_sides_usable() {
+        // (case, stored fraction, usable height, terminal fraction)
+        for (case, fraction, usable, expected) in [
+            ("detail at its minimum", 0.9, 600.0, 0.8),
+            ("terminal at its minimum", 0.1, 600.0, 80.0 / 600.0),
+            ("no room", 0.7, 0.0, INITIAL_FRACTION),
+            ("both minimums past half", 0.1, 100.0, 0.5),
+            ("detail minimum past half", 0.95, 200.0, 0.5),
+        ] {
+            let got = clamp_fraction(fraction, usable);
+            assert!((got - expected).abs() < 1.0e-3, "{case}: {got}");
         }
 
-        let bash =
-            shell_argv(HostOs::Linux, Some(OsStr::new("/bin/bash")), None, &[]).expect("bash");
-        assert_eq!(bash.program, "/bin/bash");
-        let wrapped_bash = shell_argv(
-            HostOs::Linux,
-            Some(OsStr::new("/bin/bash")),
-            None,
-            &["GIT_DIR"],
-        )
-        .expect("wrapped bash");
-        assert_eq!(wrapped_bash.program, "/usr/bin/env");
-        assert_eq!(wrapped_bash.args, ["-u", "GIT_DIR", "--", "/bin/bash"]);
-
-        let passwd = shell_argv(
-            HostOs::Linux,
-            Some(OsStr::new("./sh")),
-            Some("/bin/bash"),
-            &[],
-        )
-        .expect("passwd");
-        assert_eq!(passwd.program, "/bin/bash");
-
-        let relative_passwd = shell_argv(
-            HostOs::Linux,
-            Some(OsStr::new("bash")),
-            Some("bin/zsh"),
-            &[],
-        )
-        .expect("relative passwd");
-        assert_eq!(relative_passwd.program, "/bin/sh");
-
-        let windows = shell_argv(
-            HostOs::Windows,
-            Some(OsStr::new("./sh")),
-            None,
-            &["GIT_DIR"],
-        );
-        assert_windows_shell(windows);
+        // (case, available height, drag, detail, terminal). The rows run in
+        // order on one stored fraction.
+        let steps = [
+            ("opened", 606.0, None, 360.0, 240.0),
+            ("shorter than the splitter", 3.0, None, 0.0, 0.0),
+            ("dragged up", 606.0, Some(-60.0), 300.0, 300.0),
+            ("dragged down", 606.0, Some(120.0), 420.0, 180.0),
+        ];
+        let mut done = false;
+        let _harness = egui_kittest::Harness::builder().build_ui(move |ui| {
+            if std::mem::replace(&mut done, true) {
+                return;
+            }
+            let view = ui.scope_id().with("split");
+            for (case, available, drag, detail, terminal) in steps {
+                if let Some(drag) = drag {
+                    drag_split(ui, view, available, drag);
+                }
+                let got = split_height(ui, view, available);
+                let want = (detail, SPLITTER_HEIGHT, terminal);
+                assert!(
+                    (got.0 - want.0).abs() < 1.0e-3 && (got.2 - want.2).abs() < 1.0e-3,
+                    "{case}: {got:?}, want {want:?}"
+                );
+            }
+        });
     }
 
-    fn assert_windows_shell(argv: Result<ShellArgv, String>) {
+    /// (host, `SHELL`, the passwd shell, names to unset, the program and its
+    /// arguments, or `None` for the Windows shell). A relative shell would
+    /// resolve against the repository the terminal opens in, so it never runs.
+    #[test]
+    fn shell_argv_runs_an_absolute_shell_and_unsets_only_safe_names() {
+        use HostOs::{Linux, Macos, Windows};
+        type Expected = Option<(&'static str, &'static [&'static str])>;
+        type Case = (
+            HostOs,
+            Option<&'static str>,
+            Option<&'static str>,
+            &'static [&'static str],
+            Expected,
+        );
+        let env_sh: &[&str] = &["-u", "GIT_DIR", "--", "/bin/sh"];
+        let mut cases: Vec<Case> = vec![
+            (
+                Linux,
+                Some("/bin/bash"),
+                None,
+                &[],
+                Some(("/bin/bash", &[])),
+            ),
+            (
+                Macos,
+                Some("/bin/bash"),
+                None,
+                &[],
+                Some(("/bin/bash", &["-l"])),
+            ),
+            (
+                Macos,
+                Some("/bin/bash"),
+                None,
+                &["GIT_DIR", "GH_TOKEN"],
+                Some((
+                    "/usr/bin/env",
+                    &["-u", "GIT_DIR", "-u", "GH_TOKEN", "--", "/bin/bash", "-l"],
+                )),
+            ),
+            (
+                Linux,
+                None,
+                Some("/bin/bash"),
+                &["GIT_EXEC_PATH"],
+                Some(("/usr/bin/env", &["-u", "GIT_EXEC_PATH", "--", "/bin/bash"])),
+            ),
+            (Linux, Some(""), None, &[], Some(("/bin/sh", &[]))),
+            (
+                Linux,
+                Some("/bin/sh"),
+                None,
+                &["GIT_DIR;touch /tmp/x", "GH_TOKEN"],
+                Some(("/usr/bin/env", &["-u", "GH_TOKEN", "--", "/bin/sh"])),
+            ),
+            (
+                Linux,
+                Some("/bin/bash"),
+                None,
+                &["GIT_DIR"],
+                Some(("/usr/bin/env", &["-u", "GIT_DIR", "--", "/bin/bash"])),
+            ),
+            (
+                Linux,
+                Some("./sh"),
+                Some("/bin/bash"),
+                &[],
+                Some(("/bin/bash", &[])),
+            ),
+            (
+                Linux,
+                Some("bash"),
+                Some("bin/zsh"),
+                &[],
+                Some(("/bin/sh", &[])),
+            ),
+            (Windows, Some("/bin/bash"), None, &["GIT_DIR"], None),
+            (Windows, Some("./sh"), None, &["GIT_DIR"], None),
+        ];
+        for relative in ["./sh", "bash", "bin/zsh", "../sh"] {
+            cases.push((Linux, Some(relative), None, &[], Some(("/bin/sh", &[]))));
+            cases.push((
+                Linux,
+                Some(relative),
+                None,
+                &["GIT_DIR"],
+                Some(("/usr/bin/env", env_sh)),
+            ));
+        }
+        for (host, shell, passwd, unset, expected) in cases {
+            let case = format!("{host:?} SHELL={shell:?} passwd={passwd:?} unset={unset:?}");
+            let argv = shell_argv(host, shell.map(OsStr::new), passwd, unset);
+            let Some((program, args)) = expected else {
+                assert_windows_shell(argv);
+                continue;
+            };
+            let argv = argv.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(argv.program, program, "{case}");
+            assert_eq!(argv.args, args, "{case}");
+        }
+    }
+
+    fn assert_windows_shell(argv: Result<ShellArgv, TerminalError>) {
         match argv {
             Ok(argv) => {
                 assert!(
@@ -2281,7 +2363,7 @@ mod tests {
                 assert_eq!(argv.args, ["-NoLogo"]);
                 assert_ne!(argv.program, "powershell.exe");
             }
-            Err(error) => assert!(error.contains("PowerShell"), "{error}"),
+            Err(error) => assert!(matches!(error, TerminalError::NoPowerShell), "{error}"),
         }
     }
 
@@ -2307,6 +2389,8 @@ mod tests {
         assert_eq!(session_from_stat("12 (weir)d) S 1 12 42 0"), Some(42));
     }
 
+    /// Pid 1 tests the guard only when the tests run as root: for anyone else,
+    /// CI included, the kernel refuses `kill(1, 0)` too.
     #[cfg(unix)]
     #[test]
     fn should_signal_refuses_init_and_this_process() {
@@ -2315,52 +2399,79 @@ mod tests {
         assert!(!should_signal(std::process::id()));
     }
 
+    /// (shell, the job it starts). A job started with `set -m` leaves its
+    /// parent and has its own process group, so it is neither a descendant of
+    /// the shell nor in the shell's group: only the sweep of the shell's
+    /// session reaches it.
     #[cfg(target_os = "linux")]
     #[test]
-    fn stop_session_kills_a_background_job_that_ignores_hup() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let sleeper = dir.path().join("sleeper");
-        let leader_file = dir.path().join("leader");
-        let script = format!(
-            "trap '' HUP; sleep 30 & echo $! > '{}'; echo $$ > '{}'; wait",
-            sleeper.display(),
-            leader_file.display()
-        );
-        let mut child = std::process::Command::new("setsid")
-            .args(["/bin/sh", "-c", &script])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("setsid");
-        let leader = wait_for_pid(&leader_file);
-        let sleep_pid = wait_for_pid(&sleeper);
-        stop_session(leader);
-        let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(1)
-            && (process_is_running(sleep_pid) || process_is_running(leader))
-        {
-            thread::sleep(Duration::from_millis(20));
+    fn stop_session_kills_jobs_that_ignore_hup() {
+        let cases = [
+            ("/bin/sh", r#"sleep 30 & echo $! > "$1""#),
+            ("bash", r#"(set -m; sleep 30 & echo $! > "$1")"#),
+        ];
+        for case @ (shell, job) in cases {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let sleeper = dir.path().join("sleeper");
+            let leader_file = dir.path().join("leader");
+            let script = format!(r#"trap '' HUP; {job}; echo $$ > "$2"; wait"#);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
+            let mut child = spawn_silent(
+                std::process::Command::new("setsid")
+                    .args([shell, "-c", &script, "sh"])
+                    .args([&sleeper, &leader_file]),
+            );
+            let leader = wait_for_pid(&leader_file, None);
+            let sleep_pid = wait_for_pid(&sleeper, None);
+            stop_session(leader);
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(1)
+                && (process_is_running(sleep_pid) || process_is_running(leader))
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!process_is_running(sleep_pid), "{case:?}: the job survived");
+            assert!(!process_is_running(leader), "{case:?}: the leader survived");
+            let _ = child.wait();
         }
-        assert!(!process_is_running(sleep_pid), "background sleep survived");
-        assert!(!process_is_running(leader), "session leader survived");
-        let _ = child.wait();
     }
 
     #[cfg(unix)]
     #[test]
     fn relative_shell_does_not_execute_a_planted_binary() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let shell_before = std::env::var_os("SHELL");
         let dir = tempfile::TempDir::new().expect("temp dir");
         let marker = dir.path().join("marker");
         let planted = dir.path().join("sh");
         let script = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
-        std::fs::write(&planted, script).expect("write planted shell");
-        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod planted shell");
+        crate::ui::test_support::harness::write_executable(&planted, &script);
+        // Control: run from its folder, the planted sh leaves the marker, so
+        // a missing marker below means the terminal did not run it.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
+        let control = std::process::Command::new("./sh")
+            .current_dir(dir.path())
+            .status()
+            .expect("run the planted sh");
+        assert!(
+            control.success() && marker.exists(),
+            "the planted sh did not run: {control}"
+        );
+        std::fs::remove_file(&marker).expect("reset the marker");
+        // The shell that starts instead is the login shell of whoever runs
+        // the tests. An empty home keeps their startup files out of it: a
+        // slow one outlasts the wait for the prompt.
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).expect("empty home");
 
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
         let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args([
                 "--exact",
@@ -2370,22 +2481,18 @@ mod tests {
                 "--test-threads=1",
             ])
             .env("SHELL", "./sh")
+            .env("HOME", &home)
+            .env_remove("ZDOTDIR")
             .env("CTHULHU_TERMINAL_RELATIVE_SHELL_DIR", dir.path())
+            .current_dir(dir.path())
             .output()
             .expect("spawn child test");
-
-        assert_eq!(std::env::var_os("SHELL"), shell_before);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "child failed:\n{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed"),
-            "child did not run:\n{stdout}\n{stderr}"
-        );
+        crate::ui::test_support::harness::child::assert_child_ok(&output, "relative shell");
     }
 
     /// Re-exec target for [`relative_shell_does_not_execute_a_planted_binary`].
-    /// `SHELL=./sh` is set on this process only.
+    /// `SHELL=./sh` and the planted folder as working directory are set on this
+    /// process only, as when the app is started from inside the repository.
     #[cfg(unix)]
     #[test]
     #[ignore = "helper run by relative_shell_does_not_execute_a_planted_binary"]
@@ -2397,16 +2504,27 @@ mod tests {
         let marker = dir.join("marker");
         let ctx = egui::Context::default();
         let metrics = test_metrics();
-        let (session, closer) = match ShellSession::spawn(&dir, &ctx, &metrics) {
+        let started = user_shell().and_then(|argv| ShellSession::spawn(&dir, &ctx, &metrics, argv));
+        let (session, closer) = match started {
             Ok(started) => started,
             Err(error) => panic!("{error}"),
         };
         let closed = thread::spawn(move || closer.run());
-        thread::sleep(Duration::from_millis(400));
+        // The planted script leaves the marker and prints nothing; the shell
+        // that should start prints a prompt. Stop at whichever comes first.
+        let mut screen = String::new();
+        for _ in 0..500 {
+            screen = screen_text(&session);
+            if marker.exists() || !screen.trim().is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         assert!(
             !marker.exists(),
             "relative SHELL executed the planted binary"
         );
+        assert!(!screen.trim().is_empty(), "no shell printed a prompt");
         drop(session);
         let _ = closed.join();
     }
@@ -2416,10 +2534,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_strip_learns_when_the_shell_loop_ends_without_an_exit() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let ctx = egui::Context::default();
-        let (mut session, closer) =
-            ShellSession::spawn(dir.path(), &ctx, &test_metrics()).expect("shell");
+        let (_dir, ctx, mut session, closer) = plain_sh_in_temp();
         let _ = session.io.send(Msg::Shutdown);
         closer.run();
         assert!(
@@ -2431,10 +2546,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn close_all_stops_the_shell_before_it_returns() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let ctx = egui::Context::default();
-        let (session, closer) =
-            ShellSession::spawn(dir.path(), &ctx, &test_metrics()).expect("shell");
+        let (_dir, _ctx, session, closer) = plain_sh_in_temp();
         let pid = session.pid;
         let closed = thread::spawn(move || closer.run());
         let started = std::time::Instant::now();
@@ -2456,18 +2568,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn dropped_shell_kills_a_job_that_left_the_session() {
-        let shell_before = std::env::var_os("SHELL");
-        let dir = tempfile::TempDir::new().expect("temp dir");
+        let (dir, _ctx, session, closer) = plain_sh_in_temp();
         let control = dir.path().join("control");
         let escaped = dir.path().join("escaped");
-        let ctx = egui::Context::default();
-        let metrics = test_metrics();
-        let (session, closer) = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
-            Ok(started) => started,
-            Err(error) => panic!("{error}"),
-        };
         let closed = thread::spawn(move || closer.run());
-        assert_eq!(std::env::var_os("SHELL"), shell_before);
 
         wait_for_shell_output(&session);
         // Fork before setsid. An interactive shell makes a background job the
@@ -2478,8 +2582,8 @@ mod tests {
             .replace("@@ESCAPED@@", &escaped.display().to_string());
         session.write(program.as_bytes());
 
-        let control_pid = wait_for_shell_pid(&control, &session);
-        let escaped_pid = wait_for_shell_pid(&escaped, &session);
+        let control_pid = wait_for_pid(&control, Some(&session));
+        let escaped_pid = wait_for_pid(&escaped, Some(&session));
         assert!(
             process_is_running(control_pid),
             "control sleep was not alive"
@@ -2521,6 +2625,33 @@ mod tests {
         );
     }
 
+    /// A POSIX `sh` without `ENV`, the only file it reads when interactive, so
+    /// no test runs the developer's shell or its startup files.
+    #[cfg(unix)]
+    fn plain_sh() -> ShellArgv {
+        let args = ["-u", "ENV", "--", "/bin/sh"];
+        ShellArgv {
+            program: "/usr/bin/env".to_owned(),
+            args: args.map(str::to_owned).to_vec(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn spawn_plain_sh(dir: &Path, ctx: &egui::Context) -> (ShellSession, Closer) {
+        ShellSession::spawn(dir, ctx, &test_metrics(), plain_sh())
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// [`spawn_plain_sh`] in a temporary folder of its own, which lives as
+    /// long as the folder handed back.
+    #[cfg(unix)]
+    fn plain_sh_in_temp() -> (tempfile::TempDir, egui::Context, ShellSession, Closer) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let ctx = egui::Context::default();
+        let (session, closer) = spawn_plain_sh(dir.path(), &ctx);
+        (dir, ctx, session, closer)
+    }
+
     #[cfg(unix)]
     fn test_metrics() -> Metrics {
         Metrics {
@@ -2559,7 +2690,7 @@ wait();
 END
 "#;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn screen_text(session: &ShellSession) -> String {
         let term = session.term.lock();
         let mut text = String::new();
@@ -2572,35 +2703,28 @@ END
         text
     }
 
-    #[cfg(target_os = "linux")]
-    fn wait_for_shell_output(session: &ShellSession) {
-        let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(2) {
-            if screen_text(session).chars().any(|ch| !ch.is_whitespace()) {
+    /// Waits for `done`, five seconds at most: a bound for a hung shell, not a
+    /// speed check.
+    #[cfg(unix)]
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if done() {
                 return;
             }
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(10));
         }
+        panic!("{what} did not come in five seconds");
     }
 
-    #[cfg(target_os = "linux")]
-    fn wait_for_shell_pid(path: &Path, session: &ShellSession) -> u32 {
+    #[cfg(unix)]
+    fn wait_for_shell_output(session: &ShellSession) {
         let started = std::time::Instant::now();
-        loop {
-            if let Ok(text) = std::fs::read_to_string(path)
-                && let Ok(pid) = text.trim().parse::<u32>()
-                && pid > 1
-            {
-                return pid;
-            }
-            if started.elapsed() > Duration::from_secs(2) {
-                panic!(
-                    "pid file {} was not written\n{}",
-                    path.display(),
-                    screen_text(session)
-                );
-            }
-            thread::sleep(Duration::from_millis(10));
+        while !screen_text(session).chars().any(|ch| !ch.is_whitespace()) {
+            assert!(
+                started.elapsed() <= Duration::from_secs(2),
+                "the shell printed nothing in two seconds"
+            );
+            thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -2641,8 +2765,9 @@ END
         matches!(state, "R" | "S" | "D" | "T")
     }
 
+    /// The pid written to `path`. A failure shows the shell's screen, if any.
     #[cfg(target_os = "linux")]
-    fn wait_for_pid(path: &Path) -> u32 {
+    fn wait_for_pid(path: &Path, session: Option<&ShellSession>) -> u32 {
         let started = std::time::Instant::now();
         loop {
             if let Ok(text) = std::fs::read_to_string(path)
@@ -2651,9 +2776,12 @@ END
             {
                 return pid;
             }
-            if started.elapsed() > Duration::from_secs(2) {
-                panic!("pid file {} was not written", path.display());
-            }
+            assert!(
+                started.elapsed() <= Duration::from_secs(2),
+                "pid file {} was not written\n{}",
+                path.display(),
+                session.map_or_default(screen_text)
+            );
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -2661,7 +2789,7 @@ END
     #[test]
     fn missing_cwd_is_not_a_usable_shell_directory() {
         let missing = std::env::temp_dir().join("cthulhu-missing-cwd-does-not-exist");
-        let error = ensure_cwd(&missing).expect_err("missing");
+        let error = ensure_cwd(&missing).expect_err("missing").to_string();
         assert!(error.contains("Cannot enter"), "{error}");
     }
 
@@ -2671,18 +2799,163 @@ END
         assert_eq!(term_name(false), "xterm-256color");
     }
 
+    /// The lookup reads the environment it is given and finds an entry under
+    /// its first letter or, as macOS stores it, under that letter in hex.
+    /// `TERMINFO_DIRS` is split on `:`, which a Windows drive also holds.
+    #[cfg(unix)]
     #[test]
-    fn ctrl_l_is_form_feed() {
-        assert_eq!(
-            letter_key(
-                Key::L,
-                Modifiers {
-                    ctrl: true,
-                    ..Modifiers::NONE
-                }
-            ),
-            Some(vec![0x0c])
+    fn terminfo_is_found_where_alacritty_looks() {
+        const NAME: &str = "cthulhu-probe";
+        // (case, variables, entries planted, found). `{}` is the scratch folder.
+        type Case = (
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            &'static [&'static str],
+            bool,
         );
+        let cases: [Case; 9] = [
+            (
+                "TERMINFO, by letter",
+                &[("TERMINFO", "{}/ti")],
+                &["ti/c"],
+                true,
+            ),
+            (
+                "TERMINFO, in hex",
+                &[("TERMINFO", "{}/ti")],
+                &["ti/63"],
+                true,
+            ),
+            (
+                "~/.terminfo",
+                &[("HOME", "{}/home")],
+                &["home/.terminfo/c"],
+                true,
+            ),
+            (
+                "USERPROFILE without HOME",
+                &[("USERPROFILE", "{}/home")],
+                &["home/.terminfo/63"],
+                true,
+            ),
+            (
+                "TERMINFO hides ~/.terminfo",
+                &[("TERMINFO", "{}/ti"), ("HOME", "{}/home")],
+                &["home/.terminfo/c"],
+                false,
+            ),
+            (
+                "the second of TERMINFO_DIRS",
+                &[("TERMINFO_DIRS", "{}/a:{}/b")],
+                &["b/c"],
+                true,
+            ),
+            (
+                "PREFIX",
+                &[("PREFIX", "{}/p")],
+                &["p/share/terminfo/c"],
+                true,
+            ),
+            (
+                "another letter",
+                &[("TERMINFO", "{}/ti")],
+                &["ti/d", "ti/64"],
+                false,
+            ),
+            ("nothing planted", &[("TERMINFO", "{}/ti")], &[], false),
+        ];
+        for (case, vars, planted, found) in cases {
+            let dir = tempfile::TempDir::new().expect("temp dir");
+            let root = dir.path().to_str().expect("a Unicode temp dir");
+            for folder in planted {
+                let folder = dir.path().join(folder);
+                std::fs::create_dir_all(&folder).expect("terminfo folder");
+                std::fs::write(folder.join(NAME), "").expect("terminfo entry");
+            }
+            let var = |key: &str| {
+                vars.iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| OsString::from(value.replace("{}", root)))
+            };
+            assert_eq!(terminfo_installed(NAME, var), found, "{case:?}");
+        }
+        assert!(!terminfo_installed("", |_| None), "an empty name");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_passwd_shell_is_the_one_on_this_users_line() {
+        const ROOT: &str = "root:x:0:0:root:/root:/bin/bash";
+        // (case, /etc/passwd, the shell of uid 1000)
+        let cases: [(&str, String, Option<&str>); 6] = [
+            (
+                "our line after root",
+                format!("{ROOT}\nada:x:1000:1000::/home/ada:/bin/zsh"),
+                Some("/bin/zsh"),
+            ),
+            ("only root", ROOT.to_owned(), None),
+            (
+                "an empty shell field",
+                "ada:x:1000:1000::/home/ada:".to_owned(),
+                None,
+            ),
+            (
+                "a NIS line before ours",
+                "+\nada:x:1000:1000::/home/ada:/bin/zsh".to_owned(),
+                Some("/bin/zsh"),
+            ),
+            (
+                "a uid that only starts the same",
+                "ada:x:10000:1000::/home/ada:/bin/zsh".to_owned(),
+                None,
+            ),
+            (
+                "a colon in the shell",
+                "ada:x:1000:1000::/home/ada:/opt/a:b/sh".to_owned(),
+                Some("/opt/a:b/sh"),
+            ),
+        ];
+        for (case, passwd, shell) in cases {
+            assert_eq!(
+                shell_in_passwd(&passwd, "1000").as_deref(),
+                shell,
+                "{case:?}"
+            );
+        }
+    }
+
+    /// The child starts in the repository, not in the folder the app was
+    /// started from, and is told what terminal it runs in. A runner whose
+    /// `TERM` and `COLORTERM` already match would not notice the app stop
+    /// setting them.
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_starts_in_the_repository_with_the_terminal_name_and_true_color() {
+        let (dir, _ctx, session, closer) = plain_sh_in_temp();
+        let closed = thread::spawn(move || closer.run());
+        session.write(b"printf '%s|%s|end\\n%s|end\\n' \"$TERM\" \"$COLORTERM\" \"$(pwd -P)\"\n");
+        let folder = dir.path().canonicalize().expect("canonical temp dir");
+        let expected = [
+            format!(
+                "{}|truecolor|end",
+                term_name(alacritty_terminfo_installed())
+            ),
+            format!("{}|end", folder.display()),
+        ];
+        let started = std::time::Instant::now();
+        while !expected
+            .iter()
+            .all(|line| screen_text(&session).contains(line))
+        {
+            assert!(
+                started.elapsed() <= Duration::from_secs(5),
+                "no {expected:?} on the screen\n{}",
+                screen_text(&session)
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(session);
+        let _ = closed.join();
     }
 
     #[cfg(unix)]
@@ -2709,6 +2982,22 @@ END
         }
     }
 
+    /// Every side at least one, and each product within alacritty's `u16`.
+    /// `resize` sends `window_size` as it is, and alacritty exits the process
+    /// if the resize fails.
+    fn fits_alacritty(size: WindowSize) -> bool {
+        let cols = u32::from(size.num_cols);
+        let rows = u32::from(size.num_lines);
+        let width = u32::from(size.cell_width);
+        let height = u32::from(size.cell_height);
+        cols >= 1
+            && rows >= 1
+            && width >= 1
+            && height >= 1
+            && u16::try_from(cols * width).is_ok()
+            && u16::try_from(rows * height).is_ok()
+    }
+
     #[test]
     fn window_size_never_reports_a_zero_grid() {
         let metrics = grid_metrics(80, 24, 8.0, 16.0);
@@ -2716,17 +3005,30 @@ END
             let size = window_size(&metrics, scale);
             assert!((1..=u16::MAX).contains(&size.num_cols), "cols at {scale}");
             assert!((1..=u16::MAX).contains(&size.num_lines), "rows at {scale}");
-            assert!(pty_size_is_safe(size), "unsafe size at {scale}: {size:?}");
+            assert!(fits_alacritty(size), "unsafe size at {scale}: {size:?}");
         }
 
         let huge = grid_metrics(1_000, 400, 1_000.0, 1_000.0);
         let size = window_size(&huge, 10.0);
-        assert!(pty_size_is_safe(size), "{size:?}");
+        assert!(fits_alacritty(size), "{size:?}");
         assert!(size.cell_width < 1_000, "cell width was not clamped");
     }
 
     #[test]
     fn windows_shell_prefers_pwsh_then_windows_powershell() {
+        // A root relative to the current drive or folder could run a planted
+        // PowerShell. A UNC share is absolute.
+        const ROOTS: [(&str, Option<&str>); 6] = [
+            (r"\\srv\share", Some(r"\\srv\share\PowerShell\7\pwsh.exe")),
+            (
+                "C:/Program Files",
+                Some(r"C:/Program Files\PowerShell\7\pwsh.exe"),
+            ),
+            ("Program Files", None),
+            ("C:Program Files", None),
+            (r"\Program Files", None),
+            ("a", None),
+        ];
         let pwsh = r"C:\Program Files\PowerShell\7\pwsh.exe";
         let powershell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
         let both = windows_shell_argv(
@@ -2753,13 +3055,13 @@ END
         assert_eq!(second.program, powershell);
         assert_eq!(second.args, ["-NoLogo"]);
 
-        let relative = windows_shell_argv(
-            Some(r"Program Files"),
-            Some("Windows"),
-            Some("powershell.exe"),
-            |_| true,
-        );
-        assert!(relative.is_err(), "{relative:?}");
+        for (root, expected) in ROOTS {
+            let found =
+                windows_shell_argv(Some(root), Some(root), Some("powershell.exe"), |_| true)
+                    .ok()
+                    .map(|argv| argv.program);
+            assert_eq!(found.as_deref(), expected, "{root:?}");
+        }
 
         let missing =
             windows_shell_argv(Some(r"C:\Program Files"), Some(r"C:\Windows"), None, |_| {
@@ -2769,21 +3071,18 @@ END
     }
 
     #[test]
-    fn windows_taskkill_requires_an_absolute_system_root() {
-        let present = |path: &str| path == r"C:\Windows\System32\taskkill.exe";
-        assert_eq!(
-            windows_taskkill_path(Some(r"C:\Windows"), present).expect("taskkill"),
-            r"C:\Windows\System32\taskkill.exe"
-        );
-        assert!(windows_taskkill_path(Some("Windows"), present).is_err());
-        assert!(windows_taskkill_path(None, present).is_err());
-        assert!(windows_taskkill_path(Some(r"C:\Windows"), |_| false).is_err());
-    }
-
-    #[test]
-    fn dock_launch_shell_gets_utf8_locale() {
+    fn shell_env_fills_a_missing_locale_and_blanks_the_token_on_windows() {
         let env = shell_env_from(false, None, None, None);
-        assert_eq!(env.get("LANG").map(String::as_str), Some("en_US.UTF-8"));
+        let locale = if cfg!(target_os = "linux") {
+            "C.UTF-8"
+        } else {
+            "en_US.UTF-8"
+        };
+        assert_eq!(env.get("LANG").map(String::as_str), Some(locale));
+        if cfg!(windows) {
+            assert_eq!(env.get("GH_TOKEN").map(String::as_str), Some(""));
+            assert_eq!(env.get("GITHUB_TOKEN").map(String::as_str), Some(""));
+        }
 
         let kept = shell_env_from(false, Some("fr_FR.UTF-8"), None, None);
         assert_eq!(kept.get("LANG"), None);
@@ -2889,7 +3188,7 @@ END
         >::new();
         // "hi" is aGk= in standard base64.
         parser.advance(&mut term, b"\x1b]52;c;aGk=\x07");
-        assert!(copies.lock().expect("clipboard").is_empty());
+        assert_eq!(copies.lock().expect("clipboard").as_slice(), &[""; 0]);
         assert_eq!(term_config().osc52, Osc52::Disabled);
 
         let accepted = Arc::new(Mutex::new(Vec::new()));
@@ -2910,46 +3209,217 @@ END
 
     #[test]
     fn retina_cell_pixels_are_rounded_points() {
-        let metrics = grid_metrics(80, 24, 8.4, 16.0);
+        let metrics = grid_metrics(80, 24, 8.4, 16.3);
         let one = window_size(&metrics, 1.0);
         let two = window_size(&metrics, 2.0);
-        assert_eq!(two.cell_width, 17);
+        assert_eq!((two.cell_width, two.cell_height), (17, 33));
         assert_eq!(two.num_cols, one.num_cols);
         assert_ne!(two.cell_width, one.cell_width);
         assert!(!same_window_size(one, two));
     }
 
+    /// A live shell takes a new size, and `stty` reads it. Once the shell has
+    /// gone, a resize is skipped, before the strip has read the exit and after
+    /// another process took the shell's pid: alacritty exits the process if
+    /// `TIOCSWINSZ` ever fails.
     #[cfg(unix)]
     #[test]
-    fn resize_after_shell_exit_does_not_kill_the_app() {
+    fn a_shell_is_resized_only_while_it_lives() {
+        #[derive(Debug, Clone, Copy)]
+        enum Before {
+            Nothing,
+            AnExitNotYetRead,
+            AnExitAndItsPidTaken,
+        }
+        // Only the columns change, at the same scale.
+        let wider = Metrics {
+            cols: 100,
+            ..test_metrics()
+        };
+        // (what happens before the resize, the shell takes the new size)
+        let cases = [
+            (Before::Nothing, true),
+            (Before::AnExitNotYetRead, false),
+            (Before::AnExitAndItsPidTaken, false),
+        ];
+        for (case, resized) in cases {
+            let (_dir, ctx, mut session, closer) = plain_sh_in_temp();
+            let closed = thread::spawn(move || closer.run());
+            wait_for_shell_output(&session);
+            let mut taker = None;
+            match case {
+                Before::Nothing => {}
+                Before::AnExitNotYetRead => {
+                    let pid = rustix::process::Pid::from_raw(session.pid.cast_signed())
+                        .expect("the shell's pid");
+                    session.write(b"exit\r");
+                    wait_for("the shell's end", || {
+                        rustix::process::test_kill_process(pid).is_err()
+                    });
+                }
+                Before::AnExitAndItsPidTaken => {
+                    session.write(b"exit\r");
+                    wait_for("the exit notice", || session.poll(&ctx));
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "this program is not git; repository commands are built in git::exec"
+                    )]
+                    let sleep = std::process::Command::new("/bin/sleep")
+                        .arg("600")
+                        .stdin(std::process::Stdio::null())
+                        .spawn()
+                        .expect("spawn sleep");
+                    session.pid = sleep.id();
+                    taker = Some(sleep);
+                }
+            }
+            let before = session.size;
+            session.resize(&wider, 1.0);
+            let changed = !same_window_size(session.size, before);
+            if let Some(mut sleep) = taker {
+                let _ = sleep.kill();
+                let _ = sleep.wait();
+            }
+            assert_eq!(changed, resized, "{case:?}: {:?}", session.size);
+            if resized {
+                session.write(b"stty size\r");
+                wait_for("stty's answer", || screen_text(&session).contains("24 100"));
+            }
+            drop(session);
+            let _ = closed.join();
+        }
+    }
+
+    /// Only a process that runs counts: a zombie still holds its pid, but no
+    /// shell is left to take a size. Init is never the shell.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_running_child_can_be_resized() {
+        let spawn = |program: &str| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this program is not git; repository commands are built in git::exec"
+            )]
+            let mut command = std::process::Command::new(program);
+            spawn_silent(command.arg("600"))
+        };
+        let mut running = spawn("/bin/sleep");
+        let mut zombie = spawn("/bin/true");
+        // Waits for the exit and leaves the child unreaped.
+        let pid = rustix::process::Pid::from_child(&zombie);
+        let options =
+            rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
+        rustix::process::waitid(rustix::process::WaitId::Pid(pid), options).expect("waitid");
+        // (case, pid, can be resized)
+        let cases = [
+            ("a running child", running.id(), true),
+            ("a zombie", zombie.id(), false),
+            ("a pid no process has", u32::MAX, false),
+            ("init", 1, false),
+        ];
+        let answers = cases.map(|(case, pid, _)| (case, child_can_be_resized(pid)));
+        let _ = running.kill();
+        let _ = running.wait();
+        let _ = zombie.wait();
+        for ((case, _, expected), (_, answer)) in cases.into_iter().zip(answers) {
+            assert_eq!(answer, expected, "{case:?}");
+        }
+    }
+
+    /// `service` takes the shell once it has started and turns the strip into
+    /// its exit once the shell has gone.
+    #[cfg(unix)]
+    #[test]
+    fn service_adopts_the_shell_and_notices_its_exit() {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let ctx = egui::Context::default();
-        let metrics = test_metrics();
-        let (mut session, closer) = match ShellSession::spawn(dir.path(), &ctx, &metrics) {
-            Ok(started) => started,
-            Err(error) => panic!("{error}"),
-        };
-        let closed = thread::spawn(move || closer.run());
-        session.write(b"exit\n");
-        let started = std::time::Instant::now();
-        let mut saw_exit = false;
-        while started.elapsed() < Duration::from_secs(3) {
-            if session.poll(&ctx) || session.child_exited || !unix_child_is_alive(session.pid) {
-                saw_exit = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
+        let shell = || Ok(plain_sh());
+        let mut terminal = Some(begin_shell(&ctx, dir.path(), &test_metrics(), shell));
+        wait_for("the live shell", || {
+            service(&ctx, &mut terminal);
+            matches!(terminal, Some(Terminal::Live(_)))
+        });
+        if let Some(Terminal::Live(session)) = &terminal {
+            session.write(b"exit\r");
         }
-        assert!(saw_exit, "shell did not exit");
-        let pid = std::process::id();
-        let mut bigger = metrics.clone();
-        bigger.cols = 100;
-        bigger.rows = 40;
-        session.resize(&bigger, 2.0);
-        session.resize(&bigger, 1.0);
-        assert_eq!(std::process::id(), pid);
-        drop(session);
-        let _ = closed.join();
+        wait_for("the exit", || {
+            service(&ctx, &mut terminal);
+            matches!(terminal, Some(Terminal::Exited { .. }))
+        });
+    }
+
+    /// The strip of a shell that exited offers to start it again, and only a
+    /// click restarts it. The settings preview shows the message, no button.
+    #[test]
+    fn an_exited_shell_offers_a_restart_only_in_the_strip() {
+        const RESTART: &str = "Start shell again";
+        for interactive in [true, false] {
+            let mut harness = Harness::builder()
+                .with_size(Vec2::new(480.0, 240.0))
+                .build_ui_state(
+                    move |ui, restarted: &mut bool| {
+                        let palette = super::super::theme::DEFAULT_THEME.palette;
+                        let rect = ui.available_rect_before_wrap();
+                        *restarted |= exited_prompt(ui, rect, "gone", &palette, interactive);
+                    },
+                    false,
+                );
+            harness.run();
+            assert!(
+                !*harness.state(),
+                "interactive {interactive}: a restart unasked"
+            );
+            let buttons = harness.query_all_by_label(RESTART).count();
+            assert_eq!(
+                buttons,
+                usize::from(interactive),
+                "interactive {interactive}"
+            );
+            let painted = harness.output().shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "gone")
+            });
+            assert!(
+                painted,
+                "interactive {interactive}: the message is not drawn"
+            );
+            if interactive {
+                harness.get_by_label(RESTART).click_accesskit();
+                harness.run();
+                assert!(*harness.state(), "the click did not restart the shell");
+            }
+        }
+    }
+
+    /// The grid holds as many whole cells as the strip fits, and at least one.
+    #[test]
+    fn the_grid_fills_the_strip_with_whole_cells() {
+        // (case, the strip's size)
+        let cases = [
+            ("a strip", Vec2::new(640.0, 320.0)),
+            ("smaller than a cell", Vec2::new(3.0, 3.0)),
+            ("no room", Vec2::ZERO),
+        ];
+        for (case, size) in cases {
+            let mut harness = Harness::new_ui_state(
+                move |ui, found: &mut Option<Metrics>| {
+                    let rect = Rect::from_min_size(ui.max_rect().min, size);
+                    *found = Some(metrics(ui, rect));
+                },
+                None,
+            );
+            harness.step();
+            let grid = harness.state().clone().expect("metrics");
+            for (axis, cells, cell, room) in [
+                ("columns", grid.cols, grid.cell_w, size.x),
+                ("rows", grid.rows, grid.cell_h, size.y),
+            ] {
+                let used = cells as f32 * cell;
+                assert!(
+                    cells >= 1 && (cells == 1 || used <= room) && room < used + cell,
+                    "{case:?}: {cells} {axis} of {cell} in {room}"
+                );
+            }
+        }
     }
 
     /// A pid taken by another process after the shell exited is not signaled.
@@ -2963,19 +3433,17 @@ END
         use std::os::unix::process::ExitStatusExt;
 
         let dir = tempfile::TempDir::new().expect("temp dir");
-        let mut recycled = std::process::Command::new("/bin/sleep")
-            .arg("600")
-            .process_group(0)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("sleep");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
+        let mut recycled = spawn_silent(
+            std::process::Command::new("/bin/sleep")
+                .arg("600")
+                .process_group(0),
+        );
         let ctx = egui::Context::default();
-        let (session, mut closer) = match ShellSession::spawn(dir.path(), &ctx, &test_metrics()) {
-            Ok(started) => started,
-            Err(error) => panic!("{error}"),
-        };
+        let (session, mut closer) = spawn_plain_sh(dir.path(), &ctx);
         wait_for_shell_output(&session);
         session.write(b"exit\r");
         closer.pid = recycled.id();
@@ -3007,6 +3475,8 @@ END
         let dir = tempfile::TempDir::new().expect("temp dir");
         let cwd = dir.path().to_owned();
         let view_id = Id::unique("focus test");
+        let left = std::rc::Rc::new(std::cell::Cell::new(false));
+        let left_ui = std::rc::Rc::clone(&left);
         let mut harness = egui_kittest::Harness::builder()
             .with_size(Vec2::new(640.0, 320.0))
             .with_step_dt(1.0 / 60.0)
@@ -3014,7 +3484,14 @@ END
                 move |ui, terminal: &mut Option<Terminal>| {
                     let _ = ui.button("Above");
                     let palette = super::super::theme::DEFAULT_THEME.palette;
-                    show(ui, terminal, &cwd, view_id, &palette, true);
+                    if terminal.is_none() {
+                        let metrics = metrics(ui, ui.available_rect_before_wrap());
+                        let shell = || Ok(plain_sh());
+                        *terminal = Some(begin_shell(ui.ctx(), &cwd, &metrics, shell));
+                    }
+                    if show(ui, terminal, &cwd, view_id, &palette, true) {
+                        left_ui.set(true);
+                    }
                 },
                 None,
             );
@@ -3028,29 +3505,31 @@ END
             thread::sleep(Duration::from_millis(10));
         }
         let inside = Pos2::new(320.0, 200.0);
-        harness.hover_at(inside);
-        for pressed in [true, false] {
-            harness.event(Event::PointerButton {
-                pos: inside,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
+        let click = |harness: &mut egui_kittest::Harness<'_, Option<Terminal>>| {
+            harness.hover_at(inside);
+            for pressed in [true, false] {
+                crate::ui::test_support::press_primary(harness, inside, pressed);
+            }
             harness.step();
-        }
-        harness.step();
+        };
+        click(&mut harness);
         let focused = |harness: &egui_kittest::Harness<'_, Option<Terminal>>| {
             harness
                 .ctx
                 .memory(|memory| memory.has_focus(focus_id(view_id)))
         };
         assert!(focused(&harness), "a click focuses the terminal");
+        assert!(
+            harness.get_by_label("Terminal").is_focused(),
+            "the focused terminal has no accessible name"
+        );
         for key in [Key::Escape, Key::Tab, Key::ArrowUp, Key::ArrowLeft] {
             harness.key_press(key);
             harness.step();
             harness.step();
             assert!(focused(&harness), "{key:?} moved focus out of the terminal");
         }
+        assert!(!left.get(), "the terminal reported a focus loss it kept");
         for modifiers in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
             harness.key_press_modifiers(modifiers, Key::Tab);
             harness.step();
@@ -3059,21 +3538,16 @@ END
                 !focused(&harness),
                 "{modifiers:?}+Tab kept focus in the terminal"
             );
+            // The window reads the repository again when the user leaves the shell.
             assert!(
-                harness.ctx.memory(|memory| memory.focused()).is_some(),
+                left.replace(false),
+                "{modifiers:?}+Tab left the terminal without saying so"
+            );
+            assert!(
+                harness.ctx.memory(eframe::egui::Memory::focused).is_some(),
                 "{modifiers:?}+Tab dropped focus instead of moving it"
             );
-            harness.hover_at(inside);
-            for pressed in [true, false] {
-                harness.event(Event::PointerButton {
-                    pos: inside,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                });
-                harness.step();
-            }
-            harness.step();
+            click(&mut harness);
         }
     }
 
@@ -3093,36 +3567,10 @@ END
             (raw(b"github_token"), raw(b"mine")),
             (raw(b"git_prompt_style"), raw(b"short")),
         ];
-        assert_eq!(vars_to_unset(vars), ["GITHUB_TOKEN", "GIT_DIR"]);
-    }
-
-    /// Programs such as vim ask for the background (OSC 11) to pick light or
-    /// dark colors, so an unset color must be answered with what is painted.
-    #[test]
-    fn color_queries_report_the_painted_colors() {
-        let palette = super::super::theme::DEFAULT_THEME.palette;
-        let rgb = |color: Color32| Rgb {
-            r: color.r(),
-            g: color.g(),
-            b: color.b(),
-        };
-        let set = Rgb { r: 1, g: 2, b: 3 };
-        let mut colors = color::Colors::default();
-        colors[NamedColor::Cursor] = Some(set);
-        colors[5] = Some(set);
-        for (index, expected) in [
-            (NamedColor::Foreground as usize, rgb(palette.text)),
-            (NamedColor::Background as usize, rgb(palette.background)),
-            (NamedColor::Cursor as usize, set),
-            (1, rgb(Color32::from_rgb(0xf7, 0x76, 0x8e))),
-            (5, set),
-        ] {
-            assert_eq!(
-                reported_color(&colors, index, &palette),
-                expected,
-                "{index}"
-            );
-        }
+        assert_eq!(
+            vars_to_unset(vars),
+            ["ALACRITTY_WINDOW_ID", "GITHUB_TOKEN", "GIT_DIR", "WINDOWID"]
+        );
     }
 
     fn prompt_on_screen(columns: usize, screen_lines: usize, bytes: &[u8]) -> Range<usize> {
@@ -3143,44 +3591,25 @@ END
     }
 
     #[test]
-    fn prompt_span_keeps_a_one_line_prompt() {
-        assert_eq!(prompt_on_screen(40, 16, b"$ "), 0..1);
-    }
-
-    #[test]
-    fn prompt_span_skips_the_blank_line_above_a_two_line_prompt() {
-        let bytes = b"\r\n~/repo on main\r\n> ";
-        assert_eq!(prompt_on_screen(40, 16, bytes), 1..3);
-    }
-
-    #[test]
-    fn prompt_span_counts_a_colored_space() {
-        let bytes = b"\x1b[41m \x1b[0m\r\n>";
-        assert_eq!(prompt_on_screen(40, 16, bytes), 0..2);
-    }
-
-    #[test]
-    fn prompt_span_counts_an_inverse_space() {
-        let bytes = b"\x1b[7m \x1b[0m\r\n>";
-        assert_eq!(prompt_on_screen(40, 16, bytes), 0..2);
-    }
-
-    #[test]
-    fn prompt_span_keeps_the_rows_nearest_the_cursor() {
-        let mut bytes = Vec::new();
-        for row in 0..10 {
-            if row > 0 {
-                bytes.extend_from_slice(b"\r\n");
-            }
-            bytes.push(b'x');
+    fn prompt_span_finds_the_prompt_rows() {
+        let ten_rows = ["x"; 10].join("\r\n");
+        let nine_rows = ["x"; 9].join("\r\n");
+        let below_output = format!("{ten_rows}\r\n\r\n> ");
+        // (case, columns, bytes the shell printed, rows of the prompt)
+        let cases: [(&str, usize, &[u8], Range<usize>); 9] = [
+            ("one line", 40, b"$ ", 0..1),
+            ("two-line prompt", 40, b"\r\n~/repo on main\r\n> ", 1..3),
+            ("a colored space", 40, b"\x1b[41m \x1b[0m\r\n>", 0..2),
+            ("an inverse space", 40, b"\x1b[7m \x1b[0m\r\n>", 0..2),
+            ("the rows nearest the cursor", 8, ten_rows.as_bytes(), 2..10),
+            ("one row past the limit", 8, nine_rows.as_bytes(), 1..9),
+            ("blank line above", 40, b"hello\r\n\r\n$ ", 2..3),
+            ("a prompt below output", 40, below_output.as_bytes(), 11..12),
+            ("a mark on a space", 40, " \u{301}\r\n>".as_bytes(), 0..2),
+        ];
+        for (case, columns, bytes, rows) in cases {
+            assert_eq!(prompt_on_screen(columns, 16, bytes), rows, "{case:?}");
         }
-        assert_eq!(prompt_on_screen(8, 16, &bytes), 2..10);
-    }
-
-    #[test]
-    fn prompt_span_stops_at_a_blank_line_above_the_prompt() {
-        let bytes = b"hello\r\n\r\n$ ";
-        assert_eq!(prompt_on_screen(40, 16, bytes), 2..3);
     }
 
     /// The strip of a [`live_strip`] harness, with where it is drawn and how
@@ -3241,6 +3670,12 @@ END
                     let metrics = metrics(ui, strip.rect);
                     strip.cell = Vec2::new(metrics.cell_w, metrics.cell_h);
                     let palette = super::super::theme::DEFAULT_THEME.palette;
+                    // Not the developer's shell: zsh with no startup file
+                    // drops the first key typed before its prompt is up.
+                    if strip.terminal.is_none() {
+                        let shell = || Ok(plain_sh());
+                        strip.terminal = Some(begin_shell(ui.ctx(), &cwd, &metrics, shell));
+                    }
                     show(ui, &mut strip.terminal, &cwd, strip.view_id, &palette, true);
                 },
                 strip,
@@ -3308,18 +3743,19 @@ END
     /// that is not blank.
     #[cfg(unix)]
     fn sent_until(harness: &Harness<'_, Strip>, end: &str) -> String {
-        let started = Instant::now();
-        loop {
-            let text: String = {
+        let mut text = String::new();
+        // A bound for a hung shell, not a speed check: 500 looks 10 ms apart.
+        for _ in 0..500 {
+            text = {
                 let term = harness.state().session().term.lock();
                 term.grid().display_iter().map(|cell| cell.c).collect()
             };
             if let Some(at) = text.find(end) {
                 return text[..at].trim_start().to_owned();
             }
-            assert!(started.elapsed() < Duration::from_secs(5), "{text}");
             std::thread::sleep(Duration::from_millis(10));
         }
+        panic!("{end:?} never reached the screen:\n{text}");
     }
 
     /// The bytes `act` sends, as `cat -v` shows them, after the screen and
@@ -3354,13 +3790,19 @@ END
         &'a str,
     );
 
-    /// Runs `rows` on one shell.
+    /// Runs `rows` on one shell, then again with a second pass in every
+    /// frame, which must change nothing: it brings no events, and a paste
+    /// asked for in a frame is still awaited in the next.
     #[cfg(unix)]
     fn check_sent(rows: &[Row<'_>]) {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let mut harness = echo_strip(dir.path());
-        for (case, modes, act, expected) in rows {
-            assert_eq!(sent(&mut harness, modes, act), *expected, "{case}");
+        for twice in [false, true] {
+            harness.state_mut().twice = twice;
+            for (case, modes, act, expected) in rows {
+                let sent = sent(&mut harness, modes, act);
+                assert_eq!(sent, *expected, "{case:?}, two passes a frame: {twice}");
+            }
         }
     }
 
@@ -3369,6 +3811,35 @@ END
     fn frame(harness: &mut Harness<'_, Strip>, events: &[Event]) {
         harness.input_mut().events.extend_from_slice(events);
         harness.step();
+    }
+
+    /// The terminal takes what is typed, pasted, copied or cut, and leaves
+    /// every other event to the rest of the frame. A Cmd shortcut stays with
+    /// the app on macOS; elsewhere the command key is Ctrl, which the shell
+    /// gets.
+    #[test]
+    fn the_terminal_takes_what_is_typed_and_leaves_other_events() {
+        let mac = cfg!(target_os = "macos");
+        // As egui-winit reports the command key: Cmd on macOS, Ctrl elsewhere.
+        let command = if mac {
+            Modifiers::MAC_CMD | Modifiers::COMMAND
+        } else {
+            Modifiers::CTRL | Modifiers::COMMAND
+        };
+        // (case, event, taken)
+        let cases = [
+            ("text", Event::Text("a".to_owned()), true),
+            ("a paste", Event::Paste("x".to_owned()), true),
+            ("copy", Event::Copy, true),
+            ("cut", Event::Cut, true),
+            ("a key", key_event(Key::A, Modifiers::NONE, true), true),
+            ("the command key", key_event(Key::W, command, true), !mac),
+            ("a pointer move", Event::PointerMoved(Pos2::ZERO), false),
+            ("the window's focus", Event::WindowFocused(false), false),
+        ];
+        for (case, event, taken) in cases {
+            assert_eq!(consumes(&event), taken, "{case:?}");
+        }
     }
 
     fn key_event(key: Key, modifiers: Modifiers, pressed: bool) -> Event {
@@ -3432,7 +3903,7 @@ END
             frame(harness, &[held(NONE)]);
         };
         #[rustfmt::skip]
-        let rows: [Row; 15] = [
+        let rows: [Row; 16] = [
             ("paste", b"", &|h| frame(h, &[paste()]), "x"),
             ("bracketed paste", b"\x1b[?2004h", &|h| frame(h, &[paste()]), "^[[200~x^[[201~"),
             ("copy, nothing selected", b"", &|h| frame(h, &[Event::Copy]), if mac { "" } else { "^C" }),
@@ -3456,6 +3927,11 @@ END
             }, if mac { "^[[2;2~x" } else { "x" }),
             ("Ctrl+Shift+C", b"", &|h| copy_with(h, &[held(CTRL | SHIFT), down(Key::C, CTRL | SHIFT)]), if mac { "^C" } else { "" }),
             ("Ctrl+Insert", b"", &|h| copy_with(h, &[held(CTRL), down(Key::Insert, CTRL)]), if mac { "^[[2;5~" } else { "" }),
+            // With Alt it is a key for the shell, not a copy.
+            ("Ctrl+Alt+Shift+C", b"", &|h| {
+                frame(h, &[held(CTRL | ALT | SHIFT), down(Key::C, CTRL | ALT | SHIFT)]);
+                frame(h, &[held(NONE)]);
+            }, "^[^C"),
             // As in gnome-terminal, the selection stays after a copy.
             ("copy", b"", &|h| {
                 select_hello(h);
@@ -3864,6 +4340,15 @@ END
             let found = (hit.row, hit.col, hit.point, hit.side);
             assert_eq!(found, (row, col, point, side), "{x},{y}");
         }
+        // Painting agrees: the middle of a painted cell hits that cell, and a
+        // wide character covers two from the same corner.
+        for (col, row) in [(0, 0), (3, 2), (79, 23)] {
+            let cell = cell_rect(rect.min, &metrics, col, row, false);
+            let hit = hit_at(rect, cell.center(), &metrics, 0);
+            let wide = cell_rect(rect.min, &metrics, col, row, true);
+            let found = (hit.col, hit.row, wide.min, wide.width());
+            assert_eq!(found, (col, row, cell.min, 2.0 * cell.width()));
+        }
     }
 
     /// Colors the program did not set are this widget's. Programs such as vim
@@ -3933,66 +4418,135 @@ END
         }
     }
 
-    /// (case, bytes, painted texts, painted rectangles), with the cursor
-    /// hidden. Hidden text (SGR 8) paints nothing. Every underline and SGR 9
-    /// draw a line across each cell, a space too.
+    /// What `paint` draws in a cell besides its text.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Mark {
+        /// The whole cell: a background, the selection, the cursor's cell.
+        Fill,
+        /// A thin line along the bottom: an underline, an underline cursor.
+        Under,
+        /// A thin line through the middle: SGR 9.
+        Through,
+        /// A thin bar down the left side: a beam cursor.
+        Beam,
+    }
+
+    /// The mark `rect` makes in the cell of size `cell` that holds its
+    /// center, or `None` if it is none of them or leaves that cell.
+    fn mark(rect: Rect, cell: Vec2) -> Option<Mark> {
+        let corner = Pos2::new(
+            (rect.center().x / cell.x).floor() * cell.x,
+            (rect.center().y / cell.y).floor() * cell.y,
+        );
+        let cell = Rect::from_min_size(corner, cell);
+        if !cell.contains_rect(rect) || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return None;
+        }
+        let thin = rect.height() < cell.height() / 4.0;
+        let middle = cell.center().y;
+        let same = |a: f32, b: f32| (a - b).abs() < 0.01;
+        match (
+            same(rect.width(), cell.width()),
+            same(rect.height(), cell.height()),
+        ) {
+            (true, true) => Some(Mark::Fill),
+            (true, false) if thin && same(rect.max.y, cell.max.y) => Some(Mark::Under),
+            (true, false) if thin && rect.min.y < middle && middle < rect.max.y => {
+                Some(Mark::Through)
+            }
+            (false, true) if rect.width() < cell.width() / 2.0 && same(rect.min.x, cell.min.x) => {
+                Some(Mark::Beam)
+            }
+            _ => None,
+        }
+    }
+
+    /// (case, bytes, columns selected in the first row, painted texts, the
+    /// marks in painting order, the fill of the cursor's cell). `\x1b[?25l`
+    /// hides the cursor. Hidden text (SGR 8) paints nothing. Every underline
+    /// and SGR 9 draw a line across each cell, a space too. A block cursor
+    /// fills its cell with the text color; a beam or an underline cursor is
+    /// drawn over its cell filled with the background.
     #[test]
-    fn paint_draws_the_text_and_the_lines_of_visible_cells() {
+    fn paint_draws_the_text_and_each_fill_line_and_cursor_inside_its_cell() {
+        use std::ops::RangeInclusive;
+
+        use Mark::{Beam, Fill, Through, Under};
         use alacritty_terminal::vte::ansi::Processor;
 
         use crate::ui::terminal::{GridSize, term_config};
 
-        #[rustfmt::skip]
-        let cases: [(&str, &[u8], &[&str], usize); 8] = [
-            ("hidden", b"\x1b[8msecret\x1b[0m visible", &["v", "i", "s", "i", "b", "l", "e"], 0),
-            ("underlined", b"\x1b[4mab", &["a", "b"], 2),
-            ("double underline", b"\x1b[4:2mab", &["a", "b"], 2),
-            ("curly underline", b"\x1b[4:3mab", &["a", "b"], 2),
-            ("struck", b"\x1b[9mab", &["a", "b"], 2),
-            ("underlined and struck", b"\x1b[4;9mab", &["a", "b"], 4),
-            ("underlined space", b"\x1b[4m a", &["a"], 2),
-            ("hidden and underlined", b"\x1b[8;4mab", &[], 0),
-        ];
+        type Case<'a> = (
+            &'a str,
+            &'a [u8],
+            Option<RangeInclusive<usize>>,
+            &'a [&'a str],
+            &'a [Mark],
+            Option<Color32>,
+        );
         let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let (text_color, background) = (Some(palette.text), Some(palette.background));
+        #[rustfmt::skip]
+        let cases: [Case; 13] = [
+            ("hidden", b"\x1b[?25l\x1b[8msecret\x1b[0m visible", None, &["v", "i", "s", "i", "b", "l", "e"], &[], None),
+            ("underlined", b"\x1b[?25l\x1b[4mab", None, &["a", "b"], &[Under, Under], None),
+            ("double underline", b"\x1b[?25l\x1b[4:2mab", None, &["a", "b"], &[Under, Under], None),
+            ("curly underline", b"\x1b[?25l\x1b[4:3mab", None, &["a", "b"], &[Under, Under], None),
+            ("struck", b"\x1b[?25l\x1b[9mab", None, &["a", "b"], &[Through, Through], None),
+            ("underlined and struck", b"\x1b[?25l\x1b[4;9mab", None, &["a", "b"], &[Under, Through, Under, Through], None),
+            ("underlined space", b"\x1b[?25l\x1b[4m a", None, &["a"], &[Under, Under], None),
+            ("hidden and underlined", b"\x1b[?25l\x1b[8;4mab", None, &[], &[], None),
+            ("a colored background", b"\x1b[?25l\x1b[41ma", None, &["a"], &[Fill], None),
+            ("a selection", b"\x1b[?25lab", Some(0..=1), &["a", "b"], &[Fill, Fill], None),
+            ("a block cursor", b"ab", None, &["a", "b"], &[Fill], text_color),
+            ("a beam cursor", b"\x1b[5 qab", None, &["a", "b"], &[Fill, Beam], background),
+            ("an underline cursor", b"\x1b[3 qab", None, &["a", "b"], &[Fill, Under], background),
+        ];
         let metrics = grid_metrics(20, 2, 8.0, 16.0);
-        for (case, bytes, texts, rects) in cases {
+        let cell = Vec2::new(metrics.cell_w, metrics.cell_h);
+        for (case, bytes, selected, texts, marks, cursor_fill) in cases {
             let grid = GridSize {
                 columns: 20,
                 screen_lines: 2,
             };
             let listener = alacritty_terminal::event::VoidListener;
             let mut term = Term::new(term_config(), &grid, listener);
-            <Processor>::new().advance(&mut term, &[b"\x1b[?25l", bytes].concat());
+            <Processor>::new().advance(&mut term, bytes);
+            if let Some(columns) = selected {
+                let at = |column| Point::new(alacritty_terminal::index::Line(0), Column(column));
+                let mut selection =
+                    Selection::new(SelectionType::Simple, at(*columns.start()), Side::Left);
+                selection.update(at(*columns.end()), Side::Right);
+                term.selection = Some(selection);
+            }
             let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
                 paint(ui.painter(), &term, Pos2::ZERO, &metrics, &palette);
             });
             output.textures_delta.clear();
+            let at = term.renderable_content().cursor.point;
+            let line = usize::try_from(at.line.0).expect("the cursor is on the screen");
+            let cursor_cell = cell_rect(Pos2::ZERO, &metrics, at.column.0, line, false);
             let mut painted = Vec::new();
-            let mut lines = 0_usize;
+            let mut drawn = Vec::new();
+            let mut fill = None;
             for clipped in &output.shapes {
                 match &clipped.shape {
                     egui::Shape::Text(text) => painted.push(text.galley.text()),
-                    egui::Shape::Rect(_) => lines += 1,
+                    egui::Shape::Rect(rect) => {
+                        drawn.push(mark(rect.rect, cell));
+                        if rect.rect == cursor_cell {
+                            fill = fill.or(Some(rect.fill));
+                        }
+                    }
                     _ => {}
                 }
             }
-            assert_eq!((painted.as_slice(), lines), (texts, rects), "{case}");
-        }
-    }
-
-    /// (column, row, wide, cell) for 8x16 cells from (100, 50). A wide
-    /// character takes two columns.
-    #[test]
-    fn cells_are_laid_out_from_the_origin() {
-        let metrics = grid_metrics(80, 24, 8.0, 16.0);
-        for (col, row, wide, [left, top, right]) in [
-            (0, 0, false, [100.0, 50.0, 108.0]),
-            (3, 2, false, [124.0, 82.0, 132.0]),
-            (3, 2, true, [124.0, 82.0, 140.0]),
-        ] {
-            let cell = cell_rect(Pos2::new(100.0, 50.0), &metrics, col, row, wide);
-            let expected = Rect::from_x_y_ranges(left..=right, top..=top + 16.0);
-            assert_eq!(cell, expected, "{col},{row} wide {wide}");
+            let marks: Vec<_> = marks.iter().copied().map(Some).collect();
+            assert_eq!(
+                (painted.as_slice(), drawn, fill),
+                (texts, marks, cursor_fill),
+                "{case:?}"
+            );
         }
     }
 }

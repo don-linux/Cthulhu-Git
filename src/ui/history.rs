@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use cthulhu_git::git::{GraphBranch, GraphRow, Person};
+use cthulhu_git::git::{GraphBranch, GraphRow, MAX_TIPS, Person};
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -46,7 +46,7 @@ const CHIP_PAD: f32 = 5.0;
 /// fill; only the lane carries the traveling crest.
 const CHIP_LIT_BOOST: u8 = 40;
 /// Halo around a lit lane, measured from the stroke's center. On the narrowest
-/// lane the next stroke starts 5.5 points away, so this does not reach it.
+/// lane the next stroke starts 12.5 points away, so this does not reach it.
 const GLOW_RADIUS: f32 = 5.0;
 /// One crest travels this far down the branch. About sixteen rows, so a
 /// typical window shows a single crest.
@@ -76,7 +76,7 @@ const GLOW_CREST_FRONT: f32 = 18.0;
 /// clearly moving down the branch.
 const GLOW_CREST_TAIL: f32 = 46.0;
 /// How far the spark reaches from the stroke center. Short of the next lane,
-/// whose stroke starts 5.5 points away on the narrowest lane.
+/// whose stroke starts 12.5 points away on the narrowest lane.
 const GLOW_CREST_RADIUS: f32 = 4.0;
 /// Mix toward white at the spark's center. The stroke is already the lane
 /// color, so a same-color glow painted on top of it would not show.
@@ -236,9 +236,10 @@ pub struct HistoryOutput {
 
 /// Draws the history.
 ///
-/// When `loading` is set and there are no rows yet, the muted line says the
-/// history is still opening. A finished load with no commits keeps
-/// "No commits yet."
+/// With no rows, a muted line says why: "Opening history…" while `loading`,
+/// "The history could not be read." after its log failed, "No branches
+/// selected." when no branch with commits is checked and HEAD is not
+/// detached, and "No commits yet." otherwise.
 pub fn show(
     ui: &mut Ui,
     repo: &mut OpenedRepo,
@@ -247,9 +248,13 @@ pub fn show(
     avatars: &mut AvatarService,
     loading: bool,
 ) -> HistoryOutput {
-    // While this view's log is still running, an empty table is not "no commits".
+    // While this view's log is still running, or after it failed, an empty
+    // table is not "no commits". The banner says why; a later sync may clear
+    // it, and this line stays until a load succeeds.
     let empty = if loading {
         "Opening history…"
+    } else if repo.history_failure.is_some() {
+        "The history could not be read."
     } else {
         empty_history(&repo.branches, repo.detached_oid.is_some())
     };
@@ -277,12 +282,12 @@ pub fn show(
     );
     ui.add_space(6.0);
     if rows.is_empty() {
-        // The column between the sidebars can be narrower than these sentences.
-        // Wrap inside it; truncating would drop the line the loading state shows.
         ui.ctx()
             .data_mut(|data| data.remove::<String>(lit_branch_id(*view_id)));
         // A reload that has not landed yet keeps the commit the user chose.
         retain_selected(ui, *view_id, rows, loading);
+        // The column between the sidebars can be narrower than these sentences.
+        // Wrap inside it; truncating would drop the line the loading state shows.
         wrapped_line(ui, empty, palette.text_muted);
         return HistoryOutput {
             columns: None,
@@ -298,6 +303,16 @@ pub fn show(
         );
         ui.add_space(4.0);
     }
+    if graph.tips_left_out > 0 {
+        let left_out = graph.tips_left_out;
+        ui.label(
+            RichText::new(format!(
+                "The history follows {MAX_TIPS} branch tips; uncheck some to follow the other {left_out} checked branches."
+            ))
+            .color(palette.text_muted),
+        );
+        ui.add_space(4.0);
+    }
 
     let live_id = view_id.with("history-columns-live");
     let origin_id = view_id.with("history-origin-x");
@@ -305,8 +320,8 @@ pub fn show(
         .ctx()
         .data(|data| data.get_temp(live_id))
         .unwrap_or(saved);
-    let text_font = scaled(ui, TextStyle::Body);
-    let mono_font = scaled(ui, TextStyle::Monospace);
+    let text_font = scaled(ui, &TextStyle::Body);
+    let mono_font = scaled(ui, &TextStyle::Monospace);
     let hash_width = ui
         .painter()
         .layout_no_wrap(
@@ -381,6 +396,7 @@ pub fn show(
                 time,
                 selected,
                 reveal_detail: false,
+                focused: None,
             };
             // Where the rows were placed this frame. The scroll area's returned
             // offset already includes this frame's wheel and scrollbar input,
@@ -401,6 +417,9 @@ pub fn show(
                     for (offset, row) in rows[range].iter().enumerate() {
                         history_row(ui, row, &layout, row_height, start + offset, &mut cells);
                     }
+                    if let Some(cell) = cells.focused.take() {
+                        walk_rows(ui, rows, start, row_height, &cell, &mut cells);
+                    }
                 });
             ui.ctx()
                 .data_mut(|data| data.insert_temp(origin_id, origin_x));
@@ -410,8 +429,8 @@ pub fn show(
         .inner;
 
     // The crest moves every 16 ms. Ask only while one of its lanes was drawn
-    // and the window has the keyboard: a lit branch scrolled away, or the
-    // app in the background, used to repaint the whole UI forever.
+    // and the window has the keyboard, so a lit branch scrolled away, or the
+    // app in the background, does not repaint the whole UI forever.
     if lane_seen && ui.input(|input| input.focused) {
         ui.ctx().request_repaint_after(GLOW_FRAME);
     }
@@ -438,19 +457,18 @@ fn divider_id(view_id: Id, index: usize) -> Id {
 }
 
 /// The share to store for a column dragged to `wanted` points. A column
-/// pushed against its minimum stores that minimum's share, so the saved
-/// width matches the one on screen. When the panel is narrower than the
-/// minimum, that share would be the whole panel or more; the smallest share
-/// is stored instead, so a wider window later does not hand the column most
-/// of the panel. The minimum holds it either way.
+/// pushed against its minimum stores the smallest share: its minimum holds
+/// it on screen, and it stays there when the window grows. Storing the
+/// minimum's share of a narrow panel would make it grow with the window,
+/// up to most of a wide one.
 fn share_for(wanted: f32, min: f32, panel: f32) -> u16 {
-    if wanted <= min + 0.5 && panel > 0.0 && min / panel * 1000.0 > 1000.0 {
+    if wanted <= min + 0.5 {
         return *HistoryColumns::RANGE.start();
     }
     per_mille_for(wanted, panel)
 }
 
-fn scaled(ui: &Ui, style: TextStyle) -> FontId {
+fn scaled(ui: &Ui, style: &TextStyle) -> FontId {
     let mut font = style.resolve(ui.style());
     font.size *= TEXT_SCALE;
     font
@@ -519,10 +537,7 @@ fn header(
         let width = layout.width[index];
         let title = Rect::from_min_max(
             Pos2::new(left + CELL_PAD, rect.top()),
-            Pos2::new(
-                (left + width - CELL_PAD).max(left + CELL_PAD),
-                rect.bottom(),
-            ),
+            Pos2::new(left + width - CELL_PAD, rect.bottom()),
         );
         if title.right() > rect.left() && title.left() < rect.right() {
             ui.scope_builder(
@@ -552,14 +567,19 @@ fn header(
         } else {
             x
         };
-        // Registered even when scrolled out of view: a drag that leaves the
-        // header must still see its release.
         let grab = Rect::from_center_size(
             Pos2::new(grab_x, rect.center().y),
             Vec2::new(DIVIDER_GRAB, rect.height()),
         );
+        let id = divider_id(view_id, index);
+        // Out of view, a handle is registered only while it is dragged: the
+        // drag must still see its release, and Tab must not land on a handle
+        // nobody can see.
+        if !grab.intersects(rect) && !ui.ctx().is_being_dragged(id) {
+            continue;
+        }
         let response = ui
-            .interact(grab, divider_id(view_id, index), Sense::click_and_drag())
+            .interact(grab, id, Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::ResizeColumn);
         response.widget_info(|| {
             WidgetInfo::labeled(
@@ -599,7 +619,17 @@ struct RowContext<'a> {
     selected: Option<String>,
     /// Set when this frame chooses a commit that was not already chosen.
     reveal_detail: bool,
+    /// The hash or message cell that has the keyboard focus, once drawn.
+    focused: Option<FocusedCell>,
 }
+
+struct FocusedCell {
+    index: usize,
+    sensor: &'static str,
+    row: Rect,
+}
+
+const ROW_SENSORS: [&str; 2] = ["pick-hash", "pick-message"];
 
 /// Branch whose lane is lit. The name is what the tag toggles; the color is
 /// the lane strokes the crest travels along.
@@ -608,14 +638,12 @@ struct LitBranch {
     color: usize,
 }
 
-/// `cell` without its padding: where the content and the title start.
+/// `cell` without its padding: where the content and the title start. No
+/// column is narrower than both paddings.
 fn content(cell: Rect) -> Rect {
     Rect::from_min_max(
         Pos2::new(cell.left() + CELL_PAD, cell.top()),
-        Pos2::new(
-            (cell.right() - CELL_PAD).max(cell.left() + CELL_PAD),
-            cell.bottom(),
-        ),
+        Pos2::new(cell.right() - CELL_PAD, cell.bottom()),
     )
 }
 
@@ -631,7 +659,7 @@ fn history_row(
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let row_id = ui.scope_id().with(("history-row", row.oid.as_str()));
+    let row_id = row_id(ui, &row.oid);
     let palette = cx.palette;
     // The pointer, not a hover widget: the hash and message click sensors sit
     // on top of the row and must not take this highlight away.
@@ -717,6 +745,7 @@ fn history_row(
     // The card opens from Author only. A row is wide, and a card on every
     // column would follow the pointer across the whole commit. A click here
     // leaves the chosen commit and returns the sidebar to the latest one.
+    // It takes no focus: that would be one more Tab stop on every row.
     let author = ui.interact(
         layout.cell(rect, Column::Author),
         row_id.with("card"),
@@ -737,14 +766,15 @@ fn history_row(
         },
     );
 
-    // The accessible name stays on the painted glyphs. These sensors cover
-    // the whole column, padding included, and nothing outside it. A later
-    // click on the same commit changes nothing else. Only the hash column
-    // copies, and only on a double click.
+    // These sensors cover the whole column, padding included, and nothing
+    // outside it, and take their name from the painted text. A later click
+    // on the same commit changes nothing else. Only the hash column copies,
+    // and only on a double click.
     if click_commit(
         ui,
         layout.cell(rect, Column::Hash),
         row_id.with("pick-hash"),
+        row_id.with("hash"),
         &row.oid,
         cx.view_id,
         true,
@@ -752,12 +782,94 @@ fn history_row(
         ui,
         layout.cell(rect, Column::Message),
         row_id.with("pick-message"),
+        row_id.with("message"),
         &row.oid,
         cx.view_id,
         false,
     ) {
         cx.reveal_detail = true;
     }
+
+    let target_id = focus_target_id(cx.view_id);
+    if let Some((oid, sensor)) = ui
+        .ctx()
+        .data(|data| data.get_temp::<FocusTarget>(target_id))
+        && oid == row.oid
+    {
+        ui.memory_mut(|memory| memory.request_focus(row_id.with(sensor)));
+        ui.ctx()
+            .data_mut(|data| data.remove::<FocusTarget>(target_id));
+    }
+    let focused = ui.memory(egui::Memory::focused);
+    if let Some(sensor) = ROW_SENSORS
+        .into_iter()
+        .find(|sensor| focused == Some(row_id.with(*sensor)))
+    {
+        cx.focused = Some(FocusedCell {
+            index: row_index,
+            sensor,
+            row: rect,
+        });
+    }
+}
+
+/// A cell that Up or Down moved to: the commit and its sensor. It takes the
+/// focus when its row is drawn, on the next frame: egui drops the focus of a
+/// widget missing from a frame.
+type FocusTarget = (String, &'static str);
+
+fn focus_target_id(view_id: Id) -> Id {
+    view_id.with("history-focus-target")
+}
+
+/// Rings the focused row, and moves the selection and the focus with Up and
+/// Down. `start` is the index of the first row drawn in `ui`.
+fn walk_rows(
+    ui: &mut Ui,
+    rows: &[GraphRow],
+    start: usize,
+    row_height: f32,
+    cell: &FocusedCell,
+    cx: &mut RowContext<'_>,
+) {
+    // egui paints a focused widget with this stroke; a row sensor is not an
+    // egui widget and would otherwise show nothing.
+    ui.painter().rect_stroke(
+        cell.row.intersect(ui.clip_rect()),
+        0.0,
+        ui.visuals().widgets.active.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let by = ui.input_mut(|input| {
+        let down = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+        let up = input.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+        down.cast_signed() - up.cast_signed()
+    });
+    if by == 0 {
+        return;
+    }
+    // egui would also move the focus to whatever widget sits above or below.
+    ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+    let target = cell.index.saturating_add_signed(by).min(rows.len() - 1);
+    let oid = rows[target].oid.as_str();
+    // The list jumps to the row: an animation would trail behind a held key.
+    let top = ui.max_rect().top() + (target as f32 - start as f32) * row_height;
+    ui.scroll_to_rect_animation(
+        Rect::from_x_y_ranges(ui.clip_rect().x_range(), top..=top + row_height),
+        None,
+        egui::style::ScrollAnimation::none(),
+    );
+    ui.ctx().data_mut(|data| {
+        data.insert_temp::<FocusTarget>(focus_target_id(cx.view_id), (oid.to_owned(), cell.sensor));
+    });
+    ui.ctx().request_repaint();
+    if remember_choice(ui, selected_commit_id(cx.view_id), oid) {
+        cx.reveal_detail = true;
+    }
+}
+
+fn row_id(ui: &Ui, oid: &str) -> Id {
+    ui.scope_id().with(("history-row", oid))
 }
 
 /// One line, ellipsized to `max_width`.
@@ -850,18 +962,24 @@ fn author_cell(
     let mut text_left = center_x(shown - 1) + AVATAR / 2.0 + 6.0;
     let hidden = people.len() - shown;
     if hidden > 0 {
+        // The muted color is too faint on the selection fill.
+        let color = if cx.selected.as_deref() == Some(row.oid.as_str()) {
+            cx.palette.text
+        } else {
+            cx.palette.text_muted
+        };
         let more = elided(
             ui,
             &format!("+{hidden}"),
             cx.text_font.clone(),
-            cx.palette.text_muted,
+            color,
             f32::INFINITY,
         );
         let width = more.size().x;
         painter.galley(
             Pos2::new(text_left, center_y - more.size().y / 2.0),
             more,
-            cx.palette.text_muted,
+            color,
         );
         text_left += width + 6.0;
     }
@@ -920,15 +1038,19 @@ fn paint_lanes(
         graph.center().y,
     );
     let outer = DOT_OUTER.min(lane_width / 2.0 - 1.0);
+    // At the narrowest lanes the dots shrink so neighbors do not touch.
+    let inner = DOT_INNER.min(outer - 1.5).max(1.0);
+    // The halo goes under the stroke and the dot. The spark goes after them,
+    // so it sits on the line the eye follows, and the halo underneath stays
+    // the steady glow.
+    let mut halo = Mesh::default();
+    let mut spark = Mesh::default();
     if let Some(glow) = glow {
         let color = palette.graph_color(glow.color);
-        let mut mesh = Mesh::default();
-        for trace in &row.traces {
-            if trace.color != glow.color {
-                continue;
-            }
+        for trace in row.traces.iter().filter(|trace| trace.color == glow.color) {
             let (start, end) = trace_ends(graph, trace.from_lane, trace.to_lane, dot, lane_width);
-            add_glow_segment(&mut mesh, start, end, color, glow);
+            add_glow_segment(&mut halo, start, end, color, glow);
+            add_crest_segment(&mut spark, start, end, color, glow);
         }
         if row.commit_color == glow.color {
             // The commit circle is opaque, so the aura is the band outside it.
@@ -937,7 +1059,7 @@ fn paint_lanes(
             let gap = lane_width / 2.0 - outer - 0.5;
             if gap >= 1.0 {
                 add_glow_disc(
-                    &mut mesh,
+                    &mut halo,
                     dot,
                     outer,
                     outer + GLOW_RADIUS.min(gap),
@@ -945,29 +1067,28 @@ fn paint_lanes(
                     glow_alpha(glow.time, glow.origin + dot.y),
                 );
             }
+            // The dot's spark stays inside the colored circle, so it does not
+            // reach the next lane.
+            let lobe = crest_lobe(glow.time, glow.origin + dot.y);
+            if lobe > 0.02 {
+                add_crest_disc(&mut spark, dot, inner, color, lobe);
+            }
         }
-        if !mesh.is_empty() {
-            painter.add(mesh);
-        }
+    }
+    if !halo.is_empty() {
+        painter.add(halo);
     }
     for trace in &row.traces {
         let (start, end) = trace_ends(graph, trace.from_lane, trace.to_lane, dot, lane_width);
-        if start.distance(end) < 0.5 {
-            continue;
-        }
         painter.line_segment(
             [start, end],
             Stroke::new(LANE_STROKE, palette.graph_color(trace.color)),
         );
     }
-    // At the narrowest lanes the dots shrink so neighbors do not touch.
-    let inner = DOT_INNER.min(outer - 1.5).max(1.0);
     painter.circle_filled(dot, outer, fill);
     painter.circle_filled(dot, inner, palette.graph_color(row.commit_color));
-    // After the stroke and the dot, so the spark sits on the line the eye
-    // follows. The halo underneath stays the steady glow.
-    if let Some(glow) = glow {
-        paint_crest(painter, graph, row, palette, lane_width, glow);
+    if !spark.is_empty() {
+        painter.add(spark);
     }
 }
 
@@ -1030,82 +1151,82 @@ fn glow_share(alpha: u8, share: f32) -> u8 {
     (f32::from(alpha) * share).round() as u8
 }
 
-/// A ribbon along `start`→`end`. Full alpha out to the stroke edge, since the
-/// stroke is painted on top of the center, then a falloff that clears before
-/// the next lane. Samples follow content Y, including on a diagonal.
-fn add_glow_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glow: LaneGlow) {
-    // Offset from the stroke center, and the share of this sample's alpha.
-    const STOPS: [(f32, f32); 6] = [
-        (-GLOW_RADIUS, 0.0),
-        (-GLOW_SHOULDER, GLOW_EDGE_SHARE),
-        (-LANE_STROKE / 2.0, 1.0),
-        (LANE_STROKE / 2.0, 1.0),
-        (GLOW_SHOULDER, GLOW_EDGE_SHARE),
-        (GLOW_RADIUS, 0.0),
-    ];
-    let delta = end - start;
-    let length = delta.length();
-    if length < 0.5 {
-        return;
-    }
-    let steps = (length / GLOW_SAMPLE).ceil().max(1.0) as usize;
-    let tangent = delta / length;
-    let normal = Vec2::new(-tangent.y, tangent.x);
-    let base = mesh.vertices.len() as u32;
-    let across = STOPS.len() as u32;
-    for step in 0..=steps {
-        let point = start + delta * (step as f32 / steps as f32);
-        let alpha = glow_alpha(glow.time, glow.origin + point.y);
-        for (offset, share) in STOPS {
-            mesh.colored_vertex(
-                point + normal * offset,
-                glow_color(color, glow_share(alpha, share)),
-            );
+/// Sample points every [`GLOW_SAMPLE`] along a stroke, so a light follows
+/// content Y, including on a diagonal.
+struct Ribbon {
+    start: Pos2,
+    delta: Vec2,
+    steps: usize,
+    normal: Vec2,
+}
+
+impl Ribbon {
+    /// Every trace reaches a row edge, so it is at least half a row long.
+    fn new(start: Pos2, end: Pos2) -> Self {
+        let delta = end - start;
+        let length = delta.length();
+        let tangent = delta / length;
+        Self {
+            start,
+            delta,
+            steps: (length / GLOW_SAMPLE).ceil().max(1.0) as usize,
+            normal: Vec2::new(-tangent.y, tangent.x),
         }
     }
-    for step in 0..steps as u32 {
-        let row = base + step * across;
-        let next = row + across;
-        for index in 0..across - 1 {
-            let left = row + index;
-            let right = left + 1;
-            let next_left = next + index;
-            let next_right = next_left + 1;
-            mesh.add_triangle(left, next_left, right);
-            mesh.add_triangle(right, next_left, next_right);
+
+    fn points(&self) -> impl Iterator<Item = Pos2> + '_ {
+        (0..=self.steps).map(|step| self.start + self.delta * (step as f32 / self.steps as f32))
+    }
+
+    /// One row of vertices per point, one at each stop, joined into
+    /// triangles. A stop is an offset from the stroke center and a share of
+    /// the point's `light`; `tint` turns the two into the vertex color.
+    fn add<T: Copy>(
+        &self,
+        mesh: &mut Mesh,
+        stops: &[(f32, f32)],
+        light: impl Fn(Pos2) -> T,
+        tint: impl Fn(T, f32) -> Color32,
+    ) {
+        let base = mesh.vertices.len() as u32;
+        let across = stops.len() as u32;
+        for point in self.points() {
+            let light = light(point);
+            for &(offset, share) in stops {
+                mesh.colored_vertex(point + self.normal * offset, tint(light, share));
+            }
+        }
+        for step in 0..self.steps as u32 {
+            let row = base + step * across;
+            let next = row + across;
+            for index in 0..across - 1 {
+                let left = row + index;
+                let right = left + 1;
+                let next_left = next + index;
+                let next_right = next_left + 1;
+                mesh.add_triangle(left, next_left, right);
+                mesh.add_triangle(right, next_left, next_right);
+            }
         }
     }
 }
 
-/// Ring outside the commit dot. `inner` is the opaque circle; `outer` is where
-/// the aura fades out. `peak` is the alpha at the circle's edge.
-fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: Color32, peak: u8) {
-    if outer < inner + 0.5 {
-        return;
-    }
-    const STEPS: usize = 16;
-    let mid_radius = (inner + outer) * 0.5;
-    let rings = [
-        (inner, peak),
-        (mid_radius, glow_share(peak, GLOW_EDGE_SHARE)),
-        (outer, 0),
-    ];
+/// Three rings of `steps` vertices around `center`, joined into two bands.
+/// A ring is a share of `radius` and its color.
+fn add_rings(mesh: &mut Mesh, center: Pos2, radius: f32, steps: usize, rings: [(f32, Color32); 3]) {
     let base = mesh.vertices.len() as u32;
-    for (radius, alpha) in rings {
-        for step in 0..STEPS {
-            let angle = step as f32 / STEPS as f32 * std::f32::consts::TAU;
+    for (scale, color) in rings {
+        for step in 0..steps {
+            let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
             let (sin, cos) = angle.sin_cos();
-            mesh.colored_vertex(
-                center + Vec2::new(cos, sin) * radius,
-                glow_color(color, alpha),
-            );
+            mesh.colored_vertex(center + Vec2::new(cos, sin) * radius * scale, color);
         }
     }
     for ring in 0..2 {
-        let inner_ring = base + ring * STEPS as u32;
-        let outer_ring = inner_ring + STEPS as u32;
-        for step in 0..STEPS {
-            let next = (step + 1) % STEPS;
+        let inner_ring = base + ring * steps as u32;
+        let outer_ring = inner_ring + steps as u32;
+        for step in 0..steps {
+            let next = (step + 1) % steps;
             let a = inner_ring + step as u32;
             let b = inner_ring + next as u32;
             let c = outer_ring + step as u32;
@@ -1116,40 +1237,48 @@ fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: C
     }
 }
 
-/// The spark on top of the stroke and the commit dot. The dot's light stays
-/// inside the colored circle, so it does not reach the next lane.
-fn paint_crest(
-    painter: &egui::Painter,
-    graph: Rect,
-    row: &GraphRow,
-    palette: &Palette,
-    lane_width: f32,
-    glow: LaneGlow,
-) {
-    let dot = Pos2::new(
-        lane_center(graph, row.commit_lane, lane_width),
-        graph.center().y,
+/// The halo along `start`→`end`. Full alpha out to the stroke edge, since the
+/// stroke is painted on top of the center, then a falloff that clears before
+/// the next lane.
+fn add_glow_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glow: LaneGlow) {
+    const STOPS: [(f32, f32); 6] = [
+        (-GLOW_RADIUS, 0.0),
+        (-GLOW_SHOULDER, GLOW_EDGE_SHARE),
+        (-LANE_STROKE / 2.0, 1.0),
+        (LANE_STROKE / 2.0, 1.0),
+        (GLOW_SHOULDER, GLOW_EDGE_SHARE),
+        (GLOW_RADIUS, 0.0),
+    ];
+    Ribbon::new(start, end).add(
+        mesh,
+        &STOPS,
+        |point| glow_alpha(glow.time, glow.origin + point.y),
+        |alpha, share| glow_color(color, glow_share(alpha, share)),
     );
-    let outer = DOT_OUTER.min(lane_width / 2.0 - 1.0);
-    let dot_radius = DOT_INNER.min(outer - 1.5).max(1.0);
-    let color = palette.graph_color(glow.color);
-    let mut mesh = Mesh::default();
-    for trace in &row.traces {
-        if trace.color != glow.color {
-            continue;
-        }
-        let (start, end) = trace_ends(graph, trace.from_lane, trace.to_lane, dot, lane_width);
-        add_crest_segment(&mut mesh, start, end, color, glow);
+}
+
+/// Ring outside the commit dot. `inner` is the opaque circle; `outer` is where
+/// the aura fades out. `peak` is the alpha at the circle's edge.
+fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: Color32, peak: u8) {
+    if outer < inner + 0.5 {
+        return;
     }
-    if row.commit_color == glow.color {
-        let lobe = crest_lobe(glow.time, glow.origin + dot.y);
-        if lobe > 0.02 {
-            add_crest_disc(&mut mesh, dot, dot_radius, color, lobe);
-        }
-    }
-    if !mesh.is_empty() {
-        painter.add(mesh);
-    }
+    let mid_radius = f32::midpoint(inner, outer);
+    // The radii are already in points, so they scale a unit radius.
+    add_rings(
+        mesh,
+        center,
+        1.0,
+        16,
+        [
+            (inner, glow_color(color, peak)),
+            (
+                mid_radius,
+                glow_color(color, glow_share(peak, GLOW_EDGE_SHARE)),
+            ),
+            (outer, glow_color(color, 0)),
+        ],
+    );
 }
 
 fn crest_color(lane: Color32, lobe: f32, share: f32) -> Color32 {
@@ -1169,9 +1298,8 @@ fn crest_color(lane: Color32, lobe: f32, share: f32) -> Color32 {
     )
 }
 
-/// A short light along `start`→`end`, sampled so it follows a diagonal.
+/// The spark along `start`→`end`, where it reaches this stroke.
 fn add_crest_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glow: LaneGlow) {
-    // Offset from the stroke center, and the share of this sample's alpha.
     const STOPS: [(f32, f32); 5] = [
         (-GLOW_CREST_RADIUS, 0.0),
         (-LANE_STROKE / 2.0, 0.7),
@@ -1179,74 +1307,20 @@ fn add_crest_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, gl
         (LANE_STROKE / 2.0, 0.7),
         (GLOW_CREST_RADIUS, 0.0),
     ];
-    let delta = end - start;
-    let length = delta.length();
-    if length < 0.5 {
-        return;
-    }
-    let steps = (length / GLOW_SAMPLE).ceil().max(1.0) as usize;
-    let tangent = delta / length;
-    let normal = Vec2::new(-tangent.y, tangent.x);
     let lobe_at = |point: Pos2| crest_lobe(glow.time, glow.origin + point.y);
-    let crosses = (0..=steps).any(|step| {
-        let point = start + delta * (step as f32 / steps as f32);
-        lobe_at(point) > 0.02
-    });
-    if !crosses {
-        return;
-    }
-    let base = mesh.vertices.len() as u32;
-    let across = STOPS.len() as u32;
-    for step in 0..=steps {
-        let point = start + delta * (step as f32 / steps as f32);
-        let lobe = lobe_at(point);
-        for (offset, share) in STOPS {
-            mesh.colored_vertex(point + normal * offset, crest_color(color, lobe, share));
-        }
-    }
-    for step in 0..steps as u32 {
-        let row = base + step * across;
-        let next = row + across;
-        for index in 0..across - 1 {
-            let left = row + index;
-            let right = left + 1;
-            let next_left = next + index;
-            let next_right = next_left + 1;
-            mesh.add_triangle(left, next_left, right);
-            mesh.add_triangle(right, next_left, next_right);
-        }
+    let ribbon = Ribbon::new(start, end);
+    if ribbon.points().any(|point| lobe_at(point) > 0.02) {
+        ribbon.add(mesh, &STOPS, lobe_at, |lobe, share| {
+            crest_color(color, lobe, share)
+        });
     }
 }
 
 /// Soft spot on the commit dot, fading at `radius`.
 fn add_crest_disc(mesh: &mut Mesh, center: Pos2, radius: f32, color: Color32, lobe: f32) {
-    if radius < 0.5 {
-        return;
-    }
-    const STEPS: usize = 12;
-    let rings = [(0.0, 1.0), (0.55, 0.45), (1.0, 0.0)];
-    let base = mesh.vertices.len() as u32;
-    for (scale, share) in rings {
-        let tint = crest_color(color, lobe, share);
-        for step in 0..STEPS {
-            let angle = step as f32 / STEPS as f32 * std::f32::consts::TAU;
-            let (sin, cos) = angle.sin_cos();
-            mesh.colored_vertex(center + Vec2::new(cos, sin) * radius * scale, tint);
-        }
-    }
-    for ring in 0..2 {
-        let inner_ring = base + ring * STEPS as u32;
-        let outer_ring = inner_ring + STEPS as u32;
-        for step in 0..STEPS {
-            let next = (step + 1) % STEPS;
-            let a = inner_ring + step as u32;
-            let b = inner_ring + next as u32;
-            let c = outer_ring + step as u32;
-            let d = outer_ring + next as u32;
-            mesh.add_triangle(a, c, b);
-            mesh.add_triangle(b, c, d);
-        }
-    }
+    let rings = [(0.0, 1.0), (0.55, 0.45), (1.0, 0.0)]
+        .map(|(scale, share)| (scale, crest_color(color, lobe, share)));
+    add_rings(mesh, center, radius, 12, rings);
 }
 
 fn lit_branch_id(view_id: Id) -> Id {
@@ -1262,18 +1336,18 @@ pub(super) fn selected_commit(ctx: &egui::Context, view_id: Id) -> Option<String
     ctx.data(|data| data.get_temp(selected_commit_id(view_id)))
 }
 
-/// Remembers `oid` when it is not already the chosen commit.
+/// Stores `choice` under `id` when it is not already the one stored.
 ///
 /// Returns whether the choice changed. A second click on the same commit
-/// does not.
-fn select_commit(ui: &Ui, view_id: Id, oid: &str) -> bool {
-    let id = selected_commit_id(view_id);
+/// or chip does not. This frame is already drawn, so a change asks for one
+/// more frame to show it.
+fn remember_choice(ui: &Ui, id: Id, choice: &str) -> bool {
     let current: Option<String> = ui.ctx().data(|data| data.get_temp(id));
-    if current.as_deref() == Some(oid) {
+    if current.as_deref() == Some(choice) {
         return false;
     }
     ui.ctx()
-        .data_mut(|data| data.insert_temp(id, oid.to_owned()));
+        .data_mut(|data| data.insert_temp(id, choice.to_owned()));
     ui.ctx().request_repaint();
     true
 }
@@ -1302,7 +1376,7 @@ fn retain_selected(ui: &Ui, view_id: Id, rows: &[GraphRow], loading: bool) {
     ui.ctx().request_repaint();
 }
 
-/// Click target for one hash or message cell.
+/// Click target for one hash or message cell. `text_id` is the cell's painted text.
 ///
 /// Returns whether this click chose a different commit. A repeat click on the
 /// chosen commit returns false, so the sidebar and the accent stay put.
@@ -1313,6 +1387,7 @@ fn click_commit(
     ui: &mut Ui,
     cell: Rect,
     id: Id,
+    text_id: Id,
     oid: &str,
     view_id: Id,
     copy_on_double_click: bool,
@@ -1320,8 +1395,11 @@ fn click_commit(
     if cell.width() <= 0.0 {
         return false;
     }
-    let response = ui
-        .interact(cell, id, Sense::click())
+    let response = ui.interact(cell, id, Sense::click());
+    // Tab reaches this sensor, so a screen reader needs a name: the cell's text.
+    response.widget_info(|| WidgetInfo::new(egui::Role::Cell));
+    let response = response
+        .labelled_by(text_id)
         .on_hover_cursor(CursorIcon::PointingHand);
     let response = if copy_on_double_click {
         response.on_hover_text("Double-click to copy the full hash")
@@ -1331,20 +1409,15 @@ fn click_commit(
     if copy_on_double_click && response.double_clicked() {
         widgets::copy_commit_hash(ui.ctx(), oid);
     }
-    response.clicked() && select_commit(ui, view_id, oid)
+    response.clicked() && remember_choice(ui, selected_commit_id(view_id), oid)
 }
 
 fn toggle_lit_branch(ui: &Ui, view_id: Id, name: &str) {
     let id = lit_branch_id(view_id);
-    let current: Option<String> = ui.ctx().data(|data| data.get_temp(id));
-    if current.as_deref() == Some(name) {
+    if !remember_choice(ui, id, name) {
         ui.ctx().data_mut(|data| data.remove::<String>(id));
-    } else {
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(id, name.to_owned()));
+        ui.ctx().request_repaint();
     }
-    // The lanes for this frame are already drawn. One more frame shows the change.
-    ui.ctx().request_repaint();
 }
 
 /// The stored name, when that branch is still on a row. A missing branch is forgotten.
@@ -1384,8 +1457,8 @@ struct BranchChip {
 }
 
 /// The label starts at the left of the branch column, under its title.
-/// Several tips on one commit show the first name and a `+N`; the hover card
-/// lists every name.
+/// Several tips on one commit show the first name and a `+N`; the author
+/// card and the tag's accessible name list every name.
 fn branch_chip(
     ui: &Ui,
     column: Rect,
@@ -1447,6 +1520,9 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         let painter = ui
             .painter()
             .with_clip_rect(chip.rect.intersect(ui.clip_rect()));
+        // Over the window background, not the row's fill: the name keeps its
+        // contrast on a selected or hovered row.
+        painter.rect_filled(chip.rect, 4.0, palette.background);
         painter.rect_filled(
             chip.rect,
             4.0,
@@ -1471,6 +1547,8 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         }
     }
     // Painted text is invisible to accesskit unless the widget carries it.
+    // A click lights the branch's lane and another puts it out, so a screen
+    // reader hears a toggle button and whether it is pressed.
     let response = ui
         .interact(
             chip.rect,
@@ -1482,7 +1560,8 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         toggle_lit_branch(ui, view_id, &chip.name);
         clear_selected_commit(ui, view_id);
     }
-    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, chip.names.as_str()));
+    response
+        .widget_info(|| WidgetInfo::selected(egui::Role::Button, true, lit, chip.names.as_str()));
 }
 
 fn chip_fill(palette: &Palette, color: usize, current: bool, lit: bool) -> Color32 {
@@ -1606,33 +1685,96 @@ mod tests {
         assert_eq!(per_mille_for(f32::NAN, 1000.0), 20);
     }
 
+    /// Where a message column dragged to `wanted` points on a `panel` ends
+    /// up, stored and then laid out on a 2000-point panel.
     #[test]
     fn a_column_dragged_to_its_minimum_stores_the_smallest_share() {
-        // A 260-point panel cannot hold the 280-point message minimum. Saving
-        // 280/260 as 1000 would make the column fill a wider window later.
-        assert_eq!(share_for(280.0, MESSAGE_MIN, 260.0), 20);
-        let later = layout_columns(
-            2000.0,
-            &HistoryColumns {
-                message: share_for(280.0, MESSAGE_MIN, 260.0),
+        // (case, wanted, panel, stored per-mille, width on a 2000 panel)
+        const CASES: [(&str, f32, f32, u16, f32); 6] = [
+            (
+                "pushed on a panel narrower than the minimum",
+                MESSAGE_MIN,
+                260.0,
+                20,
+                MESSAGE_MIN,
+            ),
+            (
+                "pushed on a panel just wider than the minimum",
+                MESSAGE_MIN,
+                281.0,
+                20,
+                MESSAGE_MIN,
+            ),
+            (
+                "pushed on a wide panel",
+                MESSAGE_MIN,
+                1660.0,
+                20,
+                MESSAGE_MIN,
+            ),
+            (
+                "within half a point of the minimum",
+                MESSAGE_MIN + 0.5,
+                1000.0,
+                20,
+                MESSAGE_MIN,
+            ),
+            (
+                "a point past the minimum",
+                MESSAGE_MIN + 1.0,
+                1000.0,
+                281,
+                562.0,
+            ),
+            ("well past the minimum", 600.0, 1000.0, 600, 1200.0),
+        ];
+        for (case, wanted, panel, stored, later) in CASES {
+            let share = share_for(wanted, MESSAGE_MIN, panel);
+            assert_eq!(share, stored, "{case:?}");
+            let columns = HistoryColumns {
+                message: share,
                 ..HistoryColumns::default()
-            },
-            mins(1),
-            1,
-        );
-        assert!((later.width[Column::Message.index()] - MESSAGE_MIN).abs() < 0.01);
-        assert_eq!(share_for(600.0, MESSAGE_MIN, 1000.0), 600);
-        // On a panel that fits the minimum, the saved share is the one on screen.
-        assert_eq!(share_for(MESSAGE_MIN, MESSAGE_MIN, 1660.0), 169);
+            };
+            let width = layout_columns(2000.0, &columns, mins(1), 1).width[Column::Message.index()];
+            assert!(
+                (width - later).abs() < 0.01,
+                "{case:?}: {width} on a 2000 panel"
+            );
+        }
     }
 
+    /// The crest keeps asking for frames while a row shows the lit branch,
+    /// by its own commit or by a line that crosses another commit's row.
     #[test]
-    fn titles_read_in_the_requested_order() {
-        let titles: Vec<_> = Column::ALL.iter().map(|column| column.title()).collect();
-        assert_eq!(
-            titles,
-            ["Branch", "Graph", "Commit Hash", "Commit Message", "Author"]
-        );
+    fn a_lit_branch_shows_on_a_row_by_its_dot_or_a_line() {
+        let line = |color| cthulhu_git::git::GraphTrace {
+            from_lane: Some(0),
+            to_lane: Some(0),
+            color,
+        };
+        let row = |commit_color, traces| GraphRow {
+            oid: "0".repeat(40),
+            summary: String::new(),
+            author: Person::new("Ada", "ada@example.invalid"),
+            co_authors: Vec::new(),
+            branches: Vec::new(),
+            commit_lane: 0,
+            commit_color,
+            traces,
+        };
+        let lit = 3;
+        let cases = [
+            ("a commit of the lit branch", row(lit, Vec::new()), true),
+            (
+                "a line of the lit branch past another commit",
+                row(0, vec![line(0), line(lit)]),
+                true,
+            ),
+            ("only other branches", row(0, vec![line(0), line(1)]), false),
+        ];
+        for (case, row, shows) in cases {
+            assert_eq!(row_shows_lit_lane(&row, lit), shows, "{case:?}");
+        }
     }
 
     #[test]
@@ -1682,9 +1824,10 @@ mod tests {
 
         assert_eq!(glow_alpha(0.0, 0.0), GLOW_ALPHA_PEAK);
         assert_eq!(glow_alpha(GLOW_PERIOD, GLOW_WAVELENGTH), GLOW_ALPHA_PEAK);
-        // Half a period moves the crest half a wavelength down the branch.
+        // A quarter period moves the crest a quarter wavelength down the
+        // branch. Half of each would read the same if it moved up.
         assert_eq!(
-            glow_alpha(GLOW_PERIOD / 2.0, GLOW_WAVELENGTH / 2.0),
+            glow_alpha(GLOW_PERIOD / 4.0, GLOW_WAVELENGTH / 4.0),
             GLOW_ALPHA_PEAK
         );
 
@@ -1700,6 +1843,12 @@ mod tests {
             dim < shoulder && shoulder < GLOW_ALPHA_PEAK,
             "the crest should fall off between the peak and the floor"
         );
+        // The band is the same on both sides of the crest.
+        assert_eq!(
+            glow_alpha(0.0, -GLOW_SIGMA),
+            shoulder,
+            "the halo behind the crest"
+        );
     }
 
     #[test]
@@ -1710,8 +1859,8 @@ mod tests {
             "half a wavelength should be dark"
         );
         assert!(
-            (crest_lobe(GLOW_PERIOD / 2.0, GLOW_WAVELENGTH / 2.0) - 1.0).abs() < 1.0e-5,
-            "after half a period the spark is half a wavelength further down"
+            (crest_lobe(GLOW_PERIOD / 4.0, GLOW_WAVELENGTH / 4.0) - 1.0).abs() < 1.0e-5,
+            "after a quarter period the spark is a quarter wavelength further down"
         );
         // The same distance behind the spark is brighter than ahead of it.
         let ahead = crest_lobe(0.0, 36.0);
@@ -1720,5 +1869,13 @@ mod tests {
             behind > ahead && ahead > 0.0,
             "the tail should outlast the front, ahead {ahead}, behind {behind}"
         );
+        // A quarter period later the spark has the same front and tail.
+        for offset in [36.0, -36.0] {
+            let moved = crest_lobe(GLOW_PERIOD / 4.0, GLOW_WAVELENGTH / 4.0 + offset);
+            assert!(
+                (moved - crest_lobe(0.0, offset)).abs() < 1.0e-5,
+                "{offset} from the spark after a quarter period: {moved}"
+            );
+        }
     }
 }

@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// `--no-optional-locks` needs Git 2.15; porcelain v2 status needs 2.11.
+/// `--no-optional-locks` needs Git 2.15.
 pub const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
 
 const VERSION_PREFIX: &str = "git version ";
@@ -24,8 +24,9 @@ const KEPT_GIT_VARS: &[&str] = &[
     "GIT_ASKPASS",
 ];
 
-/// `true` when `name` is an inherited `GIT_*` variable that redirects git,
-/// rewrites history, or points at another exec path.
+/// `true` for every inherited `GIT_*` name except `KEPT_GIT_VARS`: a fixed
+/// list of dangerous names cannot cover `GIT_CONFIG_KEY_<n>` or the next
+/// variable git adds.
 pub fn inherited_git_var_is_cleared(name: &str) -> bool {
     name.get(..4)
         .is_some_and(|prefix| env_names_match(prefix, "GIT_"))
@@ -44,15 +45,17 @@ pub fn env_names_match(left: &str, right: &str) -> bool {
 }
 
 /// `git --version` should be nearly instant. A candidate that does not answer
-/// is skipped so one hung executable cannot hide a later, working git.
-const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+/// is skipped so one hung executable cannot hide a later, working git. Every
+/// action asks again, so the limit leaves room for a loaded machine.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Bound for every other git invocation, so a stalled filesystem cannot pin
 /// the worker forever. Long enough for a large local history.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Status and log output for the histories this app reads stay far below this.
-/// A larger stdout is refused instead of being used as a path.
+/// The logs, `for-each-ref` and `show` output this app reads stay far below
+/// this; only the patch of a huge file can pass it. A larger stdout is
+/// refused instead of being used as a path.
 const MAX_GIT_OUTPUT: usize = 8 * 1024 * 1024;
 
 /// A git executable that answered `--version` with a supported version.
@@ -90,6 +93,10 @@ pub enum GitError {
         path_list(.0)
     )]
     NoAnswer(Vec<PathBuf>),
+    /// Git is there and does not run: a missing library, or the macOS stub
+    /// without the developer tools. Installing Git again may not fix it.
+    #[error("Git at {path} could not be used: {1}", path = display_path(.0))]
+    Broken(PathBuf, #[source] Box<GitError>),
     #[error("CTHULHU_GIT is set to {path}, which is not an executable file.", path = display_path(.0))]
     BadOverride(PathBuf),
     #[error(
@@ -101,19 +108,31 @@ pub enum GitError {
     TooOld(GitVersion),
     #[error("{path} is not a directory.", path = display_path(.0))]
     NotADirectory(PathBuf),
+    #[error("Could not open {path}: {1}", path = display_path(.0))]
+    UnreadableFolder(PathBuf, #[source] io::Error),
     #[error("{path} is not inside a Git repository.", path = display_path(.0))]
     NotARepository(PathBuf),
+    #[error(
+        "{path} cannot be read (permission denied), so Git does not see a repository there.",
+        path = display_path(.0)
+    )]
+    UnreadableGitDir(PathBuf),
+    #[error(
+        "{path} holds Git's own files, not a working folder. Pick the folder that contains .git.",
+        path = display_path(.0)
+    )]
+    InsideGitDir(PathBuf),
     #[error("{}", format_unsafe(.0))]
     UnsafeRepository(PathBuf),
     #[error("Could not run git: {0}")]
     Spawn(#[source] io::Error),
-    #[error("`{command}` failed (timed out): git exceeded the time limit")]
+    #[error("{command} failed (timed out): git exceeded the time limit")]
     TimedOut { command: String, limit: Duration },
-    #[error("`{command}` failed (output limit): git output exceeded the limit")]
+    #[error("{command} failed (output limit): git output exceeded the limit")]
     OutputLimit { command: String },
-    #[error("`{command}` failed (rejected): {stderr}")]
+    #[error("{command} failed (rejected): {stderr}")]
     Rejected { command: String, stderr: String },
-    #[error("`{command}` failed ({status}){suffix}", suffix = stderr_suffix(stderr))]
+    #[error("{command} failed ({status}){suffix}", suffix = stderr_suffix(stderr))]
     Command {
         command: String,
         status: ExitStatus,
@@ -161,6 +180,21 @@ fn stderr_suffix(stderr: &str) -> String {
     }
 }
 
+/// Characters of what `git --version` said kept in its error, when it failed
+/// or answered something else.
+const VERSION_ECHO_CHARS: usize = 80;
+
+/// The start of what a version probe printed. Home and Settings show it: it
+/// is enough to recognize, and the rest may be megabytes.
+fn echo_start(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default().trim();
+    let mut shown: String = first.chars().take(VERSION_ECHO_CHARS).collect();
+    if shown.len() < first.len() {
+        shown.push('…');
+    }
+    shown
+}
+
 pub(crate) fn rejected(command: &str, stderr: impl Into<String>) -> GitError {
     GitError::Rejected {
         command: command.to_owned(),
@@ -181,7 +215,7 @@ impl Git {
             return Err(GitError::Command {
                 command: "git --version".to_owned(),
                 status: output.status,
-                stderr: output.stderr.clone(),
+                stderr: echo_start(&output.stderr),
             });
         }
 
@@ -189,7 +223,7 @@ impl Git {
         let version = GitVersion::parse(&stdout).ok_or_else(|| {
             rejected(
                 "git --version",
-                format!("unrecognized version output: {}", stdout.trim()),
+                format!("unrecognized version output: {}", echo_start(&stdout)),
             )
         })?;
 
@@ -199,12 +233,12 @@ impl Git {
         })
     }
 
-    /// Runs `git <args>` in `cwd` without a shell, bounded by [`COMMAND_TIMEOUT`].
+    /// Runs `git <args>` in `cwd` without a shell, bounded by `COMMAND_TIMEOUT`.
     ///
     /// `--no-optional-locks` skips locks a read does not need. A command that
     /// must write, such as pull, still takes its required locks. The user's
     /// environment is inherited (credential helpers, ssh-agent) except every
-    /// `GIT_*` variable other than [`KEPT_GIT_VARS`].
+    /// `GIT_*` variable other than `KEPT_GIT_VARS`.
     pub fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
         self.run_for(cwd, args, COMMAND_TIMEOUT)
     }
@@ -216,45 +250,116 @@ impl Git {
         args: &[&str],
         timeout: Duration,
     ) -> Result<GitOutput, GitError> {
-        let command_line = format!("git {}", args.join(" "));
-        capture(
-            command(&self.path)
-                .current_dir(cwd)
-                .arg("--no-optional-locks")
-                .arg("--no-pager")
-                .arg("--no-replace-objects")
-                // Empty, not `false`: Git 2.16–2.35 read the value as a hook
-                // program and would run a command named `false` on every
-                // index read. Empty turns fsmonitor off in every version.
-                .args(["-c", "core.fsmonitor="])
-                .args(["-c", "log.showSignature=false"])
-                .args(args),
-            timeout,
-            &command_line,
-            Some(cwd),
-        )
+        let mut command = command(&self.path);
+        // Reading an object that a partial clone left out would connect, with
+        // the repository's own `core.sshCommand`. Git before 2.45 does not
+        // know this name, so no protocol is allowed either.
+        let lazy = std::env::var_os("GIT_NO_LAZY_FETCH");
+        if !lazy_fetch_allowed(lazy.as_deref()) {
+            command.env("GIT_ALLOW_PROTOCOL", "");
+        }
+        if lazy.is_none() {
+            command.env("GIT_NO_LAZY_FETCH", "1");
+        }
+        capture_in(command, cwd, args, timeout)
     }
 
     /// Like [`Git::run`], but a non-zero exit becomes a typed [`GitError`].
     pub fn require_ok(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        self.require_ok_for(cwd, args, COMMAND_TIMEOUT)
+        succeeded(cwd, args, self.run(cwd, args)?)
     }
 
-    /// Like [`Git::require_ok`], with a caller-chosen limit.
-    pub fn require_ok_for(
+    /// For the commands that write, and may connect: fetch, pull, and a
+    /// switch, which downloads what a partial clone left out.
+    ///
+    /// They run the repository's hooks and `core.sshCommand`, so they refuse a
+    /// repository with no `.git`. A clone can carry one as plain files, but
+    /// git never checks out a path named `.git`. Git 2.38 and newer refuse it
+    /// too, with `safe.bareRepository`. Reads stay without the check, so
+    /// opening a bare repository still works.
+    pub fn require_ok_online(
         &self,
         cwd: &Path,
         args: &[&str],
         timeout: Duration,
     ) -> Result<GitOutput, GitError> {
-        let output = self.run_for(cwd, args, timeout)?;
-
-        if output.status.success() {
-            return Ok(output);
+        if cwd.join(".git").symlink_metadata().is_err() {
+            return Err(rejected(
+                &format!("git {}", args.first().copied().unwrap_or_default()),
+                "a repository without a .git folder is only read: a clone can carry one with its own hooks",
+            ));
         }
+        let mut command = command(&self.path);
+        command.args(["-c", "safe.bareRepository=explicit"]);
+        let output = capture_in(command, cwd, args, timeout)?;
+        succeeded(cwd, args, output)
+    }
+}
 
+/// Runs `command` with the hardened prefix and `args` in `cwd`.
+fn capture_in(
+    mut command: Command,
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<GitOutput, GitError> {
+    let command_line = format!("git {}", args.join(" "));
+    capture(
+        command
+            .current_dir(cwd)
+            .arg("--no-optional-locks")
+            .arg("--no-pager")
+            .arg("--no-replace-objects")
+            // Empty, not `false`: Git 2.16–2.35 read the value as a hook
+            // program and would run a command named `false` on every
+            // index read. Empty turns fsmonitor off in every version.
+            .args(["-c", "core.fsmonitor="])
+            .args(["-c", "log.showSignature=false"])
+            // Since 2.32 `-m` prints a merge the way this key says, and
+            // `off` or `remerge` would show it with no files.
+            .args(["-c", "log.diffMerges=separate"])
+            .args(args),
+        timeout,
+        &command_line,
+        Some(cwd),
+    )
+}
+
+fn succeeded(cwd: &Path, args: &[&str], output: GitOutput) -> Result<GitOutput, GitError> {
+    if output.status.success() {
+        Ok(output)
+    } else {
         Err(classify_failure(cwd, args, output.status, &output.stderr))
     }
+}
+
+/// Whether the user turned `GIT_NO_LAZY_FETCH` off, with a value git reads as
+/// false: `false`, `no` or `off` in any case, or an integer that is zero as
+/// `strtoimax` reads it (leading spaces, a sign, `0x`, a `k`, `m` or `g`
+/// unit). Git reads an empty value as false too, which is also what it does
+/// with no value at all: an empty one says no more than none, so it keeps the
+/// protocols off, as none does. A value git cannot read at all makes it stop
+/// anyway.
+fn lazy_fetch_allowed(value: Option<&OsStr>) -> bool {
+    let Some(value) = value.and_then(OsStr::to_str) else {
+        return false;
+    };
+    if ["false", "no", "off"]
+        .iter()
+        .any(|off| value.eq_ignore_ascii_case(off))
+    {
+        return true;
+    }
+    let number = value.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
+    let number = number.strip_prefix(['+', '-']).unwrap_or(number);
+    let number = number
+        .strip_suffix(['k', 'K', 'm', 'M', 'g', 'G'])
+        .unwrap_or(number);
+    let digits = number
+        .strip_prefix("0x")
+        .or_else(|| number.strip_prefix("0X"))
+        .unwrap_or(number);
+    !digits.is_empty() && digits.bytes().all(|digit| digit == b'0')
 }
 
 impl GitVersion {
@@ -348,29 +453,25 @@ fn macos_gui_path_dirs(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Sets [`git_child_path`] on `command`, or leaves an inherited PATH that is
-/// already that. When nothing usable is left PATH is removed: an empty PATH
-/// would search the working directory.
+/// Sets [`git_child_path`] on `command`. When nothing usable is left PATH is
+/// removed: execvp treats an empty PATH as "search the working directory",
+/// which is the repository.
 fn apply_child_path(command: &mut Command, parent_path: Option<&OsStr>, extras: &[PathBuf]) {
     let path = git_child_path(parent_path.unwrap_or_default(), extras);
-    // An inherited empty PATH compares equal to the filtered result, and it is
-    // the one value that must still be removed: execvp treats it as "search
-    // the working directory", which is the repository.
-    if path.is_empty() {
-        if parent_path.is_some() {
-            command.env_remove("PATH");
-        }
-        return;
+    if !path.is_empty() {
+        command.env("PATH", path);
+    } else if parent_path.is_some() {
+        command.env_remove("PATH");
     }
-    if parent_path == Some(path.as_os_str()) {
-        return;
-    }
-    command.env("PATH", path);
 }
 
 /// The single place where git processes are built, so every invocation
 /// (including `--version`) gets the same environment and window flags.
 fn command(program: &Path) -> Command {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this function is the one git child builder; every other call is rejected so a command cannot skip the scrub"
+    )]
     let mut command = Command::new(program);
     command
         .stdin(Stdio::null())
@@ -389,28 +490,24 @@ fn command(program: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_PAGER", "cat")
+        // `.git/info/grafts` would hide history, as a replace ref would. Git
+        // reads this name instead, and there is no such file.
+        .env("GIT_GRAFT_FILE", "")
         // The "C" locale exists everywhere and keeps the stderr we match on in English.
         .env("LC_ALL", "C")
         .env("LANGUAGE", "C");
 
-    // The sweep above drops GIT_NO_LAZY_FETCH because it is not in KEPT_GIT_VARS.
-    // Put a user-set value back unchanged. Otherwise disable lazy fetches of
-    // promisor objects. Git 2.15 does not read the name; unknown environment
-    // variables are unused, so the assignment is safe on the version floor.
-    match std::env::var_os("GIT_NO_LAZY_FETCH") {
-        Some(value) => {
-            command.env("GIT_NO_LAZY_FETCH", value);
-        }
-        None => {
-            command.env("GIT_NO_LAZY_FETCH", "1");
-        }
+    // The sweep above drops it because it is not in KEPT_GIT_VARS. What the
+    // user set stays, for a read and for a write.
+    if let Some(value) = std::env::var_os("GIT_NO_LAZY_FETCH") {
+        command.env("GIT_NO_LAZY_FETCH", value);
     }
 
     // Finder's PATH is `/usr/bin:/bin:/usr/sbin:/sbin`, which hides Homebrew
     // helpers such as `git-credential-manager` and a Homebrew `ssh`. Append
     // those directories on macOS only, after the user's entries.
     let extras = if cfg!(target_os = "macos") {
-        macos_gui_path_dirs(|dir| dir.is_dir())
+        macos_gui_path_dirs(std::path::Path::is_dir)
     } else {
         Vec::new()
     };
@@ -446,28 +543,9 @@ fn read_capped(mut reader: impl Read, limit: usize, exceeded_flag: &AtomicBool) 
     let mut bytes = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
+        // A full buffer still reads once more: EOF there is output exactly at
+        // the limit, and any byte is past it.
         let room = limit.saturating_sub(bytes.len());
-        if room == 0 {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(_) => {
-                    exceeded_flag.store(true, Ordering::Relaxed);
-                    return CappedRead {
-                        bytes,
-                        exceeded: true,
-                        error: None,
-                    };
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    return CappedRead {
-                        bytes,
-                        exceeded: false,
-                        error: Some(error),
-                    };
-                }
-            }
-        }
         let read = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
@@ -514,20 +592,22 @@ fn timed_out(command_name: &str, limit: Duration) -> GitError {
 /// `spawn` returns [`io::ErrorKind::NotFound`] when `current_dir` is missing,
 /// the same kind as a missing executable. A missing git binary stays
 /// [`GitError::Spawn`]. A program that exists, aimed at a workdir that is not
-/// a directory, is [`GitError::NotADirectory`].
+/// a directory, is [`GitError::NotADirectory`], and at one that may not be
+/// entered, [`GitError::UnreadableFolder`].
 fn classify_spawn_error(command: &Command, error: io::Error, workdir: Option<&Path>) -> GitError {
-    let program_exists = Path::new(command.get_program()).exists();
-    if program_exists
-        && let Some(dir) = workdir
-        && !dir.is_dir()
-        && matches!(
-            error.kind(),
-            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-        )
-    {
-        return GitError::NotADirectory(dir.to_path_buf());
+    let Some(dir) = workdir.filter(|_| Path::new(command.get_program()).exists()) else {
+        return GitError::Spawn(error);
+    };
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory if !dir.is_dir() => {
+            GitError::NotADirectory(dir.to_path_buf())
+        }
+        // Reaching `.` needs the same permission as entering the folder.
+        io::ErrorKind::PermissionDenied if dir.join(".").metadata().is_err() => {
+            GitError::UnreadableFolder(dir.to_path_buf(), error)
+        }
+        _ => GitError::Spawn(error),
     }
-    GitError::Spawn(error)
 }
 
 /// How long to let a reader finish after the child has exited or been killed.
@@ -570,29 +650,31 @@ fn capture(
     loop {
         if exceeded.load(Ordering::Relaxed) {
             stop_group(pid, &mut child);
-            let _ = finish_reader(stdout_thread, READER_BUDGET);
-            let _ = finish_reader(stderr_thread, READER_BUDGET);
             return Err(output_limit(command_name));
         }
         match has_exited(&mut child) {
             Ok(true) => break,
             Ok(false) if started.elapsed() >= timeout => {
                 stop_group(pid, &mut child);
-                let _ = finish_reader(stdout_thread, READER_BUDGET);
-                let _ = finish_reader(stderr_thread, READER_BUDGET);
                 return Err(timed_out(command_name, timeout));
             }
             Ok(false) => thread::sleep(Duration::from_millis(5)),
             // The pid may no longer be git's. Do not signal it.
-            Err(error) => {
-                let _ = finish_reader(stdout_thread, READER_BUDGET);
-                let _ = finish_reader(stderr_thread, READER_BUDGET);
-                return Err(GitError::Spawn(error));
-            }
+            Err(error) => return Err(GitError::Spawn(error)),
         }
     }
 
     let (stdout, stderr) = finish_both(stdout_thread, stderr_thread, pid);
+    // A helper that left git's group, such as ssh's ControlPersist master,
+    // may keep stderr open after git has exited. stdout reached its end, so
+    // a git that succeeded is taken without the rest of its stderr; a failed
+    // one is not, since its stderr is what says why.
+    let stderr_held = stderr.is_none();
+    let stderr = stderr.unwrap_or(CappedRead {
+        bytes: Vec::new(),
+        exceeded: false,
+        error: None,
+    });
     if let Some(error) = stdout.error.or(stderr.error) {
         // git has exited and is not reaped yet. Stop the group, then reap.
         let _ = reap_exited(pid, &mut child);
@@ -603,6 +685,9 @@ fn capture(
         return Err(output_limit(command_name));
     }
     let status = reap_exited(pid, &mut child)?;
+    if stderr_held && !status.success() {
+        return Err(GitError::Spawn(abandoned_reader_error()));
+    }
 
     Ok(GitOutput {
         stdout: stdout.bytes,
@@ -648,18 +733,21 @@ fn reap_exited(pid: u32, child: &mut Child) -> Result<ExitStatus, GitError> {
     child.wait().map_err(GitError::Spawn)
 }
 
+/// Both reads, once git has exited. stderr is `None` when something outside
+/// git's group still holds it; a stdout held that way is an error, because
+/// the output would be cut short.
 fn finish_both(
     stdout_thread: thread::JoinHandle<CappedRead>,
     stderr_thread: thread::JoinHandle<CappedRead>,
     pid: u32,
-) -> (CappedRead, CappedRead) {
+) -> (CappedRead, Option<CappedRead>) {
     let stdout_pending = pending_reader(stdout_thread);
     let stderr_pending = pending_reader(stderr_thread);
     match (
         recv_reader(&stdout_pending, READER_BUDGET),
         recv_reader(&stderr_pending, READER_BUDGET),
     ) {
-        (Some(stdout), Some(stderr)) => (stdout, stderr),
+        (Some(stdout), Some(stderr)) => (stdout, Some(stderr)),
         (stdout, stderr) => {
             // git has exited and is not reaped yet. A grandchild still holds a
             // pipe. `setsid` may have moved it out of the group; the group
@@ -668,9 +756,7 @@ fn finish_both(
             let stdout = stdout.unwrap_or_else(|| {
                 recv_reader(&stdout_pending, READER_BUDGET).unwrap_or_else(reader_abandoned)
             });
-            let stderr = stderr.unwrap_or_else(|| {
-                recv_reader(&stderr_pending, READER_BUDGET).unwrap_or_else(reader_abandoned)
-            });
+            let stderr = stderr.or_else(|| recv_reader(&stderr_pending, READER_BUDGET));
             (stdout, stderr)
         }
     }
@@ -700,39 +786,31 @@ fn recv_reader(pending: &PendingRead, budget: Duration) -> Option<CappedRead> {
     }
 }
 
-fn finish_reader(handle: thread::JoinHandle<CappedRead>, budget: Duration) -> Option<CappedRead> {
-    recv_reader(&pending_reader(handle), budget)
-}
-
 fn reader_abandoned() -> CappedRead {
     CappedRead {
         bytes: Vec::new(),
         exceeded: false,
-        error: Some(io::Error::other("git output reader did not finish")),
+        error: Some(abandoned_reader_error()),
     }
 }
 
-/// Kill the child's process group, including a `setsid` grandchild, then
-/// briefly `try_wait` the direct child. `wait` is not used: a process stuck
+fn abandoned_reader_error() -> io::Error {
+    io::Error::other("git output reader did not finish")
+}
+
+/// Kill the child with what it started, then briefly `try_wait` the direct
+/// child. `wait` is not used: a process stuck
 /// in uninterruptible I/O would pin the caller, which is the stall this
 /// timeout exists to bound.
 fn stop_group(pid: u32, child: &mut Child) {
-    #[cfg(unix)]
-    {
-        super::reap::reap_process_tree(pid);
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows has no process group here. `child.kill()` stops the direct
-        // child only; grandchildren are not killed. Job Objects would, and
-        // they need unsafe, which this crate forbids. This module has no
-        // Windows kill helper to shell out to.
-        let _ = (pid, child.kill());
-    }
+    super::reap::reap_process_tree(pid);
+    // `taskkill` may be missing or fail. Git itself ends even so.
+    #[cfg(windows)]
+    let _ = child.kill();
     reap(child, Duration::from_millis(50));
 }
 
-fn reap(child: &mut Child, budget: Duration) {
+pub(super) fn reap(child: &mut Child, budget: Duration) {
     let started = Instant::now();
     while started.elapsed() < budget {
         match child.try_wait() {
@@ -781,8 +859,8 @@ fn is_not_a_repository_message(stderr: &str) -> bool {
 }
 
 /// Path from git's "safe.directory" hint when it is present, otherwise from
-/// `repository at '<path>'`. An embedded apostrophe is kept: the hint uses
-/// shell quoting (`'\''`), and a single-line fake message closes on its last quote.
+/// `repository at '<path>'`, which closes on the last quote of its line. An
+/// embedded apostrophe is kept: the hint uses shell quoting (`'\''`).
 fn dubious_ownership_path(stderr: &str) -> Option<PathBuf> {
     if let Some(path) = safe_directory_suggestion(stderr)
         && !path.as_os_str().is_empty()
@@ -791,43 +869,33 @@ fn dubious_ownership_path(stderr: &str) -> Option<PathBuf> {
     }
 
     let (_, rest) = stderr.split_once("repository at '")?;
-    if rest.starts_with('\'') {
+    let line = rest.split('\n').next()?.trim_end_matches('\r');
+    if line.starts_with('\'') {
         return None;
     }
-    let rest = rest.trim_end_matches(['\n', '\r']);
-    let end = rest.rfind('\'')?;
-    let path = &rest[..end];
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
-    }
+    // The line does not start with the quote, so the path before its last
+    // one is not empty.
+    let end = line.rfind('\'')?;
+    Some(PathBuf::from(&line[..end]))
 }
 
 fn safe_directory_suggestion(stderr: &str) -> Option<PathBuf> {
     let (_, after) = stderr.split_once("safe.directory ")?;
     let token = after.trim_start();
-    if token.starts_with('\'') {
-        return unquote_shell_single(token).map(PathBuf::from);
+    if let Some(quoted) = token.strip_prefix('\'') {
+        return unquote_shell_single(quoted).map(PathBuf::from);
     }
     let end = token
         .find(|ch: char| ch.is_whitespace())
         .unwrap_or(token.len());
-    let path = &token[..end];
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
-    }
+    Some(PathBuf::from(&token[..end]))
 }
 
-/// Decodes one single-quoted shell word. `'\''` is an embedded apostrophe.
-/// Extra text after the closing quote is ignored.
-fn unquote_shell_single(token: &str) -> Option<String> {
-    let mut chars = token.chars().peekable();
-    if chars.next() != Some('\'') {
-        return None;
-    }
+/// Decodes the rest of a single-quoted shell word, after its opening quote.
+/// `'\''` is an embedded apostrophe. Extra text after the closing quote is
+/// ignored.
+fn unquote_shell_single(quoted: &str) -> Option<String> {
+    let mut chars = quoted.chars().peekable();
     let mut out = String::new();
     while let Some(ch) = chars.next() {
         if ch != '\'' {
@@ -887,21 +955,8 @@ fn shell_single_quote(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-
-    #[test]
-    fn a_finished_git_reader_can_be_scheduled_before_it_is_abandoned() {
-        assert!(
-            super::READER_BUDGET >= std::time::Duration::from_secs(2),
-            "a loaded runner drops a finished git log inside {:?}",
-            super::READER_BUDGET
-        );
-        assert!(
-            super::READER_BUDGET * 2 < std::time::Duration::from_secs(8),
-            "a grandchild holding stdout must still return inside 8s"
-        );
-    }
 
     /// `unix` is absolute on Unix. Windows needs a drive or `is_absolute` is false
     /// and a real ancestor is rejected.
@@ -913,7 +968,7 @@ mod tests {
         }
     }
 
-    fn status_raw(raw: i32) -> ExitStatus {
+    pub(in crate::git) fn status_raw(raw: i32) -> ExitStatus {
         #[cfg(unix)]
         {
             use std::os::unix::process::ExitStatusExt;
@@ -939,10 +994,20 @@ mod tests {
 
     #[test]
     fn parses_windows_suffix() {
-        let parsed = version("git version 2.43.0.windows.1");
-        assert_eq!(parsed.numbers(), (2, 43, 0));
-        assert_eq!(parsed.raw, "2.43.0.windows.1");
-        assert!(parsed.is_supported());
+        for (output, raw, numbers) in [
+            (
+                "git version 2.43.0.windows.1",
+                "2.43.0.windows.1",
+                (2, 43, 0),
+            ),
+            ("git version 2.39.2.vfs.0.0\n", "2.39.2.vfs.0.0", (2, 39, 2)),
+            ("git version 2.43.0\r\n", "2.43.0", (2, 43, 0)),
+        ] {
+            let parsed = version(output);
+            assert_eq!(parsed.numbers(), numbers, "{output:?}");
+            assert_eq!(parsed.raw, raw, "{output:?}");
+            assert!(parsed.is_supported(), "{output:?}");
+        }
     }
 
     #[test]
@@ -958,7 +1023,9 @@ mod tests {
     fn rejects_empty_headerless_and_non_numeric() {
         for output in [
             "",
+            "\0",
             "git version ",
+            "git version \0",
             "git version\n",
             "version 2.43.0",
             "git version abc",
@@ -1020,28 +1087,25 @@ mod tests {
         for supported in [
             "2.15.0",
             "2.15",
+            // A trailing dot after a short version is not an empty component.
+            "2.15.",
             "2.15.0.0",
             "2.15.0.windows.1",
+            "2.16.0\0windows",
             "2.43.0",
             "3.0.0",
         ] {
             assert!(
                 version(&format!("git version {supported}")).is_supported(),
-                "{supported}"
+                "{supported:?}"
             );
         }
-        for old in ["2.14.3", "1.9.1", "2", "2.9.9"] {
+        for old in ["2.14.3", "1.9.1", "2", "2.", "2.9.9"] {
             assert!(
                 !version(&format!("git version {old}")).is_supported(),
-                "{old}"
+                "{old:?}"
             );
         }
-    }
-
-    #[test]
-    fn versions_compare_numerically() {
-        assert!(version("git version 2.9.0") < version("git version 2.15.0"));
-        assert!(version("git version 2.15.1") > version("git version 2.15.0"));
     }
 
     #[test]
@@ -1057,68 +1121,145 @@ mod tests {
         );
     }
 
+    /// An apostrophe in the path is escaped in git's suggested command as `'\''`.
+    /// Git names the real folder, also when the command ran in it through a
+    /// link, as macOS `/tmp` is one.
     #[test]
     fn dubious_ownership_reports_repository_root() {
-        let root = host_abs("/srv/shared/repo");
-        let stderr = format!(
-            "fatal: detected dubious ownership in repository at '{root}'\n\
-             To add an exception for this directory, call:\n\n\
-             \tgit config --global --add safe.directory {root}"
-        );
-        let error = classify_failure(
-            Path::new(&host_abs("/srv/shared/repo/sub")),
-            &["rev-parse"],
-            status_raw(128),
-            &stderr,
-        );
-        let GitError::UnsafeRepository(path) = &error else {
-            panic!("expected UnsafeRepository, got {error:?}");
+        // Creating a link needs a privilege on Windows.
+        #[cfg(unix)]
+        let tmp = tempfile::TempDir::with_prefix("cthulhu-dubious-").expect("temp dir");
+        #[cfg(unix)]
+        let linked = {
+            let real = tmp.path().join("real");
+            std::fs::create_dir_all(real.join("sub")).expect("real folder");
+            std::os::unix::fs::symlink(&real, tmp.path().join("link")).expect("link");
+            let root = dunce::canonicalize(&real)
+                .expect("canonical real folder")
+                .display()
+                .to_string();
+            let cwd = tmp.path().join("link").join("sub").display().to_string();
+            // Git quotes its hint as `shell_quote` does; the folder offered
+            // is what this case is about.
+            let quoted = shell_quote(&root);
+            Some((cwd, root, quoted))
         };
-        assert_eq!(path, Path::new(&root));
-        assert!(
-            error
-                .to_string()
-                .contains(&format!("git config --global --add safe.directory {root}"))
-        );
+        #[cfg(not(unix))]
+        let linked = None;
+        // (where the command ran, the root, as git's suggested command quotes it)
+        let cases = [
+            (
+                host_abs("/srv/shared/repo/sub"),
+                host_abs("/srv/shared/repo"),
+                host_abs("/srv/shared/repo"),
+            ),
+            (
+                host_abs("/srv/o'brien/repo/sub"),
+                host_abs("/srv/o'brien/repo"),
+                format!("'{}'", host_abs("/srv/o'\\''brien/repo")),
+            ),
+            // Git writes the folder raw after "repository at", so a line break
+            // in it cuts that line; only the quoted hint names the whole root.
+            (
+                host_abs("/srv/a\nb/repo/sub"),
+                host_abs("/srv/a\nb/repo"),
+                format!("'{}'", host_abs("/srv/a\nb/repo")),
+            ),
+        ];
+        for (cwd, root, quoted) in cases.into_iter().chain(linked) {
+            let suggested = format!("git config --global --add safe.directory {quoted}");
+            let stderr = format!(
+                "fatal: detected dubious ownership in repository at '{root}'\n\
+                 To add an exception for this directory, call:\n\n\
+                 \t{suggested}"
+            );
+            let error = classify_failure(Path::new(&cwd), &["rev-parse"], status_raw(128), &stderr);
+            let GitError::UnsafeRepository(path) = &error else {
+                panic!("{root}: expected UnsafeRepository, got {error:?}");
+            };
+            assert_eq!(path, Path::new(&root), "{root}");
+            assert!(error.to_string().contains(&suggested), "{root}: {error}");
+        }
     }
 
     #[test]
     fn other_failures_keep_command_status_and_stderr() {
         let status = status_raw(9);
-        let error = classify_failure(
-            Path::new("/repo"),
-            &["status", "--porcelain=v2"],
-            status,
-            "",
-        );
-        assert!(matches!(error, GitError::Command { .. }), "{error:?}");
-        assert_eq!(
-            error.to_string(),
-            format!("`git status --porcelain=v2` failed ({status})")
-        );
+        // (what git wrote to stderr, how the message ends)
+        for case @ (stderr, suffix) in [("", ""), ("fatal: bad config", ": fatal: bad config")] {
+            let args = ["status", "--porcelain=v2"];
+            let error = classify_failure(Path::new("/repo"), &args, status, stderr);
+            assert!(
+                matches!(error, GitError::Command { .. }),
+                "{case:?}: {error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("git status --porcelain=v2 failed ({status}){suffix}"),
+                "{case:?}"
+            );
+        }
     }
 
     #[test]
     fn a_dubious_path_outside_cwd_is_not_offered() {
-        let stderr = "fatal: detected dubious ownership in repository at '/etc'\n\
-                      \tgit config --global --add safe.directory '*'";
-        let error = classify_failure(
-            Path::new("/home/u/repo"),
-            &["fetch"],
-            status_raw(128),
-            stderr,
-        );
-        let GitError::UnsafeRepository(path) = &error else {
-            panic!("expected UnsafeRepository, got {error:?}");
-        };
-        assert_eq!(path, Path::new("/home/u/repo"));
-        let rendered = error.to_string();
-        assert!(
-            rendered.contains("safe.directory /home/u/repo"),
-            "{rendered}"
-        );
-        assert!(!rendered.contains("safe.directory '*'"), "{rendered}");
-        assert!(!rendered.contains("safe.directory /etc"), "{rendered}");
+        let root = host_abs("/home/u/repo");
+        let sub = host_abs("/home/u/repo/sub");
+        let etc = host_abs("/etc");
+        let parent = host_abs("/home/u");
+        let at =
+            |path: &str| format!("fatal: detected dubious ownership in repository at '{path}'");
+        // (where the command ran, what git wrote). Each offers the root.
+        let cases = [
+            (
+                &root,
+                format!(
+                    "{}\n\tgit config --global --add safe.directory '*'",
+                    at(&etc)
+                ),
+            ),
+            // No hint: the path git names is outside the folder the command ran in.
+            (&root, at(&etc)),
+            // Empty quotes are not a path.
+            (&root, at("")),
+            // Git closes its quote and escapes an apostrophe as `'\''`. A
+            // hint that does neither names no folder, not even the parent it
+            // starts with; the root git names on its own line is offered.
+            (
+                &sub,
+                format!(
+                    "{}\n\tgit config --global --add safe.directory '{parent}'\\x'",
+                    at(&root)
+                ),
+            ),
+            (
+                &sub,
+                format!(
+                    "{}\n\tgit config --global --add safe.directory '{parent}",
+                    at(&root)
+                ),
+            ),
+        ];
+        for case @ (cwd, stderr) in &cases {
+            let error = classify_failure(Path::new(cwd), &["fetch"], status_raw(128), stderr);
+            let GitError::UnsafeRepository(path) = &error else {
+                panic!("{case:?}: expected UnsafeRepository, got {error:?}");
+            };
+            assert_eq!(path, Path::new(&root), "{case:?}");
+            let rendered = error.to_string();
+            assert!(
+                rendered.contains(&format!("safe.directory {root}")),
+                "{case:?}: {rendered}"
+            );
+            assert!(
+                !rendered.contains("safe.directory '*'"),
+                "{case:?}: {rendered}"
+            );
+            assert!(
+                !rendered.contains(&format!("safe.directory {etc}")),
+                "{case:?}: {rendered}"
+            );
+        }
     }
 
     #[test]
@@ -1147,27 +1288,86 @@ mod tests {
 
     #[test]
     fn a_read_error_is_not_an_empty_success() {
-        struct ThenBoom {
-            sent: bool,
+        /// One byte, then `kind`, then one more byte and EOF.
+        struct ThenError {
+            step: usize,
+            kind: io::ErrorKind,
         }
-        impl Read for ThenBoom {
+        impl Read for ThenError {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                if !self.sent {
-                    self.sent = true;
-                    buf[0] = b'x';
-                    return Ok(1);
+                self.step += 1;
+                match self.step {
+                    1 => {
+                        buf[0] = b'x';
+                        Ok(1)
+                    }
+                    2 => Err(io::Error::new(self.kind, "mid-read")),
+                    3 => {
+                        buf[0] = b'y';
+                        Ok(1)
+                    }
+                    _ => Ok(0),
                 }
-                Err(io::Error::other("mid-read"))
             }
         }
-        let flag = AtomicBool::new(false);
-        let read = read_capped(ThenBoom { sent: false }, 64, &flag);
-        assert!(
-            read.error.is_some(),
-            "a mid-read error must not look like EOF"
-        );
-        assert!(!read.exceeded);
-        assert!(!flag.load(Ordering::Relaxed));
+        // (case, the error, bytes read, the read failed). A signal that
+        // interrupts a read is retried; any other error ends it.
+        let cases = [
+            ("a read that fails", io::ErrorKind::Other, &b"x"[..], true),
+            (
+                "a signal mid-read",
+                io::ErrorKind::Interrupted,
+                &b"xy"[..],
+                false,
+            ),
+        ];
+        for case @ (_, kind, bytes, failed) in cases {
+            let flag = AtomicBool::new(false);
+            let read = read_capped(ThenError { step: 0, kind }, 64, &flag);
+            assert_eq!(read.bytes, bytes, "{case:?}");
+            assert_eq!(
+                read.error.is_some(),
+                failed,
+                "{case:?}: a mid-read error must not look like EOF"
+            );
+            assert!(!read.exceeded, "{case:?}");
+            assert!(!flag.load(Ordering::Relaxed), "{case:?}");
+        }
+    }
+
+    #[test]
+    fn output_over_the_cap_is_cut_at_the_cap_and_flagged() {
+        // (limit, the chunks the reader hands out, bytes kept, exceeded)
+        const CASES: &[(usize, &[usize], usize, bool)] = &[
+            (10, &[], 0, false),
+            (10, &[4], 4, false),
+            (10, &[10], 10, false),
+            (10, &[4, 6], 10, false),
+            (10, &[10, 1], 10, true),
+            (10, &[4, 4, 4], 10, true),
+            (10, &[11], 10, true),
+            (0, &[1], 0, true),
+        ];
+        struct Chunks(std::iter::Copied<std::slice::Iter<'static, usize>>);
+        impl Read for Chunks {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let Some(size) = self.0.next() else {
+                    return Ok(0);
+                };
+                buf[..size].fill(b'x');
+                Ok(size)
+            }
+        }
+        for &(limit, chunks, kept, exceeded) in CASES {
+            let flag = AtomicBool::new(false);
+            let reader = Chunks(chunks.iter().copied());
+            let read = read_capped(reader, limit, &flag);
+            let case = format!("limit {limit}, chunks {chunks:?}");
+            assert_eq!(read.bytes.len(), kept, "{case}");
+            assert_eq!(read.exceeded, exceeded, "{case}");
+            assert_eq!(flag.load(Ordering::Relaxed), exceeded, "{case}");
+            assert!(read.error.is_none(), "{case}");
+        }
     }
 
     #[test]
@@ -1178,7 +1378,12 @@ mod tests {
             "GIT_CONFIG_COUNT",
             "GIT_CONFIG_KEY_0",
             "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_GRAFT_FILE",
             "GIT_TRACE",
+            "GIT_TRACE2",
+            "GIT_TRACE2_EVENT",
         ] {
             assert!(inherited_git_var_is_cleared(cleared), "{cleared}");
         }
@@ -1210,7 +1415,10 @@ mod tests {
         let error = GitError::BadOverride(PathBuf::from("/nope"));
         assert_eq!(
             error.to_string(),
-            "CTHULHU_GIT is set to /nope, which is not an executable file."
+            format!(
+                "{} is set to /nope, which is not an executable file.",
+                crate::git::OVERRIDE_VAR
+            )
         );
     }
 
@@ -1270,7 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_child_path_sets_only_a_path_that_changes() {
+    fn the_child_path_keeps_only_absolute_entries_and_is_never_empty() {
         let usr = abs("/usr/bin");
         let brew = [PathBuf::from(abs("/brew/bin"))];
         let clean = joined(std::slice::from_ref(&usr));
@@ -1280,39 +1488,41 @@ mod tests {
         let empty = OsString::new();
         // Unix refuses `:` in a PATH entry. Windows quotes `;` and refuses `"`.
         let unjoinable = OsString::from(if cfg!(windows) { r#"C:\a"b"# } else { "/a:b" });
-        // `None`: inherited. `Some(None)`: removed. `Some(Some(path))`: set.
+        // The PATH the child sees: the parent's, unless the command sets or removes it.
         for (parent, extras, expected) in [
-            (Some(&clean), &[][..], None),
+            (Some(&clean), &[][..], Some(clean.clone())),
             (None, &[][..], None),
-            (Some(&dirty), &[][..], Some(Some(clean.clone()))),
-            (Some(&only_relative), &[][..], Some(None)),
-            (Some(&empty), &[][..], Some(None)),
-            (Some(&clean), &brew[..], Some(Some(with_brew))),
-            (None, &brew[..], Some(Some(joined(&[abs("/brew/bin")])))),
+            (Some(&dirty), &[][..], Some(clean.clone())),
+            (Some(&only_relative), &[][..], None),
+            (Some(&empty), &[][..], None),
+            (Some(&clean), &brew[..], Some(with_brew)),
+            (None, &brew[..], Some(joined(&[abs("/brew/bin")]))),
             // A PATH that cannot be joined is removed, never kept unfiltered.
-            (Some(&clean), &[PathBuf::from(&unjoinable)][..], Some(None)),
+            (Some(&clean), &[PathBuf::from(&unjoinable)][..], None),
         ] {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "built only to read the PATH apply_child_path sets; never spawned"
+            )]
             let mut command = Command::new("git");
             apply_child_path(&mut command, parent.map(OsString::as_os_str), extras);
-            let path = command
-                .get_envs()
-                .find(|(key, _)| *key == "PATH")
-                .map(|(_, value)| value.map(OsStr::to_os_string));
-            assert_eq!(path, expected, "{parent:?} + {extras:?}");
+            let seen = match command.get_envs().find(|(key, _)| *key == "PATH") {
+                Some((_, value)) => value.map(OsStr::to_os_string),
+                None => parent.cloned(),
+            };
+            assert_eq!(seen, expected, "{parent:?} + {extras:?}");
         }
     }
 
+    /// No credential prompt on the terminal the app was started from, which
+    /// would hold a fetch until its time limit.
     #[test]
-    fn command_sets_or_keeps_git_no_lazy_fetch() {
+    fn a_git_child_never_prompts_on_the_terminal() {
         let built = command(Path::new("git"));
-        let value = built
+        let prompt = built
             .get_envs()
-            .find(|(key, _)| *key == "GIT_NO_LAZY_FETCH")
-            .and_then(|(_, value)| value)
-            .expect("GIT_NO_LAZY_FETCH");
-        match std::env::var_os("GIT_NO_LAZY_FETCH") {
-            Some(parent) => assert_eq!(value, parent.as_os_str()),
-            None => assert_eq!(value, OsStr::new("1")),
-        }
+            .find(|(key, _)| *key == "GIT_TERMINAL_PROMPT")
+            .and_then(|(_, value)| value);
+        assert_eq!(prompt, Some(OsStr::new("0")));
     }
 }

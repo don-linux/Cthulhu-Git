@@ -1,6 +1,6 @@
 //! A short read of HEAD for the home screen.
 //!
-//! [`super::repo::inspect`] supplies the branch. One `git log -1` supplies the
+//! [`super::repo::inspect_root`] supplies the branch. One `git log -1` supplies the
 //! subject and date. `git rev-list --left-right --count` supplies ahead/behind
 //! when the branch tracks an upstream. None of these run `git status`, which
 //! would refresh the index and could run clean or process filters.
@@ -14,7 +14,8 @@ use super::repo::Head;
 /// Branch, latest commit line, and upstream divergence for one repository.
 ///
 /// `latest` is absent on an unborn branch. `upstream` is absent when HEAD is
-/// detached, unborn, or has no upstream. A missing upstream is not an error.
+/// detached, unborn, has no upstream, or the count cannot be read. A missing
+/// upstream is not an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoGlance {
     pub head: Head,
@@ -37,10 +38,16 @@ pub struct Divergence {
     pub behind: u64,
 }
 
-/// Reads [`RepoGlance`] for the repository that contains `path`.
-pub fn glance(git: &Git, path: &Path) -> Result<RepoGlance, GitError> {
-    let info = super::repo::inspect(git, path)?;
-    let latest = commit_glance(git, &info.root, &info.head)?;
+/// Reads [`RepoGlance`] for the repository whose root is `root`, a recent one.
+pub fn glance(git: &Git, root: &Path) -> Result<RepoGlance, GitError> {
+    let info = super::repo::inspect_root(git, root)?;
+    let latest = log::head_commit(
+        git,
+        &info.root,
+        &info.head,
+        GLANCE_FORMAT,
+        parse_commit_glance,
+    )?;
     let upstream = match info.head {
         Head::Branch(_) => upstream_divergence(git, &info.root)?,
         Head::Unborn(_) | Head::Detached { .. } => None,
@@ -52,37 +59,19 @@ pub fn glance(git: &Git, path: &Path) -> Result<RepoGlance, GitError> {
     })
 }
 
-fn commit_glance(git: &Git, root: &Path, head: &Head) -> Result<Option<CommitGlance>, GitError> {
-    if matches!(head, Head::Unborn(_)) {
-        return Ok(None);
-    }
-
-    // Date first, so a unit separator inside the subject stays in the subject.
+fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, GitError> {
+    // `--` keeps a file of the same name in the work tree from making git
+    // refuse the range.
     let args = [
-        "log",
-        "-1",
-        "--date=format-local:%Y-%m-%d %H:%M",
-        "--format=%ad%x1f%s",
-        "--no-textconv",
-        "--no-ext-diff",
-        "HEAD",
+        "rev-list",
+        "--left-right",
+        "--count",
+        "HEAD...@{upstream}",
         "--",
     ];
-    let output = git.require_ok(root, &args)?;
-    parse_commit_glance(&output.stdout)
-        .ok_or_else(|| {
-            super::exec::rejected(
-                &format!("git {}", args.join(" ")),
-                "unrecognized log output",
-            )
-        })
-        .map(Some)
-}
-
-fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, GitError> {
-    let args = ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"];
     let output = git.run(root, &args)?;
-    // No upstream, or the upstream ref is gone. The branch and commit still stand.
+    // No upstream, the upstream ref is gone, or rev-list failed: Home shows no
+    // divergence. The branch and commit still stand.
     if !output.status.success() {
         return Ok(None);
     }
@@ -94,18 +83,11 @@ fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, Git
     })
 }
 
+/// Date first, so a unit separator inside the subject stays in the subject.
+const GLANCE_FORMAT: &str = "--format=%ad%x1f%s";
+
 fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
-    if stdout.is_empty() {
-        return None;
-    }
-    let mut record = stdout.to_vec();
-    if record.last() == Some(&b'\n') {
-        record.pop();
-        if record.last() == Some(&b'\r') {
-            record.pop();
-        }
-    }
-    let parts = log::split_fields(&record, 2)?;
+    let parts = log::split_fields(log::trim_record_end(stdout), 2)?;
     let when = parts[0];
     let subject = parts[1];
     if !is_local_stamp(when) {
@@ -113,98 +95,73 @@ fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
     }
     Some(CommitGlance {
         when: String::from_utf8_lossy(when).into_owned(),
-        subject: String::from_utf8_lossy(subject).into_owned(),
+        subject: log::cut_message(String::from_utf8_lossy(subject).into_owned()),
     })
 }
 
 /// `YYYY-MM-DD HH:MM`, the shape `--date=format-local:%Y-%m-%d %H:%M` prints.
+/// The year has four digits or more: git prints a date past 9999 with a longer year.
 fn is_local_stamp(stamp: &[u8]) -> bool {
-    if stamp.len() != 16 {
+    const TAIL: &[u8] = b"-00-00 00:00";
+    let Some(year_len) = stamp.len().checked_sub(TAIL.len()) else {
         return false;
-    }
-    let digit = |index: usize| stamp[index].is_ascii_digit();
-    digit(0)
-        && digit(1)
-        && digit(2)
-        && digit(3)
-        && stamp[4] == b'-'
-        && digit(5)
-        && digit(6)
-        && stamp[7] == b'-'
-        && digit(8)
-        && digit(9)
-        && stamp[10] == b' '
-        && digit(11)
-        && digit(12)
-        && stamp[13] == b':'
-        && digit(14)
-        && digit(15)
+    };
+    let (year, tail) = stamp.split_at(year_len);
+    year.len() >= 4
+        && year.iter().all(u8::is_ascii_digit)
+        && tail.iter().zip(TAIL).all(|(byte, shape)| match shape {
+            b'0' => byte.is_ascii_digit(),
+            _ => byte == shape,
+        })
 }
 
+/// `ahead\tbehind`. [`log::count`] takes digits only, so an empty count, a
+/// line break or a third field leaves the output unrecognized.
 fn parse_divergence(stdout: &[u8]) -> Option<Divergence> {
-    let mut record = stdout.to_vec();
-    if record.last() == Some(&b'\n') {
-        record.pop();
-        if record.last() == Some(&b'\r') {
-            record.pop();
-        }
-    }
-    if record.is_empty() || record.contains(&b'\n') || record.contains(&b'\r') {
-        return None;
-    }
-    let text = std::str::from_utf8(&record).ok()?;
+    let text = std::str::from_utf8(log::trim_record_end(stdout)).ok()?;
     let (ahead, behind) = text.split_once('\t')?;
-    if ahead.is_empty() || behind.is_empty() || behind.contains('\t') {
-        return None;
-    }
     Some(Divergence {
-        ahead: count(ahead)?,
-        behind: count(behind)?,
+        ahead: log::count(ahead)?,
+        behind: log::count(behind)?,
     })
-}
-
-/// Digits only. `str::parse` accepts `+5`, which is not a count git prints.
-fn count(text: &str) -> Option<u64> {
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// (`git log -1` output, the date and subject Home's card shows, or `None`).
     #[test]
-    fn commit_glance_keeps_a_separator_inside_the_subject() {
-        let mut stdout = b"2026-11-10 01:23\x1fAwaken\x1fthe sleeper".to_vec();
-        stdout.push(b'\n');
-        assert_eq!(
-            parse_commit_glance(&stdout),
-            Some(CommitGlance {
-                when: "2026-11-10 01:23".to_owned(),
-                subject: "Awaken\u{1f}the sleeper".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn commit_glance_allows_an_empty_subject() {
-        assert_eq!(
-            parse_commit_glance(b"2026-11-10 01:23\x1f\n"),
-            Some(CommitGlance {
-                when: "2026-11-10 01:23".to_owned(),
-                subject: String::new(),
-            })
-        );
-    }
-
-    #[test]
-    fn commit_glance_rejects_a_missing_separator_or_date() {
-        assert_eq!(parse_commit_glance(b"2026-11-10 01:23\n"), None);
-        assert_eq!(parse_commit_glance(b"\x1fAwaken\n"), None);
-        assert_eq!(parse_commit_glance(b"yesterday\x1fAwaken\n"), None);
-        assert_eq!(parse_commit_glance(b""), None);
+    fn commit_glance_reads_the_date_and_the_whole_subject() {
+        type Shown = Option<(&'static str, &'static str)>;
+        let cases: [(&[u8], Shown); 8] = [
+            (
+                b"2026-11-10 01:23\x1fAwaken\x1fthe sleeper\n",
+                Some(("2026-11-10 01:23", "Awaken\u{1f}the sleeper")),
+            ),
+            (b"2026-11-10 01:23\x1f\n", Some(("2026-11-10 01:23", ""))),
+            (
+                b"3170843-11-07 03:46\x1fFar\n",
+                Some(("3170843-11-07 03:46", "Far")),
+            ),
+            (b"2026-11-10 01:23\n", None),
+            (b"\x1fAwaken\n", None),
+            (b"yesterday\x1fAwaken\n", None),
+            (b"999-12-31 18:00\x1fA\n", None),
+            (b"", None),
+        ];
+        for (stdout, expected) in cases {
+            let expected = expected.map(|(when, subject)| CommitGlance {
+                when: when.to_owned(),
+                subject: subject.to_owned(),
+            });
+            assert_eq!(
+                parse_commit_glance(stdout),
+                expected,
+                "{:?}",
+                String::from_utf8_lossy(stdout)
+            );
+        }
     }
 
     #[test]
