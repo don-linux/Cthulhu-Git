@@ -704,6 +704,12 @@ pub(crate) mod tests {
                 ApiError::Http(github::HttpError::TimedOut),
                 "Could not check the token: the request timed out.",
             ),
+            (
+                ApiError::Http(github::HttpError::Transport(
+                    "redirect without a location".to_owned(),
+                )),
+                "Could not check the token: redirect without a location.",
+            ),
         ];
         for case @ (error, shown) in &cases {
             let (sender, receiver) = mpsc::channel();

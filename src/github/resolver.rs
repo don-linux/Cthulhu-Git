@@ -421,14 +421,17 @@ mod tests {
     #[test]
     fn one_listing_answers_every_author_on_it() {
         let (fake, mut resolver) = resolver();
+        // The last commit lists a linked address again without its account:
+        // the picture it already has is kept.
         let body = format!(
-            "[{}, {}]",
+            "[{}, {}, {}]",
             commit_json(
                 "aaa111",
                 "fernando@example.com",
                 Some("https://avatars.githubusercontent.com/u/194445529?v=4")
             ),
-            commit_json("bbb222", "ghost@example.com", None)
+            commit_json("bbb222", "ghost@example.com", None),
+            commit_json("ddd444", "fernando@example.com", None)
         );
         fake.reply(
             &list_url(100, Some("aaa111")),

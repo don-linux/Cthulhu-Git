@@ -936,19 +936,51 @@ fn switch_refuses_a_branch_open_in_another_worktree() {
     );
 }
 
+/// `git branch -- -switch` is rejected. `refs/heads/-switch` is still a real
+/// branch. Git 2.23 and later switch to it. Older git has only `checkout`,
+/// which would read the name as an option, so the switch is refused before
+/// git runs and `HEAD` stays where it was.
 #[test]
-fn switch_to_a_dash_named_branch_attaches_head() {
-    // `git branch -- -switch` is rejected. `refs/heads/-switch` is still a real branch.
+fn switch_to_a_dash_named_branch_attaches_head_or_is_refused_on_old_git() {
+    // (case, the version the client is told, or None for the real one)
+    const CASES: [(&str, Option<&str>); 2] = [
+        ("git 2.22, which has no switch", Some("git version 2.22.0")),
+        ("the git that runs the tests", None),
+    ];
     let repo = Repo::with_commit();
     repo.git(&["update-ref", "refs/heads/-switch", "HEAD"]);
-    switch_ok(&repo, "-switch");
-
-    assert_eq!(
-        repo.git(&["symbolic-ref", "--quiet", "HEAD"]),
-        "refs/heads/-switch"
-    );
-    assert_eq!(repo.info().head, Head::Branch("-switch".to_owned()));
-    assert_switched_to(&repo, "-switch");
+    let before = repo.git(&["symbolic-ref", "--quiet", "HEAD"]);
+    for case @ (_, told) in CASES {
+        let mut git = repo.git.clone();
+        if let Some(told) = told {
+            git.version = GitVersion::parse(told).expect("version");
+        }
+        let result = switch_branch(&git, &repo.root, "-switch");
+        if git.version.numbers() < (2, 23, 0) {
+            assert!(
+                matches!(result, Err(GitError::Rejected { .. })),
+                "{case:?}: {result:?}"
+            );
+            assert_eq!(
+                repo.git(&["symbolic-ref", "--quiet", "HEAD"]),
+                before,
+                "{case:?}"
+            );
+            continue;
+        }
+        result.unwrap_or_else(|error| panic!("{case:?}: {error}"));
+        assert_eq!(
+            repo.git(&["symbolic-ref", "--quiet", "HEAD"]),
+            "refs/heads/-switch",
+            "{case:?}"
+        );
+        assert_eq!(
+            repo.info().head,
+            Head::Branch("-switch".to_owned()),
+            "{case:?}"
+        );
+        assert_switched_to(&repo, "-switch");
+    }
 }
 
 /// The detached tip still verifies, so `inspect` returns the repository.
