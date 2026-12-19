@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn a_ureq_error_keeps_its_class_when_the_body_reader_wraps_it() {
         type Make = fn() -> ureq::Error;
-        let cases: [(&str, Make, HttpError); 3] = [
+        let cases: [(&str, Make, HttpError); 7] = [
             (
                 "the body limit",
                 || ureq::Error::BodyExceedsLimit(MAX_BODY),
@@ -352,6 +352,26 @@ mod tests {
                 "a failed connection",
                 || ureq::Error::ConnectionFailed,
                 HttpError::Connect,
+            ),
+            (
+                "a TLS failure",
+                || ureq::Error::Tls("bad certificate"),
+                HttpError::Tls("bad certificate".to_owned()),
+            ),
+            (
+                "TLS required",
+                || ureq::Error::TlsRequired,
+                HttpError::Tls("TLS is required".to_owned()),
+            ),
+            (
+                "a reset socket",
+                || ureq::Error::Io(std::io::ErrorKind::ConnectionReset.into()),
+                HttpError::Connect,
+            ),
+            (
+                "anything else, with ureq's own words",
+                || ureq::Error::RedirectFailed,
+                HttpError::Transport(ureq::Error::RedirectFailed.to_string()),
             ),
         ];
         for (case, make, expected) in cases {
@@ -393,6 +413,13 @@ mod tests {
                 "a non-blocking timeout",
                 ErrorKind::WouldBlock,
                 Err(HttpError::TimedOut),
+            ),
+            (
+                "a corrupt body",
+                ErrorKind::InvalidData,
+                Err(HttpError::Transport(
+                    std::io::Error::from(ErrorKind::InvalidData).to_string(),
+                )),
             ),
         ];
         for case @ (_, kind, read) in &cases {
@@ -460,6 +487,15 @@ mod tests {
         assert_eq!(
             get(&fake, "https://github.com/loop.png", None),
             Err(HttpError::TooManyRedirects)
+        );
+
+        // A redirect that names no target is an error, not the answer.
+        fake.reply("https://github.com/nowhere.png", 302, &[], b"");
+        assert_eq!(
+            get(&fake, "https://github.com/nowhere.png", None),
+            Err(HttpError::Transport(
+                "redirect without a location".to_owned()
+            ))
         );
     }
 

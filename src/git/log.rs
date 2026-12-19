@@ -1274,8 +1274,10 @@ mod tests {
 
     #[test]
     fn unified_diff_numbers_lines_and_keeps_the_no_newline_marker() {
+        // `~stray` has no prefix a patch line has: it is no line of the file,
+        // so it is dropped and the numbers after it do not move.
         let diff = parse_file_diff(
-            "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -7,3 +9,3 @@\n kept\n\n-old line\n+new line\n\\ No newline at end of file\n",
+            "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -7,3 +9,3 @@\n kept\n~stray\n\n-old line\n+new line\n\\ No newline at end of file\n",
         );
         assert_eq!(diff.notice, None);
         assert_eq!(

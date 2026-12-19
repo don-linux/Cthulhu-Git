@@ -23,7 +23,8 @@ use std::time::{Duration, SystemTime};
 
 use cthulhu_git::git::{
     DiscoverInputs, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo, branch_graph, branches,
-    commit_hover, discover_with, fetch, file_diff, inspect, pull_ff_only, switch_branch,
+    commit_hover, discover_with, fetch, file_diff, glance, head_commit_oid, inspect, pull_ff_only,
+    switch_branch,
 };
 use tempfile::TempDir;
 
@@ -172,6 +173,18 @@ case "$mode" in
     done
     echo "unexpected fake git arguments: $*" >&2
     exit 1
+    ;;
+  garble)
+    # The git named in `.real`, except for the read whose words are in
+    # `.read`: that one succeeds and prints the `.stdout` sidecar.
+    read=$(cat "$0.read")
+    case " $* " in
+      *" $read "*)
+        cat "$0.stdout"
+        exit 0
+        ;;
+    esac
+    exec "$(cat "$0.real")" "$@"
     ;;
   *)
     echo "unknown fake git mode: $mode" >&2
@@ -698,6 +711,127 @@ fn a_huge_rev_parse_output_is_refused_not_used_as_a_root() {
     }
 }
 
+/// A read that succeeds and prints what git never prints is refused, and the
+/// error names that read: nothing half parsed reaches the window.
+#[test]
+fn unrecognized_output_of_each_read_is_refused() {
+    /// One read, and what the fake git prints for it instead of git's answer.
+    struct Garbled {
+        case: &'static str,
+        /// HEAD is detached before the read.
+        detached: bool,
+        /// The words of the read the fake answers.
+        read: &'static str,
+        printed: &'static [u8],
+        /// The read, given HEAD's oid.
+        call: fn(&Git, &Path, &str) -> Result<(), GitError>,
+        /// How the command the error names starts.
+        named: &'static str,
+    }
+    const GARBAGE: &[u8] = b"not what git prints\n";
+    let cases = [
+        Garbled {
+            case: "the branch list",
+            detached: false,
+            read: "for-each-ref",
+            printed: GARBAGE,
+            call: |git, root, _| branches(git, root, &Head::Branch("main".to_owned())).map(drop),
+            named: "git for-each-ref",
+        },
+        Garbled {
+            case: "a branch's commit count",
+            detached: false,
+            read: "rev-list --count",
+            printed: GARBAGE,
+            call: |git, root, _| branches(git, root, &Head::Branch("main".to_owned())).map(drop),
+            named: "git rev-list --count",
+        },
+        Garbled {
+            case: "Home's ahead and behind",
+            detached: false,
+            read: "rev-list --left-right --count",
+            printed: GARBAGE,
+            call: |git, root, _| glance(git, root).map(drop),
+            named: "git rev-list --left-right --count",
+        },
+        Garbled {
+            case: "the detached HEAD's oid",
+            detached: true,
+            read: "rev-parse --verify HEAD",
+            printed: GARBAGE,
+            call: |git, root, _| head_commit_oid(git, root).map(drop),
+            named: "git rev-parse --verify HEAD",
+        },
+        Garbled {
+            case: "the history graph",
+            detached: false,
+            read: "log --date-order",
+            printed: GARBAGE,
+            call: |git, root, oid| {
+                branch_graph(git, root, &[graph_tip("main", oid)], GRAPH_LOG_LIMIT).map(drop)
+            },
+            named: "git log --date-order",
+        },
+        Garbled {
+            case: "the hover",
+            detached: false,
+            read: "show",
+            printed: GARBAGE,
+            call: |git, root, oid| commit_hover(git, root, oid).map(drop),
+            named: "git show",
+        },
+        Garbled {
+            case: "the root, only a newline",
+            detached: false,
+            read: "rev-parse --show-toplevel",
+            printed: b"\n",
+            call: |git, root, _| inspect(git, root).map(drop),
+            named: "git rev-parse",
+        },
+        Garbled {
+            case: "a detached HEAD, no oid",
+            detached: true,
+            read: "rev-parse --verify HEAD",
+            printed: b"",
+            call: |git, root, _| inspect(git, root).map(drop),
+            named: "git rev-parse --verify HEAD",
+        },
+    ];
+    for Garbled {
+        case,
+        detached,
+        read,
+        printed,
+        call,
+        named,
+    } in cases
+    {
+        let fixture = Fixture::with_tracked_commit();
+        if detached {
+            fixture.git(&["checkout", "--detach"]);
+        }
+        let oid = fixture.git(&["rev-parse", "HEAD"]);
+        let fake = link_fake(&fixture.tmp.path().join("garble"), "git");
+        write_mode(&fake, "garble");
+        fs::write(sidecar(&fake, ".read"), read).expect("read sidecar");
+        fs::write(sidecar(&fake, ".stdout"), printed).expect("stdout sidecar");
+        fs::write(
+            sidecar(&fake, ".real"),
+            fixture.git.path.as_os_str().as_encoded_bytes(),
+        )
+        .expect("real git sidecar");
+        let git = probe_fake(&fake);
+
+        match call(&git, &fixture.root, &oid) {
+            Err(GitError::Rejected { command, .. }) => assert!(
+                command.starts_with(named),
+                "{case:?}: the error names {command:?}"
+            ),
+            other => panic!("{case:?}: expected Rejected, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_finished_git_returns_while_a_grandchild_holds_stdout() {
     let tmp = TempDir::with_prefix("cthulhu-git-security-writer-").expect("temp dir");
@@ -814,6 +948,18 @@ fn fetch_updates_the_tracking_ref_git_names_as_upstream() {
         run(&local_root, &["rev-parse", "refs/remotes/team/origin/main"]),
         origin.git(&["rev-parse", "main"])
     );
+
+    // A branch with no upstream, or a local one, has nothing to fetch: the
+    // client says so instead of running a fetch.
+    run(&local_root, &["branch", "lonely"]);
+    run(&local_root, &["branch", "--track", "local", "main"]);
+    for branch in ["lonely", "local"] {
+        let error = fetch(&origin.git, &local_root, branch).expect_err(branch);
+        assert!(
+            matches!(&error, GitError::Rejected { command, .. } if command == "git fetch"),
+            "{branch:?}: {error:?}"
+        );
+    }
 }
 
 #[test]
@@ -1409,8 +1555,9 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
 const MANY_BRANCHES: usize = 30;
 
 /// `branches()` runs one `for-each-ref` and at most one `rev-list --count`
-/// per local branch. A second git per branch would multiply the cost of
-/// opening a repository with many branches.
+/// per local branch with a commit. A second git per branch would multiply the
+/// cost of opening a repository with many branches. A branch listed without
+/// a commit has nothing to count.
 #[test]
 fn branches_spawn_at_most_one_count_per_branch() {
     let tmp = TempDir::with_prefix("cthulhu-git-security-branches-").expect("temp dir");
@@ -1425,14 +1572,24 @@ fn branches_spawn_at_most_one_count_per_branch() {
         refs.extend(oid.as_bytes());
         refs.extend_from_slice(b"\x1f\x1f\x1f\x1f1700000000\n");
     }
+    refs.extend_from_slice(b"empty\x1f\x1f\x1f\x1f\x1f\n");
     fs::write(sidecar(&link, ".refs"), refs).expect("refs sidecar");
     let git = probe_fake(&link);
     let root = tmp.path().join("repo");
     fs::create_dir(&root).expect("repo dir");
 
     let listed = branches(&git, &root, &Head::Branch("b00".to_owned())).expect("branches");
-    assert_eq!(listed.len(), MANY_BRANCHES);
-    assert!(listed.iter().all(|branch| branch.commit_count == 4));
+    assert_eq!(listed.len(), MANY_BRANCHES + 1);
+    for branch in &listed {
+        let count = if branch.oid.is_some() { 4 } else { 0 };
+        assert_eq!(branch.commit_count, count, "{}", branch.name);
+    }
+    assert!(
+        listed
+            .iter()
+            .any(|branch| branch.name == "empty" && branch.oid.is_none()),
+        "{listed:?}"
+    );
 
     let log = fs::read_to_string(sidecar(&link, ".invocations")).expect("read invocations");
     let commands: Vec<&str> = log.lines().collect();

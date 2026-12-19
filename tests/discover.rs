@@ -42,12 +42,16 @@ if [ "$version" = setsid ]; then
   CTHULHU_HARNESS_SETSID_PIDFILE="$0.setsid" @TEST_EXE@ --exact harness_setsid_sleeper --include-ignored --test-threads=1
   exit 0
 fi
-if [ "$version" = stderr-held ]; then
+if [ "$version" = stderr-held ] || [ "$version" = stdout-held ]; then
   if [ "$1" = --version ]; then
     printf 'git version 2.43.0\n'
     exit 0
   fi
-  CTHULHU_HARNESS_SETSID_PIDFILE="$0.setsid" @TEST_EXE@ --exact harness_setsid_sleeper --include-ignored --test-threads=1 >/dev/null </dev/null &
+  if [ "$version" = stdout-held ]; then
+    CTHULHU_HARNESS_SETSID_PIDFILE="$0.setsid" @TEST_EXE@ --exact harness_setsid_sleeper --include-ignored --test-threads=1 2>/dev/null </dev/null &
+  else
+    CTHULHU_HARNESS_SETSID_PIDFILE="$0.setsid" @TEST_EXE@ --exact harness_setsid_sleeper --include-ignored --test-threads=1 >/dev/null </dev/null &
+  fi
   i=0
   while [ ! -s "$0.setsid" ] && [ "$i" -lt 500 ]; do
     sleep 0.01
@@ -84,7 +88,8 @@ fn shared_script() -> &'static Path {
 /// and sleeps 30s (pid in `git.setsid`) while the shell waits.
 /// `"stderr-held"` answers `--version`; any other call starts that sleeper
 /// with only stderr open, waits until it has left the group, prints
-/// `the whole answer` and exits with the code in `git.exit`.
+/// `the whole answer` and exits with the code in `git.exit`. `"stdout-held"`
+/// does the same with only stdout open.
 /// `"garbage"` prints non-version stdout (including a non-UTF-8 byte) and exits 0.
 fn fake(dir: &Path, name: &str, version: &str) -> PathBuf {
     fs::create_dir_all(dir).expect("fake dir");
@@ -381,14 +386,20 @@ fn a_timed_out_version_probe_stops_its_setsid_grandchild() {
 
 /// A helper that leaves git's group and keeps stderr open, as ssh's
 /// `ControlPersist` master can, does not cost a git that succeeded its
-/// output. A git that failed still fails: its stderr would say why.
+/// output. A git that failed still fails: its stderr would say why. A
+/// helper that holds stdout fails even a git that succeeded: what it read
+/// may be cut short.
 #[test]
 fn a_git_whose_stderr_a_setsid_helper_holds_returns_its_output_if_it_succeeded() {
-    // (case, git's exit code, the output comes back)
-    const CASES: [(&str, u8, bool); 2] = [("git succeeds", 0, true), ("git fails", 1, false)];
-    for (case, exit, returned) in CASES {
+    // (case, the stream the helper holds, git's exit code, the output comes back)
+    const CASES: [(&str, &str, u8, bool); 3] = [
+        ("git succeeds", "stderr-held", 0, true),
+        ("git fails", "stderr-held", 1, false),
+        ("stdout held, git succeeds", "stdout-held", 0, false),
+    ];
+    for (case, held, exit, returned) in CASES {
         let tmp = temp();
-        let pinned = fake(tmp.path(), "git", "stderr-held");
+        let pinned = fake(tmp.path(), "git", held);
         fs::write(sidecar(&pinned, ".exit"), exit.to_string()).expect("exit file");
         let helper = sidecar(&pinned, ".setsid");
         let git = discover_with(&DiscoverInputs {

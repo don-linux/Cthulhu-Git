@@ -348,6 +348,40 @@ mod tests {
         }
     }
 
+    /// The `PPid` walk over a snapshot, with no process and no signal: it
+    /// finds a descendant as deep as the step limit, none deeper, and a
+    /// cycle ends it.
+    #[test]
+    fn a_descendant_is_found_within_the_step_limit_and_a_cycle_ends() {
+        use std::collections::HashMap;
+
+        const ROOT: u32 = 1000;
+        // A chain of `hops` parents from the pid it returns down to ROOT.
+        let chain = |hops: usize| -> (u32, HashMap<u32, u32>) {
+            let start = ROOT + u32::try_from(hops).expect("hops");
+            (
+                start,
+                (ROOT + 1..=start).map(|pid| (pid, pid - 1)).collect(),
+            )
+        };
+        let (deepest, within) = chain(super::MAX_PPID_STEPS);
+        let (too_deep, beyond) = chain(super::MAX_PPID_STEPS + 1);
+        let cycle = HashMap::from([(10, 11), (11, 10)]);
+        // (case, the pid walked from, its snapshot, a descendant of ROOT)
+        let cases = [
+            ("as deep as the limit", deepest, &within, true),
+            ("one step past the limit", too_deep, &beyond, false),
+            ("a cycle that never reaches the root", 10, &cycle, false),
+        ];
+        for (case, start, ppids, descendant) in cases {
+            assert_eq!(
+                super::is_descendant(start, ROOT, ppids),
+                descendant,
+                "{case:?}"
+            );
+        }
+    }
+
     /// A live leader is stopped with its group: a process that is in the
     /// group but is not one of its descendants (here, a child of the test)
     /// is only reached by the group signal.

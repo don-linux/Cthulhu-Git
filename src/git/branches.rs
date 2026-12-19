@@ -346,6 +346,8 @@ mod tests {
     fn malformed_lines_are_rejected() {
         assert!(parse_refs(b"no separators\n").is_none());
         assert!(parse_refs(b"\x1fmain\x1f\n").is_none());
+        // Every other field is whole: only the name is missing.
+        assert!(parse_refs(&line("", "main", "")).is_none());
         assert!(parse_refs(&line("feature", "main", "[ahead]")).is_none());
         assert!(parse_refs(&line("feature", "main", "ahead 1")).is_none());
         assert!(parse_refs(&line("feature", "main", "[behind 1, ahead 2]")).is_none());

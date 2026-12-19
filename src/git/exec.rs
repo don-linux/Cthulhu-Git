@@ -870,8 +870,8 @@ fn is_not_a_repository_message(stderr: &str) -> bool {
 }
 
 /// Path from git's "safe.directory" hint when it is present, otherwise from
-/// `repository at '<path>'`. An embedded apostrophe is kept: the hint uses
-/// shell quoting (`'\''`), and a single-line fake message closes on its last quote.
+/// `repository at '<path>'`, which closes on the last quote of its line. An
+/// embedded apostrophe is kept: the hint uses shell quoting (`'\''`).
 fn dubious_ownership_path(stderr: &str) -> Option<PathBuf> {
     if let Some(path) = safe_directory_suggestion(stderr)
         && !path.as_os_str().is_empty()
@@ -880,43 +880,33 @@ fn dubious_ownership_path(stderr: &str) -> Option<PathBuf> {
     }
 
     let (_, rest) = stderr.split_once("repository at '")?;
-    if rest.starts_with('\'') {
+    let line = rest.split('\n').next()?.trim_end_matches('\r');
+    if line.starts_with('\'') {
         return None;
     }
-    let rest = rest.trim_end_matches(['\n', '\r']);
-    let end = rest.rfind('\'')?;
-    let path = &rest[..end];
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
-    }
+    // The line does not start with the quote, so the path before its last
+    // one is not empty.
+    let end = line.rfind('\'')?;
+    Some(PathBuf::from(&line[..end]))
 }
 
 fn safe_directory_suggestion(stderr: &str) -> Option<PathBuf> {
     let (_, after) = stderr.split_once("safe.directory ")?;
     let token = after.trim_start();
-    if token.starts_with('\'') {
-        return unquote_shell_single(token).map(PathBuf::from);
+    if let Some(quoted) = token.strip_prefix('\'') {
+        return unquote_shell_single(quoted).map(PathBuf::from);
     }
     let end = token
         .find(|ch: char| ch.is_whitespace())
         .unwrap_or(token.len());
-    let path = &token[..end];
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
-    }
+    Some(PathBuf::from(&token[..end]))
 }
 
-/// Decodes one single-quoted shell word. `'\''` is an embedded apostrophe.
-/// Extra text after the closing quote is ignored.
-fn unquote_shell_single(token: &str) -> Option<String> {
-    let mut chars = token.chars().peekable();
-    if chars.next() != Some('\'') {
-        return None;
-    }
+/// Decodes the rest of a single-quoted shell word, after its opening quote.
+/// `'\''` is an embedded apostrophe. Extra text after the closing quote is
+/// ignored.
+fn unquote_shell_single(quoted: &str) -> Option<String> {
+    let mut chars = quoted.chars().peekable();
     let mut out = String::new();
     while let Some(ch) = chars.next() {
         if ch != '\'' {
@@ -1143,28 +1133,58 @@ pub(super) mod tests {
     }
 
     /// An apostrophe in the path is escaped in git's suggested command as `'\''`.
+    /// Git names the real folder, also when the command ran in it through a
+    /// link, as macOS `/tmp` is one.
     #[test]
     fn dubious_ownership_reports_repository_root() {
-        // (root, as git's suggested command quotes it)
-        for (root, quoted) in [
-            (host_abs("/srv/shared/repo"), host_abs("/srv/shared/repo")),
+        // Creating a link needs a privilege on Windows.
+        #[cfg(unix)]
+        let tmp = tempfile::TempDir::with_prefix("cthulhu-dubious-").expect("temp dir");
+        #[cfg(unix)]
+        let linked = {
+            let real = tmp.path().join("real");
+            std::fs::create_dir_all(real.join("sub")).expect("real folder");
+            std::os::unix::fs::symlink(&real, tmp.path().join("link")).expect("link");
+            let root = dunce::canonicalize(&real)
+                .expect("canonical real folder")
+                .display()
+                .to_string();
+            let cwd = tmp.path().join("link").join("sub").display().to_string();
+            // Git quotes its hint as `shell_quote` does; the folder offered
+            // is what this case is about.
+            let quoted = shell_quote(&root);
+            Some((cwd, root, quoted))
+        };
+        #[cfg(not(unix))]
+        let linked = None;
+        // (where the command ran, the root, as git's suggested command quotes it)
+        let cases = [
             (
+                host_abs("/srv/shared/repo/sub"),
+                host_abs("/srv/shared/repo"),
+                host_abs("/srv/shared/repo"),
+            ),
+            (
+                host_abs("/srv/o'brien/repo/sub"),
                 host_abs("/srv/o'brien/repo"),
                 format!("'{}'", host_abs("/srv/o'\\''brien/repo")),
             ),
-        ] {
+            // Git writes the folder raw after "repository at", so a line break
+            // in it cuts that line; only the quoted hint names the whole root.
+            (
+                host_abs("/srv/a\nb/repo/sub"),
+                host_abs("/srv/a\nb/repo"),
+                format!("'{}'", host_abs("/srv/a\nb/repo")),
+            ),
+        ];
+        for (cwd, root, quoted) in cases.into_iter().chain(linked) {
             let suggested = format!("git config --global --add safe.directory {quoted}");
             let stderr = format!(
                 "fatal: detected dubious ownership in repository at '{root}'\n\
                  To add an exception for this directory, call:\n\n\
                  \t{suggested}"
             );
-            let error = classify_failure(
-                Path::new(&format!("{root}/sub")),
-                &["rev-parse"],
-                status_raw(128),
-                &stderr,
-            );
+            let error = classify_failure(Path::new(&cwd), &["rev-parse"], status_raw(128), &stderr);
             let GitError::UnsafeRepository(path) = &error else {
                 panic!("{root}: expected UnsafeRepository, got {error:?}");
             };
@@ -1194,31 +1214,62 @@ pub(super) mod tests {
 
     #[test]
     fn a_dubious_path_outside_cwd_is_not_offered() {
-        for stderr in [
-            "fatal: detected dubious ownership in repository at '/etc'\n\
-             \tgit config --global --add safe.directory '*'",
+        let root = host_abs("/home/u/repo");
+        let sub = host_abs("/home/u/repo/sub");
+        let etc = host_abs("/etc");
+        let parent = host_abs("/home/u");
+        let at =
+            |path: &str| format!("fatal: detected dubious ownership in repository at '{path}'");
+        // (where the command ran, what git wrote). Each offers the root.
+        let cases = [
+            (
+                &root,
+                format!(
+                    "{}\n\tgit config --global --add safe.directory '*'",
+                    at(&etc)
+                ),
+            ),
             // No hint: the path git names is outside the folder the command ran in.
-            "fatal: detected dubious ownership in repository at '/etc'",
+            (&root, at(&etc)),
             // Empty quotes are not a path.
-            "fatal: detected dubious ownership in repository at ''",
-        ] {
-            let error = classify_failure(
-                Path::new("/home/u/repo"),
-                &["fetch"],
-                status_raw(128),
-                stderr,
-            );
+            (&root, at("")),
+            // Git closes its quote and escapes an apostrophe as `'\''`. A
+            // hint that does neither names no folder, not even the parent it
+            // starts with; the root git names on its own line is offered.
+            (
+                &sub,
+                format!(
+                    "{}\n\tgit config --global --add safe.directory '{parent}'\\x'",
+                    at(&root)
+                ),
+            ),
+            (
+                &sub,
+                format!(
+                    "{}\n\tgit config --global --add safe.directory '{parent}",
+                    at(&root)
+                ),
+            ),
+        ];
+        for case @ (cwd, stderr) in &cases {
+            let error = classify_failure(Path::new(cwd), &["fetch"], status_raw(128), stderr);
             let GitError::UnsafeRepository(path) = &error else {
-                panic!("{stderr:?}: expected UnsafeRepository, got {error:?}");
+                panic!("{case:?}: expected UnsafeRepository, got {error:?}");
             };
-            assert_eq!(path, Path::new("/home/u/repo"), "{stderr:?}");
+            assert_eq!(path, Path::new(&root), "{case:?}");
             let rendered = error.to_string();
             assert!(
-                rendered.contains("safe.directory /home/u/repo"),
-                "{stderr:?}: {rendered}"
+                rendered.contains(&format!("safe.directory {root}")),
+                "{case:?}: {rendered}"
             );
-            assert!(!rendered.contains("safe.directory '*'"), "{rendered}");
-            assert!(!rendered.contains("safe.directory /etc"), "{rendered}");
+            assert!(
+                !rendered.contains("safe.directory '*'"),
+                "{case:?}: {rendered}"
+            );
+            assert!(
+                !rendered.contains(&format!("safe.directory {etc}")),
+                "{case:?}: {rendered}"
+            );
         }
     }
 

@@ -521,6 +521,30 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
 
     let hover = commit_hover(&fixture.git, &info.root, &root).expect("root");
     assert_eq!(hover.tags, ["v1,0".to_owned()]);
+    // A tag lookup that fails leaves the hover without its tags, not without
+    // the commit.
+    #[cfg(unix)]
+    {
+        let wrapper = fixture.tmp.path().join("tagless-git");
+        common::write_executable(
+            &wrapper,
+            &format!(
+                "#!/bin/sh\n\
+                 case \" $* \" in\n\
+                 *\" for-each-ref \"*) echo 'fatal: refs unreadable' >&2; exit 128 ;;\n\
+                 esac\n\
+                 exec {} \"$@\"\n",
+                common::sh_quote(&fixture.git.path)
+            ),
+        );
+        let git = cthulhu_git::git::Git {
+            path: wrapper,
+            version: fixture.git.version.clone(),
+        };
+        let tagless = commit_hover(&git, &info.root, &root).expect("a hover without tags");
+        assert_eq!(tagless.oid, root);
+        assert_eq!(tagless.tags, [] as [String; 0]);
+    }
     assert_eq!(
         hover.files,
         [CommitFile {
@@ -602,6 +626,14 @@ fn remotes_are_listed_in_config_order() {
             },
         ]
     );
+
+    // A config git cannot read is an error, not a repository without remotes.
+    let config = info.root.join(".git").join("config");
+    let mut text = fs::read_to_string(&config).expect("config");
+    text.push_str("not a config line\n");
+    fs::write(&config, text).expect("broken config");
+    let error = remotes(&fixture.git, &info.root).expect_err("a broken config");
+    assert!(matches!(error, GitError::Command { .. }), "{error:?}");
 }
 
 #[test]

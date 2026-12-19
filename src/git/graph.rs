@@ -573,19 +573,9 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
         })
     };
 
-    let mut seen = HashSet::new();
-    if let Some(parent) = first {
-        seen.insert(parent.clone());
-    }
     let mut extras = Vec::new();
     for parent in parents.iter().skip(1) {
-        if !seen.insert(parent.clone()) {
-            continue;
-        }
         let into_top = lane_waiting_for(&top, parent, ctx.trunk);
-        if into_top.is_some() && into_top == merges_into {
-            continue;
-        }
         // A merge stroke takes the color of the parent it is joining, so a
         // selected branch stays visible up to the merge commit.
         let color = ctx.colors.get(parent).copied().unwrap_or(ctx.spine_color);
@@ -1223,6 +1213,14 @@ mod tests {
                 columns: 3,
                 traces: &[("fm", None, Some(2), 0), ("m", None, Some(2), 0)],
             },
+            Layout {
+                what: "main older than every commit listed leaves the left lane to the branch",
+                main: "m",
+                tips: &[("feature", "f2", 1)],
+                rows: &[("f2", &["f1"], 0, 1), ("f1", &["m"], 0, 1)],
+                columns: 1,
+                traces: &[("f2", None, Some(0), 1), ("f1", Some(0), None, 1)],
+            },
         ];
         for case in cases {
             let what = case.what;
@@ -1320,6 +1318,39 @@ mod tests {
         let graph = on_main(&[commit("a", "tip", &["missing"])], "a", &[]);
         assert_eq!(graph.columns, 1);
         assert_eq!(graph.rows[0].traces, []);
+    }
+
+    /// Git never prints a parent cycle; a fake git can. The principal's
+    /// first-parent walk stops where it has been, so the layout returns.
+    #[test]
+    fn a_parent_cycle_is_laid_out_once() {
+        /// Newest first: (oid, parents).
+        type Listed = &'static [(&'static str, &'static [&'static str])];
+        // (case, the commits git lists)
+        let cases: [(&str, Listed); 3] = [
+            ("a commit its own parent", &[("a", &["a"])]),
+            ("two commits", &[("a", &["b"]), ("b", &["a"])]),
+            (
+                "a loop below the tip",
+                &[("a", &["b"]), ("b", &["c"]), ("c", &["b"])],
+            ),
+        ];
+        for case @ (_, listed) in cases {
+            let commits: Vec<GraphCommit> = listed
+                .iter()
+                .map(|(oid, parents)| commit(oid, oid, parents))
+                .collect();
+            let mut main = tip("main", "a", 0);
+            main.principal = true;
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(layout_graph(&commits, &[main]).rows.len());
+            });
+            let rows = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|error| panic!("{case:?}: layout_graph did not return: {error}"));
+            assert_eq!(rows, listed.len(), "{case:?}");
+        }
     }
 
     #[test]

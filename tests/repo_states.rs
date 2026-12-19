@@ -432,17 +432,32 @@ fn a_git_entry_that_points_nowhere_is_not_a_repository() {
     }
 }
 
-/// Git does not recognize a `.git` whose `HEAD` is not a ref.
+/// Git does not recognize a `.git` whose `HEAD` is not a ref. One whose
+/// `HEAD` names a ref no branch can have is a repository whose branch git
+/// cannot read, and the error is git's own.
 #[test]
-fn a_corrupt_head_is_not_a_repository() {
-    let repo = Repo::with_commit();
-    fs::write(repo.root.join(".git/HEAD"), "this is not a ref\n").expect("write HEAD");
+fn a_corrupt_head_does_not_open() {
+    type Expected = fn(&GitError, &Path) -> bool;
+    // (case, what `HEAD` holds, the error, given the canonical root)
+    let cases: [(&str, &str, Expected); 2] = [
+        (
+            "not a ref",
+            "this is not a ref\n",
+            |error, root| matches!(error, GitError::NotARepository(path) if path == root),
+        ),
+        (
+            "a ref no branch can have",
+            "ref: refs/heads/a..b\n",
+            |error, _| matches!(error, GitError::Command { command, .. } if command == "git symbolic-ref --quiet HEAD"),
+        ),
+    ];
+    for (case, head, expected) in cases {
+        let repo = Repo::with_commit();
+        fs::write(repo.root.join(".git/HEAD"), head).expect("write HEAD");
 
-    let error = inspect(&repo.git, &repo.root).expect_err("garbage HEAD");
-    assert!(
-        matches!(&error, GitError::NotARepository(path) if path == &repo.canonical()),
-        "{error:?}"
-    );
+        let error = inspect(&repo.git, &repo.root).expect_err(case);
+        assert!(expected(&error, &repo.canonical()), "{case:?}: {error:?}");
+    }
 }
 
 #[test]
@@ -523,6 +538,61 @@ fn a_folder_name_ending_in_cr_or_lf_keeps_its_root() {
     use std::os::unix::ffi::OsStrExt;
     for name in [&b"endnl\n"[..], b"endcr\r"] {
         assert_directory_name_kept(OsStr::from_bytes(name));
+    }
+}
+
+/// Git ends the root and the branch with one newline, and only that byte is
+/// dropped: an answer without it is kept whole. A repository at the root of
+/// a disk is named by that root, which has no last component.
+#[cfg(unix)]
+#[test]
+fn inspect_keeps_what_git_answers_for_the_root_and_the_branch() {
+    let tmp = common::scratch("cthulhu-repo-states-answers-");
+    let folder = tmp.path().join("repo");
+    fs::create_dir(&folder).expect("repo folder");
+    let folder = dunce::canonicalize(&folder).expect("canonical folder");
+    let fake = tmp.path().join("git");
+    common::write_executable(
+        &fake,
+        "#!/bin/sh\n\
+         case \" $* \" in\n\
+           *\" --is-bare-repository \"*) printf 'false\\nfalse\\n' ;;\n\
+           *\" --show-toplevel \"*) cat \"$0.toplevel\" ;;\n\
+           *\" symbolic-ref \"*) cat \"$0.head\" ;;\n\
+           *\" rev-parse --verify \"*) ;;\n\
+           *) echo \"unexpected: $*\" >&2; exit 1 ;;\n\
+         esac\n",
+    );
+    let git = Git {
+        path: fake,
+        version: GitVersion::parse("git version 2.43.0").expect("version"),
+    };
+    let named = folder.to_str().expect("UTF-8 temp path");
+    // (case, the root git prints, the branch git prints, the root and the
+    // name the window shows)
+    let cases = [
+        (
+            "without a newline",
+            named.to_owned(),
+            "refs/heads/main",
+            folder.clone(),
+            "repo",
+        ),
+        (
+            "the root of the disk",
+            "/\n".to_owned(),
+            "refs/heads/main\n",
+            PathBuf::from("/"),
+            "/",
+        ),
+    ];
+    for case @ (_, toplevel, head, root, name) in &cases {
+        fs::write(tmp.path().join("git.toplevel"), toplevel).expect("toplevel");
+        fs::write(tmp.path().join("git.head"), head).expect("head");
+        let info = inspect(&git, &folder).unwrap_or_else(|error| panic!("{case:?}: {error}"));
+        assert_eq!(&info.root, root, "{case:?}");
+        assert_eq!(info.name, *name, "{case:?}");
+        assert_eq!(info.head, Head::Branch("main".to_owned()), "{case:?}");
     }
 }
 

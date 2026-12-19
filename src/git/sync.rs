@@ -154,10 +154,6 @@ pub struct SwitchRequest {
 }
 
 impl SwitchRequest {
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
     /// Argv after `git`. The branch is one argument after `--` on Git 2.23+,
     /// so a name such as `-switch` is not an option.
     pub fn args(&self) -> Vec<&str> {

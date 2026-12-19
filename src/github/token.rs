@@ -639,6 +639,80 @@ mod tests {
         assert!(!TOKEN_TEMPLATE_URL.contains("admin"));
     }
 
+    /// The class of a system keychain failure picks the sentence the window
+    /// shows, with the keychain's own reason inside it. Each row builds the
+    /// error without asking any keychain. (case, the error, its class)
+    #[test]
+    fn a_keychain_failure_keeps_its_reason_in_the_right_sentence() {
+        type Make = fn() -> keyring::Error;
+        type Class = fn(String) -> TokenError;
+        let cases: [(&str, Make, Class); 11] = [
+            (
+                "no keychain on this system",
+                || keyring::Error::NoDefaultStore,
+                TokenError::Unavailable,
+            ),
+            (
+                "a store without that call",
+                || keyring::Error::NotSupportedByStore("delete".to_owned()),
+                TokenError::Unavailable,
+            ),
+            (
+                "a locked store",
+                || keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("locked"))),
+                TokenError::Locked,
+            ),
+            (
+                "the platform failed",
+                || keyring::Error::PlatformFailure(Box::new(std::io::Error::other("no D-Bus"))),
+                TokenError::Locked,
+            ),
+            (
+                "no entry to write over",
+                || keyring::Error::NoEntry,
+                TokenError::Failed,
+            ),
+            (
+                "a value that is not UTF-8",
+                || keyring::Error::BadEncoding(vec![0xff]),
+                TokenError::Failed,
+            ),
+            (
+                "a value the store cannot decode",
+                || {
+                    keyring::Error::BadDataFormat(
+                        vec![0xff],
+                        Box::new(std::io::Error::other("bad blob")),
+                    )
+                },
+                TokenError::Failed,
+            ),
+            (
+                "a damaged store",
+                || keyring::Error::BadStoreFormat("bad header".to_owned()),
+                TokenError::Failed,
+            ),
+            (
+                "an attribute over the limit",
+                || keyring::Error::TooLong("service".to_owned(), 64),
+                TokenError::Failed,
+            ),
+            (
+                "an invalid parameter",
+                || keyring::Error::Invalid("user".to_owned(), "empty".to_owned()),
+                TokenError::Failed,
+            ),
+            (
+                "several matching entries",
+                || keyring::Error::Ambiguous(Vec::new()),
+                TokenError::Failed,
+            ),
+        ];
+        for (case, make, class) in cases {
+            assert_eq!(store_error(make()), class(make().to_string()), "{case:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn gh_is_found_only_on_absolute_path_entries() {
@@ -751,24 +825,40 @@ mod tests {
         );
     }
 
-    /// A gh that fails gives no token, whatever it printed.
+    /// A gh that fails gives no token, whatever it printed, and one that
+    /// cannot start says so.
     #[cfg(unix)]
     #[test]
     fn only_a_gh_that_succeeds_gives_a_token() {
         const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz";
         let dir = tempfile::TempDir::new().expect("temp dir");
-        // (what gh prints, its exit code, whether that is a token)
-        let cases = [(TOKEN, 0, true), (TOKEN, 1, false), ("", 0, false)];
-        for case @ (printed, code, given) in cases {
+        // (gh's interpreter, what gh prints, its exit code, what the import
+        // gives). Why gh could not start is the system's text, so it is not
+        // compared.
+        let cases = [
+            ("/bin/sh", TOKEN, 0, Ok(Token::new(TOKEN))),
+            ("/bin/sh", TOKEN, 1, Err(TokenError::GhNoToken)),
+            ("/bin/sh", "", 0, Err(TokenError::GhNoToken)),
+            (
+                "/nonexistent/sh",
+                "",
+                0,
+                Err(TokenError::GhStart(String::new())),
+            ),
+        ];
+        for case @ (interpreter, printed, code, expected) in &cases {
             let gh = dir.path().join("gh");
-            let script = format!("#!/bin/sh\nprintf '%s' '{printed}'\nexit {code}\n");
+            let script = format!("#!{interpreter}\nprintf '%s' '{printed}'\nexit {code}\n");
             crate::git::test_executable::write_executable(&gh, &script);
             let path = dir.path().as_os_str().to_owned();
-            let answer = gh_cli_token(|name| (name == "PATH").then(|| path.clone()));
-            let expected = given
-                .then(|| Token::new(TOKEN))
-                .ok_or(TokenError::GhNoToken);
-            assert_eq!(answer, expected, "{case:?}");
+            let answer =
+                gh_cli_token(|name| (name == "PATH").then(|| path.clone())).map_err(|error| {
+                    match error {
+                        TokenError::GhStart(_) => TokenError::GhStart(String::new()),
+                        other => other,
+                    }
+                });
+            assert_eq!(&answer, expected, "{case:?}");
         }
     }
 
@@ -1005,6 +1095,71 @@ mod tests {
             0,
             "without the previous value a failed write could not be put back"
         );
+    }
+
+    /// A store that panics on every call, as a broken keychain backend could.
+    /// It sends on its channel from a thread-local, which the worker thread
+    /// destroys only after it has dropped its queue of requests.
+    struct Panicking(Sender<()>);
+
+    impl Panicking {
+        fn crash(&self) -> ! {
+            struct Gone(Sender<()>);
+            impl Drop for Gone {
+                fn drop(&mut self) {
+                    let _ = self.0.send(());
+                }
+            }
+            thread_local! {
+                static GONE: std::cell::RefCell<Option<Gone>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            GONE.with(|gone| *gone.borrow_mut() = Some(Gone(self.0.clone())));
+            panic!("the keychain backend crashed");
+        }
+    }
+
+    impl SecretStore for Panicking {
+        fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
+            self.crash()
+        }
+
+        fn set(&mut self, _secret: &str) -> Result<(), TokenError> {
+            self.crash()
+        }
+
+        fn delete(&mut self) -> Result<(), TokenError> {
+            self.crash()
+        }
+    }
+
+    /// A store that panics takes the worker with it. The request it was
+    /// running gets its answer at once, not at its deadline, and every later
+    /// one is refused without waiting for a worker that is gone. Without a
+    /// worker there is no keychain for this session, and the window says so.
+    #[test]
+    fn a_keychain_whose_store_panicked_says_its_worker_stopped() {
+        type Call = fn(&Keychain) -> Result<(), TokenError>;
+        let stopped = TokenError::Unavailable("the keychain worker stopped".to_owned());
+        let (gone, worker_gone) = mpsc::channel();
+        let keychain = Arc::new(Keychain::new(Panicking(gone)));
+        let running = Arc::clone(&keychain);
+        assert_eq!(
+            within_hang_limit(move || running.load()),
+            Err(stopped.clone()),
+            "the load the store panicked in"
+        );
+        worker_gone
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the keychain worker never ended");
+        let calls: [(&str, Call); 3] = [
+            ("a load", |keychain| keychain.load().map(drop)),
+            ("a save", |keychain| keychain.save(&Token::new(NEW))),
+            ("a delete", Keychain::delete),
+        ];
+        for (case, call) in calls {
+            assert_eq!(call(&keychain), Err(stopped.clone()), "{case:?}");
+        }
     }
 
     #[test]

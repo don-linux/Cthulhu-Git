@@ -660,8 +660,9 @@ pub(crate) mod tests {
         assert_eq!(kept.expose(), SAVED);
     }
 
-    /// A keychain that does not answer is not an empty one. (what it answers,
-    /// where the token is after the read)
+    /// A keychain that does not answer is not an empty one, and neither is
+    /// one holding something that is not a token, such as a value another
+    /// program wrote. (what it answers, where the token is after the read)
     #[test]
     fn a_saved_token_the_keychain_does_not_give_is_unread() {
         let ctx = Context::default();
@@ -669,6 +670,7 @@ pub(crate) mod tests {
             (Ok(Some(TOKEN)), Stored::Keychain),
             (Ok(None), Stored::None),
             (Err(TokenError::Locked("locked".to_owned())), Stored::Unread),
+            (Ok(Some("not a token")), Stored::Unread),
         ] {
             let keychain = keychain_that_answers(answer.clone(), Ok(()));
             let mut auth = GitHubAuth::new(Arc::new(Offline), |_| None, keychain);
@@ -701,8 +703,42 @@ pub(crate) mod tests {
                 "Could not check the token: GitHub answered 502.",
             ),
             (
+                ApiError::Forbidden,
+                "Could not check the token: GitHub refused the request.",
+            ),
+            (
+                ApiError::Malformed,
+                "Could not check the token: GitHub sent an unexpected answer.",
+            ),
+            // A 404, 409 or 422 from the token check names no repository and
+            // no commit.
+            (
+                ApiError::NotFound,
+                "Could not check the token: GitHub did not find what was asked for.",
+            ),
+            (
+                ApiError::UnknownCommit,
+                "Could not check the token: GitHub could not process the request.",
+            ),
+            (
                 ApiError::Http(github::HttpError::TimedOut),
                 "Could not check the token: the request timed out.",
+            ),
+            (
+                ApiError::Http(github::HttpError::TooManyRedirects),
+                "Could not check the token: too many redirects.",
+            ),
+            (
+                ApiError::Http(github::HttpError::Connect),
+                "Could not check the token: could not connect.",
+            ),
+            (
+                ApiError::Http(github::HttpError::Tls("bad certificate".to_owned())),
+                "Could not check the token: the TLS handshake failed: bad certificate.",
+            ),
+            (
+                ApiError::Http(github::HttpError::TooLarge),
+                "Could not check the token: the response is larger than the limit.",
             ),
             (
                 ApiError::Http(github::HttpError::Transport(

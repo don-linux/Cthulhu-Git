@@ -51,8 +51,10 @@ impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unauthorized => f.write_str("GitHub rejected the token"),
-            Self::NotFound => f.write_str("GitHub did not find the repository"),
-            Self::UnknownCommit => f.write_str("GitHub does not have that commit"),
+            // The window shows these only when the token check fails, so they
+            // do not name a repository or a commit.
+            Self::NotFound => f.write_str("GitHub did not find what was asked for"),
+            Self::UnknownCommit => f.write_str("GitHub could not process the request"),
             Self::RateLimited { .. } => f.write_str("GitHub's rate limit was reached"),
             Self::Forbidden => f.write_str("GitHub refused the request"),
             Self::Status(status) => write!(f, "GitHub answered {status}"),
@@ -431,16 +433,21 @@ mod tests {
             Err(FetchError::Unavailable),
             "a transport failure must not be stored as a miss"
         );
-        for status in [408, 425, 429, 500, 503] {
-            fake.reply(url, status, &[], b"");
-            assert_eq!(
-                fetch_image(&fake, url),
-                Err(FetchError::Unavailable),
-                "HTTP {status}"
-            );
+        // (status, what the fetch gives). Only Unavailable is tried again:
+        // a host that refuses the picture will not hand it over later.
+        let cases = [
+            (408, FetchError::Unavailable),
+            (425, FetchError::Unavailable),
+            (429, FetchError::Unavailable),
+            (500, FetchError::Unavailable),
+            (503, FetchError::Unavailable),
+            (404, FetchError::Missing),
+            (403, FetchError::Failed("HTTP 403".to_owned())),
+        ];
+        for case @ (status, expected) in &cases {
+            fake.reply(url, *status, &[], b"");
+            assert_eq!(fetch_image(&fake, url).as_ref(), Err(expected), "{case:?}");
         }
-        fake.reply(url, 404, &[], b"");
-        assert_eq!(fetch_image(&fake, url), Err(FetchError::Missing));
     }
 
     #[test]

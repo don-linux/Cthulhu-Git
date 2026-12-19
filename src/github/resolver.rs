@@ -271,11 +271,9 @@ impl AvatarResolver {
     fn learn(&mut self, repo: &GitHubRepo, accounts: &CommitAccounts) {
         let state = self.state(repo);
         for (oid, account) in &accounts.authors {
-            if !oid.is_empty() {
-                state
-                    .by_commit
-                    .insert(oid.clone(), account.avatar_url.clone());
-            }
+            state
+                .by_commit
+                .insert(oid.clone(), account.avatar_url.clone());
         }
         let all = accounts
             .authors
@@ -406,16 +404,42 @@ mod tests {
         url
     }
 
+    /// An address that names its account needs no API call, and two
+    /// addresses of one account, a login renamed, give its picture once.
+    /// (case, the person's addresses, the URLs before Gravatar's)
     #[test]
     fn noreply_and_known_agents_skip_the_api() {
-        let (fake, mut resolver) = resolver();
-        let urls = ask(&mut resolver, "cursoragent@cursor.com", Some("aaa111"), NOW).urls;
-        assert_eq!(
-            urls[0],
-            "https://avatars.githubusercontent.com/u/199161495?s=96"
-        );
-        assert!(urls[1].starts_with("https://gravatar.com/avatar/"));
-        assert_eq!(fake.urls(), Vec::<String>::new());
+        const CASES: &[(&str, &[&str], &[&str])] = &[
+            (
+                "a known agent",
+                &["cursoragent@cursor.com"],
+                &["https://avatars.githubusercontent.com/u/199161495?s=96"],
+            ),
+            (
+                "one account under a renamed login",
+                &[
+                    "7+new-login@users.noreply.github.com",
+                    "7+old-login@users.noreply.github.com",
+                ],
+                &["https://avatars.githubusercontent.com/u/7?s=96"],
+            ),
+        ];
+        for case @ &(_, addresses, direct) in CASES {
+            let (fake, mut resolver) = resolver();
+            let query = AvatarQuery {
+                emails: &emails(addresses),
+                repo: Some(&context()),
+                authored: Some("aaa111"),
+            };
+            let urls = resolver.resolve(&query, NOW, &|| true).urls;
+            let expected: Vec<String> = direct
+                .iter()
+                .map(|url| (*url).to_owned())
+                .chain(addresses.iter().map(|address| gravatar_url(address)))
+                .collect();
+            assert_eq!(urls, expected, "{case:?}");
+            assert_eq!(fake.urls(), Vec::<String>::new(), "{case:?}");
+        }
     }
 
     #[test]
@@ -514,6 +538,43 @@ mod tests {
         }
     }
 
+    /// After the listing, the commit a person wrote is asked about once.
+    /// GitHub not having it, refusing it, or listing it without an author
+    /// settles the person; a server error leaves them to be asked again.
+    #[test]
+    fn a_commit_lookup_settles_the_person_unless_it_failed_for_now() {
+        // (case, the commit lookup's status and body, whether the answer may
+        // still improve, requests after two lookups)
+        const CASES: &[(&str, u16, &str, bool, usize)] = &[
+            ("GitHub does not have it, 422", 422, "{}", false, 2),
+            (
+                "GitHub does not have it, 404",
+                404,
+                r#"{"message":"Not Found"}"#,
+                false,
+                2,
+            ),
+            ("the repository refuses, 403", 403, "{}", false, 2),
+            ("the listing names no such commit", 200, "[]", false, 2),
+            ("a server error", 500, "{}", true, 3),
+        ];
+        for case @ &(_, status, body, provisional, requests) in CASES {
+            let (fake, mut resolver) = resolver();
+            fake.reply(&list_url(100, Some("aaa111")), 200, &[], b"[]");
+            fake.reply(&list_url(1, Some("ccc333")), status, &[], body.as_bytes());
+            for _ in 0..2 {
+                let answer = ask(&mut resolver, "someone@example.com", Some("ccc333"), NOW);
+                assert_eq!(
+                    answer.urls,
+                    [gravatar_url("someone@example.com")],
+                    "{case:?}"
+                );
+                assert_eq!(answer.provisional, provisional, "{case:?}");
+            }
+            assert_eq!(fake.urls().len(), requests, "{case:?}");
+        }
+    }
+
     #[test]
     fn a_rejected_token_is_dropped_and_the_request_retried_without_it() {
         let (fake, mut resolver) = resolver();
@@ -592,13 +653,22 @@ mod tests {
     #[test]
     fn a_paused_api_is_provisional_and_says_when_to_retry() {
         type Headers = &'static [(&'static str, &'static str)];
-        // (case, status, headers, when to retry)
-        const CASES: &[(&str, u16, Headers, u64)] = &[
-            ("retry-after", 429, &[("retry-after", "120")], NOW + 120),
+        // (case, the listing's status, headers and body, when to retry). A
+        // listing that answers but spends the last request pauses too, before
+        // the person's own commit is asked about.
+        const CASES: &[(&str, u16, Headers, &str, u64)] = &[
+            (
+                "retry-after",
+                429,
+                &[("retry-after", "120")],
+                "{}",
+                NOW + 120,
+            ),
             (
                 "no time given",
                 403,
                 &[("x-ratelimit-remaining", "0")],
+                "{}",
                 NOW + DEFAULT_PAUSE_SECS,
             ),
             (
@@ -608,15 +678,36 @@ mod tests {
                     ("x-ratelimit-remaining", "0"),
                     ("x-ratelimit-reset", "4000000000"),
                 ],
+                "{}",
                 NOW + MAX_PAUSE_SECS,
             ),
+            (
+                "a listing that spent the last request",
+                200,
+                &[
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", "1800000060"),
+                ],
+                "[]",
+                NOW + 60,
+            ),
         ];
-        for case @ &(_, status, headers, retry_at) in CASES {
+        for case @ &(_, status, headers, body, retry_at) in CASES {
             let (fake, mut resolver) = resolver();
-            fake.reply(&list_url(100, Some("aaa111")), status, headers, b"{}");
+            fake.reply(
+                &list_url(100, Some("aaa111")),
+                status,
+                headers,
+                body.as_bytes(),
+            );
             let answer = ask(&mut resolver, "someone@example.com", Some("ddd444"), NOW);
             assert!(answer.provisional, "{case:?}");
             assert_eq!(answer.retry_at, Some(retry_at), "{case:?}");
+            assert_eq!(
+                fake.urls().len(),
+                1,
+                "{case:?}: nothing more is asked while paused"
+            );
             let settled = resolver.resolve(
                 &AvatarQuery {
                     emails: &emails(&["someone@example.com"]),

@@ -338,6 +338,13 @@ fn a_read_only_folder_is_a_write_error() {
         .save_to(&path)
         .expect_err("save into a read-only parent");
     assert!(matches!(error, SettingsError::Write(..)), "{error:?}");
+    // The window shows this message: it names the file. The reason after it
+    // is the system's.
+    let shown = error.to_string();
+    assert!(
+        shown.starts_with(&format!("Could not save settings to {}: ", path.display())),
+        "{shown}"
+    );
     assert!(!path.exists(), "failed save must not create settings.json");
     assert!(
         !pid_temp_path(&path).exists(),

@@ -418,25 +418,52 @@ mod tests {
         );
     }
 
+    /// The window shows the message, so it names every place it looked, and
+    /// no list at all when there was nowhere to look.
     #[test]
     fn not_found_lists_every_searched_location() {
         let empty = TempDir::with_prefix("cthulhu-empty-").expect("temp dir");
         let fallback = empty.path().join("fallback").join("git");
-        let error = discover_with(&inputs(&[empty.path()], vec![fallback.clone()]))
-            .expect_err("nothing to find");
-        // The window shows the message, so it names every place it looked.
-        let message = error.to_string();
-        let GitError::NotFound { tried } = error else {
-            panic!("expected NotFound, got {error:?}");
-        };
-        assert_eq!(tried, vec![empty.path().join("git"), fallback.clone()]);
-        assert!(message.starts_with("Git was not found."), "{message}");
-        let searched = format!(
-            " Searched: {}, {}",
-            empty.path().join("git").display(),
-            fallback.display()
-        );
-        assert!(message.ends_with(&searched), "{message}");
+        // (case, PATH folders, fallbacks, the places named)
+        let cases = [
+            (
+                "a folder and a fallback",
+                vec![empty.path()],
+                vec![fallback.clone()],
+                vec![empty.path().join("git"), fallback.clone()],
+            ),
+            (
+                "no PATH and no fallback",
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
+        ];
+        for (case, dirs, fallbacks, named) in cases {
+            let error = discover_with(&inputs(&dirs, fallbacks)).expect_err(case);
+            let message = error.to_string();
+            let GitError::NotFound { tried } = error else {
+                panic!("{case:?}: expected NotFound, got {error:?}");
+            };
+            assert_eq!(tried, named, "{case:?}");
+            assert!(
+                message.starts_with("Git was not found."),
+                "{case:?}: {message}"
+            );
+            let list = named
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if named.is_empty() {
+                assert!(!message.contains("Searched"), "{case:?}: {message}");
+            } else {
+                assert!(
+                    message.ends_with(&format!(" Searched: {list}")),
+                    "{case:?}: {message}"
+                );
+            }
+        }
     }
 
     /// A candidate that never answers `--version` is not "Git was not found".
@@ -611,16 +638,19 @@ mod tests {
         let other = touch_executable(&other_dir, "git");
         let fallback_dir = tmp.path().join("opt").join("homebrew").join("bin");
         let fallback = touch_executable(&fallback_dir, "git");
+        let bare_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bare_dir).expect("dir");
 
-        // Only the skipped file drops out: another PATH entry is still a candidate.
-        let mut skipped = inputs(&[&shim_dir, &other_dir], vec![fallback.clone()]);
+        // Only the skipped file drops out: another PATH entry is still a
+        // candidate, and a folder without git is still named as searched.
+        let mut skipped = inputs(&[&shim_dir, &bare_dir, &other_dir], vec![fallback.clone()]);
         skipped.skip_paths = vec![shim.clone()];
         let found = find_git_in(&skipped);
-        assert_eq!(found.existing, vec![other, fallback.clone()]);
-        assert!(
-            !found.searched.iter().any(|path| path == &shim),
-            "skipped PATH entry was still searched: {:?}",
-            found.searched
+        assert_eq!(found.existing, vec![other.clone(), fallback.clone()]);
+        assert_eq!(
+            found.searched,
+            vec![bare_dir.join("git"), other, fallback.clone()],
+            "skipped PATH entry was still searched, or another was not"
         );
 
         let kept = DiscoverInputs {
