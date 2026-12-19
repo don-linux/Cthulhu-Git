@@ -65,9 +65,6 @@ fn reexec_env(test_name: &str, extra: &[(&str, &OsStr)], clear_git_override: boo
 fn assert_child_ok(output: &Output, marker: &str) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for line in stdout.lines().filter(|line| line.starts_with("FINDING ")) {
-        println!("{line}");
-    }
     child::assert_child_ok(output, marker);
     assert!(
         stdout.contains(marker),

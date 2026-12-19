@@ -38,7 +38,7 @@ use super::{Action, OpenedRepo};
 
 const DAY_SECS: i64 = 24 * 60 * 60;
 /// `ghp_` plus 36 characters: the shape of a classic personal access token.
-const FAKE_TOKEN: &str = "ghp_agentnetworktesttokenvalueXXXXXXXXXX";
+const FAKE_TOKEN: &str = "ghp_networktesttokenvalueXXXXXXXXXXXXXXX";
 const TOKEN_LINK: &str = "Open GitHub's token form, already set to read-only";
 const AVATAR_CHECKBOX: &str = "Show author avatars";
 const HOVER_SUMMARY: &str = "Lanterns for the night expedition";
@@ -1431,7 +1431,7 @@ fn hover_repo() -> OpenedRepo {
         current: true,
     }];
     let mut repo = opened_graph("missing-repo", layout_graph(&commits, &tips));
-    repo.info.root = PathBuf::from("/cthulhu-agent-network-missing/repo");
+    repo.info.root = PathBuf::from("/cthulhu-network-missing/repo");
     repo
 }
 

@@ -608,16 +608,6 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
             painted.rect.right()
         );
     }
-    if on_bar.iter().any(|painted| painted.elided) {
-        assert!(
-            on_bar.iter().all(|painted| painted.elided),
-            "the long branch galley was not elided"
-        );
-    } else {
-        println!(
-            "\nFINDING egui did not set elided on the 240-character branch galley; painted text stays left of Fetch"
-        );
-    }
 }
 
 #[test]

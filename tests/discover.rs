@@ -371,12 +371,12 @@ fn a_timed_out_version_probe_stops_its_setsid_grandchild() {
         Ok(Err(GitError::TimedOut { .. })) => {}
         Ok(Err(other)) => panic!("an override that calls setsid must time out, got {other:?}"),
         Ok(Ok(git)) => panic!(
-            "FINDING: CTHULHU_GIT whose --version calls setsid returned a version ({}); the probe budget is 1s",
+            "CTHULHU_GIT whose --version calls setsid returned a version ({}); the probe budget is 1s",
             git.version.raw
         ),
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-            "FINDING: setsid grandchild kept discovery running after 5s; the probe timeout is 1s"
-        ),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!("setsid grandchild kept discovery running after 5s; the probe timeout is 1s")
+        }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             panic!("discovery thread ended without a result");
         }

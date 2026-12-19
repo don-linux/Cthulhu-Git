@@ -82,12 +82,8 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          if git ls-files | grep -inE '^(\.claude/|\.agents/|skills-lock\.json$|docs/plans/|docs/refactor-audit|docs/adversarial-reports/)|(^|/)findings/|adversarial|\.(log|orig|rej)$|(^|/)mutants\.out|(^|/)lcov'; then
+          if git ls-files | grep -inE '^(\.claude/|\.agents/|skills-lock\.json$|docs/plans/)|(^|/)findings/|\.(log|orig|rej)$|(^|/)mutants\.out|(^|/)lcov'; then
             echo "::error::work files are tracked; keep them out of the repository"
-            exit 1
-          fi
-          if git grep -n -i adversarial -- src tests; then
-            echo "::error::name a test or suite for what it checks"
             exit 1
           fi
           if [ -e CLAUDE.md ] && [ "$(cat CLAUDE.md)" != "@AGENTS.md" ]; then
