@@ -4,3 +4,7 @@
 /graphify-out/.graphify_python
 /graphify-out/.graphify_root
 /graphify-out/cost.json
+/graphify-out/.graphify_build_state.json
+/graphify-out/.graphify_partition_cache.json
+# graphify copies the previous graph here before it rewrites it.
+/graphify-out/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/

@@ -84,10 +84,10 @@
     "semantic_hash": "0151fb740adeb9ae1cde9787e9cb56a7"
   },
   "src/git/mod.rs": {
-    "mtime": 1797548337.6883166,
-    "seen": 1797710214.952593,
-    "ast_hash": "70b1a271ff0d6f81060dde3709a53b0f",
-    "semantic_hash": "70b1a271ff0d6f81060dde3709a53b0f"
+    "mtime": 1797711625.8094382,
+    "seen": 1797711864.0293496,
+    "ast_hash": "959b720a7e66e634da232d1b84c13d8a",
+    "semantic_hash": ""
   },
   "src/git/proptest_tests.rs": {
     "mtime": 1796979306.6900623,
@@ -114,10 +114,10 @@
     "semantic_hash": "19d55a7dbb7917875ed57f481cdb151f"
   },
   "src/git/sync.rs": {
-    "mtime": 1797696582.619919,
-    "seen": 1797710214.9526048,
-    "ast_hash": "62e715971a83aac050b5b26520508915",
-    "semantic_hash": "62e715971a83aac050b5b26520508915"
+    "mtime": 1797711280.6605432,
+    "seen": 1797711864.0293584,
+    "ast_hash": "997f81e269334e00252dd1db0faf9e91",
+    "semantic_hash": ""
   },
   "src/github/avatar_url.rs": {
     "mtime": 1797535465.586641,
@@ -132,16 +132,16 @@
     "semantic_hash": "5816e36d3fd2d31431098a723472bc60"
   },
   "src/github/http.rs": {
-    "mtime": 1797670415.829902,
-    "seen": 1797710214.952612,
-    "ast_hash": "a4a2d3f6b78fb6c142be7ef281681a32",
-    "semantic_hash": "a4a2d3f6b78fb6c142be7ef281681a32"
+    "mtime": 1797711649.9340606,
+    "seen": 1797711864.0293639,
+    "ast_hash": "8ab2cfbb9c9229508bbff06c742459df",
+    "semantic_hash": ""
   },
   "src/github/mod.rs": {
-    "mtime": 1796972039.8263016,
-    "seen": 1797710214.952614,
-    "ast_hash": "680c8e1b71e78f304481eeb8b4661eb5",
-    "semantic_hash": "680c8e1b71e78f304481eeb8b4661eb5"
+    "mtime": 1797711625.829439,
+    "seen": 1797711864.0293667,
+    "ast_hash": "b12ff98dc5f14be08d61cfa6ecebb57f",
+    "semantic_hash": ""
   },
   "src/github/remote.rs": {
     "mtime": 1796979306.7020626,
@@ -150,20 +150,20 @@
     "semantic_hash": "1040ae2be6ebc34267ed445513cef119"
   },
   "src/github/resolver.rs": {
-    "mtime": 1797670415.829902,
-    "seen": 1797710214.952619,
-    "ast_hash": "817bc5bc1f562dd435d328050e520bb0",
-    "semantic_hash": "817bc5bc1f562dd435d328050e520bb0"
+    "mtime": 1797711657.2342489,
+    "seen": 1797711864.029371,
+    "ast_hash": "d82f8d6c4cd13e2891eda98bc7ce11d6",
+    "semantic_hash": ""
   },
   "src/github/token.rs": {
-    "mtime": 1797670415.829902,
-    "seen": 1797710214.9526207,
-    "ast_hash": "e87ef69f6d57d73d9b18468ae5e00770",
-    "semantic_hash": "e87ef69f6d57d73d9b18468ae5e00770"
+    "mtime": 1797711657.2422493,
+    "seen": 1797711864.0293734,
+    "ast_hash": "dc1f7c594b6bcea1834810ceaedfe5b4",
+    "semantic_hash": ""
   },
   "src/lib.rs": {
-    "mtime": 1797672507.9212909,
-    "seen": 1797710214.9526231,
+    "mtime": 1797711636.7977219,
+    "seen": 1797711864.0293763,
     "ast_hash": "b9de980061086c6c4862c4ed6a62645d",
     "semantic_hash": "b9de980061086c6c4862c4ed6a62645d"
   },
@@ -192,10 +192,10 @@
     "semantic_hash": "714cbdecc0b4f90aec53effb8d693454"
   },
   "src/ui/avatars.rs": {
-    "mtime": 1797700918.85433,
-    "seen": 1797710214.9526343,
-    "ast_hash": "ff1ec79822024bab24bb4804418060b9",
-    "semantic_hash": "ff1ec79822024bab24bb4804418060b9"
+    "mtime": 1797711657.3302515,
+    "seen": 1797711864.0293844,
+    "ast_hash": "50868e75588cf73f5740590cca424410",
+    "semantic_hash": ""
   },
   "src/ui/changes.rs": {
     "mtime": 1797536142.4899793,
@@ -216,10 +216,10 @@
     "semantic_hash": "ae518ee76ee09a786af92b340f89ef14"
   },
   "src/ui/github_auth.rs": {
-    "mtime": 1797700654.3031576,
-    "seen": 1797710214.9526434,
-    "ast_hash": "433f30c8157c34445d1d2d801dfb9ae6",
-    "semantic_hash": "433f30c8157c34445d1d2d801dfb9ae6"
+    "mtime": 1797711657.3462517,
+    "seen": 1797711864.0293908,
+    "ast_hash": "0a8b5eef78173c15a0be581b259089ed",
+    "semantic_hash": ""
   },
   "src/ui/history.rs": {
     "mtime": 1797696601.9924226,
@@ -336,10 +336,10 @@
     "semantic_hash": "c9b848067babbbb8e15ce39361128606"
   },
   "tests/common/mod.rs": {
-    "mtime": 1797536142.4939795,
-    "seen": 1797710214.9526887,
-    "ast_hash": "704ffd9be5d3592731b2f0405a1a941b",
-    "semantic_hash": "704ffd9be5d3592731b2f0405a1a941b"
+    "mtime": 1797711695.6632404,
+    "seen": 1797711864.0294173,
+    "ast_hash": "9f48aaf19bb03744b7144f36b5ca4c1a",
+    "semantic_hash": ""
   },
   "tests/common/spawn.rs": {
     "mtime": 1797535465.5506403,
