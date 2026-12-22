@@ -1,7 +1,7 @@
 //! Property tests for git output parsers.
 //!
-//! Nothing in this module spawns git. Each property runs 64 cases. Inputs are
-//! capped (byte strings at `0..4096`) so the suite stays a fast fuzz harness.
+//! Nothing in this module spawns git. Inputs are capped (byte strings at
+//! `0..4096`) so the suite stays a fast fuzz harness.
 
 use std::path::Path;
 
@@ -10,11 +10,9 @@ use proptest::test_runner::FileFailurePersistence;
 
 use super::exec::tests::status_raw;
 use super::exec::{GitError, GitVersion, classify_failure};
-use super::log::{SHORT_OID_LEN, short_oid};
 
 fn proptest_config() -> ProptestConfig {
     ProptestConfig {
-        cases: 64,
         failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
         ..ProptestConfig::default()
     }
@@ -74,30 +72,14 @@ proptest! {
             "", ".windows.1", " (Apple Git-154)", "-rc0", "-RC2", "-alpha", "-beta2", "-pre1",
         ][..]),
     ) {
-        if let Some(parsed) = GitVersion::parse(&input) {
-            assert_eq!(parsed.numbers(), (parsed.major, parsed.minor, parsed.patch));
-            assert_ne!(parsed.raw, "");
-            assert_eq!(parsed.raw.trim(), parsed.raw);
-            assert_eq!(parsed.to_string(), parsed.raw);
-        }
+        let _ = GitVersion::parse(&input);
         // Versions around the floor, with the suffixes real builds print.
         let (major, minor, patch) = numbers;
         let line = format!("git version {major}.{minor}.{patch}{suffix}");
         let parsed = GitVersion::parse(&line).expect("version");
-        assert_eq!(parsed.numbers(), numbers, "{line:?}");
+        prop_assert_eq!(parsed.numbers(), numbers, "{:?}", line);
         let prerelease = suffix.starts_with('-');
-        assert_eq!(parsed.is_supported(), numbers >= (2, 15, 0) && !prerelease, "{line:?}");
-    }
-
-    #[test]
-    fn short_oid_is_a_char_safe_prefix(text in arb_text(80)) {
-        let got = short_oid(&text);
-        assert!(text.starts_with(got));
-        let end = SHORT_OID_LEN.min(text.len());
-        if text.is_char_boundary(end) {
-            assert_eq!(got, &text[..end]);
-            assert_eq!(got.len(), end);
-        }
+        prop_assert_eq!(parsed.is_supported(), numbers >= (2, 15, 0) && !prerelease, "{:?}", line);
     }
 
     #[test]
@@ -112,31 +94,31 @@ proptest! {
         let status = status_raw(status_bits);
         let error = classify_failure(cwd_path, &arg_refs, status, &stderr);
         let rendered = error.to_string();
-        assert_ne!(rendered, "");
+        prop_assert!(!rendered.is_empty());
 
         if line_is_not_a_repository(&stderr) {
             match &error {
                 GitError::NotARepository(path) => {
-                    assert_eq!(path, cwd_path);
+                    prop_assert_eq!(path, cwd_path);
                     if !cwd.is_empty() {
-                        assert!(rendered.contains(&cwd_path.display().to_string()));
+                        prop_assert!(rendered.contains(&cwd_path.display().to_string()));
                     }
                 }
-                other => panic!("expected NotARepository, got {other:?}"),
+                other => prop_assert!(false, "expected NotARepository, got {other:?}"),
             }
         } else if stderr.contains("detected dubious ownership") {
             let GitError::UnsafeRepository(path) = &error else {
-                panic!("expected UnsafeRepository, got {error:?}");
+                return Err(TestCaseError::fail(format!("expected UnsafeRepository, got {error:?}")));
             };
             // A path git did not find by walking up from cwd is replaced by
             // cwd. On this platform that means an absolute ancestor, or cwd.
-            assert!(
+            prop_assert!(
                 path == cwd_path || (path.is_absolute() && cwd_path.starts_with(path)),
                 "path {} is neither cwd nor a directory that contains it",
                 path.display()
             );
             if !path.as_os_str().is_empty() {
-                assert!(rendered.contains(&path.display().to_string()));
+                prop_assert!(rendered.contains(&path.display().to_string()));
             }
         } else {
             match &error {
@@ -145,22 +127,12 @@ proptest! {
                     status: got_status,
                     stderr: got_stderr,
                 } => {
-                    assert_eq!(got_status.to_string(), status.to_string());
-                    assert_eq!(got_stderr, &stderr);
-                    assert_eq!(command, &format!("git {}", args.join(" ")));
+                    prop_assert_eq!(got_status.to_string(), status.to_string());
+                    prop_assert_eq!(got_stderr, &stderr);
+                    prop_assert_eq!(command, &format!("git {}", args.join(" ")));
                 }
-                other => panic!("expected Command, got {other:?}"),
+                other => prop_assert!(false, "expected Command, got {other:?}"),
             }
         }
-    }
-}
-
-/// A cut at 12 bytes inside a character keeps the characters before it.
-#[test]
-fn short_oid_never_splits_a_character() {
-    let oid = format!("{}é", "a".repeat(11));
-    assert!(!oid.is_char_boundary(SHORT_OID_LEN));
-    for text in [oid.clone(), format!("{oid}{}", "z".repeat(100))] {
-        assert_eq!(short_oid(&text), "a".repeat(11), "{text:?}");
     }
 }

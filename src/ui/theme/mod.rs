@@ -93,8 +93,8 @@ pub fn apply(ctx: &Context, theme: &'static Theme) {
     };
     ctx.set_theme(base);
     ctx.set_visuals_of(base, visuals(theme));
-    // egui 0.37 hides a tooltip until pointer velocity is exactly zero.
-    // A pointer resting on a button should still show the tip, as it did before.
+    // egui would hide a tooltip until the pointer's velocity is exactly zero,
+    // and a hand resting on the mouse still moves it a little.
     ctx.global_style_mut(|style| {
         style.interaction.show_tooltips_only_when_still = false;
     });
@@ -105,6 +105,11 @@ pub fn apply(ctx: &Context, theme: &'static Theme) {
 pub fn current(ctx: &Context) -> &'static Theme {
     ctx.data(|data| data.get_temp::<&'static Theme>(storage_id()))
         .unwrap_or(DEFAULT_THEME)
+}
+
+/// An opaque `color` made translucent.
+pub fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
 fn visuals(theme: &Theme) -> Visuals {
@@ -173,21 +178,17 @@ impl Palette {
     /// checked-out branch is a shade stronger: any more and the lane-colored
     /// name on it falls below 4.5:1 for some lanes.
     pub fn graph_chip(self, index: usize, current: bool) -> Color32 {
-        let color = self.graph_color(index);
-        let alpha = if current { 52 } else { 48 };
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+        with_alpha(self.graph_color(index), if current { 52 } else { 48 })
     }
 
     /// Translucent lane color for the stroke that joins a branch label to its commit.
     pub fn graph_connector(self, index: usize) -> Color32 {
-        let color = self.graph_color(index);
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 160)
+        with_alpha(self.graph_color(index), 160)
     }
 
     /// Faded `warning` fill behind a tag name.
     pub fn tag_chip(self) -> Color32 {
-        let color = self.warning;
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 48)
+        with_alpha(self.warning, 48)
     }
 }
 
@@ -201,11 +202,18 @@ mod tests {
         assert_eq!(resolve(Some("no-such-theme")), DEFAULT_THEME);
     }
 
+    /// The theme decides, not the system's light or dark preference.
     #[test]
     fn apply_sets_visuals_and_current() {
         let ctx = Context::default();
         let theme = DEFAULT_THEME;
-        apply(&ctx, theme);
+        let input = egui::RawInput {
+            system_theme: Some(egui::Theme::Light),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| apply(ui.ctx(), theme))
+            .textures_delta
+            .clear();
         assert_eq!(current(&ctx), theme);
         let style = ctx.global_style();
         assert_eq!(style.visuals.dark_mode, theme.dark);

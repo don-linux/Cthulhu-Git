@@ -14,7 +14,8 @@ use std::process::{Command, Stdio};
 
 use cthulhu_git::git::{
     Branch, Git, GitError, GitVersion, GraphTip, Head, HistoryGraph, RepoInfo, SHORT_OID_LEN,
-    branch_graph, branches, inspect, latest_commit, pull_ff_only, short_oid, switch_branch,
+    branch_graph, branches, commit_hover, count_commits, glance, inspect, latest_commit,
+    pull_ff_only, short_oid, switch_branch,
 };
 
 type Repo = common::TempRepo;
@@ -274,7 +275,6 @@ fn a_sha256_repository_shows_full_oids() {
     assert!(oid.chars().all(|ch| ch.is_ascii_hexdigit()), "{oid}");
 
     let info = repo.assert_single_commit(&oid, "hashed");
-    assert_eq!(SHORT_OID_LEN, 12);
     let detail = latest_commit(&repo.git, &repo.root, &info.head)
         .expect("latest commit")
         .expect("sha256 branch has a commit");
@@ -428,7 +428,6 @@ fn a_git_entry_that_points_nowhere_is_not_a_repository() {
             matches!(error, GitError::NotARepository(ref path) if path == &canonical),
             "{case}: must be NotARepository, got {error:?}"
         );
-        let _ = error.to_string();
     }
 }
 
@@ -794,13 +793,6 @@ fn a_merge_is_listed_once_in_date_order() {
         .map(|commit| commit.summary.as_str())
         .collect();
     assert_eq!(summaries, ["Merge branch side", "mainline", "side", "base"]);
-    assert_eq!(
-        summaries
-            .iter()
-            .filter(|summary| **summary == "Merge branch side")
-            .count(),
-        1
-    );
 }
 
 /// `main` has `a.txt=base` and `keep.txt=same`. `other` has `a.txt=other`
@@ -1092,11 +1084,82 @@ fn a_detached_head_opens_when_its_history_is_broken() {
     let graphed = branch_graph(&repo.git, &info.root, &tips, 10)
         .expect_err("history graph fails independently of inspect");
     assert_history_failure_stays_off_the_open(&graphed);
-    assert_eq!(
-        info.head,
-        Head::Detached {
-            short_oid: tip[..SHORT_OID_LEN].to_owned(),
-        },
-        "open metadata is unchanged after the history graph fails"
+
+    // Counting `main` walks the missing parent too; listing it does not.
+    let listed = branches(&repo.git, &info.root, &info.head).expect("branch list");
+    let listed: Vec<_> = listed
+        .iter()
+        .map(|branch| (branch.name.as_str(), branch.oid.as_deref()))
+        .collect();
+    assert_eq!(listed, [("main", Some(tip.as_str()))]);
+    let counted = count_commits(&repo.git, &info.root, &tip);
+    assert!(
+        matches!(counted, Err(GitError::Command { .. })),
+        "{counted:?}"
     );
+}
+
+/// git prints nothing for a date it cannot read, and digits no `i64` holds
+/// for a huge one or a committer date before 1970. Everything that reads the
+/// commit still does.
+#[test]
+fn a_commit_with_an_unusable_date_still_opens() {
+    let repo = Repo::init_named("dates");
+    let tree = repo.git(&["write-tree"]);
+    for date in ["", "soon +0000", "99999999999999999999 +0000", "-10 +0000"] {
+        let object = format!(
+            "tree {tree}\nauthor cthulhu <cthulhu@example.invalid> {date}\n\
+             committer cthulhu <cthulhu@example.invalid> {date}\n\nAwaken\n"
+        );
+        let oid = repo.hash_commit_literally(object.as_bytes());
+        repo.git(&["update-ref", "refs/heads/main", &oid]);
+
+        let info = repo.assert_single_commit(&oid, "Awaken");
+        let (git, root) = (&repo.git, &info.root);
+        for (read, result) in [
+            ("the branch list", branches(git, root, &info.head).map(drop)),
+            (
+                "the latest commit",
+                latest_commit(git, root, &info.head).map(drop),
+            ),
+            ("Home's card", glance(git, root).map(drop)),
+            ("the hover", commit_hover(git, root, &oid).map(drop)),
+        ] {
+            assert!(result.is_ok(), "{read}, date {date:?}: {result:?}");
+        }
+    }
+}
+
+/// Git lists a Latin-1 name with U+FFFD. Asking for that lossy name matches
+/// no file, so the patch must say why instead of "No line changes." A name
+/// that really holds U+FFFD is valid UTF-8 and keeps its patch. macOS rejects
+/// the Latin-1 name at creation (`Illegal byte sequence`).
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_name_git_lists_lossy_is_said_to_be_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+
+    use cthulhu_git::git::file_diff;
+
+    const NOT_UTF8: &str =
+        "File name is not valid UTF-8. Open the repository in a terminal to see its changes.";
+    // (case, name on disk, notice, lines). The Latin-1 name is listed as
+    // `caf\u{FFFD}.txt`, which no file on disk holds.
+    let cases: [(&str, &[u8], Option<&str>, usize); 2] = [
+        ("latin-1", b"caf\xe9.txt", Some(NOT_UTF8), 0),
+        ("a real U+FFFD", "fffd-\u{FFFD}.txt".as_bytes(), None, 2),
+    ];
+    let repo = Repo::init_named("names");
+    for (_, name, ..) in cases {
+        fs::write(repo.root.join(OsStr::from_bytes(name)), "hola\n").expect("write");
+    }
+    repo.git(&["add", "-A"]);
+    repo.commit("names");
+    let oid = repo.git(&["rev-parse", "HEAD"]);
+    for case @ (_, name, notice, lines) in cases {
+        let listed = String::from_utf8_lossy(name);
+        let diff = file_diff(&repo.git, &repo.root, &oid, &listed, None).expect("diff");
+        assert_eq!(diff.notice.as_deref(), notice, "{case:?}");
+        assert_eq!(diff.lines.len(), lines, "{case:?}");
+    }
 }

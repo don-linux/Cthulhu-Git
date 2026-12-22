@@ -1,7 +1,7 @@
 //! User settings, stored as one JSON file in the per-user config folder of
 //! each OS. The map for changing this module is `docs/SETTINGS.md`.
 
-use std::fmt;
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ pub struct Settings {
     pub last_repository: Option<PathBuf>,
     /// Repository roots, newest first, without duplicates.
     /// JSON `null` is the empty list, so one null field does not reject the file.
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(deserialize_with = "null_as_default")]
     pub recent_repositories: Vec<PathBuf>,
     /// Whether the branches sidebar of the repository view is hidden.
     /// The JSON name is historical: this flag used to hide the commit list,
@@ -36,21 +36,18 @@ pub struct Settings {
     /// Stored negated so the sidebar shows when the field is missing.
     pub detail_sidebar_hidden: bool,
     /// Whether the terminal strip in the right sidebar is hidden.
-    /// A missing field keeps the terminal hidden, unlike the sidebars:
-    /// `#[serde(default)]` on the struct reads `Settings::default()`, and the
-    /// attribute below keeps that rule next to the field.
-    #[serde(default = "default_terminal_hidden")]
+    /// A missing field keeps it hidden, unlike the sidebars.
     pub terminal_hidden: bool,
     /// Interface typeface. `None`, blank, or an unknown id keeps Ubuntu.
     /// An id from the bundled catalog, not a file path or a system family.
     /// A value that is not a string is ignored, so the rest of the file loads.
-    #[serde(default, deserialize_with = "lenient_font")]
+    #[serde(deserialize_with = "lenient_font")]
     pub ui_font: Option<String>,
     /// Font drawn in the terminal. `None`, blank, or an unknown id keeps
     /// Meslo LGS NF. `builtin` keeps the monospace shipped with the app.
     /// Any other value is an id from the bundled catalog, not a file path.
     /// A value that is not a string is ignored, so the rest of the file loads.
-    #[serde(default, deserialize_with = "lenient_font")]
+    #[serde(deserialize_with = "lenient_font")]
     pub terminal_font: Option<String>,
     /// Width of each commit history column. A value that is not an object
     /// keeps every default; a bad field keeps only its own default.
@@ -58,22 +55,11 @@ pub struct Settings {
     pub history_columns: HistoryColumns,
     /// Author avatars are downloaded from GitHub and Gravatar. Off draws
     /// initials only and sends nothing.
-    #[serde(default = "default_author_avatars")]
     pub author_avatars: bool,
     /// A GitHub token was saved in the system keychain. The token itself is
     /// never written here; this flag only says whether to look for it, so a
     /// user without a token never triggers a keychain prompt.
     pub github_token_in_keyring: bool,
-}
-
-/// Older settings files omit the field. The terminal stays hidden until the
-/// user shows it.
-fn default_terminal_hidden() -> bool {
-    true
-}
-
-fn default_author_avatars() -> bool {
-    true
 }
 
 /// Width of each commit history column, in thousandths of the history panel.
@@ -187,21 +173,28 @@ impl Default for Settings {
             recent_repositories: Vec::new(),
             history_sidebar_hidden: false,
             detail_sidebar_hidden: false,
-            terminal_hidden: default_terminal_hidden(),
+            terminal_hidden: true,
             ui_font: None,
             terminal_font: None,
             history_columns: HistoryColumns::default(),
-            author_avatars: default_author_avatars(),
+            author_avatars: true,
             github_token_in_keyring: false,
         }
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
-    Read(PathBuf, io::Error),
-    Parse(PathBuf, serde_json::Error),
-    Write(PathBuf, io::Error),
+    #[error("Could not read settings from {}: {}. Changes are not saved.", .0.display(), .1)]
+    Read(PathBuf, #[source] io::Error),
+    #[error(
+        "Settings file {} is invalid ({}). It is left as it is, and changes are not saved.",
+        .0.display(),
+        .1
+    )]
+    Parse(PathBuf, #[source] serde_json::Error),
+    #[error("Could not save settings to {}: {}", .0.display(), .1)]
+    Write(PathBuf, #[source] io::Error),
 }
 
 impl Settings {
@@ -224,11 +217,7 @@ impl Settings {
             Err(error) => return Err(SettingsError::Read(path.to_path_buf(), error)),
         };
         // Notepad on Windows writes a UTF-8 BOM in front of otherwise valid JSON.
-        let json = if bytes.starts_with(b"\xEF\xBB\xBF") {
-            &bytes[3..]
-        } else {
-            bytes.as_slice()
-        };
+        let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
         let mut settings: Self = serde_json::from_slice(json)
             .map_err(|error| SettingsError::Parse(path.to_path_buf(), error))?;
         settings.normalize_recent();
@@ -241,7 +230,8 @@ impl Settings {
     pub fn save_to(&self, path: &Path) -> Result<(), SettingsError> {
         // One temp name per process. Serializing saves keeps two threads from
         // truncating that same file and publishing a mix of both documents.
-        let _guard = save_lock()
+        static SAVES: Mutex<()> = Mutex::new(());
+        let _guard = SAVES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fail = |error: io::Error| SettingsError::Write(path.to_path_buf(), error);
@@ -256,10 +246,7 @@ impl Settings {
         stored.history_columns = stored.history_columns.normalized();
         let mut json = serde_json::to_vec_pretty(&stored).map_err(|error| fail(error.into()))?;
         json.push(b'\n');
-
-        // The process id keeps two running instances from sharing a temp file.
-        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        write_atomically(path, &tmp, &json).map_err(fail)
+        write_atomically(path, &json).map_err(fail)
     }
 
     /// Makes `root` the repository reopened on launch and the first recent one.
@@ -306,14 +293,9 @@ impl Settings {
 
     /// A hand-edited file may repeat or pile up entries.
     fn normalize_recent(&mut self) {
-        let mut seen = Vec::with_capacity(self.recent_repositories.len());
-        self.recent_repositories.retain(|path| {
-            let new = !seen.contains(path);
-            if new {
-                seen.push(path.clone());
-            }
-            new
-        });
+        let mut seen = HashSet::new();
+        self.recent_repositories
+            .retain(|path| seen.insert(path.clone()));
         self.recent_repositories.truncate(MAX_RECENT_REPOSITORIES);
     }
 
@@ -346,11 +328,8 @@ pub fn sanitize_font_name(name: &str) -> Option<String> {
     }
     let stripped: String = trimmed.chars().filter(|ch| !is_hidden(*ch)).collect();
     let stripped = stripped.trim();
-    if stripped.is_empty() {
-        None
-    } else {
-        Some(truncate_to_bytes(stripped, MAX_FONT_NAME_BYTES))
-    }
+    let kept = &stripped[..stripped.floor_char_boundary(MAX_FONT_NAME_BYTES)];
+    (!kept.is_empty()).then(|| kept.to_owned())
 }
 
 fn has_interior_newline(name: &str) -> bool {
@@ -371,26 +350,12 @@ fn is_hidden(ch: char) -> bool {
         )
 }
 
-fn truncate_to_bytes(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
-}
-
-fn save_lock() -> &'static Mutex<()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    &LOCK
-}
-
-/// Writes `bytes` to `tmp`, then renames it over `path`, so a crash never
-/// leaves a half-written file. `std::fs::rename` replaces the destination on
-/// Linux, macOS and Windows alike.
-pub fn write_atomically(path: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes `bytes` to `{path}.{pid}.tmp`, then renames it over `path`, so a
+/// crash never leaves a half-written file. The process id keeps two running
+/// instances from sharing a temp file. `std::fs::rename` replaces the
+/// destination on Linux, macOS and Windows alike.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = &path.with_added_extension(format!("{}.tmp", std::process::id()));
     // `create_new` fails on a symlink instead of following it. Unlink first
     // so a planted temp symlink cannot truncate a file outside this directory.
     if fs::symlink_metadata(tmp).is_ok() {
@@ -417,37 +382,6 @@ where
     T: Deserialize<'de> + Default,
 {
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
-
-impl fmt::Display for SettingsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Read(path, error) => {
-                write!(
-                    f,
-                    "Could not read settings from {}: {error}. Changes are not saved.",
-                    path.display()
-                )
-            }
-            Self::Parse(path, error) => write!(
-                f,
-                "Settings file {} is invalid ({error}). It is left as it is, and changes are not saved.",
-                path.display()
-            ),
-            Self::Write(path, error) => {
-                write!(f, "Could not save settings to {}: {error}", path.display())
-            }
-        }
-    }
-}
-
-impl std::error::Error for SettingsError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Read(_, error) | Self::Write(_, error) => Some(error),
-            Self::Parse(_, error) => Some(error),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -552,6 +486,11 @@ mod tests {
 
         for (json, expected) in [
             (r#"{ "terminal_font": "  Fira Code  " }"#, Some("Fira Code")),
+            // The newline ends the name, so it does not reject it.
+            (
+                r#"{ "terminal_font": "  Fira Code \n" }"#,
+                Some("Fira Code"),
+            ),
             (r#"{ "terminal_font": "   " }"#, None),
             (r#"{ "terminal_font": "" }"#, None),
             (r#"{ "terminal_font": null }"#, None),
@@ -595,7 +534,7 @@ mod tests {
     fn bad_font_field_keeps_the_theme() {
         /// A file, then its fonts and recent repositories once loaded.
         type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, &'a [&'a str]);
-        let rows: [Row; 4] = [
+        let rows: [Row<'_>; 4] = [
             (r#"{"ui_font": 1, "theme": "abyss"}"#, None, None, &[]),
             (
                 r#"{"terminal_font": [], "theme": "abyss", "recent_repositories": ["/src/rlyeh"]}"#,
@@ -625,22 +564,6 @@ mod tests {
             let recent: Vec<PathBuf> = recent.iter().map(PathBuf::from).collect();
             assert_eq!(loaded.recent_repositories, recent, "{json}");
         }
-    }
-
-    #[test]
-    fn hostile_font_ids_round_trip_and_unknown_names_stay_stored() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = settings_path(&dir);
-        let mut settings = Settings::default();
-        settings.set_ui_font(Some("  obel-mono \n".to_owned()));
-        settings.set_terminal_font(Some("  Fira Code \n".to_owned()));
-        let value = saved_json(&settings, &path);
-        assert_eq!(value["ui_font"], "obel-mono");
-        assert_eq!(value["terminal_font"], "Fira Code");
-
-        let loaded = Settings::load_from(&path).expect("load");
-        assert_eq!(loaded.ui_font.as_deref(), Some("obel-mono"));
-        assert_eq!(loaded.terminal_font.as_deref(), Some("Fira Code"));
     }
 
     #[test]
@@ -872,7 +795,7 @@ mod tests {
 
     /// Only the path is built, never read: moving it would lose everyone's settings.
     #[test]
-    fn default_path_is_the_settings_file_the_readme_names() {
+    fn default_path_is_the_settings_file_the_docs_name() {
         let path = Settings::default_path().expect("a home folder");
         let tail: &[&str] = if cfg!(target_os = "macos") {
             &[

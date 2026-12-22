@@ -24,7 +24,7 @@ remembered.
 | Top bar, left | Panel button that hides or shows the branches sidebar; the choice is remembered | |
 | Top bar, centered | Repository name (name of the root folder; hover for the full path) | `cthulhu-demo` |
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
-| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph | `main · 12 commits · origin/main · in sync` |
+| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. The current branch and the checked ones say how many commits they have | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
 | Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
@@ -35,7 +35,9 @@ remembered.
 
 Clicking it gives it the keyboard. Tab, the arrows and Escape then go to the
 shell, so completion, history and vim work; Ctrl+Tab and Ctrl+Shift+Tab move
-focus back to the rest of the window. The shell does not see the app's
+focus back to the rest of the window. Two clicks select a word and three a
+line, and on Linux the middle button pastes what was last selected in the
+terminal. The shell does not see the app's
 `GH_TOKEN` or `GITHUB_TOKEN`, nor, on Linux and macOS, the `GIT_*` variables
 the app inherited. Leaving the terminal, for another control or another
 window, reads the repository again, and so does ending its shell: a branch
@@ -51,14 +53,15 @@ column widths* restores them all. A column dragged down to its minimum stays
 at its minimum when the window grows. When the columns are wider than the
 panel, the table scrolls sideways. The Author column shows the author's
 avatar, then up to two co-authors from `Co-authored-by:` trailers stacked
-beside it (`+N` for more), then the names. Resting the pointer on a commit's
-Author cell opens a card like VS Code's Source Control Graph hover (it stays
-open while the pointer moves into the card): avatar, author with a mail link
-when the address is a plain `local@domain`, relative and exact date,
-co-authors, the full message (`#123`, `GH-123` and `owner/repo#123` linked
-when the repository is on GitHub), the branches and tags on that commit, files
-changed with insertions and deletions, the full hash (click it to copy), and
-Open on GitHub when a GitHub remote was found.
+beside it (`+N` for more), then the names. Pointing at a commit's Author cell
+opens, at once, a card like VS Code's Source Control Graph hover (it stays
+open while the pointer moves into the card, and closes when the table scrolls
+its row away): avatar, author with a mail link when the address is a plain
+`local@domain`, relative and exact date, co-authors, the full message (`#123`,
+`GH-123` and `owner/repo#123` linked when the repository is on GitHub), the
+branches and tags on that commit, files changed with insertions and deletions,
+the full hash (click it to copy), and Open on GitHub when a GitHub remote was
+found.
 
 Clicking a hash or a message makes that commit the one the right sidebar
 shows; clicking an Author cell goes back to the latest. **View changes** opens
@@ -116,17 +119,19 @@ A screen never changes the app or the settings by itself.
 Nothing that runs git, touches the network or the keychain, or waits on a
 dialog runs on the UI thread. Each job runs on a thread of its own, sends its
 answer over a channel and asks for a repaint; the next frame's poll installs
-it.
+it. Most jobs with a single answer are a `Task` (`task.rs`), which asks for
+that repaint even when its worker panics.
 
 | Job | Started by | Lands in |
 | --- | ---------- | -------- |
 | Open a repository: discover git, read root, head, branches, latest commit, remotes | `open` → `load` | `poll_opening` → `finish_open` |
-| The history graph of the checked branches | `start_graph_load` | `poll_graph` |
+| The history graph of the checked branches | `sync_graph` | `poll_graph` |
+| The number of commits of the current branch and of each checked one, one branch at a time | `sync_counts` | `sync_counts`, on the next frame |
 | Fetch, pull, a branch switch, or a reload after the terminal | `start_sync` | `poll_sync` |
 | Branch and latest commit of each Home card | `start_glance` → `scan_glances` | `poll_glances` |
 | `git --version` for the About page | `ensure_git_version` | `poll_git_version` |
 | The folder dialog | `FolderPicker::open` (`folder_picker.rs`) | `poll_picker` |
-| A commit's details and a file's patch | `task::Task` in `hover.rs` and `changes.rs` | their caches, on the next frame that asks |
+| A commit's details and a file's patch | `HoverCache::poll` (`hover.rs`) and `DiffCache::poll` (`changes.rs`) | their caches, on the next frame that asks |
 | Avatars: a few download threads and a disk cache | `AvatarService` (`avatars.rs`) | `AvatarService::poll` |
 | Keychain, `gh auth token`, `GET /user` | `GitHubAuth` (`github_auth.rs`) | `poll_github` |
 | The shell | `terminal.rs`, on a PTY from `alacritty_terminal` | `terminal::service` |
@@ -151,11 +156,12 @@ may land.
    checked, and remembers the root in the settings. A failure stays on the
    screen it started from, and the last repository is forgotten only when the
    folder is gone or no longer holds a repository.
-5. `start_open_graph` starts the history worker for the checked branches.
-   Until it answers, the table says the history is loading; its failure stays
-   on the repository screen and does not undo the open.
+5. `sync_graph` starts the history worker for the checked branches. Until it
+   answers, the table says the history is loading; its failure stays on the
+   repository screen and does not undo the open. `sync_counts` counts the
+   commits of those branches beside it, once per tip.
 
-Changing which branches are checked asks for a new graph (`sync_graph`).
+Changing which branches are checked asks for a new graph the same way.
 Leaving the terminal or ending its shell reads the repository again
 (`Action::Reload`), so what was typed there shows up.
 

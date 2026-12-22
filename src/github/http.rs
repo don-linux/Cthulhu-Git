@@ -3,6 +3,7 @@
 //! Redirects are followed here, not by ureq, so every hop is checked against
 //! [`ALLOWED_HOSTS`]. The GitHub token is attached only on `api.github.com`.
 
+use std::io::Read;
 use std::time::Duration;
 
 use ureq::http::Uri;
@@ -44,39 +45,28 @@ impl HttpResponse {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HttpError {
     /// Not HTTPS, a host outside `ALLOWED_HOSTS`, or a URL with credentials or a
     /// port. It does not carry the URL: the message reaches the UI, and a refused
     /// URL may hold credentials or a token in its query.
+    #[error("refused to request a URL that is not plain HTTPS on a GitHub host")]
     NotAllowed,
+    #[error("too many redirects")]
     TooManyRedirects,
+    #[error("the request timed out")]
     TimedOut,
+    #[error("could not connect")]
     Connect,
+    #[error("the TLS handshake failed: {0}")]
     Tls(String),
     /// A body over [`MAX_BODY`].
+    #[error("the response is larger than the limit")]
     TooLarge,
     /// Anything else the transport reported. The message is not matched on.
+    #[error("{0}")]
     Transport(String),
 }
-
-impl std::fmt::Display for HttpError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotAllowed => {
-                f.write_str("refused to request a URL that is not plain HTTPS on a GitHub host")
-            }
-            Self::TooManyRedirects => f.write_str("too many redirects"),
-            Self::TimedOut => f.write_str("the request timed out"),
-            Self::Connect => f.write_str("could not connect"),
-            Self::Tls(message) => write!(f, "the TLS handshake failed: {message}"),
-            Self::TooLarge => f.write_str("the response is larger than the limit"),
-            Self::Transport(message) => f.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for HttpError {}
 
 fn classify_ureq(error: &ureq::Error) -> HttpError {
     match error {
@@ -160,8 +150,8 @@ impl Transport for UreqTransport {
             .collect();
         // ureq applies the limit to the decoded body (after gzip). read_capped
         // keeps the same cap for any reader handed to it.
-        let mut reader = response.body_mut().with_config().limit(MAX_BODY).reader();
-        let body = read_capped(&mut reader, MAX_BODY as usize)?;
+        let reader = response.body_mut().with_config().limit(MAX_BODY).reader();
+        let body = read_capped(reader, MAX_BODY)?;
         Ok(HttpResponse {
             status,
             headers,
@@ -171,21 +161,17 @@ impl Transport for UreqTransport {
 }
 
 /// Reads at most `limit` bytes; a longer body is an error, not a truncation.
-fn read_capped(reader: &mut impl std::io::Read, limit: usize) -> Result<Vec<u8>, HttpError> {
+fn read_capped(reader: impl Read, limit: u64) -> Result<Vec<u8>, HttpError> {
     let mut body = Vec::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        let read = match reader.read(&mut buffer) {
-            Ok(0) => return Ok(body),
-            Ok(read) => read,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(classify_io(&error)),
-        };
-        if body.len() + read > limit {
-            return Err(HttpError::TooLarge);
-        }
-        body.extend_from_slice(&buffer[..read]);
+    // One byte past the limit tells a longer body from one that fills it.
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut body)
+        .map_err(|error| classify_io(&error))?;
+    if body.len() as u64 > limit {
+        return Err(HttpError::TooLarge);
     }
+    Ok(body)
 }
 
 /// GETs `url`, following up to three redirects inside [`ALLOWED_HOSTS`].
@@ -281,7 +267,7 @@ pub(crate) mod fake {
     /// Answers from a table and records every request, headers included.
     #[derive(Default)]
     pub struct FakeTransport {
-        pub responses: Mutex<HashMap<String, HttpResponse>>,
+        pub responses: Mutex<HashMap<String, Result<HttpResponse, HttpError>>>,
         pub requests: Mutex<Vec<Request>>,
     }
 
@@ -289,15 +275,20 @@ pub(crate) mod fake {
         pub fn reply(&self, url: &str, status: u16, headers: &[(&str, &str)], body: &[u8]) {
             self.responses.lock().unwrap().insert(
                 url.to_owned(),
-                HttpResponse {
+                Ok(HttpResponse {
                     status,
                     headers: headers
                         .iter()
                         .map(|(name, value)| (name.to_ascii_lowercase(), (*value).to_owned()))
                         .collect(),
                     body: body.to_vec(),
-                },
+                }),
             );
+        }
+
+        pub fn fail(&self, url: &str, error: HttpError) {
+            let mut responses = self.responses.lock().unwrap();
+            responses.insert(url.to_owned(), Err(error));
         }
 
         pub fn urls(&self) -> Vec<String> {
@@ -328,7 +319,7 @@ pub(crate) mod fake {
                 .unwrap()
                 .get(url)
                 .cloned()
-                .ok_or_else(|| HttpError::Transport(format!("no fake reply for {url}")))
+                .unwrap_or_else(|| Err(HttpError::Transport(format!("no fake reply for {url}"))))
         }
     }
 }
@@ -393,7 +384,7 @@ mod tests {
 
     #[test]
     fn a_read_error_is_not_a_short_body() {
-        use std::io::{ErrorKind, Read};
+        use std::io::ErrorKind;
 
         /// Fails once with its kind, then reads as empty.
         struct FailOnce(Option<ErrorKind>);
@@ -402,36 +393,24 @@ mod tests {
                 self.0.take().map_or(Ok(0), |kind| Err(kind.into()))
             }
         }
-        // (case, the error between two bytes, what the read gives). A signal
-        // is retried; any other error ends the body with its own kind.
+        // (case, the error between two bytes, what the read gives)
         let cases = [
-            ("a signal", ErrorKind::Interrupted, Ok(b"xy".to_vec())),
-            (
-                "a reset",
-                ErrorKind::ConnectionReset,
-                Err(HttpError::Connect),
-            ),
-            (
-                "a socket timeout",
-                ErrorKind::TimedOut,
-                Err(HttpError::TimedOut),
-            ),
+            ("a reset", ErrorKind::ConnectionReset, HttpError::Connect),
+            ("a socket timeout", ErrorKind::TimedOut, HttpError::TimedOut),
             (
                 "a non-blocking timeout",
                 ErrorKind::WouldBlock,
-                Err(HttpError::TimedOut),
+                HttpError::TimedOut,
             ),
             (
                 "a corrupt body",
                 ErrorKind::InvalidData,
-                Err(HttpError::Transport(
-                    std::io::Error::from(ErrorKind::InvalidData).to_string(),
-                )),
+                HttpError::Transport(std::io::Error::from(ErrorKind::InvalidData).to_string()),
             ),
         ];
-        for case @ (_, kind, read) in &cases {
-            let mut reader = (&b"x"[..]).chain(FailOnce(Some(*kind))).chain(&b"y"[..]);
-            assert_eq!(&read_capped(&mut reader, 64), read, "{case:?}");
+        for case @ (_, kind, error) in &cases {
+            let reader = (&b"x"[..]).chain(FailOnce(Some(*kind))).chain(&b"y"[..]);
+            assert_eq!(read_capped(reader, 64).as_ref(), Err(error), "{case:?}");
         }
     }
 
@@ -442,11 +421,11 @@ mod tests {
     fn a_body_over_the_cap_is_an_error_not_a_truncation() {
         let big = vec![0u8; 10_000];
         assert_eq!(
-            read_capped(&mut big.as_slice(), 10_000).map(|body| body.len()),
+            read_capped(big.as_slice(), 10_000).map(|body| body.len()),
             Ok(10_000)
         );
         assert!(matches!(
-            read_capped(&mut big.as_slice(), 9_999),
+            read_capped(big.as_slice(), 9_999),
             Err(HttpError::TooLarge)
         ));
     }

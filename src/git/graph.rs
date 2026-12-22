@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::exec::{Git, GitError};
-use super::log::{Person, UTF8_OUTPUT, author_and_co_authors, single_value};
+use super::log::{Person, UTF8_OUTPUT, author_and_co_authors, is_oid, single_value};
 
 /// Between the subject and the trailer block: a different byte from the
 /// field separator, so a unit separator in either one stays put.
@@ -22,8 +22,8 @@ const TRAILERS_START: u8 = 0x1e;
 /// 2.15, the minimum this app accepts.
 const GRAPH_FORMAT: &str = "--format=%H%x1f%P%x1f%aN<%aE>%an<%ae>%x1f%s%x1e%(trailers:only,unfold)";
 
-/// How many lane colors the history view cycles. Principal is always `0`.
-/// The theme paints `color % LANE_COLORS`, so this is the palette length too.
+/// How many lane colors the history view cycles. The theme paints
+/// `color % LANE_COLORS`, so this is the palette length too.
 pub const LANE_COLORS: usize = 8;
 
 /// A branch tip to include in the graph. `color` comes from the sidebar index
@@ -114,36 +114,29 @@ pub struct GraphTrace {
     pub color: usize,
 }
 
-/// A lane is either holding the principal column open, or waiting for one commit.
+/// The commit a lane waits for. With no `next` it holds the principal column
+/// open and draws nothing.
 #[derive(Clone)]
-enum Lane {
-    Placeholder { color: usize },
-    Waiting { next: String, color: usize },
+struct Lane {
+    next: Option<String>,
+    color: usize,
 }
 
 impl Lane {
-    fn color(&self) -> usize {
-        match self {
-            Self::Placeholder { color } | Self::Waiting { color, .. } => *color,
+    fn waiting(next: &str, color: usize) -> Self {
+        Self {
+            next: Some(next.to_owned()),
+            color,
         }
     }
 
-    fn next(&self) -> Option<&str> {
-        match self {
-            Self::Waiting { next, .. } => Some(next.as_str()),
-            Self::Placeholder { .. } => None,
-        }
-    }
-
-    fn is_placeholder(&self) -> bool {
-        matches!(self, Self::Placeholder { .. })
+    fn waits_for(&self, oid: &str) -> bool {
+        self.next.as_deref() == Some(oid)
     }
 }
 
-/// `next` is `None` for a [`Lane::Placeholder`], which holds its column open.
 struct BottomLane {
-    next: Option<String>,
-    color: usize,
+    lane: Lane,
     from: Option<usize>,
     continues_commit: bool,
 }
@@ -250,14 +243,16 @@ fn newest_principal(branches: &[GraphCandidate<'_>]) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-/// Painted slot for a sidebar row. Principal is always 0. Any other row
-/// takes `1 + index % 7` by its sidebar index, so a row keeps its color when
-/// another is unchecked, and rows 0 and 7 share slot 1.
+/// The color number of a sidebar row. Principal is always 0. Any other row has
+/// a number of its own from its sidebar index, so it keeps its color when
+/// another is unchecked, and pointing at one branch lights no other. Numbers
+/// that would paint the principal's color are skipped: rows 0 and 7 paint
+/// alike.
 fn lane_color(sidebar_index: usize, principal: bool) -> usize {
     if principal {
         0
     } else {
-        1 + sidebar_index % (LANE_COLORS - 1)
+        1 + sidebar_index + sidebar_index / (LANE_COLORS - 1)
     }
 }
 
@@ -293,21 +288,18 @@ pub fn branch_graph(
         "--max-count={}",
         limit.saturating_add(1).min(i32::MAX as usize)
     );
-    let mut owned = vec![
-        "log".to_owned(),
-        "--date-order".to_owned(),
-        "-z".to_owned(),
-        UTF8_OUTPUT.to_owned(),
-        GRAPH_FORMAT.to_owned(),
-        "--no-color".to_owned(),
-        max_count,
+    let mut args = vec![
+        "log",
+        "--date-order",
+        "-z",
+        UTF8_OUTPUT,
+        GRAPH_FORMAT,
+        "--no-color",
+        &max_count,
     ];
     let (oids, tips_left_out) = oids_to_follow(tips);
-    for oid in oids {
-        owned.push(oid.to_owned());
-    }
-    owned.push("--".to_owned());
-    let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+    args.extend(oids);
+    args.push("--");
 
     let output = git.require_ok(root, &args)?;
     let mut commits = parse_graph_log(&output.stdout).ok_or_else(|| {
@@ -347,10 +339,6 @@ fn oids_to_follow(tips: &[GraphTip]) -> (Vec<&str>, usize) {
     (asked, left_out)
 }
 
-fn is_oid(oid: &str) -> bool {
-    !oid.is_empty() && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 /// Parses `git log -z` records written with [`GRAPH_FORMAT`].
 ///
 /// Parents are space-separated. The oid, the parents and the author block
@@ -372,7 +360,7 @@ fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
     let (identity, rest) = super::log::split_idents(parts[2])?;
     let split = rest.iter().rposition(|byte| *byte == TRAILERS_START)?;
     let (summary, trailers) = (&rest[..split], &rest[split + 1..]);
-    if !is_oid(&String::from_utf8_lossy(oid)) {
+    if !is_oid(oid) {
         return None;
     }
     let (author, co_authors) = author_and_co_authors(identity, &String::from_utf8_lossy(trailers));
@@ -389,14 +377,10 @@ fn parse_parents(bytes: &[u8]) -> Option<Vec<String>> {
     if bytes.is_empty() {
         return Some(Vec::new());
     }
-    let mut parents = Vec::new();
-    for parent in bytes.split(|byte| *byte == b' ') {
-        if !is_oid(&String::from_utf8_lossy(parent)) {
-            return None;
-        }
-        parents.push(String::from_utf8_lossy(parent).into_owned());
-    }
-    Some(parents)
+    bytes
+        .split(|byte| *byte == b' ')
+        .map(|parent| is_oid(parent).then(|| String::from_utf8_lossy(parent).into_owned()))
+        .collect()
 }
 
 /// Assigns a lane to every commit. `commits` must already be newest first,
@@ -430,7 +414,10 @@ pub fn layout_graph(commits: &[GraphCommit], tips: &[GraphTip]) -> HistoryGraph 
         remaining.remove(&commit.oid);
         let on_trunk = trunk.contains(&commit.oid);
         if !on_trunk && !trunk.is_empty() && lanes.is_empty() {
-            lanes.push(Lane::Placeholder { color: spine_color });
+            lanes.push(Lane {
+                next: None,
+                color: spine_color,
+            });
         }
         rows.push(layout_row(
             commit,
@@ -505,34 +492,22 @@ fn occupy(
 ) -> (usize, bool) {
     if on_trunk {
         if let Some(lane) = lanes.first_mut() {
-            if lane.is_placeholder() || lane.next() == Some(commit_oid) {
-                let spawned = lane.next() != Some(commit_oid);
-                *lane = Lane::Waiting {
-                    next: commit_oid.to_owned(),
-                    color: spine_color,
-                };
+            let spawned = lane.next.is_none();
+            if spawned || lane.waits_for(commit_oid) {
+                *lane = Lane::waiting(commit_oid, spine_color);
                 return (0, spawned);
             }
         } else {
-            lanes.push(Lane::Waiting {
-                next: commit_oid.to_owned(),
-                color: spine_color,
-            });
+            lanes.push(Lane::waiting(commit_oid, spine_color));
             return (0, true);
         }
     }
 
-    if let Some(index) = lanes
-        .iter()
-        .position(|lane| lane.next() == Some(commit_oid))
-    {
+    if let Some(index) = lanes.iter().position(|lane| lane.waits_for(commit_oid)) {
         return (index, false);
     }
 
-    lanes.push(Lane::Waiting {
-        next: commit_oid.to_owned(),
-        color: commit_color,
-    });
+    lanes.push(Lane::waiting(commit_oid, commit_color));
     (lanes.len() - 1, true)
 }
 
@@ -547,9 +522,7 @@ struct RowCtx<'a> {
 /// Lane already expecting `oid`, if joining it would not hide a second branch
 /// behind another side branch that is only waiting for the principal history.
 fn lane_waiting_for(lanes: &[Lane], oid: &str, trunk: &HashSet<String>) -> Option<usize> {
-    let index = lanes
-        .iter()
-        .position(|lane| !lane.is_placeholder() && lane.next() == Some(oid))?;
+    let index = lanes.iter().position(|lane| lane.waits_for(oid))?;
     if trunk.contains(oid) && index != 0 {
         None
     } else {
@@ -565,7 +538,7 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
         .copied()
         .unwrap_or(ctx.spine_color);
     let (lane_idx, spawned) = occupy(lanes, &commit.oid, on_trunk, ctx.spine_color, commit_color);
-    let top = lanes.clone();
+    let top = std::mem::take(lanes);
 
     let parents = kept_parents(&commit.parents, ctx.remaining);
     let first = parents.first();
@@ -601,8 +574,7 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
                 && let Some(parent) = first
             {
                 bottom.push(BottomLane {
-                    next: Some(parent.clone()),
-                    color: commit_color,
+                    lane: Lane::waiting(parent, commit_color),
                     from: Some(index),
                     continues_commit: true,
                 });
@@ -610,26 +582,17 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
             for extra in &extras {
                 if extra.into_top.is_none() {
                     bottom.push(BottomLane {
-                        next: Some(extra.parent.clone()),
-                        color: extra.color,
+                        lane: Lane::waiting(&extra.parent, extra.color),
                         from: None,
                         continues_commit: false,
                     });
                 }
             }
-        } else if lane.is_placeholder() {
-            bottom.push(BottomLane {
-                next: None,
-                color: lane.color(),
-                from: None,
-                continues_commit: false,
-            });
-        } else if lane.next() == Some(commit.oid.as_str()) {
+        } else if lane.waits_for(&commit.oid) {
             merging_from.push(index);
         } else {
             bottom.push(BottomLane {
-                next: lane.next().map(str::to_owned),
-                color: lane.color(),
+                lane: lane.clone(),
                 from: Some(index),
                 continues_commit: false,
             });
@@ -638,22 +601,22 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
 
     let mut traces = Vec::new();
     let mut top_to_bottom = vec![None; top.len()];
-    for (index, lane) in bottom.iter().enumerate() {
-        if lane.next.is_none() {
+    for (index, below) in bottom.iter().enumerate() {
+        if below.lane.next.is_none() {
             continue;
         }
-        if let Some(from) = lane.from {
+        if let Some(from) = below.from {
             top_to_bottom[from] = Some(index);
         }
-        let from_lane = if lane.continues_commit && spawned {
+        let from_lane = if below.continues_commit && spawned {
             None
         } else {
-            lane.from
+            below.from
         };
         traces.push(GraphTrace {
             from_lane,
             to_lane: Some(index),
-            color: lane.color,
+            color: below.lane.color,
         });
     }
 
@@ -697,20 +660,11 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
         traces.push(GraphTrace {
             from_lane: Some(from_index),
             to_lane: None,
-            color: top[from_index].color(),
+            color: top[from_index].color,
         });
     }
 
-    *lanes = bottom
-        .into_iter()
-        .map(|lane| match lane.next {
-            Some(next) => Lane::Waiting {
-                next,
-                color: lane.color,
-            },
-            None => Lane::Placeholder { color: lane.color },
-        })
-        .collect();
+    *lanes = bottom.into_iter().map(|below| below.lane).collect();
 
     GraphRow {
         oid: commit.oid.clone(),
@@ -1562,37 +1516,20 @@ mod tests {
     }
 
     #[test]
-    fn a_late_sidebar_row_repeats_a_slot_without_taking_the_principal_color() {
-        let mut branches = Vec::new();
-        for index in 0..8 {
-            branches.push(choice(
-                match index {
-                    0 => "b0",
-                    1 => "b1",
-                    2 => "b2",
-                    3 => "b3",
-                    4 => "b4",
-                    5 => "b5",
-                    6 => "b6",
-                    _ => "b7",
-                },
-                match index {
-                    0 => OID_A,
-                    1 => OID_B,
-                    _ => OID_C,
-                },
-                false,
-                Some(1),
-                true,
-            ));
-        }
+    fn every_branch_has_its_own_color_number_and_only_the_principal_paints_the_first() {
+        let names: Vec<String> = (0..30).map(|index| format!("b{index}")).collect();
+        let mut branches: Vec<_> = names
+            .iter()
+            .map(|name| choice(name, OID_B, false, Some(1), true))
+            .collect();
         branches.push(choice("main", OID_A, true, Some(9), true));
         let tips = graph_tips(&branches, None);
-        let color = |name: &str| tips.iter().find(|tip| tip.name == name).unwrap().color;
-        assert_eq!(color("main"), 0);
-        assert_eq!(color("b0"), color("b7"));
-        assert_ne!(color("b0"), color("b1"));
-        assert_ne!(color("b0"), 0);
+        assert_eq!(tips.len(), branches.len());
+        let numbers: HashSet<usize> = tips.iter().map(|tip| tip.color).collect();
+        assert_eq!(numbers.len(), tips.len(), "{tips:?}");
+        for tip in &tips {
+            assert_eq!(tip.color % LANE_COLORS == 0, tip.name == "main", "{tip:?}");
+        }
     }
 
     fn principal_name(tips: &[GraphTip]) -> &str {

@@ -91,8 +91,8 @@ Copy the closest existing one:
 | --- | --- |
 | An inherited `GIT_DIR`, hostile `GIT_*` variables | `tests/repo.rs`, `tests/git_security.rs` |
 | A relative `CTHULHU_GIT` resolved against the start directory; a fake git that starts its own session | `tests/discover.rs` |
-| A parent `GIT_NO_LAZY_FETCH` value | `tests/git_child.rs` |
-| A relative shell path resolved against the start directory | `src/ui/terminal.rs` |
+| A parent `GIT_NO_LAZY_FETCH` or `SSH_ASKPASS_REQUIRE` value | `tests/git_child.rs` |
+| A relative shell path resolved against the start directory | `src/ui/terminal_tests.rs` |
 | The window with a git named by `CTHULHU_GIT` or `PATH` and a `HOME` of its own | `src/ui/app_tests/workers.rs` |
 
 Use it for nothing else: everything else is injected (settings path,

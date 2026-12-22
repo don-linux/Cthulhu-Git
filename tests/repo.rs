@@ -11,8 +11,9 @@ use std::process::Command;
 
 use cthulhu_git::git::{
     Branch, CommitFile, CommitStats, DiffKind, Divergence, GitError, Head, HistoryGraph, Person,
-    Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover, file_diff,
-    glance, head_commit_oid, inspect, latest_commit, pull_ff_only, remotes, switch_branch,
+    Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover, count_commits,
+    fetch, file_diff, glance, head_commit_oid, inspect, latest_commit, pull_ff_only, remotes,
+    switch_branch,
 };
 
 type Fixture = common::TempRepo;
@@ -102,6 +103,51 @@ impl Fixture {
     fn history(&self, limit: usize) -> HistoryGraph {
         let info = self.inspect();
         common::opened_history(&self.git, &info.root, &info.head, limit).expect("history")
+    }
+}
+
+#[test]
+fn pull_fast_forwards_a_branch_behind_its_upstream() {
+    let origin = Fixture::with_commit();
+    let local = origin.clone_local();
+    origin.write("README.md", "origin moved\n");
+    origin.git(&["commit", "-am", "origin"]);
+
+    pull_ff_only(&local.git, &local.root).expect("fast-forward pull");
+    let tip = origin.git(&["rev-parse", "HEAD"]);
+    for name in ["HEAD", "origin/main"] {
+        assert_eq!(local.git(&["rev-parse", name]), tip, "{name:?}");
+    }
+}
+
+#[test]
+fn fetch_updates_the_tracking_ref_git_names_as_upstream() {
+    let origin = Fixture::with_commit();
+    origin.git(&["branch", "other"]);
+    let local = origin.clone_local();
+    // `%(upstream:short)` is now `team/origin/main`: splitting it at the first
+    // `/` would fetch from a remote called `team`.
+    local.git(&["remote", "rename", "origin", "team/origin"]);
+    // git's upstream is the first `merge` value; `--get` would read the last.
+    local.git(&["config", "--add", "branch.main.merge", "refs/heads/other"]);
+    origin.commit("origin ahead");
+
+    fetch(&local.git, &local.root, "main").expect("fetch");
+    assert_eq!(
+        local.git(&["rev-parse", "refs/remotes/team/origin/main"]),
+        origin.git(&["rev-parse", "main"])
+    );
+
+    // A branch with no upstream, or a local one, has nothing to fetch: the
+    // client says so instead of running a fetch.
+    local.git(&["branch", "lonely"]);
+    local.git(&["branch", "--track", "local", "main"]);
+    for branch in ["lonely", "local"] {
+        let error = fetch(&local.git, &local.root, branch).expect_err(branch);
+        assert!(
+            matches!(&error, GitError::Rejected { command, .. } if command == "git fetch"),
+            "{branch:?}: {error:?}"
+        );
     }
 }
 
@@ -303,7 +349,6 @@ fn history_lists_newest_first_with_full_oid() {
 
     let latest = history.rows.first().expect("latest commit");
     assert_eq!(latest.oid, head);
-    assert_eq!(&latest.oid[..SHORT_OID_LEN], &head[..SHORT_OID_LEN]);
 }
 
 #[test]
@@ -347,7 +392,6 @@ fn unborn_repository_lists_its_branch_and_has_no_commit_detail() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "main");
     assert!(listed[0].current);
-    assert_eq!(listed[0].commit_count, 0);
     assert_eq!(listed[0].oid, None);
     assert_eq!(listed[0].committer_time, None);
     assert_eq!(listed[0].upstream, Upstream::None);
@@ -358,7 +402,7 @@ fn unborn_repository_lists_its_branch_and_has_no_commit_detail() {
 }
 
 #[test]
-fn branches_report_commit_counts_and_ahead_behind() {
+fn branches_report_their_tips_and_ahead_behind() {
     let fixture = Fixture::with_commit();
     fixture.git(&["branch", "feature"]);
     fixture.git(&["checkout", "feature"]);
@@ -371,7 +415,6 @@ fn branches_report_commit_counts_and_ahead_behind() {
     let feature = &listed[0];
     assert_eq!(feature.name, "feature");
     assert!(feature.current);
-    assert_eq!(feature.commit_count, 2);
     assert_eq!(
         feature.upstream,
         Upstream::Tracking {
@@ -385,10 +428,12 @@ fn branches_report_commit_counts_and_ahead_behind() {
     let main = &listed[1];
     assert_eq!(main.name, "main");
     assert!(!main.current);
-    assert_eq!(main.commit_count, 1);
     assert_eq!(main.upstream, Upstream::None);
-    assert!(feature.oid.is_some());
-    assert_ne!(feature.oid, main.oid);
+    for (branch, commits) in [(feature, 2), (main, 1)] {
+        let oid = branch.oid.as_deref().expect("a tip");
+        let counted = count_commits(&fixture.git, &info.root, oid);
+        assert_eq!(counted.expect("count"), commits, "{}", branch.name);
+    }
     assert!(feature.committer_time.is_some());
     assert!(main.committer_time.is_some());
 
@@ -936,11 +981,6 @@ fn a_branch_whose_name_or_hash_is_also_a_tag_head_or_file_still_opens() {
     assert!(names.contains(&"v1"), "{names:?}");
     assert!(names.contains(&"HEAD"), "{names:?}");
     assert!(names.iter().all(|name| !name.contains('/')), "{names:?}");
-    let v1 = listed
-        .iter()
-        .find(|branch| branch.name == "v1")
-        .expect("v1");
-    assert!(v1.commit_count >= 1, "{v1:?}");
 
     let oid = repo.git(&["rev-parse", "HEAD"]);
     let hover = commit_hover(&repo.git, &info.root, &oid).expect("hover");
@@ -972,11 +1012,8 @@ fn a_file_patch_holds_only_that_files_lines() {
     repo.git(&["add", "fx/y"]);
     repo.git(&["commit", "-m", "folder"]);
     let foldered = repo.git(&["rev-parse", "HEAD"]);
-    let forty = (1..=40)
-        .map(|line| line.to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
+    let lines: Vec<_> = (1..=40).map(|line| line.to_string()).collect();
+    let forty = format!("{}\n", lines.join("\n"));
     repo.write("mv", &forty);
     repo.git(&["add", "mv"]);
     repo.git(&["commit", "-m", "file to move"]);

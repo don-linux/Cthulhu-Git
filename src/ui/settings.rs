@@ -63,6 +63,14 @@ enum Page {
     About,
 }
 
+const PAGES: [(Page, &str, Icon); 5] = [
+    (Page::Appearance, "Appearance", Icon::Type),
+    (Page::Terminal, "Terminal", Icon::Terminal),
+    (Page::History, "History", Icon::CircleUserRound),
+    (Page::GitHubAuth, "GitHub Auth", Icon::KeyRound),
+    (Page::About, "About", Icon::Info),
+];
+
 /// What the History, GitHub Auth, and About pages read.
 pub struct SettingsView {
     pub author_avatars: bool,
@@ -174,26 +182,10 @@ pub fn show(
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = NAV_ITEM_GAP;
-                    if nav_button(ui, "Appearance", Icon::Type, page == Page::Appearance).clicked()
-                    {
-                        page = Page::Appearance;
-                    }
-                    if nav_button(ui, "Terminal", Icon::Terminal, page == Page::Terminal).clicked()
-                    {
-                        page = Page::Terminal;
-                    }
-                    if nav_button(ui, "History", Icon::CircleUserRound, page == Page::History)
-                        .clicked()
-                    {
-                        page = Page::History;
-                    }
-                    if nav_button(ui, "GitHub Auth", Icon::KeyRound, page == Page::GitHubAuth)
-                        .clicked()
-                    {
-                        page = Page::GitHubAuth;
-                    }
-                    if nav_button(ui, "About", Icon::Info, page == Page::About).clicked() {
-                        page = Page::About;
+                    for (target, label, icon) in PAGES {
+                        if nav_button(ui, label, icon, page == target).clicked() {
+                            page = target;
+                        }
                     }
                 });
         });
@@ -272,11 +264,7 @@ fn appearance_page(ui: &mut Ui, palette: &Palette, saved: Option<&str>, actions:
         for face in fonts::UI_FACES {
             let selected = fonts::resolve_ui(saved) == face.id;
             if choice_row(ui, palette, face, UI_SAMPLE, selected).clicked() {
-                let next = if face.id == fonts::DEFAULT_UI_ID {
-                    None
-                } else {
-                    Some(face.id)
-                };
+                let next = (face.id != fonts::DEFAULT_UI_ID).then_some(face.id);
                 store_font(saved, next, actions, Action::SetUiFont);
             }
         }
@@ -311,11 +299,7 @@ fn terminal_page(ui: &mut Ui, palette: &Palette, saved: Option<&str>, actions: &
         for face in fonts::TERMINAL_FACES {
             let selected = !builtin && fonts::resolve_terminal(saved) == Some(face.id);
             if choice_row(ui, palette, face, TERMINAL_SAMPLE, selected).clicked() {
-                let next = if face.id == fonts::DEFAULT_TERMINAL_ID {
-                    None
-                } else {
-                    Some(face.id)
-                };
+                let next = (face.id != fonts::DEFAULT_TERMINAL_ID).then_some(face.id);
                 store_font(saved, next, actions, Action::SetTerminalFont);
             }
         }
@@ -332,24 +316,12 @@ fn terminal_page(ui: &mut Ui, palette: &Palette, saved: Option<&str>, actions: &
 /// The label is the sanitized id. A newline or a name that sanitizes to
 /// nothing is not shown.
 fn stale_font(saved: Option<&str>, faces: &[Face]) -> Option<String> {
-    let name = sanitize_font_name(saved?)?;
-    if fonts::face_by_id(faces, &name).is_some() {
-        None
-    } else {
-        Some(name)
-    }
+    sanitize_font_name(saved?).filter(|name| fonts::face_by_id(faces, name).is_none())
 }
 
 /// Like [`stale_font`] for the terminal. `builtin` is a real choice.
 fn stale_terminal(saved: Option<&str>) -> Option<String> {
-    let name = sanitize_font_name(saved?)?;
-    if fonts::is_builtin_terminal(&name)
-        || fonts::face_by_id(fonts::TERMINAL_FACES, &name).is_some()
-    {
-        None
-    } else {
-        Some(name)
-    }
+    stale_font(saved, fonts::TERMINAL_FACES).filter(|name| !fonts::is_builtin_terminal(name))
 }
 
 fn store_font(
@@ -689,15 +661,17 @@ fn github_page(
             // The button is placed first so the field takes whatever width remains.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let save = text_button(ui, "Save", !busy && !github.draft.trim().is_empty());
-                let field = ui.add_enabled(
-                    !busy,
-                    TextEdit::singleline(&mut github.draft)
-                        .id(token_field_id())
-                        .password(true)
-                        .hint_text("github_pat_…")
-                        .font(field_font())
-                        .desired_width(ui.available_width()),
-                );
+                let field = ui
+                    .add_enabled(
+                        !busy,
+                        TextEdit::singleline(&mut github.draft)
+                            .id(token_field_id())
+                            .password(true)
+                            .hint_text("github_pat_…")
+                            .font(field_font())
+                            .desired_width(ui.available_width()),
+                    )
+                    .accessible_name("GitHub token");
                 let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                 if (save.clicked() || enter) && !github.draft.trim().is_empty() {
                     github.save_draft(ui.ctx(), settings_writable);
@@ -759,8 +733,15 @@ fn github_page(
             ui.spinner();
         }
         ui.horizontal(|ui| {
-            if text_button(ui, "Verify", !busy && github.has_token())
-                .on_hover_text("Asks GitHub who the token belongs to.")
+            // Without the token in hand, Verify asks the keychain again.
+            let unread = !github.has_token() && github.stored() == Stored::Unread;
+            let asks = if unread {
+                "Asks the keychain for the token again."
+            } else {
+                "Asks GitHub who the token belongs to."
+            };
+            if text_button(ui, "Verify", !busy && (unread || github.has_token()))
+                .on_hover_text(asks)
                 .clicked()
             {
                 github.verify(ui.ctx());
@@ -880,10 +861,6 @@ fn nav_button(ui: &mut Ui, label: &str, icon: Icon, selected: bool) -> egui::Res
     )
 }
 
-fn note(ui: &mut Ui, text: &str, color: Color32) {
-    ui.label(RichText::new(text).size(HELP_SIZE).color(color));
-}
-
 fn page_id() -> Id {
     Id::unique("settings-page")
 }
@@ -940,7 +917,11 @@ fn body(ui: &mut Ui, palette: &Palette, text: &str) {
 }
 
 fn help(ui: &mut Ui, palette: &Palette, text: &str) {
-    note(ui, text, palette.text_muted);
+    ui.label(
+        RichText::new(text)
+            .size(HELP_SIZE)
+            .color(palette.text_muted),
+    );
 }
 
 fn colored(ui: &mut Ui, text: &str, color: Color32) {
@@ -1129,10 +1110,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_shell_preview_fits_the_prompt_block_and_keeps_the_pointer() {
-        use eframe::egui;
+        use eframe::egui::{self, PointerButton::Primary};
         use egui_kittest::Harness;
 
         use super::{Terminal, shell_preview, terminal, theme};
+        use crate::ui::test_support::press;
 
         struct Page {
             preview: Option<Terminal>,
@@ -1245,14 +1227,14 @@ mod tests {
             let before = harness.state().boxed.top();
             harness.hover_at(from);
             harness.step();
-            crate::ui::test_support::press_primary(&mut harness, from, true);
+            press(&mut harness, from, Primary, true);
             let mut to = from;
             for _ in 0..4 {
                 to -= egui::vec2(0.0, 20.0);
                 harness.hover_at(to);
                 harness.step();
             }
-            crate::ui::test_support::press_primary(&mut harness, to, false);
+            press(&mut harness, to, Primary, false);
             harness.step();
             let moved = before - harness.state().boxed.top();
             assert_eq!(moved > 0.0, scrolls, "{case:?}: the page moved {moved}");

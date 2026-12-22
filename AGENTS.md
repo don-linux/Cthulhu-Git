@@ -62,7 +62,11 @@ updates it in the same commit.
 | `SECURITY.md` | How to report a vulnerability; the promises in short |
 
 Recipes are skills in `.agents/skills/` (`.claude/skills` links there):
-`write-a-test` and `check-other-targets`.
+`write-a-test` and `check-other-targets`. `rust-best-practices`, `rust-review`
+and `rust-port` are the ones of
+[BeautifulRust](https://github.com/morganlinton/BeautifulRust) 1.6.0 (commit
+`3557764`), copied without their evals. Do not edit them: an update copies
+them again. Where they disagree with this file, this file wins.
 
 ## Security invariants
 

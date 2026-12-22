@@ -8,10 +8,11 @@ file when a limit changes.
   on Git 2.23 and newer, so HEAD stays attached to that branch and a remote of
   the same name is not turned into a new local branch. Git 2.15 through 2.22
   use `git checkout` after the local ref is confirmed, and a branch name that
-  starts with `-` is refused. There is no `--force`: a dirty file that would
-  be overwritten, or a branch checked out in another worktree, leaves the
-  repository unchanged. The switch updates the work tree, so smudge filters
-  and the `post-checkout` hook run.
+  starts with `-` is refused. A branch called just `-` is refused on every
+  Git, which reads that as the previous branch. There is no `--force`: a dirty
+  file that would be overwritten, or a branch checked out in another worktree,
+  leaves the repository unchanged. The switch updates the work tree, so smudge
+  filters and the `post-checkout` hook run.
 - Fetch and pull, like the switch, run what the repository's config names (its
   ssh command, credential helper, hooks, filters and `gpg.program`), as they
   do in a terminal: open a folder you did not create only if you would run
@@ -22,7 +23,7 @@ file when a limit changes.
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, a diff
   shows its first 50,000 lines (a patch over 8 MiB shows an error instead),
-  and a commit message is cut at 16 KiB.
+  and a commit message or one line of a diff is cut at 16 KiB.
 - A co-author is not looked up on the GitHub API by a commit of their own
   (the API names commit authors only). They still get a picture from a
   no-reply address, the Cursor Agent account, Gravatar, or an address the
@@ -36,6 +37,10 @@ file when a limit changes.
   read never connects to get it, because that would run the repository's
   `core.sshCommand`. Starting the app with `GIT_NO_LAZY_FETCH=0` allows those
   downloads.
+- The terminal takes no text from an input method, such as Chinese or
+  Japanese. Dead keys, such as `´` then `a`, are untested on macOS. The
+  middle button pastes only what was selected in that terminal, not in another
+  program: egui does not offer the system's primary selection.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 1 second). Fetch, pull and a switch are killed after 3 minutes. The

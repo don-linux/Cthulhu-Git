@@ -843,18 +843,12 @@ fn the_last_divider_is_grabbed_inside_the_panel_edge() {
     }
 }
 
-struct Shrink {
-    changed: HistoryColumns,
-    panel: f32,
-    before: Vec<(&'static str, egui::Rect)>,
-    after: Vec<(&'static str, egui::Rect)>,
-    travel: f32,
-}
-
-fn drag_message_below_its_minimum() -> Shrink {
+/// A column pushed against its minimum stays there, however far the pointer
+/// goes, and stores the smallest share.
+#[test]
+fn dragging_below_the_minimum_stops_at_it() {
     let mut harness = wide_history(HistoryColumns::default());
     let before = header_row(&harness);
-    let panel = panel_width(&before);
     let minimum = message_min();
     let from = harness
         .get_by_label("Resize Commit Message")
@@ -862,55 +856,23 @@ fn drag_message_below_its_minimum() -> Shrink {
         .center();
     let column_left = title_left(&before, "Commit Message") - super::history::CELL_PAD;
     let to = Pos2::new(column_left - 80.0, from.y);
-    assert!(
-        from.x - to.x > minimum + 50.0,
-        "the drag should ask for less than the message minimum"
-    );
     harness.state_mut().actions.clear();
     drag(&mut harness, from, to);
+
     let changed = take_column_change(&mut harness);
-    let after = header_row(&harness);
-    Shrink {
-        changed,
-        panel,
-        before,
-        after,
-        travel: to.x - from.x,
-    }
-}
-
-#[test]
-fn dragging_below_the_minimum_keeps_the_painted_width() {
-    let shrink = drag_message_below_its_minimum();
-    let defaults = HistoryColumns::default();
-    assert_eq!(shrink.changed.branch, defaults.branch);
-    assert_eq!(shrink.changed.graph, defaults.graph);
-    assert_eq!(shrink.changed.hash, defaults.hash);
-    assert_eq!(shrink.changed.author, defaults.author);
-    assert_left_titles_stayed(&shrink.before, &shrink.after);
-    let width = title_left(&shrink.after, "Author") - title_left(&shrink.after, "Commit Message");
-    let minimum = message_min();
-    assert!(
-        width + TOL >= minimum,
-        "message column is {width:.2}px, minimum is {minimum:.1}px"
-    );
-    let author_delta = title_left(&shrink.after, "Author") - title_left(&shrink.before, "Author");
-    assert!(author_delta < -TOL, "Author did not move left");
-    assert!(
-        author_delta > shrink.travel + 50.0,
-        "Author followed the pointer past the minimum (moved {author_delta:.1}, pointer {:.1})",
-        shrink.travel
-    );
-}
-
-#[test]
-fn dragging_below_the_minimum_stores_the_smallest_share() {
-    let shrink = drag_message_below_its_minimum();
     assert_eq!(
-        shrink.changed.message,
-        *HistoryColumns::RANGE.start(),
-        "a message column released against its minimum on a {:.1}px panel",
-        shrink.panel
+        changed,
+        HistoryColumns {
+            message: *HistoryColumns::RANGE.start(),
+            ..HistoryColumns::default()
+        }
+    );
+    let after = header_row(&harness);
+    assert_left_titles_stayed(&before, &after);
+    let width = title_left(&after, "Author") - title_left(&after, "Commit Message");
+    assert!(
+        (width - minimum).abs() <= TOL,
+        "the message column is {width:.2}px, its minimum {minimum:.1}px"
     );
 }
 
@@ -963,17 +925,30 @@ fn double_clicking_a_divider_resets_only_that_column() {
     );
 }
 
-/// Only the rows in view exist as widgets, before and after the table
-/// scrolls.
-#[test]
-fn a_thousand_commits_show_the_cap_and_only_the_rows_in_view() {
+/// A thousand commits named `row-0000` on.
+fn a_thousand_commits() -> OpenedRepo {
     let commits: Vec<FixtureCommit> = (0..1000)
         .map(|index| FixtureCommit {
             oid: format!("{index:040x}"),
             summary: format!("row-{index:04}"),
         })
         .collect();
-    let repo = opened("bulk-history", &commits, true);
+    opened("bulk-history", &commits, true)
+}
+
+/// The numbers of the [`a_thousand_commits`] rows that are drawn.
+fn shown_rows(harness: &Harness<'_, Screen>) -> Vec<usize> {
+    harness
+        .query_all_by_role(Role::Label)
+        .filter_map(|node| node.value()?.strip_prefix("row-")?.parse().ok())
+        .collect()
+}
+
+/// Only the rows in view exist as widgets, before and after the table
+/// scrolls.
+#[test]
+fn a_thousand_commits_show_the_cap_and_only_the_rows_in_view() {
+    let repo = a_thousand_commits();
     let row = row_text(&repo);
     let mut harness = history_window(repo, false);
     assert!(
@@ -1006,10 +981,7 @@ fn a_thousand_commits_show_the_cap_and_only_the_rows_in_view() {
     for _ in 0..40 {
         harness.step();
     }
-    let shown: Vec<usize> = harness
-        .query_all_by_role(Role::Label)
-        .filter_map(|node| node.value()?.strip_prefix("row-")?.parse().ok())
-        .collect();
+    let shown = shown_rows(&harness);
     assert!(
         (1..40).contains(&shown.len()),
         "expected a few dozen message labels, found {}\n{}",
@@ -1028,6 +1000,62 @@ fn a_thousand_commits_show_the_cap_and_only_the_rows_in_view() {
         "the shown rows are not one window: row-{first:04} .. +{span}\n{}",
         labels(&harness)
     );
+}
+
+/// The author card scrolls too. While the pointer rests on the Author column
+/// the wheel moves the table, and once it stops the card is the one of the
+/// commit under the pointer.
+#[test]
+fn the_wheel_scrolls_the_history_with_the_pointer_on_an_author() {
+    // (points past the end of the row the pointer comes from, points per
+    // turn, frames until the next turn). The first points past a row lead to
+    // its card.
+    const CASES: [(f32, f32, usize); 4] = [
+        (-10.0, 7.0, 0),
+        (-10.0, 30.0, 1),
+        (-10.0, 45.0, 12),
+        (2.0, 30.0, 1),
+    ];
+    for case in CASES {
+        let (past, delta, rest) = case;
+        let mut harness = history_window(a_thousand_commits(), false);
+        let author = header_title(&harness, "Author").center().x;
+        let message = header_title(&harness, "Commit Message").left();
+        // The card repeats the message, outside the message column.
+        let row_y = |harness: &Harness<'_, Screen>, row: usize| {
+            label_rects(harness, &format!("row-{row:04}"))
+                .into_iter()
+                .find(|rect| (rect.left() - message).abs() <= TOL)
+                .map(|rect| rect.center().y)
+        };
+        let start = 4;
+        let [from, next] = [start, start + 1].map(|row| row_y(&harness, row).expect("a row"));
+        move_pointer(&mut harness, Pos2::new(author, from));
+        harness.run_steps(12);
+        harness.get_by_label(&format!("{start:040x}"));
+        let at = Pos2::new(author, f32::midpoint(from, next) + past);
+        move_pointer(&mut harness, at);
+        harness.run_steps(12);
+        for _ in 0..(1000.0 / delta) as usize {
+            wheel(&mut harness, at, egui::vec2(0.0, -delta));
+            harness.run_steps(rest);
+        }
+        harness.run_steps(12);
+        let (_, end) = shown_rows(&harness)
+            .into_iter()
+            .filter_map(|row| Some(((row_y(&harness, row)? - at.y).abs() as i32, row)))
+            .min()
+            .expect("a row");
+        // A row is well under 100 points tall.
+        assert!(
+            end >= start + 10,
+            "{case:?}: the wheel left the table at row {end}, from {start}"
+        );
+        assert!(
+            harness.query_by_label(&format!("{end:040x}")).is_some(),
+            "{case:?}: no card for row {end}"
+        );
+    }
 }
 
 #[test]
@@ -1500,7 +1528,7 @@ fn opening_history_stays_inside_the_minimum_window() {
 #[test]
 fn the_history_says_which_branches_it_does_not_follow() {
     type Setup = fn(&mut OpenedRepo);
-    const CASES: [(&str, Setup, &str); 3] = [
+    const CASES: [(&str, Setup, &str); 4] = [
         (
             "every branch unchecked",
             |repo| {
@@ -1522,6 +1550,11 @@ fn the_history_says_which_branches_it_does_not_follow() {
             "more checked branches than the history follows",
             |repo| repo.graph.tips_left_out = 3,
             "uncheck some to follow the other 3 checked branches.",
+        ),
+        (
+            "one checked branch more than the history follows",
+            |repo| repo.graph.tips_left_out = 1,
+            "uncheck some to follow the other checked branch.",
         ),
     ];
     for (case, setup, says) in CASES {
@@ -2069,18 +2102,6 @@ fn select_older(harness: &mut Harness<'_, Screen>) -> Pos2 {
     settle(harness);
     assert_selected(harness, OLDER);
     message
-}
-
-#[test]
-fn clicking_hash_padding_selects_that_commit() {
-    let mut harness = history_window(two_commits(), true);
-    let before = harness.state().actions.len();
-    select_newer(&mut harness);
-    assert_eq!(
-        detail_toggles(&harness.state().actions[before..]),
-        0,
-        "choosing a commit closed or opened a sidebar that was already open"
-    );
 }
 
 #[test]

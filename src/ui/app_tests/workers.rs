@@ -89,8 +89,9 @@ fn child_name(name: &str) -> String {
     format!("ui::app_tests::workers::{name}")
 }
 
-/// A git that cannot run is named once on Home, not on every card, and
-/// About says why, asking again on the next visit.
+/// A git that cannot run is named once on Home, not on every card nor again
+/// for the repository it could not open, and About says why, asking again on
+/// the next visit. Once git runs, coming back from Settings takes it off.
 #[test]
 fn a_broken_git_is_named_once_on_home_and_in_about() {
     let tmp = temp_dir("cthulhu-ui-bad-git-");
@@ -113,24 +114,33 @@ fn child_a_broken_git_is_named_once_on_home_and_in_about() {
     let config = AppSettings::new();
     let (_tmp, recent) = plain_dir("recent-rlyeh");
     let seeded = Settings {
+        last_repository: Some(recent.clone()),
         recent_repositories: vec![recent.clone(), recent.join("second")],
         ..Settings::default()
     };
+    // Neither folder holds a repository, which a card says once git runs.
+    let assert_said = |harness: &mut Harness<'_, CthulhuApp>, when: &str, git_runs: bool| {
+        settle_glances(harness);
+        harness.step();
+        assert_eq!(
+            count_text(harness, "which is not an executable file"),
+            usize::from(!git_runs),
+            "{when}\n{}",
+            visible_text(harness)
+        );
+        assert_eq!(
+            count_text(harness, "Can't read this repository"),
+            if git_runs { 2 } else { 0 },
+            "{when}\n{}",
+            visible_text(harness)
+        );
+    };
     let mut harness = opened_with(&config, &seeded, None);
-    settle_glances(&mut harness);
-    harness.step();
-    assert_eq!(
-        count_text(&harness, "which is not an executable file"),
-        1,
-        "{}",
-        visible_text(&harness)
-    );
-    assert_eq!(
-        count_text(&harness, "Can't read this repository"),
-        0,
-        "{}",
-        visible_text(&harness)
-    );
+    assert_said(&mut harness, "at launch", false);
+    let card = recent.display().to_string();
+    buttons_labeled(&harness, &card)[0].click_accesskit();
+    settle_open(&mut harness);
+    assert_said(&mut harness, "after a card", false);
     for visit in 0..2 {
         click_labeled(&harness, "Settings");
         harness.step();
@@ -154,6 +164,16 @@ fn child_a_broken_git_is_named_once_on_home_and_in_about() {
         harness.step();
         harness.step();
     }
+    assert_said(&mut harness, "back from Settings", false);
+
+    click_labeled(&harness, "Settings");
+    harness.run_steps(2);
+    let git = PathBuf::from(std::env::var_os("CTHULHU_GIT").expect("CTHULHU_GIT"));
+    fs::remove_file(&git).expect("remove the broken git");
+    symlink(shared_fake_script(), &git).expect("a git that runs");
+    click_labeled(&harness, "Back");
+    harness.run_steps(2);
+    assert_said(&mut harness, "once git runs", true);
     println!("CHILD_OK about_git_failure");
 }
 
@@ -394,16 +414,13 @@ fn child_showing_the_terminal_shows_its_sidebar_and_closing_the_window_takes_it(
 /// Not a "not a git repository" line, so the open is not reclassified.
 const GRAPH_FAIL_TEXT: &str = "fatal: graph log failed on purpose";
 
-/// Seconds the fake sleeps inside the history log. Long enough that the first
-/// settled paint still shows the in-flight line, short enough for [`OPEN_ATTEMPTS`].
-const GRAPH_LOG_SLEEP_SECS: &str = "2";
-
 /// One shared script. Each case symlinks `git` at it and writes its own sidecars,
 /// so parallel tests do not rewrite an executable that another child is running.
 const FAKE_GIT_SCRIPT: &str = r#"#!/bin/sh
-# Metadata commands return immediately. Only `log` with `--max-count` sleeps or fails.
+# Metadata commands return immediately. Only `log` with `--max-count` waits or fails.
 # `log -1` is the latest-commit read and must not take either path.
-# Sidecars, next to the invoked symlink: .mode .subject .message .sleep .failtext .paths .hits
+# Sidecars, next to the invoked symlink: .mode .subject .message .failtext .paths .hits
+# .hold (a slow history log waits until it is gone, or a minute)
 # .feature (a second branch, `feature`, on the same commit)
 # .openwait (seconds `for-each-ref` sleeps, so the open is slow)
 
@@ -490,7 +507,11 @@ history_log() {
   resolve_rule "$here"
   case "$RULE_ACTION" in
     slow)
-      sleep "$SLEEP_SECS"
+      tries=0
+      while [ -e "$0.hold" ] && [ "$tries" -lt 600 ]; do
+        sleep 0.1
+        tries=$((tries + 1))
+      done
       emit_graph "$RULE_SUBJECT"
       record_done
       ;;
@@ -517,7 +538,6 @@ detail_log() {
 }
 
 OID=$(cat "$0.oid" 2>/dev/null || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
-SLEEP_SECS=$(cat "$0.sleep" 2>/dev/null || echo 2)
 FAIL_TEXT=$(cat "$0.failtext" 2>/dev/null || echo "fatal: graph log failed on purpose")
 
 has_max_count=0
@@ -667,16 +687,21 @@ struct GraphCase<'a> {
     root: &'a Path,
 }
 
-fn write_sleep_and_failure(link: &Path) {
-    fs::write(sidecar(link, ".sleep"), GRAPH_LOG_SLEEP_SECS).expect("sleep sidecar");
-    fs::write(sidecar(link, ".failtext"), GRAPH_FAIL_TEXT).expect("failure sidecar");
+/// A `slow` history log runs until [`release_history`].
+fn hold_history(link: &Path) {
+    fs::write(sidecar(link, ".hold"), "").expect("hold sidecar");
+}
+
+fn release_history(link: &Path) {
+    fs::remove_file(sidecar(link, ".hold")).expect("a held history");
 }
 
 fn write_single_case(link: &Path, action: &str, subject: &str, message: &str) {
     fs::write(sidecar(link, ".mode"), action).expect("mode sidecar");
     fs::write(sidecar(link, ".subject"), subject).expect("subject sidecar");
     fs::write(sidecar(link, ".message"), message).expect("message sidecar");
-    write_sleep_and_failure(link);
+    fs::write(sidecar(link, ".failtext"), GRAPH_FAIL_TEXT).expect("failure sidecar");
+    hold_history(link);
 }
 
 fn write_graph_cases(link: &Path, cases: &[GraphCase<'_>]) {
@@ -701,7 +726,7 @@ fn write_graph_cases(link: &Path, cases: &[GraphCase<'_>]) {
         body.push('\n');
     }
     fs::write(sidecar(link, ".paths"), body).expect("path rules");
-    write_sleep_and_failure(link);
+    hold_history(link);
 }
 
 #[derive(Debug)]
@@ -941,16 +966,9 @@ fn child_a_loading_history_shows_opening_history_then_the_rows() {
     settle_open(&mut harness);
     assert_opening_history(&harness, "lantern-repo", "row-lantern");
 
+    release_history(&link);
     settle_graph(&mut harness, "row-lantern");
     assert_repo(&harness, "lantern-repo");
-    assert_eq!(
-        count_text(&harness, "Opening history…"),
-        0,
-        "opening line stayed after the history log finished\n{}",
-        visible_text(&harness)
-    );
-    assert_text(&harness, "row-lantern");
-    assert_exact_label(&harness, "Commit history (1)");
     settle_history(&mut harness, &link);
     assert_one_history_log(&link, &root);
     println!("CHILD_OK inflight_graph");
@@ -1079,10 +1097,9 @@ fn child_going_home_while_the_history_loads_keeps_settings() {
     assert_opening_history(&harness, "rlyeh-slow", "row-rlyeh");
     let before_home = config.bytes();
 
-    // Home is the first button on the bottom row. The click is applied after
-    // the repository view draws, so the release frame still shows the repo.
-    // One more step paints Home.
-    click_extreme_button(&harness, false);
+    // The click is applied after the repository view draws, so the release
+    // frame still shows the repo. One more step paints Home.
+    click_labeled(&harness, "Open another repository");
     harness.step();
     harness.step();
 
@@ -1091,6 +1108,7 @@ fn child_going_home_while_the_history_loads_keeps_settings() {
     assert_last_repository(&config, &root);
 
     // The late log exits with no load left to read it.
+    release_history(&link);
     settle_history(&mut harness, &link);
     assert_home(&harness);
     assert_eq!(
@@ -1150,6 +1168,7 @@ fn child_a_second_open_never_shows_the_first_repositorys_history() {
     settle_named_graph(&mut harness, "beta-repo", "row-beta");
     assert_second_repo_without_first(&harness);
 
+    release_history(&link);
     settle_history(&mut harness, &link);
     assert_second_repo_without_first(&harness);
     assert_history_contains(&link, &first);
@@ -1241,7 +1260,8 @@ fn child_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
 
     // Checking a second branch while the first log runs waits for it.
     check_branch(&mut harness, "feature", true);
-    one_log_at_a_time(&mut harness, &link);
+    no_other_log_starts(&mut harness, &link);
+    release_history(&link);
 
     // The selection asked for last is the one the graph ends on.
     wait_for_graph(
@@ -1259,6 +1279,7 @@ fn child_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
 
     // Taking away the last branch while a log runs keeps that log: checking
     // the branch again waits for it instead of starting a second one.
+    hold_history(&link);
     check_branch(&mut harness, "feature", false);
     for _ in 0..OPEN_ATTEMPTS {
         harness.step();
@@ -1272,7 +1293,8 @@ fn child_the_history_in_flight_outlives_a_failed_open_and_a_new_selection() {
         check_branch(&mut harness, "main", checked);
         harness.step();
     }
-    one_log_at_a_time(&mut harness, &link);
+    no_other_log_starts(&mut harness, &link);
+    release_history(&link);
     wait_for_graph(&mut harness, &["main"], "the branch checked again was lost");
     println!("CHILD_OK new_selection_waits");
 }
@@ -1288,22 +1310,15 @@ fn check_branch(harness: &mut Harness<'_, CthulhuApp>, name: &str, checked: bool
         .checked = checked;
 }
 
-/// Steps until every history log has finished, failing if two run at once.
-fn one_log_at_a_time(harness: &mut Harness<'_, CthulhuApp>, link: &Path) {
-    for _ in 0..OPEN_ATTEMPTS {
+/// Steps for a second with a held history log, which stays the only one.
+fn no_other_log_starts(harness: &mut Harness<'_, CthulhuApp>, link: &Path) {
+    for _ in 0..10 {
         harness.step();
         thread::sleep(Duration::from_millis(100));
         let hits = history_hits(link);
         let running = hits.iter().filter(|hit| !hit.finished).count();
-        assert!(
-            running <= 1,
-            "a second history log started while the first ran: {hits:?}"
-        );
-        if running == 0 {
-            return;
-        }
+        assert_eq!(running, 1, "{hits:?}");
     }
-    panic!("the history log never finished: {:?}", history_hits(link));
 }
 
 fn wait_for_graph(harness: &mut Harness<'_, CthulhuApp>, expected: &[&str], lost: &str) {

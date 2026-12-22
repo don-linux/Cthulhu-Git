@@ -86,14 +86,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finder_process_serial_number_is_not_a_repository_path() {
-        assert!(startup_folder(None).is_none());
-        assert!(startup_folder(Some("-psn_0_12345".into())).is_none());
-        assert!(startup_folder(Some("--help".into())).is_none());
+    fn a_folder_argument_becomes_absolute_and_a_flag_opens_nothing() {
+        let here = env::current_dir().expect("the working directory");
+        // (argument, folder it opens)
+        let cases = [
+            (None, None),
+            (Some("repo"), Some(here.join("repo"))),
+            // Finder's process serial number.
+            (Some("-psn_0_12345"), None),
+            (Some("--help"), None),
+        ];
+        for case @ (arg, folder) in &cases {
+            assert_eq!(startup_folder(arg.map(Into::into)), *folder, "{case:?}");
+        }
     }
 
     #[test]
-    fn version_flag_is_exact_so_main_can_exit_before_the_leading_dash_rule() {
+    fn the_version_flag_is_exact() {
         use std::ffi::OsStr;
 
         assert!(version_flag(Some(OsStr::new("--version"))));
@@ -102,8 +111,5 @@ mod tests {
         assert!(!version_flag(Some(OsStr::new("-v"))));
         assert!(!version_flag(Some(OsStr::new("-psn_0_12345"))));
         assert!(!version_flag(None));
-        // A leading dash is still "not a folder". main checks version_flag first.
-        assert!(startup_folder(Some("--version".into())).is_none());
-        assert!(startup_folder(Some("-V".into())).is_none());
     }
 }

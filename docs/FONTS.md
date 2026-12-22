@@ -9,8 +9,7 @@ face and has to stay there: the licenses require the notice to travel with the
 font.
 
 Emoji are drawn from Noto Color Emoji (`assets/fonts/noto-color-emoji/`,
-SIL OFL 1.1), placed in front of egui's monochrome Noto Emoji. An emoji newer
-than that font may come from the system.
+SIL OFL 1.1). An emoji newer than that font may come from the system.
 
 ## How it works
 

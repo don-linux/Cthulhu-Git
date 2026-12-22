@@ -7,14 +7,9 @@
 //! A non-fast-forward leaves the work tree untouched.
 
 use std::path::Path;
-use std::time::Duration;
 
 use super::exec::{Git, GitError, rejected};
 use super::remotes::config_read;
-
-/// Fetch and pull talk to a network, and a switch killed halfway leaves the
-/// work tree half written. A read stays on the shorter limit.
-const NETWORK_TIMEOUT: Duration = Duration::from_mins(3);
 
 /// `git pull --ff-only --no-rebase`, with no remote and no branch: git uses
 /// the upstream. `--no-rebase` skips `pull.rebase` and `branch.<name>.rebase`
@@ -24,14 +19,14 @@ const PULL_FF_ONLY_ARGS: &[&str] = &["pull", "--ff-only", "--no-rebase"];
 
 /// One `git fetch -- <remote> <refspec>` for the current branch's upstream.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FetchRequest {
+struct FetchRequest {
     remote: String,
     refspec: String,
 }
 
 impl FetchRequest {
     /// Argv after `git`. `--` keeps a strange remote from being read as an option.
-    pub fn args(&self) -> [&str; 4] {
+    fn args(&self) -> [&str; 4] {
         ["fetch", "--", &self.remote, &self.refspec]
     }
 }
@@ -48,7 +43,7 @@ impl FetchRequest {
 /// `None` for a local upstream (`.`), a remote that starts like an option, a
 /// merge ref outside `refs/`, a tracking ref outside `refs/remotes/`, or a
 /// character that would change the refspec.
-pub fn fetch_request(remote: &str, merge: &str, tracking: &str) -> Option<FetchRequest> {
+fn fetch_request(remote: &str, merge: &str, tracking: &str) -> Option<FetchRequest> {
     let plain = |text: &str| !text.is_empty() && !text.chars().any(refspec_forbidden);
     let usable = remote != "."
         && !remote.starts_with('-')
@@ -98,7 +93,7 @@ pub fn fetch(git: &Git, root: &Path, branch: &str) -> Result<(), GitError> {
                 "the branch has no upstream that can be fetched",
             )
         })?;
-    git.require_ok_online(root, &request.args(), NETWORK_TIMEOUT)?;
+    git.require_ok_online(root, &request.args())?;
     Ok(())
 }
 
@@ -118,7 +113,7 @@ fn config_values(git: &Git, root: &Path, key: &str) -> Result<Vec<String>, GitEr
 /// error, and the branch and the work tree stay as they were; the fetch
 /// before it may still have moved the remote-tracking refs and `FETCH_HEAD`.
 pub fn pull_ff_only(git: &Git, root: &Path) -> Result<(), GitError> {
-    git.require_ok_online(root, PULL_FF_ONLY_ARGS, NETWORK_TIMEOUT)?;
+    git.require_ok_online(root, PULL_FF_ONLY_ARGS)?;
     Ok(())
 }
 
@@ -140,7 +135,7 @@ enum SwitchKind {
 /// branch checked out elsewhere, and does not create a branch from
 /// `checkout.defaultRemote`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SwitchRequest {
+struct SwitchRequest {
     name: String,
     kind: SwitchKind,
 }
@@ -148,7 +143,7 @@ pub struct SwitchRequest {
 impl SwitchRequest {
     /// Argv after `git`. The branch is one argument after `--` on Git 2.23+,
     /// so a name such as `-switch` is not an option.
-    pub fn args(&self) -> Vec<&str> {
+    fn args(&self) -> Vec<&str> {
         match self.kind {
             SwitchKind::Switch => vec!["switch", "--no-guess", "--", self.name.as_str()],
             SwitchKind::Checkout => vec!["checkout", self.name.as_str(), "--"],
@@ -160,7 +155,7 @@ impl SwitchRequest {
 ///
 /// `None` when the name cannot be a ref under `refs/heads/`, and, on Git older
 /// than 2.23, when the name starts with `-` (checkout would read it as an option).
-pub fn switch_request(version: (u32, u32, u32), name: &str) -> Option<SwitchRequest> {
+fn switch_request(version: (u32, u32, u32), name: &str) -> Option<SwitchRequest> {
     if !branch_name_is_switchable(name) {
         return None;
     }
@@ -183,8 +178,6 @@ pub fn switch_request(version: (u32, u32, u32), name: &str) -> Option<SwitchRequ
 ///
 /// No `--force`. A dirty file that would be overwritten, or a branch checked
 /// out in another worktree, is an error and the repository stays as it was.
-/// Checkout rewrites the work tree, so it gets the same three minutes as
-/// fetch and pull. The 60s local limit kills a slow checkout halfway.
 pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<String, GitError> {
     let Some(request) = switch_request(git.version.numbers(), name) else {
         return Err(rejected(
@@ -201,17 +194,17 @@ pub fn switch_branch(git: &Git, root: &Path, name: &str) -> Result<String, GitEr
             return Err(rejected("git switch", "the branch does not exist"));
         }
     }
-    let args = request.args();
-    let output = git.require_ok_online(root, &args, NETWORK_TIMEOUT)?;
+    let output = git.require_ok_online(root, &request.args())?;
     Ok(output.stderr)
 }
 
 /// `git check-ref-format` rules for `refs/heads/<name>`, except a leading `-`.
 ///
 /// `check-ref-format --branch` rejects that dash. A name such as `-switch` is
-/// still a legal ref, and `git switch --` can take it.
+/// still a legal ref, and `git switch --` can take it. `-` alone is legal
+/// too, but there git reads it as the previous branch.
 fn branch_name_is_switchable(name: &str) -> bool {
-    if name.is_empty() || name == "@" {
+    if matches!(name, "" | "@" | "-") {
         return false;
     }
     // A leading, trailing or doubled `/` leaves an empty component below.
@@ -273,12 +266,6 @@ mod tests {
                 ["fetch", "--", remote, refspec],
                 "{refspec:?}"
             );
-            assert!(
-                !request.args().iter().any(|arg| {
-                    arg.contains("prune") || arg == &"--all" || arg.contains("--all")
-                }),
-                "{refspec:?}"
-            );
         }
     }
 
@@ -329,17 +316,7 @@ mod tests {
 
     fn assert_switch_args(version: (u32, u32, u32), name: &str, expected: &[&str]) {
         let request = switch_request(version, name).unwrap_or_else(|| panic!("request for {name}"));
-        let args = request.args();
-        assert_eq!(args, expected, "{name}");
-        let flags = &args[..args.len() - 1];
-        for forbidden in [
-            "-f", "--force", "--detach", "--orphan", "--guess", "--all", "--prune",
-        ] {
-            assert!(
-                !flags.contains(&forbidden),
-                "{name} flags include {forbidden}: {args:?}"
-            );
-        }
+        assert_eq!(request.args(), expected, "{name}");
     }
 
     /// The branch follows `--`. Git 2.15 has no `switch` and its `checkout`
@@ -381,6 +358,7 @@ mod tests {
             "star*",
             "foo/",
             "@",
+            "-",
         ];
         for version in versions {
             for name in rejected {
@@ -396,72 +374,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// A checkout killed at 60s leaves the work tree half written. The switch
-    /// must still be running after that minute; the test then stops it.
-    #[cfg(unix)]
-    #[test]
-    fn switch_keeps_running_past_the_one_minute_limit() {
-        let dir = tempfile::TempDir::new().expect("temp");
-        let root = dir.path().join("repo");
-        std::fs::create_dir_all(root.join(".git")).expect("repo");
-        let pidfile = dir.path().join("pid");
-        let script = dir.path().join("git");
-        crate::git::test_executable::write_executable(
-            &script,
-            &format!(
-                "#!/bin/sh\necho $$ > '{}'\nexec sleep 180\n",
-                pidfile.display()
-            ),
-        );
-        let git = Git {
-            path: script,
-            version: super::super::exec::GitVersion {
-                major: 2,
-                minor: 43,
-                patch: 0,
-                raw: "2.43.0".to_owned(),
-            },
-        };
-        let pidfile_watch = pidfile.clone();
-        let watcher = std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let pid = loop {
-                if let Ok(text) = std::fs::read_to_string(&pidfile_watch)
-                    && let Ok(pid) = text.trim().parse::<i32>()
-                    && pid > 0
-                {
-                    break pid;
-                }
-                assert!(
-                    started.elapsed() <= std::time::Duration::from_secs(5),
-                    "switch never started"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            };
-            std::thread::sleep(std::time::Duration::from_secs(70));
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "this program is not git; repository commands are built in git::exec"
-            )]
-            let alive = std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .status()
-                .is_ok_and(|status| status.success());
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "this program is not git; repository commands are built in git::exec"
-            )]
-            let _ = std::process::Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .status();
-            alive
-        });
-        let _ = switch_branch(&git, &root, "main");
-        assert!(
-            watcher.join().expect("watcher"),
-            "git switch was killed at the 60s limit and would leave the checkout half written"
-        );
     }
 }

@@ -23,8 +23,8 @@ use std::time::{Duration, SystemTime};
 
 use cthulhu_git::git::{
     DiscoverInputs, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo, branch_graph, branches,
-    commit_hover, discover_with, fetch, file_diff, glance, head_commit_oid, inspect, pull_ff_only,
-    switch_branch,
+    commit_hover, count_commits, discover_with, fetch, file_diff, glance, head_commit_oid, inspect,
+    pull_ff_only, switch_branch,
 };
 use tempfile::TempDir;
 
@@ -162,11 +162,6 @@ case "$mode" in
         for-each-ref)
           echo for-each-ref >> "$0.invocations"
           cat "$0.refs"
-          exit 0
-          ;;
-        rev-list)
-          echo rev-list >> "$0.invocations"
-          echo 4
           exit 0
           ;;
       esac
@@ -508,20 +503,12 @@ fn assert_suggestion_is_shell_safe(message: &str, expected_path: &str, marker: &
 }
 
 #[test]
-fn opening_never_runs_a_repo_clean_filter() {
+fn opening_and_history_never_run_a_repo_clean_filter() {
     let fixture = Fixture::with_tracked_commit();
     let marker = plant_poke(&fixture, "filter.evil.clean", "clean-filter");
     fixture.write(".gitattributes", "* filter=evil\n");
     make_stat_dirty(&fixture.root.join("tracked.txt"));
-
-    let opened = inspect(&fixture.git, &fixture.root);
-    assert_did_not_run(
-        &marker,
-        "inspect ran filter.evil.clean from the repository while reading status",
-    );
-    let info = opened.expect("inspect should open a repository that defines a clean filter");
-    assert_eq!(info.root, fixture.canonical_root());
-    assert_eq!(info.head, Head::Branch("main".to_owned()));
+    open_and_keep_history(&fixture, &marker, "filter.evil.clean");
     assert_git_itself_runs_it(&fixture, &marker, &["status"]);
 }
 
@@ -626,45 +613,6 @@ fn graph_tip(name: &str, oid: impl Into<String>) -> GraphTip {
     }
 }
 
-/// The worker calls `branch_graph`. A one-commit repository must come back whole,
-/// and `marker` must not have been created by that log.
-fn assert_branch_graph_keeps_commit(fixture: &Fixture, marker: &Path, what: &str) {
-    let oid = fixture.git(&["rev-parse", "HEAD"]);
-    let loaded = branch_graph(
-        &fixture.git,
-        &fixture.canonical_root(),
-        &[graph_tip("main", oid)],
-        GRAPH_LOG_LIMIT,
-    );
-    assert_did_not_run(marker, what);
-    let graph = loaded
-        .unwrap_or_else(|error| panic!("{what} failed while reading the history graph: {error}"));
-    assert_eq!(
-        graph
-            .rows
-            .iter()
-            .map(|row| row.summary.as_str())
-            .collect::<Vec<_>>(),
-        ["first"],
-        "{what} did not keep the real commit"
-    );
-    assert!(!graph.truncated, "{what} truncated a one-commit history");
-}
-
-#[test]
-fn history_never_runs_a_repo_clean_filter() {
-    let fixture = Fixture::with_tracked_commit();
-    let marker = plant_poke(&fixture, "filter.evil.clean", "graph-clean-filter");
-    fixture.write(".gitattributes", "* filter=evil\n");
-    make_stat_dirty(&fixture.root.join("tracked.txt"));
-    assert_branch_graph_keeps_commit(
-        &fixture,
-        &marker,
-        "branch_graph ran filter.evil.clean from the repository while reading the history log",
-    );
-    assert_git_itself_runs_it(&fixture, &marker, &["status"]);
-}
-
 fn assert_dubious_path_is_quoted(path: &str, marker: &Path, dir: &Path) {
     // The opened folder sits inside the path git named, so that path is the
     // one the suggestion must quote. A path that does not contain cwd is
@@ -728,10 +676,6 @@ fn unrecognized_output_of_each_read_is_refused() {
         /// How the command the error names starts.
         named: &'static str,
     }
-    /// The branch list reads the refs, then each branch's commit count.
-    fn list_branches(git: &Git, root: &Path, _: &str) -> Result<(), GitError> {
-        branches(git, root, &Head::Branch("main".to_owned())).map(drop)
-    }
     const GARBAGE: &[u8] = b"not what git prints\n";
     let cases = [
         Garbled {
@@ -739,7 +683,7 @@ fn unrecognized_output_of_each_read_is_refused() {
             detached: false,
             read: "for-each-ref",
             printed: GARBAGE,
-            call: list_branches,
+            call: |git, root, _| branches(git, root, &Head::Branch("main".to_owned())).map(drop),
             named: "git for-each-ref",
         },
         Garbled {
@@ -747,7 +691,7 @@ fn unrecognized_output_of_each_read_is_refused() {
             detached: false,
             read: "rev-list --count",
             printed: GARBAGE,
-            call: list_branches,
+            call: |git, root, oid| count_commits(git, root, oid).map(drop),
             named: "git rev-list --count",
         },
         Garbled {
@@ -864,108 +808,6 @@ fn a_finished_git_returns_while_a_grandchild_holds_stdout() {
     drop(tmp);
 }
 
-fn set_local_config(scratch: &Path, root: &Path, git: &Git, key: &str, value: &str) {
-    repo_git(git, scratch, root, &["config", "--local", key, value]);
-}
-
-#[test]
-fn pull_fast_forwards_a_branch_behind_its_upstream() {
-    let origin = Fixture::with_tracked_commit();
-
-    let local_tmp = TempDir::with_prefix("cthulhu-git-security-pull-").expect("local temp");
-    let local_root = local_tmp.path().join("clone");
-    let origin_path = fs::canonicalize(&origin.root).expect("origin path");
-    repo_git(
-        &origin.git,
-        origin.tmp.path(),
-        origin.tmp.path(),
-        &[
-            "clone",
-            "--",
-            origin_path.to_str().expect("utf8"),
-            local_root.to_str().expect("utf8"),
-        ],
-    );
-
-    origin.write("tracked.txt", "origin ahead\n");
-    origin.git(&["add", "tracked.txt"]);
-    origin.git(&["commit", "-m", "origin ahead"]);
-
-    set_local_config(
-        local_tmp.path(),
-        &local_root,
-        &origin.git,
-        "pull.rebase",
-        "false",
-    );
-
-    let upstream_tip = origin.git(&["rev-parse", "main"]);
-
-    pull_ff_only(&origin.git, &local_root).expect("fast-forward pull");
-    let head = repo_git(
-        &origin.git,
-        local_tmp.path(),
-        &local_root,
-        &["rev-parse", "HEAD"],
-    );
-    let upstream = repo_git(
-        &origin.git,
-        local_tmp.path(),
-        &local_root,
-        &["rev-parse", "origin/main"],
-    );
-    assert_eq!(head, upstream_tip);
-    assert_eq!(head, upstream);
-}
-
-#[test]
-fn fetch_updates_the_tracking_ref_git_names_as_upstream() {
-    let origin = Fixture::with_tracked_commit();
-    origin.git(&["branch", "other"]);
-    let local_tmp = TempDir::with_prefix("cthulhu-git-security-fetch-").expect("local temp");
-    let local_root = local_tmp.path().join("clone");
-    let origin_path = fs::canonicalize(&origin.root).expect("origin path");
-    let run = |root: &Path, args: &[&str]| repo_git(&origin.git, local_tmp.path(), root, args);
-    run(
-        local_tmp.path(),
-        &[
-            "clone",
-            "--",
-            origin_path.to_str().expect("utf8"),
-            local_root.to_str().expect("utf8"),
-        ],
-    );
-    // `%(upstream:short)` is now `team/origin/main`: splitting it at the first
-    // `/` would fetch from a remote called `team`.
-    run(&local_root, &["remote", "rename", "origin", "team/origin"]);
-    // git's upstream is the first `merge` value; `--get` would read the last.
-    run(
-        &local_root,
-        &["config", "--add", "branch.main.merge", "refs/heads/other"],
-    );
-    origin.write("tracked.txt", "origin ahead\n");
-    origin.git(&["add", "tracked.txt"]);
-    origin.git(&["commit", "-m", "origin ahead"]);
-
-    fetch(&origin.git, &local_root, "main").expect("fetch");
-    assert_eq!(
-        run(&local_root, &["rev-parse", "refs/remotes/team/origin/main"]),
-        origin.git(&["rev-parse", "main"])
-    );
-
-    // A branch with no upstream, or a local one, has nothing to fetch: the
-    // client says so instead of running a fetch.
-    run(&local_root, &["branch", "lonely"]);
-    run(&local_root, &["branch", "--track", "local", "main"]);
-    for branch in ["lonely", "local"] {
-        let error = fetch(&origin.git, &local_root, branch).expect_err(branch);
-        assert!(
-            matches!(&error, GitError::Rejected { command, .. } if command == "git fetch"),
-            "{branch:?}: {error:?}"
-        );
-    }
-}
-
 #[test]
 #[ignore = "helper run by inherited_git_variables_do_not_change_the_history; a hostile environment of its own"]
 fn child_opens_repo_under_hostile_git_variables() {
@@ -1023,37 +865,6 @@ const SWITCH_EXEC_PREFIX: &[&str] = &[
     "-c",
     "log.diffMerges=separate",
 ];
-
-fn assert_switch_command_argv(args: &[String], name: &str) {
-    assert!(
-        args.len() >= SWITCH_EXEC_PREFIX.len() + 4,
-        "{name} argv is shorter than the exec prefix plus switch: {args:?}"
-    );
-    let boundary = args
-        .iter()
-        .position(|arg| arg == "--")
-        .unwrap_or_else(|| panic!("{name} was not one argument after --: {args:?}"));
-    assert!(
-        args[..boundary].iter().all(|arg| arg != name),
-        "{name} appeared before -- as a bare flag: {args:?}"
-    );
-    assert!(
-        args.iter().all(|arg| arg != "--all" && arg != "--prune"),
-        "{name} argv includes --all or --prune: {args:?}"
-    );
-    let head: Vec<&str> = args[..SWITCH_EXEC_PREFIX.len()]
-        .iter()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(head, SWITCH_EXEC_PREFIX, "{name} exec prefixes: {args:?}");
-    let tail: Vec<&str> = args[args.len() - 4..].iter().map(String::as_str).collect();
-    assert_eq!(tail, ["switch", "--no-guess", "--", name], "{name}");
-    assert_eq!(
-        args.len(),
-        SWITCH_EXEC_PREFIX.len() + 4,
-        "{name} argv has extra elements: {args:?}"
-    );
-}
 
 fn remove_artifact(path: &Path) {
     match fs::remove_file(path) {
@@ -1171,7 +982,8 @@ fn git_argv_is_the_hardened_prefix_then_one_ref_after_dashdash() {
             argv_log.is_file(),
             "{name} did not spawn git; argv log was not written"
         );
-        assert_switch_command_argv(&recorded_argv(&argv_log), name);
+        let expected = [SWITCH_EXEC_PREFIX, &["switch", "--no-guess", "--", name]].concat();
+        assert_eq!(recorded_argv(&argv_log), expected, "{name:?}");
     }
 }
 
@@ -1552,12 +1364,10 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
 
 const MANY_BRANCHES: usize = 30;
 
-/// `branches()` runs one `for-each-ref` and at most one `rev-list --count`
-/// per local branch with a commit. A second git per branch would multiply the
-/// cost of opening a repository with many branches. A branch listed without
-/// a commit has nothing to count.
+/// Opening a repository lists its branches, and there can be hundreds: a git
+/// for each one would make it wait on all of them.
 #[test]
-fn branches_spawn_at_most_one_count_per_branch() {
+fn branches_are_listed_by_one_git() {
     let tmp = TempDir::with_prefix("cthulhu-git-security-branches-").expect("temp dir");
     let link = link_fake(tmp.path(), "fake-git");
     write_mode(&link, "branches");
@@ -1578,10 +1388,6 @@ fn branches_spawn_at_most_one_count_per_branch() {
 
     let listed = branches(&git, &root, &Head::Branch("b00".to_owned())).expect("branches");
     assert_eq!(listed.len(), MANY_BRANCHES + 1);
-    for branch in &listed {
-        let count = if branch.oid.is_some() { 4 } else { 0 };
-        assert_eq!(branch.commit_count, count, "{}", branch.name);
-    }
     assert!(
         listed
             .iter()
@@ -1590,17 +1396,5 @@ fn branches_spawn_at_most_one_count_per_branch() {
     );
 
     let log = fs::read_to_string(sidecar(&link, ".invocations")).expect("read invocations");
-    let commands: Vec<&str> = log.lines().collect();
-    let for_each = commands
-        .iter()
-        .filter(|line| **line == "for-each-ref")
-        .count();
-    let rev_lists = commands.iter().filter(|line| **line == "rev-list").count();
-    assert_eq!(for_each, 1, "invocations: {commands:?}");
-    assert!(rev_lists <= MANY_BRANCHES, "invocations: {commands:?}");
-    assert_eq!(
-        commands.len(),
-        for_each + rev_lists,
-        "invocations: {commands:?}"
-    );
+    assert_eq!(log, "for-each-ref\n");
 }

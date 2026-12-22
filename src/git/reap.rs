@@ -12,7 +12,7 @@ use std::collections::HashMap;
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
 
-/// How far to walk `PPid` before giving up. A cycle must not spin.
+/// How far to walk `PPid` before giving up, so a cycle does not spin.
 #[cfg(unix)]
 const MAX_PPID_STEPS: usize = 64;
 
@@ -86,7 +86,7 @@ fn taskkill_path(
 /// Nothing here is called after a wait on the process failed. Other than
 /// EINTR, which the caller retries, that failure is ECHILD, and the pid may
 /// already name another process.
-pub fn kill_group(pid: u32) {
+pub(super) fn kill_group(pid: u32) {
     #[cfg(unix)]
     {
         if let Some(leader) = group_leader(pid) {
@@ -169,35 +169,22 @@ fn kill_descendants(root: u32) {
 #[cfg(unix)]
 fn descendant_pids(root: u32) -> Vec<u32> {
     let ppids = snapshot_ppids();
-    let pids: Vec<u32> = ppids.keys().copied().collect();
-    pids.into_iter()
+    ppids
+        .keys()
+        .copied()
         .filter(|&pid| is_descendant(pid, root, &ppids))
         .collect()
 }
 
 /// `start` is a descendant of `root` when following `PPid` reaches `root` in
-/// at most [`MAX_PPID_STEPS`] hops. A repeated pid is a cycle and stops the walk.
+/// at most [`MAX_PPID_STEPS`] hops, which also end a cycle.
 #[cfg(unix)]
 fn is_descendant(start: u32, root: u32, ppids: &HashMap<u32, u32>) -> bool {
-    if start == root {
-        return false;
-    }
-    let mut current = start;
-    let mut seen = Vec::with_capacity(MAX_PPID_STEPS);
-    for _ in 0..MAX_PPID_STEPS {
-        if seen.contains(&current) {
-            return false;
-        }
-        seen.push(current);
-        let Some(&parent) = ppids.get(&current) else {
-            return false;
-        };
-        if parent == root {
-            return true;
-        }
-        current = parent;
-    }
-    false
+    let parent = |pid: &u32| ppids.get(pid).copied();
+    start != root
+        && std::iter::successors(parent(&start), parent)
+            .take(MAX_PPID_STEPS)
+            .any(|ancestor| ancestor == root)
 }
 
 /// The pids listed in `/proc`. Lazy, so a caller reads each process right
@@ -316,9 +303,10 @@ mod tests {
     }
 
     /// A process left in the group of a leader that has exited is stopped:
-    /// what `capture` does with git's helpers. Unreaped, the leader still owns
-    /// its pid. Reaped, the pid is free and `getpgid` answers ESRCH while the
-    /// group still has a member, which must not skip the signal.
+    /// what `capture` does with a helper that holds git's output. Unreaped,
+    /// the leader still owns its pid. Reaped, the pid is free and `getpgid`
+    /// answers ESRCH while the group still has a member, which must not skip
+    /// the signal.
     #[test]
     fn killing_the_group_after_the_leader_has_exited_stops_what_is_left() {
         use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process, waitid};

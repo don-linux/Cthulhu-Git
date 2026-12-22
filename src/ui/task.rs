@@ -1,7 +1,8 @@
 //! One result computed off the UI thread.
 
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
+use std::time::Duration;
 
 use eframe::egui::Context;
 
@@ -61,18 +62,21 @@ impl<T> Task<T> {
 
     /// `None` while the work runs. Drop the task once this returns `Some`.
     pub fn poll(&self) -> Option<Result<T, Stopped>> {
-        match self.receiver.try_recv() {
+        self.wait(Duration::ZERO)
+    }
+
+    /// Like [`poll`](Self::poll), after giving the work up to `limit` to end.
+    pub fn wait(&self, limit: Duration) -> Option<Result<T, Stopped>> {
+        match self.receiver.recv_timeout(limit) {
             Ok(value) => Some(Ok(value)),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(Stopped)),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(Stopped)),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     #[test]

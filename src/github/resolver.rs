@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::avatar_url::{direct_avatar_url, gravatar_url, sized};
 use super::client::{ApiError, CommitAccounts, RateLimit, commit_accounts};
-use super::http::Transport;
+use super::http::{HttpError, Transport};
 use super::remote::GitHubRepo;
 use super::token::Token;
 
@@ -19,9 +19,13 @@ const DEFAULT_PAUSE_SECS: u64 = 600;
 /// The longest wait a reset time can ask for: the header comes from the
 /// network, and a reset years away would stop the API until a restart.
 const MAX_PAUSE_SECS: u64 = 24 * 60 * 60;
-/// A listing that failed for a passing reason (a timeout, a 500) is tried
-/// again for the next person, this many times in all.
+/// A listing that failed for a passing reason, such as a 500, is tried again
+/// for the next person, this many times in all.
 const WARM_ATTEMPTS: u8 = 3;
+/// How long an API that cannot be reached is left alone. Lookups ask it one at
+/// a time, so with a firewall that drops the request each author would keep
+/// everyone else's picture waiting for its whole timeout.
+const UNREACHABLE_SECS: u64 = 120;
 
 /// The repository a person was seen in, so the API can be asked about them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +53,10 @@ pub struct Candidates {
     /// The API was paused or failed for a passing reason. When none of
     /// `urls` has a picture, try again later instead of remembering a miss.
     pub provisional: bool,
+    /// Nothing said whether this person has an account: there is no GitHub
+    /// repository, or the API does not show it, or it has no commit of theirs.
+    /// Another repository or commit may tell, so a miss is not final.
+    pub undecided: bool,
     /// Unix seconds when the API may be asked again, if it is paused.
     pub retry_at: Option<u64>,
 }
@@ -78,8 +86,10 @@ struct RepoState {
 
 enum Answer {
     Found(String),
-    /// GitHub has nothing more to say about this person.
+    /// GitHub links no account to this person.
     Settled,
+    /// See [`Candidates::undecided`].
+    Undecided,
     /// Paused or failed for now; it may answer later.
     Later,
 }
@@ -91,6 +101,9 @@ pub struct AvatarResolver {
     transport: Arc<dyn Transport>,
     token: Option<Token>,
     status: ApiStatus,
+    /// Unix seconds; see [`UNREACHABLE_SECS`]. Not in `status`: the settings
+    /// page calls that pause a rate limit.
+    unreachable_until: u64,
     repos: HashMap<GitHubRepo, RepoState>,
 }
 
@@ -100,6 +113,7 @@ impl AvatarResolver {
             transport,
             token: None,
             status: ApiStatus::default(),
+            unreachable_until: 0,
             repos: HashMap::new(),
         }
     }
@@ -115,6 +129,7 @@ impl AvatarResolver {
     pub fn set_token(&mut self, token: Option<Token>) {
         self.token = token;
         self.status = ApiStatus::default();
+        self.unreachable_until = 0;
         self.repos.clear();
     }
 
@@ -145,13 +160,16 @@ impl AvatarResolver {
             .collect();
         let had_direct = !direct.is_empty();
         direct.into_iter().for_each(&mut push);
-        let mut provisional = false;
-        if !had_direct && let Some(context) = query.repo {
-            match self.ask_api(context, query.emails, query.authored, now, may_ask) {
-                Answer::Found(url) => push(url),
-                Answer::Settled => {}
-                Answer::Later => provisional = true,
-            }
+        let answer = match query.repo {
+            // The address names its account: the API could add nothing.
+            _ if had_direct => Answer::Settled,
+            Some(context) => self.ask_api(context, query.emails, query.authored, now, may_ask),
+            None => Answer::Undecided,
+        };
+        let provisional = matches!(answer, Answer::Later);
+        let undecided = matches!(answer, Answer::Undecided);
+        if let Answer::Found(url) = answer {
+            push(url);
         }
         for email in query.emails {
             push(gravatar_url(email));
@@ -159,12 +177,13 @@ impl AvatarResolver {
         Candidates {
             urls,
             provisional,
+            undecided,
             retry_at: self.status.paused_until.filter(|until| *until > now),
         }
     }
 
     fn paused(&self, now: u64) -> bool {
-        self.status.paused_until.is_some_and(|until| now < until)
+        now < self.unreachable_until || self.status.paused_until.is_some_and(|until| now < until)
     }
 
     fn ask_api(
@@ -183,7 +202,7 @@ impl AvatarResolver {
             return found.map_or(Answer::Settled, Answer::Found);
         }
         if self.state(repo).unavailable {
-            return Answer::Settled;
+            return Answer::Undecided;
         }
         if self.paused(now) {
             return Answer::Later;
@@ -218,7 +237,7 @@ impl AvatarResolver {
         }
 
         let Some(authored) = authored.filter(|oid| !oid.is_empty()) else {
-            return Answer::Settled;
+            return Answer::Undecided;
         };
         if let Some(avatar) = self.state(repo).by_commit.get(authored).cloned() {
             self.state(repo)
@@ -227,7 +246,7 @@ impl AvatarResolver {
             return avatar.map_or(Answer::Settled, |url| Answer::Found(sized(&url)));
         }
         if self.state(repo).unavailable || self.state(repo).asked.contains(primary) {
-            return Answer::Settled;
+            return Answer::Undecided;
         }
         if self.paused(now) {
             return Answer::Later;
@@ -236,7 +255,7 @@ impl AvatarResolver {
             Some(Ok(accounts)) => accounts,
             Some(Err(ApiError::UnknownCommit | ApiError::NotFound | ApiError::Forbidden)) => {
                 self.state(repo).asked.insert(primary.clone());
-                return Answer::Settled;
+                return Answer::Undecided;
             }
             Some(Err(_)) | None => return Answer::Later,
         };
@@ -245,7 +264,7 @@ impl AvatarResolver {
         // `.mailmap` may have rewritten the address git shows, so the listed
         // commit's own author is this person whatever address GitHub saw.
         let Some(avatar) = self.state(repo).by_commit.get(authored).cloned() else {
-            return Answer::Settled;
+            return Answer::Undecided;
         };
         self.state(repo)
             .known
@@ -341,6 +360,9 @@ impl AvatarResolver {
             }
             Err(ApiError::NotFound | ApiError::Forbidden | ApiError::Unauthorized) => {
                 self.state(repo).unavailable = true;
+            }
+            Err(ApiError::Http(HttpError::TimedOut | HttpError::Connect)) => {
+                self.unreachable_until = now.saturating_add(UNREACHABLE_SECS);
             }
             Err(_) => {}
         }
@@ -658,6 +680,57 @@ mod tests {
             "https://avatars.githubusercontent.com/u/9?v=4&s=96"
         );
         assert_eq!(fake.urls(), [list.clone(), list]);
+    }
+
+    /// Each lookup waits its turn, so an API that cannot be reached is asked
+    /// once, not once per person. It is not a rate limit: the settings page
+    /// would call `paused_until` one.
+    #[test]
+    fn an_api_out_of_reach_is_left_alone_for_a_while() {
+        for error in [HttpError::TimedOut, HttpError::Connect] {
+            let (fake, mut resolver) = resolver();
+            fake.fail(&list_url(100, Some("aaa111")), error.clone());
+            let back = NOW + UNREACHABLE_SECS;
+            // (person, when, requests sent by then)
+            for case @ (email, now, sent) in [
+                ("ada@example.com", NOW, 1),
+                ("west@example.com", NOW, 1),
+                ("west@example.com", back - 1, 1),
+                ("west@example.com", back, 2),
+            ] {
+                let answer = ask(&mut resolver, email, None, now);
+                assert!(answer.provisional, "{error:?} {case:?}");
+                assert_eq!(resolver.status().paused_until, None, "{error:?} {case:?}");
+                assert_eq!(fake.urls().len(), sent, "{error:?} {case:?}");
+            }
+            // A token the user just saved is tried at once.
+            resolver.set_token(Some(token()));
+            ask(&mut resolver, "ada@example.com", None, back);
+            assert_eq!(fake.urls().len(), 3, "{error:?}: after a new token");
+        }
+    }
+
+    /// A listing that never works stops being tried, and the commit each
+    /// person wrote is asked about instead.
+    #[test]
+    fn a_listing_that_keeps_failing_gives_way_to_the_commit() {
+        let (fake, mut resolver) = resolver();
+        fake.reply(&list_url(100, Some("aaa111")), 500, &[], b"{}");
+        let avatar = "https://avatars.githubusercontent.com/u/7?v=4";
+        let commit = commit_json("ccc333", "someone@example.com", Some(avatar));
+        fake.reply(
+            &list_url(1, Some("ccc333")),
+            200,
+            &[],
+            format!("[{commit}]").as_bytes(),
+        );
+        for attempt in 1..=WARM_ATTEMPTS {
+            let answer = ask(&mut resolver, "someone@example.com", Some("ccc333"), NOW);
+            let last = attempt == WARM_ATTEMPTS;
+            assert_eq!(answer.provisional, !last, "attempt {attempt}");
+            assert_eq!(answer.urls[0] == sized(avatar), last, "attempt {attempt}");
+        }
+        assert_eq!(fake.urls().len(), usize::from(WARM_ATTEMPTS) + 1);
     }
 
     #[test]

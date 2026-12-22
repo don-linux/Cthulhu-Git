@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git};
 use eframe::egui::{
-    self, Align, Color32, FontId, FontSelection, Frame, Label, Layout, Margin, RichText,
-    ScrollArea, Sense, Stroke, TextStyle, Ui, Vec2,
+    self, Align, Color32, FontId, FontSelection, Frame, Label, Layout, Margin, Rect, RichText,
+    ScrollArea, Sense, Stroke, TextStyle, Ui, Vec2, WidgetInfo,
     text::{LayoutJob, TextFormat},
 };
 
@@ -64,12 +64,6 @@ impl Changes {
     fn selected_file(&self) -> Option<&CommitFile> {
         self.files.get(self.selected)
     }
-
-    fn select(&mut self, index: usize) {
-        if index < self.files.len() {
-            self.selected = index;
-        }
-    }
 }
 
 /// Draws the modal. `true` when it should close.
@@ -80,14 +74,8 @@ pub fn show(
     root: &Path,
     palette: &Palette,
 ) -> bool {
-    if let Some(path) = changes
-        .selected_file()
-        .map(|file| file.diff_path().to_owned())
-    {
-        let previous = changes
-            .selected_file()
-            .and_then(|file| file.previous.clone());
-        diffs.request(&changes.oid, &path, previous.as_deref());
+    if let Some(file) = changes.selected_file() {
+        diffs.request(&changes.oid, file.diff_path(), file.previous.as_deref());
     }
     diffs.poll(ctx, root);
 
@@ -139,7 +127,7 @@ fn file_list(ui: &mut Ui, changes: &mut Changes, palette: &Palette, height: f32)
                     }
                 }
                 if let Some(index) = clicked {
-                    changes.select(index);
+                    changes.selected = index;
                 }
                 widgets::reveal_focus(ui);
             });
@@ -157,6 +145,18 @@ fn file_row(ui: &mut Ui, palette: &Palette, file: &CommitFile, selected: bool) -
         selected,
         Margin::symmetric(8, 6),
         |ui| {
+            // A commit can change thousands of files. Every row keeps its
+            // place and its button, for Tab and a screen reader, but only the
+            // ones in view lay out their text.
+            let height = ui.text_style_height(&TextStyle::Body);
+            let size = Vec2::new(
+                ui.available_width(),
+                height.max(ui.spacing().interact_size.y),
+            );
+            if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
+                ui.allocate_space(size);
+                return;
+            }
             ui.horizontal(|ui| {
                 let counts = 88.0;
                 let path_width = (ui.available_width() - counts).max(0.0);
@@ -249,11 +249,15 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
         );
         ui.add_space(6.0);
         match diffs.cached(&(changes.oid.clone(), file.diff_path().to_owned())) {
-            Some(Cached::Ready(diff)) => paint_diff(ui, diff, palette),
+            // Each file has its own scroll position, so one does not open at
+            // the line where another was left.
+            Some(Cached::Ready(diff)) => {
+                ui.push_id(file.diff_path(), |ui| paint_diff(ui, diff, palette));
+            }
             Some(Cached::Failed(message)) => {
                 ui.label(RichText::new(message).color(palette.error));
             }
-            Some(Cached::Pending) | None => {
+            None => {
                 ui.label(RichText::new("Loading…").color(palette.text_muted));
             }
         }
@@ -286,8 +290,13 @@ fn paint_diff(ui: &mut Ui, diff: &FileDiff, palette: &Palette) {
             ui.set_min_width(width);
             for index in range {
                 let line = &diff.lines[index];
-                let (rect, _) =
+                let (rect, response) =
                     ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
+                // Painted text is invisible to accesskit unless the widget
+                // carries it.
+                response.widget_info(|| {
+                    WidgetInfo::labeled(egui::Role::Label, true, line.text.as_str())
+                });
                 let fill = match line.kind {
                     DiffKind::Added => palette.diff_added_fill,
                     DiffKind::Removed => palette.diff_removed_fill,
@@ -299,17 +308,6 @@ fn paint_diff(ui: &mut Ui, diff: &FileDiff, palette: &Palette) {
                 let job = line_job(line, palette, font.clone(), digits);
                 let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                 ui.painter().galley(rect.left_top(), galley, palette.text);
-                // The painted galley is not a widget, so the line text is also a
-                // label. Tests, and a pointer, can find the words.
-                let _ = ui.put(
-                    rect,
-                    Label::new(
-                        RichText::new(&line.text)
-                            .monospace()
-                            .color(Color32::TRANSPARENT),
-                    )
-                    .selectable(false),
-                );
             }
         });
 }
@@ -405,9 +403,8 @@ mod tests {
         }
     }
 
-    /// 520×400 is the app's minimum window. A 560-point floor on the modal
-    /// spilled it past both sides there. A deep path cut at its end left only
-    /// `src/main/java/…` on every row.
+    /// 520×400 is the app's minimum window. The name comes before the folder,
+    /// so a deep path cut at its end still says which file it is.
     #[test]
     fn the_modal_fits_the_window_and_lists_each_file_by_name() {
         let file = |path: &str, previous: Option<&str>| CommitFile {
@@ -501,6 +498,99 @@ mod tests {
         }
     }
 
+    /// A commit can change thousands of files. Each one keeps its button and
+    /// its place in the list, but only the rows in view lay out their text.
+    #[test]
+    fn a_long_file_list_lays_out_only_the_rows_in_view() {
+        const FILES: u64 = 300;
+        let files = (1..=FILES)
+            .map(|number| CommitFile {
+                path: format!("notes/{number}.txt"),
+                previous: None,
+                insertions: Some(number),
+                deletions: Some(0),
+            })
+            .collect();
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let mut changes = Changes::new("c".repeat(40), files);
+        let harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(520.0, 400.0))
+            .build_ui(|ui| file_list(ui, &mut changes, &palette, 300.0));
+        let rows: Vec<_> = harness
+            .query_all_by_role(egui::Role::Button)
+            .map(|node| node.rect())
+            .collect();
+        assert_eq!(rows.len(), FILES as usize);
+        assert!(
+            rows.iter()
+                .all(|row| (row.height() - rows[0].height()).abs() < 0.5),
+            "a row changes height as it scrolls into view"
+        );
+        harness.get_by_label(&format!("{FILES}.txt  notes/"));
+        let counts = harness.query_all_by_label_contains("+").count();
+        assert!((1..40).contains(&counts), "{counts} rows laid out");
+    }
+
+    /// Choosing another file shows it from its first line, however far the
+    /// one before it was scrolled.
+    #[test]
+    fn a_file_opens_at_its_first_line() {
+        let oid = "c".repeat(40);
+        let mut diffs = DiffCache::default();
+        let mut files = Vec::new();
+        for path in ["a.txt", "b.txt"] {
+            let lines = (1..=200)
+                .map(|number| DiffLine {
+                    kind: DiffKind::Added,
+                    old: None,
+                    new: Some(number),
+                    text: format!("{path} line {number}"),
+                })
+                .collect();
+            let diff = FileDiff {
+                notice: None,
+                columns: 14,
+                lines,
+            };
+            diffs.insert((oid.clone(), path.to_owned()), State::Ready(Box::new(diff)));
+            files.push(CommitFile {
+                path: path.to_owned(),
+                previous: None,
+                insertions: Some(200),
+                deletions: Some(0),
+            });
+        }
+        let mut changes = Changes::new(oid, files);
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(900.0, 400.0))
+            .build_ui(|ui| {
+                let root = Path::new("/no/such/cthulhu-repo");
+                let _ = show(ui.ctx(), &mut changes, &mut diffs, root, &palette);
+            });
+        let line = harness.get_by_label("a.txt line 1").rect().left_center();
+        harness.hover_at(line);
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Unknown,
+            delta: Vec2::new(0.0, -1_000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::default(),
+        });
+        // The scroll is smoothed over a few frames.
+        harness.run_steps(20);
+        assert!(
+            harness.query_by_label("a.txt line 1").is_none(),
+            "the wheel did not scroll the first file"
+        );
+        harness.get_by_label("b.txt").click();
+        harness.run();
+        assert!(
+            harness.query_by_label("b.txt line 1").is_some(),
+            "the second file opens where the first one was left"
+        );
+    }
+
     /// A row is as wide as the gutter and the longest line together, so the
     /// pane scrolls to the end of a long line instead of cutting it.
     #[test]
@@ -550,7 +640,7 @@ mod tests {
         });
         // The scroll is smoothed over a few frames.
         harness.run_steps(10);
-        // The painted line, with its gutter, not the label under it.
+        // The painted line is the text after its gutter.
         let end_shows = harness.output().shapes.iter().any(|clipped| {
             matches!(&clipped.shape, egui::Shape::Text(shape)
                 if shape.galley.text().len() > text.len()

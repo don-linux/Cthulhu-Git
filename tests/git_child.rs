@@ -1,9 +1,8 @@
-//! The argv and environment of a git child, the error when it cannot start,
-//! and the kill when it does not end.
+//! The environment of a git child, the error when it cannot start, the kill
+//! when it does not end, and what is left running when it does.
 //!
-//! The fake git is a symlink to a script planted with `write_executable` in
-//! a temp directory of its own. A sidecar next to the link names the file
-//! where the script records `GIT_NO_LAZY_FETCH` and `GIT_ALLOW_PROTOCOL`.
+//! The fake git is a script planted with `write_executable` in a temp
+//! directory of its own. What it records goes next to it, at `$0.<suffix>`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -19,21 +18,11 @@ mod child;
 mod executable;
 
 #[cfg(unix)]
-use std::os::unix::fs::symlink;
-#[cfg(unix)]
 use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
 #[cfg(unix)]
-use std::time::Duration;
-
-#[cfg(unix)]
-const SCRIPT: &str = r#"#!/bin/sh
-if [ -f "$0.lazy" ]; then
-  printf '%s|%s' "${GIT_NO_LAZY_FETCH-unset}" "${GIT_ALLOW_PROTOCOL-unset}" > "$(cat "$0.lazy")"
-fi
-exit 0
-"#;
+use std::time::{Duration, Instant};
 
 fn sample_git(path: PathBuf) -> Git {
     Git {
@@ -47,106 +36,107 @@ fn sample_git(path: PathBuf) -> Git {
     }
 }
 
+/// A git that runs `body`, a shell script, planted at `git` in `dir`.
 #[cfg(unix)]
-fn write_script(dir: &Path) -> PathBuf {
-    let path = dir.join("fake-git.sh");
-    executable::write_executable(&path, SCRIPT);
-    path
-}
-
-#[cfg(unix)]
-fn sidecar(link: &Path, suffix: &str) -> PathBuf {
-    let mut name = link.file_name().expect("link name").to_os_string();
-    name.push(suffix);
-    link.with_file_name(name)
-}
-
-#[cfg(unix)]
-fn link_fake(dir: &Path, script: &Path) -> PathBuf {
-    fs::create_dir_all(dir).expect("fake dir");
+fn fake_git(dir: &Path, body: &str) -> Git {
     let path = dir.join("git");
-    symlink(script, &path).expect("symlink fake git");
-    path
+    executable::write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
+    sample_git(path)
 }
 
 #[cfg(unix)]
 #[test]
-fn git_no_lazy_fetch_is_set_without_overriding_a_parent_value() {
-    // (the parent's value, what the git of a read and of a write see: that
-    // value, and the protocols it may use). A read may use none unless the
-    // parent turned GIT_NO_LAZY_FETCH off: git before 2.45 does not read that
-    // name. A write connects anyway, and a partial clone needs it to.
-    for (preset, seen) in [
-        (None, "1| unset|unset"),
-        (Some("keep-me"), "keep-me| keep-me|unset"),
-        (Some("1"), "1| 1|unset"),
-        (Some("0"), "0|unset 0|unset"),
-        (Some("False"), "False|unset False|unset"),
-        (Some(""), "| |unset"),
+fn a_git_child_keeps_what_the_user_set_and_fills_in_the_rest() {
+    const LAZY: &str = "GIT_NO_LAZY_FETCH";
+    const ASKPASS: &str = "SSH_ASKPASS_REQUIRE";
+    // (variable, the parent's value, what the git of a read and of a write
+    // see: GIT_NO_LAZY_FETCH, the protocols it may use, SSH_ASKPASS_REQUIRE).
+    // A read may use none unless the parent turned GIT_NO_LAZY_FETCH off: git
+    // before 2.45 does not read that name. A write connects anyway, and a
+    // partial clone needs it to.
+    for (name, preset, seen) in [
+        (LAZY, None, "1||force unset|unset|force"),
+        (LAZY, Some("keep-me"), "keep-me||force keep-me|unset|force"),
+        (LAZY, Some("1"), "1||force 1|unset|force"),
+        (LAZY, Some("0"), "0|unset|force 0|unset|force"),
+        (LAZY, Some("False"), "False|unset|force False|unset|force"),
+        (LAZY, Some(""), "||force |unset|force"),
         // Git reads any integer that is zero as false, and any other as true.
-        (Some(" -0x0k"), " -0x0k|unset  -0x0k|unset"),
-        (Some("010"), "010| 010|unset"),
+        (
+            LAZY,
+            Some(" -0x0k"),
+            " -0x0k|unset|force  -0x0k|unset|force",
+        ),
+        (LAZY, Some("010"), "010||force 010|unset|force"),
+        (ASKPASS, Some("never"), "1||never unset|unset|never"),
     ] {
-        reexec_lazy(preset, seen);
-    }
-}
-
-#[cfg(unix)]
-fn reexec_lazy(preset: Option<&str>, seen: &str) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this program is not git; repository commands are built in git::exec"
-    )]
-    let mut command = Command::new(std::env::current_exe().expect("test binary"));
-    command.args([
-        "--exact",
-        "child_records_git_no_lazy_fetch",
-        "--include-ignored",
-        "--nocapture",
-        "--test-threads=1",
-    ]);
-    command.env("CTHULHU_EXPECT_LAZY", seen);
-    match preset {
-        Some(value) => {
-            command.env("GIT_NO_LAZY_FETCH", value);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; repository commands are built in git::exec"
+        )]
+        let mut command = Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args([
+                "--exact",
+                "child_records_the_git_environment",
+                "--include-ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env_remove(LAZY)
+            .env_remove(ASKPASS)
+            .env("CTHULHU_EXPECT_ENV", seen);
+        if let Some(value) = preset {
+            command.env(name, value);
         }
-        None => {
-            command.env_remove("GIT_NO_LAZY_FETCH");
-        }
+        let output = command.output().expect("spawn child test");
+        child::assert_child_ok(&output, &format!("{name} preset {preset:?}"));
     }
-    let output = command.output().expect("spawn child test");
-    child::assert_child_ok(&output, &format!("preset {preset:?}"));
 }
 
 #[cfg(unix)]
 #[test]
-#[ignore = "helper run by git_no_lazy_fetch_is_set_without_overriding_a_parent_value"]
-fn child_records_git_no_lazy_fetch() {
-    let expected = std::env::var("CTHULHU_EXPECT_LAZY").expect("parent sets the expected value");
-    assert_eq!(record_git_runs(), expected);
-}
-
-/// What the fake git saw in `GIT_NO_LAZY_FETCH` and `GIT_ALLOW_PROTOCOL` in a
-/// read, then in a write.
-#[cfg(unix)]
-fn record_git_runs() -> String {
+#[ignore = "helper run by a_git_child_keeps_what_the_user_set_and_fills_in_the_rest"]
+fn child_records_the_git_environment() {
+    let expected = std::env::var("CTHULHU_EXPECT_ENV").expect("parent sets the expected value");
     let tmp = TempDir::with_prefix("cthulhu-record-").expect("temp dir");
-    let script = write_script(tmp.path());
-    let dir = tmp.path().join("bin");
-    let link = link_fake(&dir, &script);
-    let lazy_file = tmp.path().join("lazy");
-    fs::write(sidecar(&link, ".lazy"), lazy_file.display().to_string()).expect("lazy sidecar");
-
+    let git = fake_git(
+        tmp.path(),
+        r#"printf '%s|%s|%s' "${GIT_NO_LAZY_FETCH-unset}" "${GIT_ALLOW_PROTOCOL-unset}" "${SSH_ASKPASS_REQUIRE-unset}" > "$0.env""#,
+    );
     // A write refuses a folder without one.
     fs::create_dir(tmp.path().join(".git")).expect("a .git folder");
 
-    let git = sample_git(link);
-    let recorded = || fs::read_to_string(&lazy_file).expect("lazy log");
+    let recorded = || fs::read_to_string(tmp.path().join("git.env")).expect("recorded");
     git.run(tmp.path(), &["status"]).expect("run fake git");
     let read = recorded();
-    git.require_ok_online(tmp.path(), &["switch"], Duration::from_secs(30))
+    git.require_ok_online(tmp.path(), &["switch"])
         .expect("run fake git");
-    format!("{read} {}", recorded())
+    assert_eq!(format!("{read} {}", recorded()), expected);
+}
+
+/// A job that a hook puts in the background, and the daemon the credential
+/// cache starts, outlive git, as they do in a terminal. Both close git's
+/// output, so git's answer does not wait for them.
+#[cfg(unix)]
+#[test]
+fn a_job_git_leaves_in_the_background_is_not_stopped() {
+    let tmp = TempDir::with_prefix("cthulhu-background-").expect("temp dir");
+    let git = fake_git(
+        tmp.path(),
+        r#"(sleep 1; echo done > "$0.done") >/dev/null 2>&1 &"#,
+    );
+    git.run(tmp.path(), &["status"]).expect("run fake git");
+
+    let done = tmp.path().join("git.done");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the background job was stopped with git"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
