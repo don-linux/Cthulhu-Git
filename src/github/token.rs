@@ -5,9 +5,7 @@ use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -152,40 +150,38 @@ impl SecretStore for SystemKeychain {
     }
 }
 
-/// Runs every call to a [`SecretStore`] on one worker thread. The calls do
-/// not accept a deadline, and a keychain may sit behind an unlock prompt, so
-/// a caller waits only so long.
+/// One call, run by the worker on its store.
+type Job = Box<dyn FnOnce(&mut dyn SecretStore) + Send>;
+
+/// Runs every call to a [`SecretStore`] on one worker thread, in order. The
+/// calls accept no deadline, and a keychain may sit behind an unlock prompt,
+/// so a caller waits only so long.
 ///
-/// Each request is a generation. A caller that hits its deadline marks its
-/// generation cancelled. The worker is the only thread that touches the
-/// store, so a `set` that wakes up late cannot run after a newer delete, and
-/// a cancelled save puts back whatever was stored before it. A delete or a
-/// load is not cancelled: one past its deadline still runs, in order.
+/// An answer goes over a channel without a buffer, so the worker knows
+/// whether the caller was still there to take it. A save whose caller gave up
+/// is undone before the next call runs. A delete or a load past its deadline
+/// still runs.
 pub struct Keychain {
     /// `Err` says why the worker could not start.
     jobs: Result<Sender<Job>, TokenError>,
-    book: Arc<Mutex<CommitBook>>,
-    next_generation: AtomicU64,
 }
 
 impl Keychain {
-    /// Starts the worker thread, the only one that touches `store`.
+    /// Starts the worker thread, the only one that touches `store`. It ends
+    /// when the `Keychain` is dropped.
     pub fn new(mut store: impl SecretStore) -> Self {
-        let (jobs, incoming) = mpsc::channel();
-        let book = Arc::new(Mutex::new(CommitBook {
-            cancelled: Vec::new(),
-            committed: Vec::new(),
-        }));
-        let worker_book = Arc::clone(&book);
+        let (jobs, incoming) = mpsc::channel::<Job>();
         let started = thread::Builder::new()
             .name("keychain".to_owned())
-            .spawn(move || worker_loop(&mut store, &worker_book, &incoming));
+            .spawn(move || {
+                for job in incoming {
+                    job(&mut store);
+                }
+            });
         Self {
             jobs: started.map(|_| jobs).map_err(|error| {
                 TokenError::Unavailable(format!("could not start the keychain worker: {error}"))
             }),
-            book,
-            next_generation: AtomicU64::new(1),
         }
     }
 
@@ -193,244 +189,78 @@ impl Keychain {
     /// is stored. A stored value that is not a token is an error, not
     /// "nothing stored", so the settings keep pointing at the keychain.
     pub fn load(&self) -> Result<Option<Token>, TokenError> {
-        match self.dispatch(Kind::Load, KEYCHAIN_TIMEOUT)? {
-            KeychainReply::Loaded(result) => result,
-            KeychainReply::Finished(_) => Err(wrong_reply()),
-        }
+        self.ask(KEYCHAIN_TIMEOUT, |store, answer| {
+            let stored = store.get().and_then(|value| match value {
+                Some(value) => Token::parse(&value)
+                    .map(Some)
+                    .ok_or_else(|| TokenError::Failed("the saved value is not a token".to_owned())),
+                None => Ok(None),
+            });
+            let _ = answer.send(stored);
+        })
     }
 
     /// Blocks on the keychain; call it off the UI thread. A save that misses
     /// its deadline is undone.
     pub fn save(&self, token: &Token) -> Result<(), TokenError> {
-        self.finish(Kind::Save(token.clone()), KEYCHAIN_TIMEOUT)
+        self.save_within(token.clone(), KEYCHAIN_TIMEOUT)
+    }
+
+    fn save_within(&self, token: Token, timeout: Duration) -> Result<(), TokenError> {
+        let deadline = Instant::now() + timeout;
+        self.ask(timeout, move |store, answer| {
+            let written = store.get().and_then(|previous| {
+                // Nothing is written yet, so there is nothing to undo.
+                if Instant::now() >= deadline {
+                    return Err(timed_out());
+                }
+                store.set(token.expose()).map(|()| previous)
+            });
+            let (result, previous) = match written {
+                Ok(previous) => (Ok(()), Some(previous)),
+                Err(error) => (Err(error), None),
+            };
+            if answer.send(result).is_err()
+                && let Some(previous) = previous
+            {
+                // The caller has moved on, so a failure here has nobody to
+                // tell. A newer call runs after this and is the one that sticks.
+                let _ = match previous {
+                    Some(old) => store.set(&old),
+                    None => store.delete(),
+                };
+            }
+        })
     }
 
     /// Removing a token that is not there succeeds.
     pub fn delete(&self) -> Result<(), TokenError> {
-        self.finish(Kind::Delete, KEYCHAIN_TIMEOUT)
+        self.ask(KEYCHAIN_TIMEOUT, |store, answer| {
+            let _ = answer.send(store.delete());
+        })
     }
 
-    fn finish(&self, kind: Kind, timeout: Duration) -> Result<(), TokenError> {
-        match self.dispatch(kind, timeout)? {
-            KeychainReply::Finished(result) => result,
-            KeychainReply::Loaded(_) => Err(wrong_reply()),
-        }
-    }
-
-    fn dispatch(&self, kind: Kind, timeout: Duration) -> Result<KeychainReply, TokenError> {
+    /// Queues `work` and waits up to `timeout` for what it answers.
+    fn ask<T: Send + 'static>(
+        &self,
+        timeout: Duration,
+        work: impl FnOnce(&mut dyn SecretStore, &SyncSender<Result<T, TokenError>>) + Send + 'static,
+    ) -> Result<T, TokenError> {
+        let stopped = || TokenError::Unavailable("the keychain worker stopped".to_owned());
         let jobs = self.jobs.as_ref().map_err(Clone::clone)?;
-        let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
-        let (sender, receiver) = mpsc::channel();
-        let job = Job {
-            generation,
-            kind,
-            reply: sender,
-        };
-        if jobs.send(job).is_err() {
-            return Err(worker_stopped());
-        }
+        let (answer, receiver) = mpsc::sync_channel(0);
+        jobs.send(Box::new(move |store| work(store, &answer)))
+            .map_err(|_| stopped())?;
         match receiver.recv_timeout(timeout) {
-            Ok(reply) => {
-                take_generation(&mut lock(&self.book).committed, generation);
-                Ok(reply)
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let committed = {
-                    let mut book = lock(&self.book);
-                    if take_generation(&mut book.committed, generation) {
-                        true
-                    } else {
-                        book.cancelled.push(generation);
-                        false
-                    }
-                };
-                if committed {
-                    receiver
-                        .recv_timeout(Duration::from_secs(1))
-                        .map_err(|_| worker_stopped())
-                } else {
-                    Err(TokenError::Locked(
-                        "the keychain did not answer in time".to_owned(),
-                    ))
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(worker_stopped()),
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(timed_out()),
+            Err(RecvTimeoutError::Disconnected) => Err(stopped()),
         }
     }
 }
 
-fn worker_stopped() -> TokenError {
-    TokenError::Unavailable("the keychain worker stopped".to_owned())
-}
-
-fn wrong_reply() -> TokenError {
-    TokenError::Failed("the keychain worker returned the wrong result".to_owned())
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Ends when the [`Keychain`] is dropped, which disconnects `incoming`.
-fn worker_loop(store: &mut impl SecretStore, book: &Mutex<CommitBook>, incoming: &Receiver<Job>) {
-    while let Ok(job) = incoming.recv() {
-        let Job {
-            generation,
-            kind,
-            reply,
-        } = job;
-        let performed = match &kind {
-            Kind::Load => Performed::Load(perform_load(store)),
-            Kind::Save(token) => perform_save(store, book, generation, token),
-            Kind::Delete => Performed::Delete(store.delete()),
-        };
-        let answer = settle(store, book, generation, performed);
-        let _ = reply.send(answer);
-    }
-}
-
-fn perform_load(store: &mut impl SecretStore) -> Result<Option<Token>, TokenError> {
-    match store.get()? {
-        Some(value) => Token::parse(&value)
-            .map(Some)
-            .ok_or_else(|| TokenError::Failed("the saved value is not a token".to_owned())),
-        None => Ok(None),
-    }
-}
-
-fn perform_save(
-    store: &mut impl SecretStore,
-    book: &Mutex<CommitBook>,
-    generation: u64,
-    token: &Token,
-) -> Performed {
-    let previous = match store.get() {
-        Ok(value) => value,
-        Err(error) => {
-            return Performed::Save {
-                result: Err(error),
-                previous: None,
-            };
-        }
-    };
-    // The deadline already fired and nothing has been written. Skipping the
-    // write leaves the previous secret where it was.
-    if lock(book).cancelled.contains(&generation) {
-        return Performed::Save {
-            result: Err(discarded_error()),
-            previous: None,
-        };
-    }
-    Performed::Save {
-        result: store.set(token.expose()),
-        previous,
-    }
-}
-
-fn settle(
-    store: &mut impl SecretStore,
-    book: &Mutex<CommitBook>,
-    generation: u64,
-    performed: Performed,
-) -> KeychainReply {
-    let cancelled = {
-        let mut book = lock(book);
-        if take_generation(&mut book.cancelled, generation) {
-            true
-        } else {
-            book.committed.push(generation);
-            false
-        }
-    };
-    match performed {
-        Performed::Load(result) => {
-            if cancelled {
-                KeychainReply::Loaded(Err(discarded_error()))
-            } else {
-                KeychainReply::Loaded(result)
-            }
-        }
-        Performed::Save { result, previous } => {
-            if cancelled {
-                // The password may already have been replaced while the
-                // prompt was up. Put the previous value back before any
-                // newer save or delete runs.
-                if result.is_ok() {
-                    revert_save(store, previous);
-                }
-                KeychainReply::Finished(Err(discarded_error()))
-            } else {
-                KeychainReply::Finished(result)
-            }
-        }
-        Performed::Delete(result) => {
-            if cancelled {
-                KeychainReply::Finished(Err(discarded_error()))
-            } else {
-                KeychainReply::Finished(result)
-            }
-        }
-    }
-}
-
-fn discarded_error() -> TokenError {
-    TokenError::Locked("the keychain result belonged to an older request".to_owned())
-}
-
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the previous secret is owned here so its memory is wiped when this returns"
-)]
-fn revert_save(store: &mut impl SecretStore, previous: Option<Zeroizing<String>>) {
-    let reverted = match &previous {
-        Some(old) => store.set(old),
-        None => store.delete(),
-    };
-    // The caller has already moved on. A newer queued request still runs
-    // after this and is the value that sticks.
-    let _ = reverted;
-}
-
-struct CommitBook {
-    // A handful of in-flight generations.
-    cancelled: Vec<u64>,
-    committed: Vec<u64>,
-}
-
-fn take_generation(values: &mut Vec<u64>, generation: u64) -> bool {
-    let Some(index) = values.iter().position(|value| *value == generation) else {
-        return false;
-    };
-    values.swap_remove(index);
-    true
-}
-
-enum Kind {
-    Load,
-    Save(Token),
-    Delete,
-}
-
-struct Job {
-    generation: u64,
-    kind: Kind,
-    reply: Sender<KeychainReply>,
-}
-
-enum Performed {
-    Load(Result<Option<Token>, TokenError>),
-    Save {
-        result: Result<(), TokenError>,
-        previous: Option<Zeroizing<String>>,
-    },
-    Delete(Result<(), TokenError>),
-}
-
-enum KeychainReply {
-    Loaded(Result<Option<Token>, TokenError>),
-    Finished(Result<(), TokenError>),
+fn timed_out() -> TokenError {
+    TokenError::Locked("the keychain did not answer in time".to_owned())
 }
 
 /// `GH_TOKEN`, then `GITHUB_TOKEN`, the names GitHub CLI reads. `read` is
@@ -580,14 +410,15 @@ fn run_with_timeout(
     }
     match receiver.recv_timeout(timeout.saturating_sub(started.elapsed())) {
         Ok(bytes) => Ok(bytes),
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(TokenError::GhTimedOut),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Ok(Zeroizing::default()),
+        Err(RecvTimeoutError::Timeout) => Err(TokenError::GhTimedOut),
+        Err(RecvTimeoutError::Disconnected) => Ok(Zeroizing::default()),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Condvar;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
     use super::*;
 
@@ -930,7 +761,7 @@ mod tests {
         }
 
         fn shelf(&self) -> MutexGuard<'_, Shelf> {
-            lock(&self.0.0)
+            self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
         fn release(&self) {
@@ -943,7 +774,7 @@ mod tests {
                 .0
                 .1
                 .wait_timeout_while(self.shelf(), Duration::from_secs(10), |shelf| !done(shelf))
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(PoisonError::into_inner);
             assert!(done(&shelf), "the keychain worker hung: {:?}", shelf.log);
         }
 
@@ -955,11 +786,7 @@ mod tests {
                 shelf.waiting += 1;
                 self.0.1.notify_all();
                 while shelf.held {
-                    shelf = self
-                        .0
-                        .1
-                        .wait(shelf)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    shelf = self.0.1.wait(shelf).unwrap_or_else(PoisonError::into_inner);
                 }
                 shelf.waiting -= 1;
             }
@@ -1006,7 +833,7 @@ mod tests {
         let late = Arc::clone(keychain);
         let save = thread::spawn(move || {
             let token = Token::parse(NEW).expect("plausible token");
-            late.finish(Kind::Save(token), Duration::from_millis(500))
+            late.save_within(token, Duration::from_millis(500))
         });
         store.wait_until(|shelf| shelf.waiting == 1);
         save.join().expect("save thread")
@@ -1040,7 +867,7 @@ mod tests {
                 // The worker is still inside the held set, so this save waits
                 // in the queue until its own deadline passes.
                 let token = Token::parse(QUEUED).expect("plausible token");
-                let result = keychain.finish(Kind::Save(token), Duration::from_millis(200));
+                let result = keychain.save_within(token, Duration::from_millis(200));
                 assert!(matches!(result, Err(TokenError::Locked(_))), "{result:?}");
             }
             store.release();
@@ -1065,7 +892,7 @@ mod tests {
     }
 
     /// A keychain whose current value cannot be read, and that counts writes.
-    struct Unreadable(Arc<std::sync::atomic::AtomicUsize>);
+    struct Unreadable(Arc<AtomicUsize>);
 
     impl SecretStore for Unreadable {
         fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
@@ -1084,7 +911,7 @@ mod tests {
 
     #[test]
     fn a_save_does_not_write_when_the_stored_value_cannot_be_read() {
-        let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let writes = Arc::new(AtomicUsize::new(0));
         let keychain = Keychain::new(Unreadable(Arc::clone(&writes)));
         let token = Token::parse(NEW).expect("plausible token");
         let result = keychain.save(&token);
@@ -1173,7 +1000,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let newer = Arc::clone(&keychain);
         thread::spawn(move || {
-            let _ = sender.send(newer.finish(Kind::Delete, Duration::from_secs(10)));
+            let _ = sender.send(newer.delete());
         });
         // The worker is still inside the held set, so the delete waits its
         // turn. Watching for a moment gives a delete that skips the queue
