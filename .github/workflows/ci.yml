@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          if grep -nE 'kache|rust-cache|actions/cache' .github/workflows/release.yml .github/workflows/build.yml; then
+          if grep -nE 'rust-cache|actions/cache' .github/workflows/release.yml .github/workflows/build.yml; then
             echo "::error::release.yml and build.yml must not restore a cache; build.yml says why"
             exit 1
           fi
@@ -91,17 +91,12 @@ jobs:
             exit 1
           fi
       - run: rustup toolchain install
-      # Compiler output, reused when nothing that went into it changed. Caches
-      # made by a pull request are only readable from that pull request, and
-      # never from a tag: release.yml and build.yml do not use one. Without
-      # `version` the action installs the newest Kache, whatever its age.
-      - uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288 # v1
+      # Dependencies only (the workspace crates are not cached). Caches made
+      # by a pull request are only readable from that pull request, and never
+      # from a tag: release.yml and build.yml do not use one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          version: v2.5.1
-          # Off by default on Windows, where build scripts need it too.
-          cache-executables: "true"
-          # The job's token only reads; the numbers are in the job summary.
-          pr-comment: "false"
+          cache-bin: "false"
       - name: Tool versions
         shell: bash
         run: |
@@ -135,17 +130,12 @@ jobs:
         run: |
           set -Eeuo pipefail
           rustup toolchain install
-      # Compiler output, reused when nothing that went into it changed. Caches
-      # made by a pull request are only readable from that pull request, and
-      # never from a tag: release.yml and build.yml do not use one. Without
-      # `version` the action installs the newest Kache, whatever its age.
-      - uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288 # v1
+      # Dependencies only (the workspace crates are not cached). Caches made
+      # by a pull request are only readable from that pull request, and never
+      # from a tag: release.yml and build.yml do not use one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          version: v2.5.1
-          # Off by default on Windows, where build scripts need it too.
-          cache-executables: "true"
-          # The job's token only reads; the numbers are in the job summary.
-          pr-comment: "false"
+          cache-bin: "false"
       - name: Tool versions
         shell: bash
         run: |
