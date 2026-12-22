@@ -52,5 +52,9 @@ file when a limit changes.
   (JSON strings must be UTF-8).
 - No Windows installer: a portable zip. The Mac app is not signed or
   notarized by Apple.
+- On macOS the terminal does not sweep the shell's session. A job that
+  leaves the session can keep running after the terminal closes.
+- The Mac app is signed ad hoc. Keychain can ask again when that signature
+  changes. Avoiding the prompt needs a Developer ID.
 - Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak
   yet.
