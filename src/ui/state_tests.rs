@@ -444,7 +444,6 @@ fn refreshed(name: &str, branches: &[(&str, bool)]) -> Refreshed {
                 name: name.to_owned(),
                 oid: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
                 committer_time: Some(1_700_000_000),
-                commit_count: Some(1),
                 upstream: Upstream::None,
                 current,
             })
@@ -484,6 +483,74 @@ fn repo_on_screen(app: &CthulhuApp) -> &OpenedRepo {
         Screen::Repo(repo) => repo,
         Screen::Home => panic!("no repository on screen"),
     }
+}
+
+/// The current branch and the checked ones are counted, each tip once, and
+/// one at a time. A count that failed is asked for again after a read that
+/// worked.
+#[test]
+fn only_the_current_and_the_checked_branches_are_counted() {
+    /// The tip being counted, whose count this answers with `answer`.
+    fn count(app: &mut CthulhuApp, answer: Option<u64>) -> Option<String> {
+        let ctx = egui::Context::default();
+        app.sync_counts(&ctx);
+        let Screen::Repo(repo) = &mut app.screen else {
+            panic!("no repository on screen");
+        };
+        let (tip, _) = repo.counting.take()?;
+        let (sender, receiver) = mpsc::channel();
+        repo.counting = Some((tip.clone(), Task::from_receiver(receiver)));
+        // While it runs, no other starts.
+        app.sync_counts(&ctx);
+        let running = repo_on_screen(app).counting.as_ref();
+        assert_eq!(running.map(|(tip, _)| tip), Some(&tip));
+        sender.send(answer).expect("send");
+        Some(tip)
+    }
+    let check = |app: &mut CthulhuApp, name: &str, on: bool| {
+        let Screen::Repo(repo) = &mut app.screen else {
+            panic!("no repository on screen");
+        };
+        let listed = repo.branches.iter_mut();
+        let mut named = listed.filter(|listed| listed.branch.name == name);
+        named.next().expect("a listed branch").checked = on;
+    };
+    let read = |tips: [&str; 3]| {
+        let branches = [("main", true), ("feature", false), ("topic", false)];
+        let mut read = refreshed("lanterns", &branches);
+        for (branch, tip) in read.branches.iter_mut().zip(tips) {
+            branch.oid = Some(tip.repeat(40));
+        }
+        read
+    };
+    let reread = |app: &mut CthulhuApp, tips| {
+        let sender = run_job(app, None);
+        let outcome = SyncOutcome {
+            command: Ok(None),
+            refreshed: Some(Ok(read(tips))),
+        };
+        sender.send(outcome).expect("send");
+        app.poll_sync(&egui::Context::default());
+    };
+    let tip = |digit: &str| Some(digit.repeat(40));
+
+    let mut app = app_for_save(Settings::default(), None, None);
+    let path = Path::new("/repos/lanterns");
+    app.finish_open(path, Ok(read(["a", "b", "c"])));
+    check(&mut app, "main", false);
+    assert_eq!(count(&mut app, Some(12)), tip("a"), "the current branch");
+    assert_eq!(count(&mut app, None), None, "no branch is checked");
+    check(&mut app, "feature", true);
+    assert_eq!(count(&mut app, None), tip("b"), "a checked branch");
+    assert_eq!(count(&mut app, None), None, "a failure is not asked again");
+    let counts = &repo_on_screen(&app).counts;
+    assert_eq!(counts.get(&"a".repeat(40)), Some(&Some(12)));
+
+    reread(&mut app, ["a", "b", "d"]);
+    assert_eq!(count(&mut app, Some(3)), tip("b"), "after a read");
+    reread(&mut app, ["e", "b", "d"]);
+    assert_eq!(count(&mut app, Some(13)), tip("e"), "a new commit");
+    assert_eq!(count(&mut app, None), None, "topic is not checked");
 }
 
 /// A reload still running when another repository opens answers for the

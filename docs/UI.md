@@ -24,7 +24,7 @@ remembered.
 | Top bar, left | Panel button that hides or shows the branches sidebar; the choice is remembered | |
 | Top bar, centered | Repository name (name of the root folder; hover for the full path) | `cthulhu-demo` |
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
-| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph | `main · 12 commits · origin/main · in sync` |
+| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. The current branch and the checked ones say how many commits they have | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
 | Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
@@ -124,6 +124,7 @@ that repaint even when its worker panics.
 | --- | ---------- | -------- |
 | Open a repository: discover git, read root, head, branches, latest commit, remotes | `open` → `load` | `poll_opening` → `finish_open` |
 | The history graph of the checked branches | `sync_graph` | `poll_graph` |
+| The number of commits of the current branch and of each checked one, one branch at a time | `sync_counts` | `sync_counts`, on the next frame |
 | Fetch, pull, a branch switch, or a reload after the terminal | `start_sync` | `poll_sync` |
 | Branch and latest commit of each Home card | `start_glance` → `scan_glances` | `poll_glances` |
 | `git --version` for the About page | `ensure_git_version` | `poll_git_version` |
@@ -155,7 +156,8 @@ may land.
    folder is gone or no longer holds a repository.
 5. `sync_graph` starts the history worker for the checked branches. Until it
    answers, the table says the history is loading; its failure stays on the
-   repository screen and does not undo the open.
+   repository screen and does not undo the open. `sync_counts` counts the
+   commits of those branches beside it, once per tip.
 
 Changing which branches are checked asks for a new graph the same way.
 Leaving the terminal or ending its shell reads the repository again

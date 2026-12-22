@@ -144,7 +144,6 @@ pub(super) fn top_bar_buttons<State>(harness: &Harness<'_, State>) -> Vec<egui::
 }
 
 pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> OpenedRepo {
-    let commit_count = Some(commits.len() as u64);
     let latest = commits.first().map(|commit| CommitDetail {
         oid: commit.oid.clone(),
         author: Person::new("Ada Lovelace", "ada@example.invalid"),
@@ -172,12 +171,17 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
                 name: "main".to_owned(),
                 oid: commits.first().map(|commit| commit.oid.clone()),
                 committer_time: Some(1_700_000_000),
-                commit_count,
                 upstream: Upstream::None,
                 current: true,
             },
             checked: true,
         }],
+        counts: commits
+            .first()
+            .map(|commit| (commit.oid.clone(), Some(commits.len() as u64)))
+            .into_iter()
+            .collect(),
+        counting: None,
         latest,
         view_id: egui::Id::unique(("fixture-repo", name, truncated)),
         terminal: None,
@@ -245,7 +249,6 @@ pub(super) fn listed_branch(name: &str, current: bool) -> ListedBranch {
             name: name.to_owned(),
             oid: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
             committer_time: Some(1_700_000_000),
-            commit_count: Some(1),
             upstream: Upstream::None,
             current,
         },

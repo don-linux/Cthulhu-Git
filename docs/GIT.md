@@ -94,6 +94,11 @@ instead. The branch, detached HEAD or unborn branch comes from
 refreshes the index and would run clean and process filters planted in the
 repository.
 
+One `git for-each-ref` lists the branches with their upstreams. How many
+commits a branch has takes a `git rev-list --count` of its own, so the window
+asks for it after the repository opens, and only for the current branch and the
+checked ones.
+
 ## Reading the history (`graph.rs`, `log.rs`)
 
 One

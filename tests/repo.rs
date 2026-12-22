@@ -11,8 +11,8 @@ use std::process::Command;
 
 use cthulhu_git::git::{
     Branch, CommitFile, CommitStats, DiffKind, Divergence, GitError, Head, HistoryGraph, Person,
-    Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover, fetch,
-    file_diff, glance, head_commit_oid, inspect, latest_commit, pull_ff_only, remotes,
+    Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover, count_commits,
+    fetch, file_diff, glance, head_commit_oid, inspect, latest_commit, pull_ff_only, remotes,
     switch_branch,
 };
 
@@ -392,7 +392,6 @@ fn unborn_repository_lists_its_branch_and_has_no_commit_detail() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "main");
     assert!(listed[0].current);
-    assert_eq!(listed[0].commit_count, Some(0));
     assert_eq!(listed[0].oid, None);
     assert_eq!(listed[0].committer_time, None);
     assert_eq!(listed[0].upstream, Upstream::None);
@@ -403,7 +402,7 @@ fn unborn_repository_lists_its_branch_and_has_no_commit_detail() {
 }
 
 #[test]
-fn branches_report_commit_counts_and_ahead_behind() {
+fn branches_report_their_tips_and_ahead_behind() {
     let fixture = Fixture::with_commit();
     fixture.git(&["branch", "feature"]);
     fixture.git(&["checkout", "feature"]);
@@ -416,7 +415,6 @@ fn branches_report_commit_counts_and_ahead_behind() {
     let feature = &listed[0];
     assert_eq!(feature.name, "feature");
     assert!(feature.current);
-    assert_eq!(feature.commit_count, Some(2));
     assert_eq!(
         feature.upstream,
         Upstream::Tracking {
@@ -430,10 +428,12 @@ fn branches_report_commit_counts_and_ahead_behind() {
     let main = &listed[1];
     assert_eq!(main.name, "main");
     assert!(!main.current);
-    assert_eq!(main.commit_count, Some(1));
     assert_eq!(main.upstream, Upstream::None);
-    assert!(feature.oid.is_some());
-    assert_ne!(feature.oid, main.oid);
+    for (branch, commits) in [(feature, 2), (main, 1)] {
+        let oid = branch.oid.as_deref().expect("a tip");
+        let counted = count_commits(&fixture.git, &info.root, oid);
+        assert_eq!(counted.expect("count"), commits, "{}", branch.name);
+    }
     assert!(feature.committer_time.is_some());
     assert!(main.committer_time.is_some());
 
@@ -981,11 +981,6 @@ fn a_branch_whose_name_or_hash_is_also_a_tag_head_or_file_still_opens() {
     assert!(names.contains(&"v1"), "{names:?}");
     assert!(names.contains(&"HEAD"), "{names:?}");
     assert!(names.iter().all(|name| !name.contains('/')), "{names:?}");
-    let v1 = listed
-        .iter()
-        .find(|branch| branch.name == "v1")
-        .expect("v1");
-    assert!(v1.commit_count >= Some(1), "{v1:?}");
 
     let oid = repo.git(&["rev-parse", "HEAD"]);
     let hover = commit_hover(&repo.git, &info.root, &oid).expect("hover");

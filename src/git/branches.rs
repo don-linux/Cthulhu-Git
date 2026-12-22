@@ -20,9 +20,6 @@ pub struct Branch {
     /// Committer time of that commit, seconds since the Unix epoch.
     /// `None` when the branch has no commits yet, or git cannot read the date.
     pub committer_time: Option<i64>,
-    /// Commits reachable from the branch tip, including ancestors. `None`
-    /// when git cannot walk them, because one is missing or damaged.
-    pub commit_count: Option<u64>,
     pub upstream: Upstream,
     /// This branch is what HEAD points at.
     pub current: bool,
@@ -50,63 +47,40 @@ pub enum Upstream {
     },
 }
 
-struct ParsedRef {
-    name: String,
-    oid: Option<String>,
-    committer_time: Option<i64>,
-    upstream: Upstream,
-}
-
 /// Lists local branches. `HEAD` on a branch that has no commits yet is included
-/// with a count of zero, because that ref does not exist until the first commit.
+/// without a commit, because that ref does not exist until the first one.
 ///
-/// Commit counts are one `git rev-list --count` per branch, on the caller's
-/// thread. Opening a repository already runs git off the UI thread.
+/// One git, however many branches there are.
 pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitError> {
     let separator = FIELD_SEPARATOR as char;
     // `lstrip=2`, not `short`: `short` prints `heads/v1` when a tag has the
-    // same name, and `heads/HEAD` for a branch called HEAD. Counting commits
-    // on that string asks git for a ref that does not exist, and the whole
-    // repository fails to open. `lstrip=2` is the name under `refs/heads/`.
+    // same name, and `heads/HEAD` for a branch called HEAD. Neither is the
+    // name HEAD points at or a switch takes. `lstrip=2` is the name under
+    // `refs/heads/`.
     let format = format!(
         "--format=%(refname:lstrip=2){separator}%(objectname){separator}%(upstream:short){separator}%(upstream){separator}%(upstream:track){separator}%(committerdate:unix)"
     );
     let args = ["for-each-ref", format.as_str(), "refs/heads"];
     let output = git.require_ok(root, &args)?;
-    let refs = parse_refs(&output.stdout).ok_or_else(|| {
+    let branches = parse_refs(&output.stdout).ok_or_else(|| {
         super::exec::rejected(
             &format!("git {}", args.join(" ")),
             "unrecognized for-each-ref output",
         )
     })?;
 
-    let mut rows = Vec::with_capacity(refs.len());
-    for parsed in refs {
-        // Count by oid. A branch whose name is not UTF-8 still opens; the
-        // ref path would not survive the command line.
-        let commit_count = match parsed.oid.as_deref() {
-            None => Some(0),
-            Some(oid) => match commit_count(git, root, oid) {
-                // The branches with a whole history must still open.
-                Err(GitError::Command { .. }) => None,
-                counted => Some(counted?),
-            },
-        };
-        rows.push(Branch {
-            name: parsed.name,
-            oid: parsed.oid,
-            committer_time: parsed.committer_time,
-            commit_count,
-            upstream: parsed.upstream,
-            current: false,
-        });
-    }
-    Ok(finish(rows, head))
+    Ok(finish(branches, head))
 }
 
-fn commit_count(git: &Git, root: &Path, oid: &str) -> Result<u64, GitError> {
-    // The revision is a commit hash, so it cannot be read as an option. `--`
-    // keeps a file named like it in the work tree from making git refuse it.
+/// Commits reachable from `oid`, itself included. In a long history this
+/// takes a good part of a second, so [`branches`] leaves it to the caller to
+/// ask for the branches that need it.
+///
+/// It takes a commit hash, not a name: a branch whose name is not UTF-8 still
+/// counts, and a hash cannot be read as an option.
+pub fn count_commits(git: &Git, root: &Path, oid: &str) -> Result<u64, GitError> {
+    // `--` keeps a file named like the hash in the work tree from making git
+    // refuse it.
     let args = ["rev-list", "--count", oid, "--"];
     let output = git.require_ok(root, &args)?;
     parse_count(&output.stdout).ok_or_else(|| {
@@ -122,9 +96,9 @@ fn parse_count(stdout: &[u8]) -> Option<u64> {
 }
 
 /// `name SEP oid SEP upstream SEP upstream-ref SEP track SEP committer-time`,
-/// one branch per line.
-/// The committer time is Unix seconds, empty when the ref has no commit.
-fn parse_refs(stdout: &[u8]) -> Option<Vec<ParsedRef>> {
+/// one branch per line, none marked current yet. The committer time is Unix
+/// seconds, empty when the ref has no commit.
+fn parse_refs(stdout: &[u8]) -> Option<Vec<Branch>> {
     let mut refs = Vec::new();
     for line in stdout.split(|byte| *byte == b'\n') {
         if line.is_empty() {
@@ -135,7 +109,7 @@ fn parse_refs(stdout: &[u8]) -> Option<Vec<ParsedRef>> {
     Some(refs)
 }
 
-fn parse_ref_line(line: &[u8]) -> Option<ParsedRef> {
+fn parse_ref_line(line: &[u8]) -> Option<Branch> {
     let mut parts = line.splitn(6, |byte| *byte == FIELD_SEPARATOR);
     let name = parts.next()?;
     let oid = parts.next()?;
@@ -156,11 +130,12 @@ fn parse_ref_line(line: &[u8]) -> Option<ParsedRef> {
     let name = String::from_utf8_lossy(name).into_owned();
     let upstream = String::from_utf8_lossy(upstream).into_owned();
     let track = String::from_utf8_lossy(track).into_owned();
-    Some(ParsedRef {
+    Some(Branch {
         name,
         oid,
         committer_time: log::unix_time(committer_time)?,
         upstream: classify_upstream(&upstream, remote, &track)?,
+        current: false,
     })
 }
 
@@ -217,7 +192,6 @@ fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
                 name: name.to_owned(),
                 oid: None,
                 committer_time: None,
-                commit_count: Some(0),
                 upstream: Upstream::None,
                 current: true,
             }),
@@ -259,7 +233,7 @@ mod tests {
         out
     }
 
-    fn parsed(stdout: &[u8]) -> Vec<ParsedRef> {
+    fn parsed(stdout: &[u8]) -> Vec<Branch> {
         parse_refs(stdout).expect("parsable")
     }
 
@@ -366,12 +340,11 @@ mod tests {
         assert_eq!(parse_count(b"12 commits\n"), None);
     }
 
-    fn sample(name: &str, count: u64) -> Branch {
+    fn sample(name: &str) -> Branch {
         Branch {
             name: name.to_owned(),
             oid: None,
             committer_time: None,
-            commit_count: Some(count),
             upstream: Upstream::None,
             current: false,
         }
@@ -381,7 +354,7 @@ mod tests {
     fn current_branch_is_first_and_unborn_is_inserted() {
         // The current branch sorts after the other by name, so only the
         // current-first rule can put it on top.
-        let rows = vec![sample("feature", 2), sample("main", 1)];
+        let rows = vec![sample("feature"), sample("main")];
         let finished = finish(rows, &Head::Branch("main".to_owned()));
         assert_eq!(finished[0].name, "main");
         assert!(finished[0].current);
@@ -395,7 +368,6 @@ mod tests {
                 name: "main".to_owned(),
                 oid: None,
                 committer_time: None,
-                commit_count: Some(0),
                 upstream: Upstream::None,
                 current: true,
             }]
@@ -405,7 +377,7 @@ mod tests {
     #[test]
     fn detached_head_marks_no_branch_current() {
         let finished = finish(
-            vec![sample("zeta", 1), sample("alpha", 3)],
+            vec![sample("zeta"), sample("alpha")],
             &Head::Detached {
                 short_oid: "0123456789ab".to_owned(),
             },

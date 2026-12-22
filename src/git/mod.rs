@@ -25,7 +25,7 @@ mod proptest_tests;
 #[path = "../../tests/common/executable.rs"]
 pub(crate) mod test_executable;
 
-pub use branches::{Branch, Upstream, branches};
+pub use branches::{Branch, Upstream, branches, count_commits};
 pub(crate) use discover::is_executable;
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
 pub(crate) use exec::has_exited;

@@ -7,7 +7,7 @@
 //! terminal toggle at the right end.
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, CommitFile, CommitStats, Divergence, GraphBranch, Head, Person, Upstream,
+    CommitDetail, CommitFile, CommitStats, Divergence, GraphBranch, Head, Person, Upstream,
 };
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
@@ -381,13 +381,24 @@ fn branches_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) {
                     .iter()
                     .find(|tip| tip.name == listed.branch.name)
                     .map(|tip| tip.color);
-                branch_row(ui, listed, lane, palette);
+                let count = match &listed.branch.oid {
+                    None => Some(0),
+                    Some(oid) => repo.counts.get(oid).copied().flatten(),
+                };
+                branch_row(ui, listed, lane, count, palette);
             }
             widgets::reveal_focus(ui);
         });
 }
 
-fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palette: &Palette) {
+/// `count` is `None` for a branch whose commits have not been counted.
+fn branch_row(
+    ui: &mut Ui,
+    listed: &mut ListedBranch,
+    lane: Option<usize>,
+    count: Option<u64>,
+    palette: &Palette,
+) {
     let width = ui.available_width();
     ui.push_id(&listed.branch.name, |ui| {
         ui.set_max_width(width);
@@ -427,7 +438,7 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
             ui.add_space((name_left.inner - ui.cursor().left()).max(0.0));
             ui.add(
                 Label::new(
-                    RichText::new(branch_metrics(&listed.branch))
+                    RichText::new(branch_metrics(count, &listed.branch.upstream))
                         .small()
                         .color(palette.text_muted),
                 )
@@ -438,13 +449,13 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
     ui.add_space(8.0);
 }
 
-fn branch_metrics(branch: &Branch) -> String {
-    let commits = match branch.commit_count {
+fn branch_metrics(count: Option<u64>, upstream: &Upstream) -> String {
+    let commits = match count {
         None => String::new(),
         Some(1) => "1 commit · ".to_owned(),
         Some(count) => format!("{count} commits · "),
     };
-    match &branch.upstream {
+    match upstream {
         Upstream::None => format!("{commits}no upstream"),
         Upstream::Gone { name, .. } if name.is_empty() => format!("{commits}upstream gone"),
         Upstream::Gone { name, .. } => format!("{commits}{name} · upstream gone"),
@@ -953,95 +964,88 @@ fn branch_text(head: &Head, palette: &Palette) -> (RichText, Color32) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use cthulhu_git::git::Branch;
 
-    fn branch(count: u64, upstream: Upstream) -> Branch {
-        Branch {
-            name: "main".to_owned(),
-            oid: None,
-            committer_time: None,
-            commit_count: Some(count),
-            upstream,
-            current: true,
-        }
-    }
+    use super::*;
 
     #[test]
     fn metrics_describe_count_and_upstream() {
         assert_eq!(
-            branch_metrics(&branch(0, Upstream::None)),
+            branch_metrics(Some(0), &Upstream::None),
             "0 commits · no upstream"
         );
-        let uncounted = Branch {
-            commit_count: None,
-            ..branch(0, Upstream::None)
-        };
-        assert_eq!(branch_metrics(&uncounted), "no upstream");
+        assert_eq!(branch_metrics(None, &Upstream::None), "no upstream");
         assert_eq!(
-            branch_metrics(&branch(1, Upstream::None)),
+            branch_metrics(Some(1), &Upstream::None),
             "1 commit · no upstream"
         );
         assert_eq!(
-            branch_metrics(&branch(
-                12,
-                Upstream::Tracking {
+            branch_metrics(
+                Some(12),
+                &Upstream::Tracking {
                     name: "origin/main".to_owned(),
                     remote: true,
                     ahead: 2,
                     behind: 1,
-                },
-            )),
+                }
+            ),
             "12 commits · origin/main · 2 ahead, 1 behind"
         );
         assert_eq!(
-            branch_metrics(&branch(
-                4,
-                Upstream::Tracking {
+            branch_metrics(
+                Some(4),
+                &Upstream::Tracking {
                     name: "origin/main".to_owned(),
                     remote: true,
                     ahead: 0,
                     behind: 0,
-                },
-            )),
+                }
+            ),
             "4 commits · origin/main · in sync"
         );
         assert_eq!(
-            branch_metrics(&branch(
-                3,
-                Upstream::Tracking {
+            branch_metrics(
+                Some(3),
+                &Upstream::Tracking {
                     name: "origin/main".to_owned(),
                     remote: true,
                     ahead: 2,
                     behind: 0,
-                },
-            )),
+                }
+            ),
             "3 commits · origin/main · 2 ahead"
         );
         assert_eq!(
-            branch_metrics(&branch(
-                3,
-                Upstream::Gone {
+            branch_metrics(
+                Some(3),
+                &Upstream::Gone {
                     name: "origin/main".to_owned(),
                     remote: true,
-                },
-            )),
+                }
+            ),
             "3 commits · origin/main · upstream gone"
         );
         assert_eq!(
-            branch_metrics(&branch(
-                3,
-                Upstream::Gone {
+            branch_metrics(
+                Some(3),
+                &Upstream::Gone {
                     name: String::new(),
                     remote: false,
-                },
-            )),
+                }
+            ),
             "3 commits · upstream gone"
         );
     }
 
     fn listed(upstream: Upstream) -> ListedBranch {
         ListedBranch {
-            branch: branch(1, upstream),
+            branch: Branch {
+                name: "main".to_owned(),
+                oid: None,
+                committer_time: None,
+                upstream,
+                current: true,
+            },
             checked: true,
         }
     }

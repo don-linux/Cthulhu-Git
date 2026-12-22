@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 
 use cthulhu_git::git::{
     Branch, Git, GitError, GitVersion, GraphTip, Head, HistoryGraph, RepoInfo, SHORT_OID_LEN,
-    branch_graph, branches, commit_hover, glance, inspect, latest_commit, pull_ff_only, short_oid,
-    switch_branch,
+    branch_graph, branches, commit_hover, count_commits, glance, inspect, latest_commit,
+    pull_ff_only, short_oid, switch_branch,
 };
 
 type Repo = common::TempRepo;
@@ -1085,13 +1085,18 @@ fn a_detached_head_opens_when_its_history_is_broken() {
         .expect_err("history graph fails independently of inspect");
     assert_history_failure_stays_off_the_open(&graphed);
 
-    // Counting `main` walks the missing parent too.
+    // Counting `main` walks the missing parent too; listing it does not.
     let listed = branches(&repo.git, &info.root, &info.head).expect("branch list");
     let listed: Vec<_> = listed
         .iter()
-        .map(|branch| (branch.name.as_str(), branch.commit_count))
+        .map(|branch| (branch.name.as_str(), branch.oid.as_deref()))
         .collect();
-    assert_eq!(listed, [("main", None)]);
+    assert_eq!(listed, [("main", Some(tip.as_str()))]);
+    let counted = count_commits(&repo.git, &info.root, &tip);
+    assert!(
+        matches!(counted, Err(GitError::Command { .. })),
+        "{counted:?}"
+    );
 }
 
 /// git prints nothing for a date it cannot read, and digits no `i64` holds

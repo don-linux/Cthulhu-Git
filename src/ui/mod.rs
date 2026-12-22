@@ -61,9 +61,9 @@ const HISTORY_LIMIT: usize = 1000;
 
 /// How long launch waits for the first open while eframe keeps the window
 /// hidden. A quick open is installed by then, so the first frame is the
-/// repository, not Home. Counting the commits of many branches in a long
-/// history takes seconds, and a window hidden that long looks like a launch
-/// that failed: it shows Home opening the folder instead.
+/// repository, not Home. Comparing many branches with their upstreams in a
+/// long history takes seconds, and a window hidden that long looks like a
+/// launch that failed: it shows Home opening the folder instead.
 const STARTUP_OPEN_WAIT: Duration = Duration::from_secs(1);
 
 pub struct OpenedRepo {
@@ -82,6 +82,11 @@ pub struct OpenedRepo {
     /// Full hash when HEAD is detached. That commit stays in the graph.
     pub detached_oid: Option<String>,
     pub branches: Vec<ListedBranch>,
+    /// Commits reachable from each tip counted so far, by hash. `None` when
+    /// git could not walk them.
+    pub counts: HashMap<String, Option<u64>>,
+    /// The tip whose commits are being counted.
+    pub counting: Option<(String, Task<Option<u64>>)>,
     pub latest: Option<CommitDetail>,
     /// New on every open, so the history starts scrolled to the top each time.
     pub view_id: egui::Id,
@@ -508,6 +513,8 @@ impl CthulhuApp {
                             branch,
                         })
                         .collect(),
+                    counts: HashMap::new(),
+                    counting: None,
                     latest: refreshed.latest,
                     view_id: egui::Id::unique(("repo-view", self.opened_count)),
                     terminal: None,
@@ -858,6 +865,7 @@ impl eframe::App for CthulhuApp {
             }
         }
         self.sync_graph(ui.ctx());
+        self.sync_counts(ui.ctx());
     }
 }
 
@@ -1153,12 +1161,13 @@ impl CthulhuApp {
             Some(Err(error)) => Some(error.to_string()),
             None => None,
         };
-        // A commit may have a new tag, and what a hover, a diff or the history
-        // failed on, such as an object not fetched yet, may be fixed now. A
+        // A commit may have a new tag, and what a hover, a diff, a count or the
+        // history failed on, such as an object not fetched yet, may be fixed now. A
         // patch that was read does not change.
         if outcome.command.is_ok() {
             repo.hover.refresh();
             repo.diffs.forget_failures();
+            repo.counts.retain(|_, count| count.is_some());
             if repo.history_failure.is_some() {
                 repo.graph_requested.clear();
             }
@@ -1260,6 +1269,36 @@ impl CthulhuApp {
                 selection: desired,
                 task: Task::spawn(ctx, move || reload_graph(&root, &requested)),
             });
+        }
+    }
+
+    /// Counts the commits of the current branch and of the checked ones. Each
+    /// tip is counted once, and one at a time: in a long history a count costs
+    /// a good part of a second, and a repository can have hundreds of branches.
+    fn sync_counts(&mut self, ctx: &egui::Context) {
+        let Screen::Repo(repo) = &mut self.screen else {
+            return;
+        };
+        if let Some((oid, task)) = repo.counting.take() {
+            let Some(answer) = task.poll() else {
+                repo.counting = Some((oid, task));
+                return;
+            };
+            repo.counts.insert(oid, answer.ok().flatten());
+        }
+        let next = repo
+            .branches
+            .iter()
+            .filter(|listed| listed.checked || listed.branch.current)
+            .filter_map(|listed| listed.branch.oid.as_ref())
+            .find(|oid| !repo.counts.contains_key(*oid));
+        if let Some(oid) = next {
+            let (root, tip) = (repo.info.root.clone(), oid.clone());
+            let task = Task::spawn(ctx, move || {
+                let git = Git::discover().ok()?;
+                git::count_commits(&git, &root, &tip).ok()
+            });
+            repo.counting = Some((oid.clone(), task));
         }
     }
 }

@@ -23,8 +23,8 @@ use std::time::{Duration, SystemTime};
 
 use cthulhu_git::git::{
     DiscoverInputs, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo, branch_graph, branches,
-    commit_hover, discover_with, fetch, file_diff, glance, head_commit_oid, inspect, pull_ff_only,
-    switch_branch,
+    commit_hover, count_commits, discover_with, fetch, file_diff, glance, head_commit_oid, inspect,
+    pull_ff_only, switch_branch,
 };
 use tempfile::TempDir;
 
@@ -162,11 +162,6 @@ case "$mode" in
         for-each-ref)
           echo for-each-ref >> "$0.invocations"
           cat "$0.refs"
-          exit 0
-          ;;
-        rev-list)
-          echo rev-list >> "$0.invocations"
-          echo 4
           exit 0
           ;;
       esac
@@ -681,10 +676,6 @@ fn unrecognized_output_of_each_read_is_refused() {
         /// How the command the error names starts.
         named: &'static str,
     }
-    /// The branch list reads the refs, then each branch's commit count.
-    fn list_branches(git: &Git, root: &Path, _: &str) -> Result<(), GitError> {
-        branches(git, root, &Head::Branch("main".to_owned())).map(drop)
-    }
     const GARBAGE: &[u8] = b"not what git prints\n";
     let cases = [
         Garbled {
@@ -692,7 +683,7 @@ fn unrecognized_output_of_each_read_is_refused() {
             detached: false,
             read: "for-each-ref",
             printed: GARBAGE,
-            call: list_branches,
+            call: |git, root, _| branches(git, root, &Head::Branch("main".to_owned())).map(drop),
             named: "git for-each-ref",
         },
         Garbled {
@@ -700,7 +691,7 @@ fn unrecognized_output_of_each_read_is_refused() {
             detached: false,
             read: "rev-list --count",
             printed: GARBAGE,
-            call: list_branches,
+            call: |git, root, oid| count_commits(git, root, oid).map(drop),
             named: "git rev-list --count",
         },
         Garbled {
@@ -1373,12 +1364,10 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
 
 const MANY_BRANCHES: usize = 30;
 
-/// `branches()` runs one `for-each-ref` and at most one `rev-list --count`
-/// per local branch with a commit. A second git per branch would multiply the
-/// cost of opening a repository with many branches. A branch listed without
-/// a commit has nothing to count.
+/// Opening a repository lists its branches, and there can be hundreds: a git
+/// for each one would make it wait on all of them.
 #[test]
-fn branches_spawn_at_most_one_count_per_branch() {
+fn branches_are_listed_by_one_git() {
     let tmp = TempDir::with_prefix("cthulhu-git-security-branches-").expect("temp dir");
     let link = link_fake(tmp.path(), "fake-git");
     write_mode(&link, "branches");
@@ -1399,10 +1388,6 @@ fn branches_spawn_at_most_one_count_per_branch() {
 
     let listed = branches(&git, &root, &Head::Branch("b00".to_owned())).expect("branches");
     assert_eq!(listed.len(), MANY_BRANCHES + 1);
-    for branch in &listed {
-        let count = if branch.oid.is_some() { 4 } else { 0 };
-        assert_eq!(branch.commit_count, Some(count), "{}", branch.name);
-    }
     assert!(
         listed
             .iter()
@@ -1411,17 +1396,5 @@ fn branches_spawn_at_most_one_count_per_branch() {
     );
 
     let log = fs::read_to_string(sidecar(&link, ".invocations")).expect("read invocations");
-    let commands: Vec<&str> = log.lines().collect();
-    let for_each = commands
-        .iter()
-        .filter(|line| **line == "for-each-ref")
-        .count();
-    let rev_lists = commands.iter().filter(|line| **line == "rev-list").count();
-    assert_eq!(for_each, 1, "invocations: {commands:?}");
-    assert!(rev_lists <= MANY_BRANCHES, "invocations: {commands:?}");
-    assert_eq!(
-        commands.len(),
-        for_each + rev_lists,
-        "invocations: {commands:?}"
-    );
+    assert_eq!(log, "for-each-ref\n");
 }
