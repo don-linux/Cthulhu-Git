@@ -1012,11 +1012,8 @@ fn a_file_patch_holds_only_that_files_lines() {
     repo.git(&["add", "fx/y"]);
     repo.git(&["commit", "-m", "folder"]);
     let foldered = repo.git(&["rev-parse", "HEAD"]);
-    let forty = (1..=40)
-        .map(|line| line.to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
+    let lines: Vec<_> = (1..=40).map(|line| line.to_string()).collect();
+    let forty = format!("{}\n", lines.join("\n"));
     repo.write("mv", &forty);
     repo.git(&["add", "mv"]);
     repo.git(&["commit", "-m", "file to move"]);

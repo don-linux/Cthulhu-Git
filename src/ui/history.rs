@@ -1488,7 +1488,7 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
         let text_x = icon_rect.right() + CHIP_PAD;
         painter.galley(
             Pos2::new(text_x, chip.rect.center().y - chip.text.size().y / 2.0),
-            chip.text.clone(),
+            Arc::clone(&chip.text),
             color,
         );
         if let Some(plus) = &chip.plus {
@@ -1497,7 +1497,7 @@ fn paint_branch_chip(ui: &mut Ui, chip: &BranchChip, palette: &Palette, lit: boo
                     chip.rect.right() - CHIP_PAD - plus.size().x,
                     chip.rect.center().y - plus.size().y / 2.0,
                 ),
-                plus.clone(),
+                Arc::clone(plus),
                 color,
             );
         }

@@ -534,7 +534,7 @@ mod tests {
     fn bad_font_field_keeps_the_theme() {
         /// A file, then its fonts and recent repositories once loaded.
         type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, &'a [&'a str]);
-        let rows: [Row; 4] = [
+        let rows: [Row<'_>; 4] = [
             (r#"{"ui_font": 1, "theme": "abyss"}"#, None, None, &[]),
             (
                 r#"{"terminal_font": [], "theme": "abyss", "recent_repositories": ["/src/rlyeh"]}"#,

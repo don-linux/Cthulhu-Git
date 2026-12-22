@@ -1520,7 +1520,7 @@ fn keys_and_the_clipboard_send_what_xterm_sends() {
         frame(harness, &[held(NONE)]);
     };
     #[rustfmt::skip]
-    let rows: [Row; 19] = [
+    let rows: [Row<'_>; 19] = [
         ("paste", b"", &|h| frame(h, &[paste()]), "x"),
         ("bracketed paste", b"\x1b[?2004h", &|h| frame(h, &[paste()]), "^[[200~x^[[201~"),
         ("copy, nothing selected", b"", &|h| frame(h, &[Event::Copy]), if mac { "" } else { "^C" }),
@@ -1682,7 +1682,7 @@ fn the_mouse_reports_what_programs_ask_for() {
     // Only Linux terminals paste with the middle button.
     let linux = cfg!(target_os = "linux");
     #[rustfmt::skip]
-    let rows: [Row; 20] = [
+    let rows: [Row<'_>; 20] = [
         ("a notch up", sgr, &|h| wheel(h, cell(h), 3.5), &up),
         ("a notch down", sgr, &|h| wheel(h, cell(h), -2.5), &down),
         ("a notch in the history", b"", &history, ""),
@@ -1756,7 +1756,7 @@ fn a_drag_selects_from_the_side_it_starts_on() {
     // B and C on rows 4 and 5, and the cursor on the last row.
     const B_OVER_C: &[u8] = b"\x1b[5;1HB\r\nC\x1b[99;1H";
     #[rustfmt::skip]
-    let rows: [Row; 7] = [
+    let rows: [Row<'_>; 7] = [
         ("rightward", LINE, (2.25, 0.5), b"", (5.75, 0.5), Some("2345")),
         ("leftward", LINE, (10.25, 0.5), b"", (5.25, 0.5), Some("56789")),
         ("leftward from a right half", LINE, (10.75, 0.5), b"", (5.25, 0.5), Some("56789a")),
@@ -1975,7 +1975,7 @@ fn mouse_reports_take_the_encoding_the_program_asked_for() {
     type Row<'a> = (TermMode, u8, usize, usize, bool, &'a [u8]);
     let (sgr, xterm, utf8) = (TermMode::SGR_MOUSE, TermMode::empty(), TermMode::UTF8_MOUSE);
     #[rustfmt::skip]
-    let rows: [Row; 9] = [
+    let rows: [Row<'_>; 9] = [
         (sgr, 0, 0, 0, false, b"\x1b[<0;1;1M"),
         (sgr, 2, 4, 9, true, b"\x1b[<2;5;10m"),
         (xterm, 0, 0, 0, false, b"\x1b[M !!"),
@@ -2163,7 +2163,7 @@ fn paint_draws_the_text_and_each_fill_line_and_cursor_inside_its_cell() {
     let palette = crate::ui::theme::DEFAULT_THEME.palette;
     let (text_color, background) = (Some(palette.text), Some(palette.background));
     #[rustfmt::skip]
-    let cases: [Case; 14] = [
+    let cases: [Case<'_>; 14] = [
         ("hidden", b"\x1b[?25l\x1b[8msecret\x1b[0m visible", None, &["v", "i", "s", "i", "b", "l", "e"], &[], None),
         ("underlined", b"\x1b[?25l\x1b[4mab", None, &["a", "b"], &[Under, Under], None),
         ("double underline", b"\x1b[?25l\x1b[4:2mab", None, &["a", "b"], &[Under, Under], None),
