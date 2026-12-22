@@ -8,10 +8,8 @@
 use std::path::Path;
 
 use super::exec::{Git, GitError};
-use super::log::{self, count};
+use super::log::{self, FIELD_SEPARATOR, count};
 use super::repo::Head;
-
-const FIELD_SEPARATOR: u8 = 0x1f;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Branch {
@@ -20,10 +18,11 @@ pub struct Branch {
     /// has no commits yet.
     pub oid: Option<String>,
     /// Committer time of that commit, seconds since the Unix epoch.
-    /// `None` when the branch has no commits yet.
+    /// `None` when the branch has no commits yet, or git cannot read the date.
     pub committer_time: Option<i64>,
-    /// Commits reachable from the branch tip, including ancestors.
-    pub commit_count: u64,
+    /// Commits reachable from the branch tip, including ancestors. `None`
+    /// when git cannot walk them, because one is missing or damaged.
+    pub commit_count: Option<u64>,
     pub upstream: Upstream,
     /// This branch is what HEAD points at.
     pub current: bool,
@@ -86,8 +85,12 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
         // Count by oid. A branch whose name is not UTF-8 still opens; the
         // ref path would not survive the command line.
         let commit_count = match parsed.oid.as_deref() {
-            Some(oid) => commit_count(git, root, oid)?,
-            None => 0,
+            None => Some(0),
+            Some(oid) => match commit_count(git, root, oid) {
+                // The branches with a whole history must still open.
+                Err(GitError::Command { .. }) => None,
+                counted => Some(counted?),
+            },
         };
         rows.push(Branch {
             name: parsed.name,
@@ -145,7 +148,7 @@ fn parse_ref_line(line: &[u8]) -> Option<ParsedRef> {
     }
     let oid = if oid.is_empty() {
         None
-    } else if oid.iter().all(u8::is_ascii_hexdigit) {
+    } else if log::is_oid(oid) {
         Some(String::from_utf8_lossy(oid).into_owned())
     } else {
         return None;
@@ -156,27 +159,9 @@ fn parse_ref_line(line: &[u8]) -> Option<ParsedRef> {
     Some(ParsedRef {
         name,
         oid,
-        committer_time: parse_committer_time(committer_time)?,
+        committer_time: log::unix_time(committer_time)?,
         upstream: classify_upstream(&upstream, remote, &track)?,
     })
-}
-
-/// Empty when the branch has no commit. Anything that is not an integer rejects
-/// the whole record.
-#[expect(
-    clippy::option_option,
-    reason = "no timestamp, a timestamp, and a record that must be rejected are three answers"
-)]
-fn parse_committer_time(bytes: &[u8]) -> Option<Option<i64>> {
-    if bytes.is_empty() {
-        return Some(None);
-    }
-    let text = std::str::from_utf8(bytes).ok()?;
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    Some(Some(text.parse().ok()?))
 }
 
 /// `%(upstream:track)` is empty when there is no upstream and when the branch
@@ -221,9 +206,6 @@ fn parse_ahead_behind(track: &str) -> Option<(u64, u64)> {
 }
 
 fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
-    for branch in &mut branches {
-        branch.current = false;
-    }
     let current_name = match head {
         Head::Branch(name) | Head::Unborn(name) => Some(name.as_str()),
         Head::Detached { .. } => None,
@@ -235,7 +217,7 @@ fn finish(mut branches: Vec<Branch>, head: &Head) -> Vec<Branch> {
                 name: name.to_owned(),
                 oid: None,
                 committer_time: None,
-                commit_count: 0,
+                commit_count: Some(0),
                 upstream: Upstream::None,
                 current: true,
             }),
@@ -356,10 +338,9 @@ mod tests {
         assert!(parse_refs(&line("feature", "main", "[behind 1, ahead 2]")).is_none());
         assert!(parse_refs(&line_with_oid("feature", "not-hex", "main", "", "1")).is_none());
         assert!(parse_refs(&line_with_oid("feature", OID, "", "", "yesterday")).is_none());
-        // A record without the committer time is incomplete.
-        assert!(
-            parse_refs(b"feature\x1f4b825dc642cb6eb9a060e54bf8d69288fbee4904\x1f\x1f\n").is_none()
-        );
+        // Every other field is whole: only the committer time is missing.
+        let undated = format!("feature\x1f{OID}\x1f\x1f\x1f\n");
+        assert!(parse_refs(undated.as_bytes()).is_none());
         assert!(parse_refs(b"feature\x1fmain\x1f\n").is_none());
     }
 
@@ -369,6 +350,9 @@ mod tests {
         assert_eq!(dated[0].committer_time, Some(1_700_000_000));
         let ancient = parsed(&line_with_oid("old", OID, "", "", "-10"));
         assert_eq!(ancient[0].committer_time, Some(-10));
+        // A date before 1970, as `for-each-ref` prints it.
+        let wrapped = line_with_oid("old", OID, "", "", "18446744073709551606");
+        assert_eq!(parsed(&wrapped)[0].committer_time, None);
         let unborn = parsed(&line_with_oid("main", "", "", "", ""));
         assert_eq!(unborn[0].oid, None);
         assert_eq!(unborn[0].committer_time, None);
@@ -387,7 +371,7 @@ mod tests {
             name: name.to_owned(),
             oid: None,
             committer_time: None,
-            commit_count: count,
+            commit_count: Some(count),
             upstream: Upstream::None,
             current: false,
         }
@@ -411,7 +395,7 @@ mod tests {
                 name: "main".to_owned(),
                 oid: None,
                 committer_time: None,
-                commit_count: 0,
+                commit_count: Some(0),
                 upstream: Upstream::None,
                 current: true,
             }]

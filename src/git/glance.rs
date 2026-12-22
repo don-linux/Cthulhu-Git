@@ -27,7 +27,8 @@ pub struct RepoGlance {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitGlance {
     pub subject: String,
-    /// `YYYY-MM-DD HH:MM` in the local timezone, the same stamp as the detail view.
+    /// `YYYY-MM-DD HH:MM` in the local timezone, the same stamp as the detail
+    /// view. Empty when git cannot read the date in the commit.
     pub when: String,
 }
 
@@ -90,7 +91,7 @@ fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
     let parts = log::split_fields(log::trim_record_end(stdout), 2)?;
     let when = parts[0];
     let subject = parts[1];
-    if !is_local_stamp(when) {
+    if !when.is_empty() && !is_local_stamp(when) {
         return None;
     }
     Some(CommitGlance {
@@ -145,7 +146,7 @@ mod tests {
                 Some(("3170843-11-07 03:46", "Far")),
             ),
             (b"2026-11-10 01:23\n", None),
-            (b"\x1fAwaken\n", None),
+            (b"\x1fAwaken\n", Some(("", "Awaken"))),
             (b"yesterday\x1fAwaken\n", None),
             (b"999-12-31 18:00\x1fA\n", None),
             (b"", None),

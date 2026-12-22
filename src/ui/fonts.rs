@@ -2,10 +2,11 @@
 //!
 //! Each face is compiled into the binary. eframe asks the operating system
 //! only for a character none of them has. egui loads `set_fonts` at once when
-//! no text has been laid out yet in the pass, otherwise on the next pass. A named family egui has not loaded
-//! draws boxes, so the specimens and the terminal grid read the fonts egui has
-//! loaded, never the ones last asked for. The terminal point size belongs to
-//! the face loaded in the same font map.
+//! no text has been laid out yet in the pass, otherwise on the next pass. A
+//! named family egui has not loaded draws boxes, so the specimens and the
+//! terminal grid read the fonts egui has loaded, never the ones last asked
+//! for. The terminal point size belongs to the face loaded in the same font
+//! map.
 //!
 //! The interface replaces egui's proportional face. The terminal uses the
 //! named family `"terminal"` and, until that face is loaded, the built-in
@@ -30,13 +31,11 @@ pub const BUILTIN_TERMINAL_ID: &str = "builtin";
 /// Departure Mono is a pixel face. 11pt lands on its grid.
 const DEPARTURE_SIZE: f32 = 11.0;
 
-/// Noto Color Emoji 2.057, `COLRv1`. egui's own emoji font is monochrome and
-/// an older cut; the system emoji font differs from one OS to the next.
+/// Noto Color Emoji 2.057, `COLRv1`. The system emoji font differs from one OS
+/// to the next.
 const NOTO_COLOR_EMOJI: &[u8] =
     include_bytes!("../../assets/fonts/noto-color-emoji/Noto-COLRv1.ttf");
 const NOTO_COLOR_EMOJI_ID: &str = "noto-color-emoji";
-/// egui's bundled emoji face. Noto Color Emoji is inserted just before it.
-const EGUI_EMOJI_ID: &str = "NotoEmoji-Regular";
 
 /// One copy of the file. Appearance and Terminal both offer this face.
 const OBEL_MONO: &[u8] = include_bytes!("../../assets/fonts/obel-mono/ObelMono-Regular.ttf");
@@ -231,11 +230,7 @@ fn definitions(ui_id: &str, terminal_id: Option<&str>) -> FontDefinitions {
         Arc::new(FontData::from_static(NOTO_COLOR_EMOJI)),
     );
     for chain in fonts.families.values_mut() {
-        let at = chain
-            .iter()
-            .position(|name| name == EGUI_EMOJI_ID)
-            .unwrap_or(chain.len());
-        chain.insert(at, NOTO_COLOR_EMOJI_ID.to_owned());
+        chain.push(NOTO_COLOR_EMOJI_ID.to_owned());
     }
     let fallbacks = proportional_fallbacks(&fonts);
     let monospace = fonts
@@ -276,7 +271,7 @@ fn definitions(ui_id: &str, terminal_id: Option<&str>) -> FontDefinitions {
     fonts
 }
 
-/// egui's proportional list starts with Ubuntu Light. The rest are emoji.
+/// egui's proportional list without Ubuntu Light: its icons, then the emoji.
 fn proportional_fallbacks(fonts: &FontDefinitions) -> Vec<String> {
     fonts
         .families

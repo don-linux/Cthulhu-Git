@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 use super::exec::{Git, GitError};
-use super::log::short_oid;
+use super::log::{short_oid, trim_record_end};
 
 /// Where `HEAD` points.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,15 +209,7 @@ fn detached_head(git: &Git, root: &Path) -> Result<Head, GitError> {
 }
 
 fn stdout_text(stdout: &[u8]) -> String {
-    let mut bytes = stdout.to_vec();
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
-    }
-    #[cfg(windows)]
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
+    String::from_utf8_lossy(trim_record_end(stdout)).into_owned()
 }
 
 #[cfg(unix)]

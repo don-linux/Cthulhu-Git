@@ -210,13 +210,13 @@ fn embed_source_revision() {
     let head = Path::new(".git/HEAD");
     let in_checkout = head.is_file();
     if in_checkout {
-        println!("cargo:rerun-if-changed=.git/HEAD");
+        println!("cargo::rerun-if-changed=.git/HEAD");
         if let Ok(contents) = fs::read_to_string(head)
             && let Some(reference) = contents.trim().strip_prefix("ref: ")
         {
             let ref_path = Path::new(".git").join(reference.trim());
             if ref_path.is_file() {
-                println!("cargo:rerun-if-changed={}", ref_path.display());
+                println!("cargo::rerun-if-changed={}", ref_path.display());
             }
         }
     }
@@ -229,11 +229,11 @@ fn embed_source_revision() {
         .and_then(|program| git_line(program, &["log", "-1", "--format=%cs"]));
     let found = commit.is_some() && date.is_some();
     println!(
-        "cargo:rustc-env=CTHULHU_GIT_COMMIT={}",
+        "cargo::rustc-env=CTHULHU_GIT_COMMIT={}",
         commit.map_or_else(|| "unknown".to_owned(), |value| sanitize_commit(&value))
     );
     println!(
-        "cargo:rustc-env=CTHULHU_GIT_COMMIT_DATE={}",
+        "cargo::rustc-env=CTHULHU_GIT_COMMIT_DATE={}",
         date.map_or_else(|| "unknown".to_owned(), |value| sanitize_date(&value))
     );
     // A release would otherwise say "unknown" in About with no signal during the build.
@@ -285,11 +285,9 @@ fn git_executable() -> Option<PathBuf> {
 }
 
 fn git_line(program: &Path, args: &[&str]) -> Option<String> {
-    // The host git reads one revision for the version resource. It is not a
-    // repository command, so it does not go through `git::exec`.
     #[expect(
         clippy::disallowed_methods,
-        reason = "reads the source revision for the version resource, not a repository git command"
+        reason = "reads the source revision for the About page; `git::exec` belongs to the crate being built"
     )]
     let output = Command::new(program).args(args).output().ok()?;
     if !output.status.success() {

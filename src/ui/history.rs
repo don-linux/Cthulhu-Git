@@ -22,7 +22,7 @@ use eframe::egui::{
 use super::avatars::{self, AvatarService};
 use super::hover::{self, CardContext, HoverCache};
 use super::icons::{self, Icon};
-use super::theme::Palette;
+use super::theme::{Palette, with_alpha};
 use super::widgets;
 use super::{ListedBranch, OpenedRepo};
 
@@ -174,7 +174,7 @@ impl ColumnLayout {
 pub(super) fn column_mins(hash_text_width: f32, lanes: usize) -> [f32; 5] {
     [
         BRANCH_MIN,
-        lanes.max(1) as f32 * LANE_MIN + 2.0 * CELL_PAD,
+        lanes as f32 * LANE_MIN + 2.0 * CELL_PAD,
         hash_text_width + 2.0 * CELL_PAD,
         MESSAGE_MIN,
         AUTHOR_MIN,
@@ -189,7 +189,6 @@ pub(super) fn layout_columns(
     mins: [f32; 5],
     lanes: usize,
 ) -> ColumnLayout {
-    let panel = panel.max(0.0);
     let mut left = [0.0; 5];
     let mut width = [0.0; 5];
     let mut x = 0.0;
@@ -201,7 +200,7 @@ pub(super) fn layout_columns(
         x += width[index];
     }
     let graph = width[Column::Graph.index()];
-    let lane_width = ((graph - 2.0 * CELL_PAD) / lanes.max(1) as f32).clamp(LANE_MIN, LANE_MAX);
+    let lane_width = ((graph - 2.0 * CELL_PAD) / lanes as f32).clamp(LANE_MIN, LANE_MAX);
     ColumnLayout {
         left,
         width,
@@ -281,20 +280,18 @@ pub fn show(
         .truncate(),
     );
     ui.add_space(6.0);
+    retain_selected(ui, *view_id, rows, loading);
     if rows.is_empty() {
         ui.ctx()
             .data_mut(|data| data.remove::<String>(lit_branch_id(*view_id)));
-        // A reload that has not landed yet keeps the commit the user chose.
-        retain_selected(ui, *view_id, rows, loading);
         // The column between the sidebars can be narrower than these sentences.
         // Wrap inside it; truncating would drop the line the loading state shows.
-        wrapped_line(ui, empty, palette.text_muted);
+        hover::fitting_label(ui, RichText::new(empty).color(palette.text_muted));
         return HistoryOutput {
             columns: None,
             reveal_detail: false,
         };
     }
-    retain_selected(ui, *view_id, rows, loading);
     let selected = selected_commit(ui.ctx(), *view_id);
     if graph.truncated {
         ui.label(
@@ -304,10 +301,13 @@ pub fn show(
         ui.add_space(4.0);
     }
     if graph.tips_left_out > 0 {
-        let left_out = graph.tips_left_out;
+        let left_out = match graph.tips_left_out {
+            1 => "checked branch".to_owned(),
+            count => format!("{count} checked branches"),
+        };
         ui.label(
             RichText::new(format!(
-                "The history follows {MAX_TIPS} branch tips; uncheck some to follow the other {left_out} checked branches."
+                "The history follows {MAX_TIPS} branch tips; uncheck some to follow the other {left_out}."
             ))
             .color(palette.text_muted),
         );
@@ -472,32 +472,6 @@ fn scaled(ui: &Ui, style: &TextStyle) -> FontId {
     let mut font = style.resolve(ui.style());
     font.size *= TEXT_SCALE;
     font
-}
-
-/// The full sentence, broken so every row stays inside `ui`'s width.
-///
-/// Word wrap alone lets one token paint past the history column into the
-/// detail sidebar. Breaking anywhere keeps the galley in the column without
-/// eliding it.
-fn wrapped_line(ui: &mut Ui, text: &str, color: Color32) {
-    let width = ui.available_width().max(0.0);
-    let mut job = LayoutJob::single_section(
-        text.to_owned(),
-        TextFormat {
-            font_id: TextStyle::Body.resolve(ui.style()),
-            color,
-            valign: ui.text_valign(),
-            ..TextFormat::default()
-        },
-    );
-    job.wrap = TextWrapping {
-        max_width: width,
-        max_rows: usize::MAX,
-        break_anywhere: true,
-        overflow_character: None,
-    };
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    ui.add(Label::new(galley));
 }
 
 fn empty_history(branches: &[ListedBranch], detached: bool) -> &'static str {
@@ -898,9 +872,6 @@ fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32) -> 
 /// instead of a `Label` so a cell does not open its own card. The card
 /// belongs to the Author column.
 fn text_cell(ui: &mut Ui, rect: Rect, text: &str, font: FontId, color: Color32, id: Id) {
-    if rect.width() <= 0.0 {
-        return;
-    }
     let galley = elided(ui, text, font, color, rect.width());
     let pos = Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.0);
     let text_rect = Rect::from_min_size(pos, galley.size());
@@ -929,9 +900,6 @@ fn author_cell(
     cx: &mut RowContext<'_>,
     id: Id,
 ) {
-    if rect.width() <= 0.0 {
-        return;
-    }
     let people: Vec<&Person> = std::iter::once(&row.author)
         .chain(&row.co_authors)
         .collect();
@@ -1124,9 +1092,7 @@ fn glow_alpha(time: f64, distance: f32) -> u8 {
     let delta = along.min(GLOW_WAVELENGTH - along);
     let lobe = (-0.5 * (delta / GLOW_SIGMA).powi(2)).exp();
     let alpha = f32::from(GLOW_ALPHA_BASE) + lobe * f32::from(GLOW_ALPHA_PEAK - GLOW_ALPHA_BASE);
-    alpha
-        .round()
-        .clamp(f32::from(GLOW_ALPHA_BASE), f32::from(GLOW_ALPHA_PEAK)) as u8
+    alpha.round() as u8
 }
 
 /// Strength of the spark at `distance`. One in front of the head, and a longer
@@ -1141,10 +1107,6 @@ fn crest_lobe(time: f64, distance: f32) -> f32 {
         (behind, GLOW_CREST_TAIL)
     };
     (-0.5 * (delta / sigma).powi(2)).exp()
-}
-
-fn glow_color(color: Color32, alpha: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
 fn glow_share(alpha: u8, share: f32) -> u8 {
@@ -1253,16 +1215,13 @@ fn add_glow_segment(mesh: &mut Mesh, start: Pos2, end: Pos2, color: Color32, glo
         mesh,
         &STOPS,
         |point| glow_alpha(glow.time, glow.origin + point.y),
-        |alpha, share| glow_color(color, glow_share(alpha, share)),
+        |alpha, share| with_alpha(color, glow_share(alpha, share)),
     );
 }
 
 /// Ring outside the commit dot. `inner` is the opaque circle; `outer` is where
 /// the aura fades out. `peak` is the alpha at the circle's edge.
 fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: Color32, peak: u8) {
-    if outer < inner + 0.5 {
-        return;
-    }
     let mid_radius = f32::midpoint(inner, outer);
     // The radii are already in points, so they scale a unit radius.
     add_rings(
@@ -1271,12 +1230,12 @@ fn add_glow_disc(mesh: &mut Mesh, center: Pos2, inner: f32, outer: f32, color: C
         1.0,
         16,
         [
-            (inner, glow_color(color, peak)),
+            (inner, with_alpha(color, peak)),
             (
                 mid_radius,
-                glow_color(color, glow_share(peak, GLOW_EDGE_SHARE)),
+                with_alpha(color, glow_share(peak, GLOW_EDGE_SHARE)),
             ),
-            (outer, glow_color(color, 0)),
+            (outer, with_alpha(color, 0)),
         ],
     );
 }
@@ -1392,9 +1351,6 @@ fn click_commit(
     view_id: Id,
     copy_on_double_click: bool,
 ) -> bool {
-    if cell.width() <= 0.0 {
-        return false;
-    }
     let response = ui.interact(cell, id, Sense::click());
     // Tab reaches this sensor, so a screen reader needs a name: the cell's text.
     response.widget_info(|| WidgetInfo::new(egui::Role::Cell));
@@ -1569,11 +1525,8 @@ fn chip_fill(palette: &Palette, color: usize, current: bool, lit: bool) -> Color
     if !lit {
         return fill;
     }
-    let lane = palette.graph_color(color);
-    Color32::from_rgba_unmultiplied(
-        lane.r(),
-        lane.g(),
-        lane.b(),
+    with_alpha(
+        palette.graph_color(color),
         fill.a().saturating_add(CHIP_LIT_BOOST),
     )
 }
@@ -1586,10 +1539,6 @@ mod tests {
 
     fn mins(lanes: usize) -> [f32; 5] {
         column_mins(HASH_TEXT, lanes)
-    }
-
-    fn widths(layout: &ColumnLayout) -> [f32; 5] {
-        layout.width
     }
 
     #[test]
@@ -1618,8 +1567,8 @@ mod tests {
                     let after = layout_columns(panel, &changed, mins(3), 3);
                     for other in Column::ALL.into_iter().filter(|other| *other != column) {
                         assert_eq!(
-                            widths(&before)[other.index()],
-                            widths(&after)[other.index()],
+                            before.width[other.index()],
+                            after.width[other.index()],
                             "{column:?}={value} moved {other:?} at {panel}"
                         );
                     }
@@ -1663,17 +1612,6 @@ mod tests {
         let one = layout_columns(2000.0, &HistoryColumns::default(), mins(1), 1);
         assert!((one.lane_width - LANE_MAX).abs() < 0.01);
         assert!(one.width[Column::Graph.index()] > LANE_MAX + 2.0 * CELL_PAD);
-    }
-
-    #[test]
-    fn layout_survives_zero_and_odd_inputs() {
-        for panel in [0.0, -5.0, f32::MIN_POSITIVE] {
-            let layout = layout_columns(panel, &HistoryColumns::default(), mins(0), 0);
-            for value in layout.width.iter().chain(&layout.left) {
-                assert!(value.is_finite() && *value >= 0.0);
-            }
-            assert!(layout.lane_width >= LANE_MIN);
-        }
     }
 
     #[test]

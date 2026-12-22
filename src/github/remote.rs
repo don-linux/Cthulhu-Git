@@ -100,11 +100,12 @@ fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> 
 }
 
 /// GitHub logins: letters, digits and single hyphens, up to 39 characters.
+/// A company's managed user adds `_` and the company's short code.
 fn valid_owner(owner: &str) -> bool {
     (1..=39).contains(&owner.len())
         && owner
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -148,6 +149,11 @@ mod tests {
                 "{url}"
             );
         }
+        // The owner is a company's managed user.
+        assert_eq!(
+            parse_github_url("https://github.com/octo_acme/notes.git"),
+            Some(repo("octo_acme", "notes"))
+        );
     }
 
     #[test]

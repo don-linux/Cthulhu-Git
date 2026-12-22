@@ -63,7 +63,7 @@ impl Icon {
         }
     }
 
-    fn rgba(self) -> &'static [u8] {
+    fn rgba(self) -> &'static [u8; TEXTURE_SIZE * TEXTURE_SIZE * 4] {
         match self {
             Self::PanelLeft => include_bytes!(concat!(env!("OUT_DIR"), "/icons/panel-left.rgba")),
             Self::PanelRight => include_bytes!(concat!(env!("OUT_DIR"), "/icons/panel-right.rgba")),
@@ -288,38 +288,4 @@ fn logo_texture(ctx: &Context) -> TextureHandle {
     let texture = ctx.load_texture(LOGO_TEXTURE_ID, image, TextureOptions::LINEAR);
     ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
     texture
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rendered_icons_have_the_texture_size() {
-        for icon in [
-            Icon::PanelLeft,
-            Icon::PanelRight,
-            Icon::House,
-            Icon::GitBranch,
-            Icon::Terminal,
-            Icon::Type,
-            Icon::Settings,
-            Icon::ArrowLeft,
-            Icon::CloudDownload,
-            Icon::ArrowDownToLine,
-            Icon::CircleUserRound,
-            Icon::KeyRound,
-            Icon::Folder,
-            Icon::GitHub,
-            Icon::Info,
-            Icon::X,
-        ] {
-            assert_eq!(
-                icon.rgba().len(),
-                TEXTURE_SIZE * TEXTURE_SIZE * 4,
-                "{}",
-                icon.name()
-            );
-        }
-    }
 }

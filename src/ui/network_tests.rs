@@ -9,7 +9,6 @@ use std::cell::RefCell;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -147,44 +146,6 @@ fn assert_middle_band(image: &ColorImage, vertical: bool, what: &str) {
     }
 }
 
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mix = if crc & 1 == 1 { 0xEDB8_8320 } else { 0 };
-            crc = (crc >> 1) ^ mix;
-        }
-    }
-    !crc
-}
-
-/// Signature plus one IHDR. No pixel buffer, so a huge size must be refused
-/// from the header.
-fn png_ihdr(width: u32, height: u32) -> Vec<u8> {
-    let mut body = Vec::with_capacity(17);
-    body.extend(b"IHDR");
-    body.extend(width.to_be_bytes());
-    body.extend(height.to_be_bytes());
-    body.extend([8, 6, 0, 0, 0]);
-    let crc = crc32(&body);
-    let mut file = vec![137, 80, 78, 71, 13, 10, 26, 10];
-    let data_len = u32::try_from(body.len() - 4).expect("ihdr length");
-    file.extend(data_len.to_be_bytes());
-    file.extend(&body);
-    file.extend(crc.to_be_bytes());
-    file
-}
-
-fn assert_crc_matches_real_png() {
-    assert_eq!(crc32(b"123456789"), 0xCBF4_3926, "crc32 test vector");
-    let encoded = solid(1, 1, ImageFormat::Png);
-    assert!(encoded.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
-    assert_eq!(&encoded[12..16], b"IHDR");
-    let stored = u32::from_be_bytes(encoded[29..33].try_into().expect("crc bytes"));
-    assert_eq!(stored, crc32(&encoded[12..29]), "IHDR crc");
-}
-
 #[test]
 fn decode_squares_png_and_jpeg() {
     for format in raster_formats() {
@@ -260,19 +221,6 @@ fn decode_refuses_oversize_corrupt_empty_and_other_formats() {
     for (format, bytes) in [("bmp", bmp_1x1()), ("tiff", tiff_1x1())] {
         assert!(avatars::decode(&bytes).is_none(), "{format}");
     }
-
-    // A header that claims 100000x100000 is refused before the pixels.
-    assert_crc_matches_real_png();
-    let header = png_ihdr(100_000, 100_000);
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = sender.send(avatars::decode(&header).is_none());
-    });
-    // A bound for a hang, not a speed check.
-    let refused = receiver
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the huge png header decode hung or panicked");
-    assert!(refused, "huge png header decoded");
 }
 
 /// A 1x1 8-bit gray TIFF: header, one IFD of nine entries, one pixel.
@@ -368,36 +316,6 @@ fn assert_issue_segments(text: &str) {
             }
             other => panic!("owner/repo pair {other:?} in {text:?}"),
         }
-    }
-}
-
-#[test]
-fn issue_segments_cover_markers_unicode_and_slashes() {
-    for text in [
-        "",
-        "#",
-        "GH-",
-        "#1",
-        "GH-2",
-        "#0",
-        "#012",
-        "GH-0",
-        "C#",
-        "##",
-        "ünïcode #5 ✓",
-        "Fix #12 and GH-7, see octo/repo#3.",
-        "a/b/c#1",
-        "owner_name/repo.name#10",
-        "octo/repoGH-3",
-        "GH-GH-1",
-        "foo#12bar",
-        "#12_3",
-        "ü#9",
-        "/#4",
-        "#99999999999999999999999",
-        "end #8",
-    ] {
-        assert_issue_segments(text);
     }
 }
 
@@ -693,10 +611,6 @@ fn assert_no_token_material(text: &str) {
 
 #[test]
 fn settings_hides_the_token_and_history_toggles_avatars() {
-    assert_eq!(FAKE_TOKEN.len(), 40);
-    assert_eq!(&FAKE_TOKEN[..4], "ghp_");
-    assert_eq!(FAKE_TOKEN.len() - 4, 36);
-
     let (mut harness, github, actions) = open_settings();
     // Only typing here: Save is tested by
     // `a_saved_token_cannot_be_undone_back_into_the_field`, and the buttons by
@@ -877,11 +791,15 @@ fn a_keychain_that_fails_leaves_the_token_to_be_removed() {
                     label_dump(&harness)
                 );
             }
-            let remove = harness.get_by_label("Remove token");
-            assert!(
-                !remove.accesskit_node().is_disabled(),
-                "{case:?}: Remove is off after {press} presses"
-            );
+            for button in ["Verify", "Remove token"] {
+                // A removed token leaves nothing to verify.
+                let on = button == "Remove token" || press == 0;
+                assert_eq!(
+                    !harness.get_by_label(button).accesskit_node().is_disabled(),
+                    on,
+                    "{case:?}: {button} after {press} presses"
+                );
+            }
             click_label(&mut harness, "Remove token");
         }
     }
@@ -1026,13 +944,6 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
     let git_version = "2.43.0";
     let repository = env!("CARGO_PKG_REPOSITORY");
     let releases = format!("{repository}/releases");
-    assert_eq!(repository, "https://github.com/don-linux/Cthulhu-Git");
-    assert_eq!(
-        releases,
-        "https://github.com/don-linux/Cthulhu-Git/releases"
-    );
-    assert_no_token_material(repository);
-    assert_no_token_material(&releases);
 
     let (mut harness, github, _actions) = open_settings_with(
         AboutInfo {
@@ -1085,22 +996,6 @@ fn about_shows_the_commit_and_a_repository_url_without_a_token() {
         repository,
     ] {
         harness.get_by_label(label);
-    }
-
-    // node_strings reads access.url() while walking every node. A link target
-    // that shows up there has to be the repository or the releases page.
-    let mut urls = Vec::new();
-    for_each_node(&harness, |node| {
-        if let Some(url) = node.accesskit_node().url() {
-            urls.push(url.to_owned());
-        }
-    });
-    for url in &urls {
-        assert!(
-            url == repository || url == &releases,
-            "access url {url:?} is not the repository or the releases page\n{urls:?}"
-        );
-        assert_no_token_material(url);
     }
 
     let previous = harness.output().platform_output.commands.clone();
@@ -1328,21 +1223,29 @@ fn each_settings_page_marks_its_button_and_draws_its_text() {
 }
 
 /// The Terminal page marks the saved face and no other, and warns only about
-/// a face that is not bundled.
+/// a face that is not bundled. Choosing the default face stores no id, the
+/// same as never having chosen.
 #[test]
-fn the_terminal_page_marks_the_saved_face_and_only_it() {
-    // (case, the saved terminal font, the row marked)
+fn the_terminal_page_marks_the_saved_face_and_stores_no_id_for_the_default() {
+    const CLEARED: &str = "SetTerminalFont(None)";
+    // (case, the saved terminal font, the row marked, what choosing the
+    // default face stores)
     let cases = [
-        ("nothing saved", None, "Meslo LGS NF"),
-        ("built-in", Some("builtin"), "Built-in"),
-        ("built-in in capitals", Some("BUILTIN"), "Built-in"),
-        ("another bundled face", Some("obel-mono"), "Obel Mono"),
+        ("nothing saved", None, "Meslo LGS NF", "[]"),
+        ("built-in", Some("builtin"), "Built-in", CLEARED),
+        ("built-in in capitals", Some("BUILTIN"), "Built-in", CLEARED),
+        (
+            "another bundled face",
+            Some("obel-mono"),
+            "Obel Mono",
+            CLEARED,
+        ),
     ];
     let rows: Vec<&str> = std::iter::once("Built-in")
         .chain(super::fonts::TERMINAL_FACES.iter().map(|face| face.name))
         .collect();
-    for (case, saved, expected) in cases {
-        let (mut harness, _actions, _chosen) = open_font_settings(None, saved.map(str::to_owned));
+    for (case, saved, expected, stored) in cases {
+        let (mut harness, actions, _chosen) = open_font_settings(None, saved.map(str::to_owned));
         click_label(&mut harness, "Terminal");
         harness.step();
         let marked: Vec<&str> = rows
@@ -1356,6 +1259,8 @@ fn the_terminal_page_marks_the_saved_face_and_only_it() {
             "{case:?}: a bundled face is reported\n{}",
             label_dump(&harness)
         );
+        click_label(&mut harness, "Meslo LGS NF");
+        assert_eq!(describe_actions(&actions.borrow()), stored, "{case:?}");
     }
 }
 

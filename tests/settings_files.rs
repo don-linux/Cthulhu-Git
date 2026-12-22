@@ -354,54 +354,55 @@ fn a_read_only_folder_is_a_write_error() {
 
 #[test]
 fn concurrent_saves_never_publish_torn_json() {
-    // One 50-save burst often ends on a clean rename, which hides an earlier
-    // torn publish. Repeat the burst so a shared temp file cannot slip through.
-    const BURSTS: usize = 16;
+    const WRITERS: usize = 2;
+    const SAVES: usize = 1000;
     let dir = temp_dir();
     let path = settings_path(&dir);
     let mut seed = Settings::default();
     seed.remember_repository(Path::new("/seed"));
     seed.save_to(&path).expect("seed");
 
-    // One writer saves big documents and the other small ones, so a temp
-    // file shared between them would publish a mix of both.
-    let writers: [fn(&mut Settings, usize); 2] = [
-        |settings, iteration| {
+    // Big documents and small ones in turn, one of each at a time, so a temp
+    // file shared between the writers would publish a mix of both. A writer
+    // of small ones only would end long before the other.
+    let document = |turn: usize| {
+        let mut settings = Settings::default();
+        if turn.is_multiple_of(2) {
             for slot in 0..MAX_RECENT_REPOSITORIES {
                 settings.remember_repository(&PathBuf::from(format!(
-                    "/thread-a/iteration-{iteration}/slot-{slot}-{}",
-                    "n".repeat(8192)
+                    "/turn-{turn}/slot-{slot}-{}",
+                    "n".repeat(256)
                 )));
             }
-        },
-        |settings, iteration| settings.remember_repository(Path::new(&format!("/b{iteration}"))),
-    ];
-    let start = Barrier::new(writers.len());
+        } else {
+            settings.remember_repository(Path::new(&format!("/turn-{turn}")));
+        }
+        settings
+    };
+    let start = Barrier::new(WRITERS);
     let finished = AtomicUsize::new(0);
     let torn = Mutex::new(None);
     thread::scope(|scope| {
         scope.spawn(|| {
-            loop {
+            while finished.load(Ordering::Acquire) < WRITERS {
                 note_if_torn(&path, &torn);
-                if finished.load(Ordering::Acquire) >= writers.len() {
-                    break;
-                }
             }
             note_if_torn(&path, &torn);
         });
-        for fill in writers {
-            let (path, start, finished, torn) = (&path, &start, &finished, &torn);
+        for writer in 0..WRITERS {
+            let (path, document, start, finished, torn) =
+                (&path, &document, &start, &finished, &torn);
             scope.spawn(move || {
                 let _done = Finish(finished);
                 start.wait();
-                for _burst in 0..BURSTS {
-                    if torn.lock().expect("torn lock").is_some() {
-                        break;
-                    }
-                    for iteration in 0..50 {
-                        let mut settings = Settings::default();
-                        fill(&mut settings, iteration);
-                        let _ = settings.save_to(path);
+                for save in 0..SAVES {
+                    // Two saves on one temp file fail far more often than they
+                    // tear. Windows can also refuse to replace a file the
+                    // reader has open, so there an error says nothing.
+                    if let Err(error) = document(writer + save).save_to(path)
+                        && cfg!(unix)
+                    {
+                        flag_torn(torn, &error.to_string());
                     }
                 }
             });
@@ -410,7 +411,7 @@ fn concurrent_saves_never_publish_torn_json() {
 
     let observed = torn.lock().expect("torn lock").clone();
     if let Some(detail) = observed {
-        panic!("torn settings observed (lost updates are ok; torn JSON is not): {detail}");
+        panic!("two saves met (lost updates are ok; torn JSON and errors are not): {detail}");
     }
     let loaded = Settings::load_from(&path).expect("final settings are valid json");
     assert!(loaded.recent_repositories.len() <= MAX_RECENT_REPOSITORIES);

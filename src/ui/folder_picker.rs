@@ -3,13 +3,13 @@
 //! Desktop Portal on Linux.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
 
 use eframe::egui;
 
+use super::task::Task;
+
 pub struct FolderPicker {
-    receiver: Receiver<Option<PathBuf>>,
+    choice: Task<Option<PathBuf>>,
 }
 
 impl FolderPicker {
@@ -31,27 +31,19 @@ impl FolderPicker {
         ctx: &egui::Context,
         choice: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
     ) -> Self {
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            let picked = pollster::block_on(choice).map(|handle| handle.path().to_path_buf());
-            let _ = sender.send(picked);
-            ctx.request_repaint();
+        let choice = Task::spawn(ctx, move || {
+            pollster::block_on(choice).map(|handle| handle.path().to_path_buf())
         });
-        Self { receiver }
+        Self { choice }
     }
 
     /// `None` while the dialog is open, then `Some(folder)`, or `Some(None)`
-    /// when the user cancelled.
+    /// when the user cancelled or the dialog's worker stopped.
     #[expect(
         clippy::option_option,
         reason = "still choosing, a chosen folder, and a cancelled dialog are three answers"
     )]
     pub fn poll(&self) -> Option<Option<PathBuf>> {
-        match self.receiver.try_recv() {
-            Ok(picked) => Some(picked),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(None),
-        }
+        self.choice.poll().map(|answer| answer.unwrap_or(None))
     }
 }

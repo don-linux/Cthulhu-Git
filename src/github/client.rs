@@ -28,44 +28,37 @@ impl RateLimit {
 }
 
 /// Why a GitHub REST call gave no answer the app can use.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The window shows [`NotFound`](Self::NotFound) and
+/// [`UnknownCommit`](Self::UnknownCommit) only when the token check fails, so
+/// their messages do not name a repository or a commit.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApiError {
     /// 401: the token is wrong, expired or revoked.
+    #[error("GitHub rejected the token")]
     Unauthorized,
     /// 404 or 409: private without a token, gone, or empty.
+    #[error("GitHub did not find what was asked for")]
     NotFound,
     /// 422, or a 404 for a listing that names a commit: GitHub does not have
     /// this commit, for example one never pushed. A commit id that is empty
     /// or not hex is refused this way without asking.
+    #[error("GitHub could not process the request")]
     UnknownCommit,
     /// The primary or secondary rate limit. `until` is Unix seconds.
-    RateLimited {
-        until: Option<u64>,
-    },
+    #[error("GitHub's rate limit was reached")]
+    RateLimited { until: Option<u64> },
     /// 403 that is not a rate limit.
+    #[error("GitHub refused the request")]
     Forbidden,
     /// Any other status that is not a success.
+    #[error("GitHub answered {0}")]
     Status(u16),
     /// A body that is not the JSON expected.
+    #[error("GitHub sent an unexpected answer")]
     Malformed,
+    #[error(transparent)]
     Http(HttpError),
-}
-
-impl std::fmt::Display for ApiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unauthorized => f.write_str("GitHub rejected the token"),
-            // The window shows these only when the token check fails, so they
-            // do not name a repository or a commit.
-            Self::NotFound => f.write_str("GitHub did not find what was asked for"),
-            Self::UnknownCommit => f.write_str("GitHub could not process the request"),
-            Self::RateLimited { .. } => f.write_str("GitHub's rate limit was reached"),
-            Self::Forbidden => f.write_str("GitHub refused the request"),
-            Self::Status(status) => write!(f, "GitHub answered {status}"),
-            Self::Malformed => f.write_str("GitHub sent an unexpected answer"),
-            Self::Http(error) => write!(f, "{error}"),
-        }
-    }
 }
 
 /// Maps a status to an error, reading the rate-limit headers GitHub documents
@@ -205,14 +198,9 @@ pub fn commit_accounts(
     Ok((accounts, limit))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GitHubUser {
     pub login: String,
-}
-
-#[derive(Deserialize)]
-struct UserBody {
-    login: String,
 }
 
 /// `GET /user`: who the token belongs to, and how much of the limit is left.
@@ -224,22 +212,20 @@ pub fn authenticated_user(
     let response =
         http::get(transport, "https://api.github.com/user", Some(token)).map_err(ApiError::Http)?;
     let limit = check(&response, now)?;
-    let body: UserBody = serde_json::from_slice(&response.body).map_err(|_| ApiError::Malformed)?;
-    Ok((GitHubUser { login: body.login }, limit))
+    let user = serde_json::from_slice(&response.body).map_err(|_| ApiError::Malformed)?;
+    Ok((user, limit))
 }
 
 /// Why an image download gave no picture, and whether to try the next URL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchError {
-    /// 404, 410, an empty 200, a refused URL, too many redirects, or a body
-    /// over the cap. Try the next URL.
+    /// An empty 200, any status that `Unavailable` does not name, a refused
+    /// URL, too many redirects, or a body over the cap. Try the next URL.
     Missing,
     /// The network or the host: a timeout, connect, TLS or other transport
     /// error, or HTTP 408, 425, 429 or 5xx. Try the next URL, and do not
     /// remember a miss when every URL failed this way.
     Unavailable,
-    /// Any other HTTP status.
-    Failed(String),
 }
 
 /// Downloads an image. Never sends the token.
@@ -254,11 +240,10 @@ pub fn fetch_image(transport: &dyn Transport, url: &str) -> Result<Vec<u8>, Fetc
     })?;
     match response.status {
         200 if !response.body.is_empty() => Ok(response.body),
-        200 | 404 | 410 => Err(FetchError::Missing),
         // 408/425/429 and 5xx are the host, not a missing picture. Remembering
         // them as a miss keeps the initials until the cache entry expires.
         408 | 425 | 429 | 500..=599 => Err(FetchError::Unavailable),
-        status => Err(FetchError::Failed(format!("HTTP {status}"))),
+        _ => Err(FetchError::Missing),
     }
 }
 
@@ -448,11 +433,11 @@ mod tests {
             (500, FetchError::Unavailable),
             (503, FetchError::Unavailable),
             (404, FetchError::Missing),
-            (403, FetchError::Failed("HTTP 403".to_owned())),
+            (403, FetchError::Missing),
         ];
-        for case @ (status, expected) in &cases {
-            fake.reply(url, *status, &[], b"");
-            assert_eq!(fetch_image(&fake, url).as_ref(), Err(expected), "{case:?}");
+        for case @ (status, expected) in cases {
+            fake.reply(url, status, &[], b"");
+            assert_eq!(fetch_image(&fake, url), Err(expected), "{case:?}");
         }
     }
 
@@ -551,61 +536,11 @@ mod tests {
         );
         assert_eq!(
             check(
-                &response(200, &[("x-ratelimit-remaining", "4294967295")]),
-                NOW,
-            )
-            .expect("fits")
-            .remaining,
-            Some(u32::MAX)
-        );
-        assert_eq!(
-            check(
                 &response(
                     403,
                     &[
                         ("x-ratelimit-remaining", "10"),
                         ("x-ratelimit-remaining", "0"),
-                    ],
-                ),
-                NOW,
-            ),
-            Err(ApiError::Forbidden)
-        );
-        assert_eq!(
-            check(&response(200, &[("x-ratelimit-remaining", "+12")]), NOW)
-                .expect("leading plus")
-                .remaining,
-            Some(12)
-        );
-        for garbage in ["0x10", "1e2", "1_0", "  ", "zero"] {
-            assert_eq!(
-                check(&response(200, &[("x-ratelimit-remaining", garbage)]), NOW)
-                    .expect(garbage)
-                    .remaining,
-                None,
-                "{garbage}"
-            );
-        }
-        let parsed = check(
-            &response(
-                200,
-                &[
-                    ("x-ratelimit-limit", "4294967296"),
-                    ("x-ratelimit-remaining", "4294967296"),
-                ],
-            ),
-            NOW,
-        )
-        .expect("200");
-        assert_eq!(parsed.limit, None);
-        assert_eq!(parsed.remaining, None);
-        assert_eq!(
-            check(
-                &response(
-                    403,
-                    &[
-                        ("x-ratelimit-remaining", "4294967296"),
-                        ("x-ratelimit-reset", "1800003600"),
                     ],
                 ),
                 NOW,

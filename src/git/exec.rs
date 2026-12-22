@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// `--no-optional-locks` needs Git 2.15.
-pub const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
+const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
 
 const VERSION_PREFIX: &str = "git version ";
 
@@ -49,9 +49,13 @@ pub fn env_names_match(left: &str, right: &str) -> bool {
 /// action asks again, so the limit leaves room for a loaded machine.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Bound for every other git invocation, so a stalled filesystem cannot pin
-/// the worker forever. Long enough for a large local history.
+/// Bound for a read, so a stalled filesystem cannot pin the worker forever.
+/// Long enough for a large local history.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bound for a write. Fetch and pull wait for a network, and a switch killed
+/// halfway leaves the work tree half written, so it is longer than a read's.
+const WRITE_TIMEOUT: Duration = Duration::from_mins(3);
 
 /// The logs, `for-each-ref` and `show` output this app reads stay far below
 /// this; only the patch of a huge file can pass it. A larger stdout is
@@ -100,9 +104,9 @@ pub enum GitError {
     NoAnswer(Vec<PathBuf>),
     /// Git is there and does not run: a missing library, or the macOS stub
     /// without the developer tools. Installing Git again may not fix it.
-    #[error("Git at {path} could not be used: {1}", path = display_path(.0))]
+    #[error("Git at {0} could not be used: {1}")]
     Broken(PathBuf, #[source] Box<GitError>),
-    #[error("CTHULHU_GIT is set to {path}, which is not an executable file.", path = display_path(.0))]
+    #[error("CTHULHU_GIT is set to {0}, which is not an executable file.")]
     BadOverride(PathBuf),
     #[error(
         "Git {0} is too old; version {major}.{minor}.{patch} or newer is required.",
@@ -111,28 +115,22 @@ pub enum GitError {
         patch = MIN_GIT_VERSION.2
     )]
     TooOld(GitVersion),
-    #[error("{path} is not a directory.", path = display_path(.0))]
+    #[error("{0} is not a directory.")]
     NotADirectory(PathBuf),
-    #[error("Could not open {path}: {1}", path = display_path(.0))]
+    #[error("Could not open {0}: {1}")]
     UnreadableFolder(PathBuf, #[source] io::Error),
-    #[error("{path} is not inside a Git repository.", path = display_path(.0))]
+    #[error("{0} is not inside a Git repository.")]
     NotARepository(PathBuf),
-    #[error(
-        "{path} cannot be read (permission denied), so Git does not see a repository there.",
-        path = display_path(.0)
-    )]
+    #[error("{0} cannot be read (permission denied), so Git does not see a repository there.")]
     UnreadableGitDir(PathBuf),
-    #[error(
-        "{path} holds Git's own files, not a working folder. Pick the folder that contains .git.",
-        path = display_path(.0)
-    )]
+    #[error("{0} holds Git's own files, not a working folder. Pick the folder that contains .git.")]
     InsideGitDir(PathBuf),
     #[error("{}", format_unsafe(.0))]
     UnsafeRepository(PathBuf),
     #[error("Could not run git: {0}")]
     Spawn(#[source] io::Error),
     #[error("{command} failed (timed out): git exceeded the time limit")]
-    TimedOut { command: String, limit: Duration },
+    TimedOut { command: String },
     #[error("{command} failed (output limit): git output exceeded the limit")]
     OutputLimit { command: String },
     #[error("{command} failed (rejected): {stderr}")]
@@ -143,10 +141,6 @@ pub enum GitError {
         status: ExitStatus,
         stderr: String,
     },
-}
-
-fn display_path(path: &Path) -> String {
-    path.display().to_string()
 }
 
 fn path_list(paths: &[PathBuf]) -> String {
@@ -248,7 +242,7 @@ impl Git {
         self.run_for(cwd, args, COMMAND_TIMEOUT)
     }
 
-    /// Like [`Git::run`], with a caller-chosen limit. Reads keep the default.
+    /// Like [`Git::run`], with a caller-chosen limit.
     pub fn run_for(
         &self,
         cwd: &Path,
@@ -282,12 +276,7 @@ impl Git {
     /// git never checks out a path named `.git`. Git 2.38 and newer refuse it
     /// too, with `safe.bareRepository`. Reads stay without the check, so
     /// opening a bare repository still works.
-    pub fn require_ok_online(
-        &self,
-        cwd: &Path,
-        args: &[&str],
-        timeout: Duration,
-    ) -> Result<GitOutput, GitError> {
+    pub fn require_ok_online(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
         if cwd.join(".git").symlink_metadata().is_err() {
             return Err(rejected(
                 &format!("git {}", args.first().copied().unwrap_or_default()),
@@ -296,7 +285,7 @@ impl Git {
         }
         let mut command = command(&self.path);
         command.args(["-c", "safe.bareRepository=explicit"]);
-        let output = capture_in(command, cwd, args, timeout)?;
+        let output = capture_in(command, cwd, args, WRITE_TIMEOUT)?;
         succeeded(cwd, args, output)
     }
 }
@@ -429,7 +418,7 @@ impl fmt::Display for GitVersion {
 /// repository. Entries already on `path` stay where they are, so a directory
 /// the user put first still wins. Existence is the caller's decision: this
 /// does not touch the filesystem.
-pub fn git_child_path(path: &OsStr, extra_dirs_that_exist: &[PathBuf]) -> OsString {
+fn git_child_path(path: &OsStr, extra_dirs_that_exist: &[PathBuf]) -> OsString {
     let mut dirs: Vec<PathBuf> = std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .collect();
@@ -507,6 +496,14 @@ fn command(program: &Path) -> Command {
     // user set stays, for a read and for a write.
     if let Some(value) = std::env::var_os("GIT_NO_LAZY_FETCH") {
         command.env("GIT_NO_LAZY_FETCH", value);
+    }
+
+    // ssh asks for a passphrase or about a new host on the terminal the app
+    // was started from. Git runs in a group of its own there, so that read
+    // stops ssh until the time limit. With this it asks through SSH_ASKPASS,
+    // or fails at once.
+    if std::env::var_os("SSH_ASKPASS_REQUIRE").is_none() {
+        command.env("SSH_ASKPASS_REQUIRE", "force");
     }
 
     // Finder's PATH is `/usr/bin:/bin:/usr/sbin:/sbin`, which hides Homebrew
@@ -588,13 +585,6 @@ fn output_limit(command_name: &str) -> GitError {
     }
 }
 
-fn timed_out(command_name: &str, limit: Duration) -> GitError {
-    GitError::TimedOut {
-        command: command_name.to_owned(),
-        limit,
-    }
-}
-
 /// `spawn` returns [`io::ErrorKind::NotFound`] when `current_dir` is missing,
 /// the same kind as a missing executable. A missing git binary stays
 /// [`GitError::Spawn`]. A program that exists, aimed at a workdir that is not
@@ -616,13 +606,12 @@ fn classify_spawn_error(command: &Command, error: io::Error, workdir: Option<&Pa
     }
 }
 
-/// How long to let a reader finish after the child has exited or been killed.
-/// A ceiling, not a delay: a reader that already has EOF returns at once.
-/// 200ms was shorter than the time a loaded CI runner can take to schedule
-/// that thread, so a finished `git log` was reported as abandoned. A
-/// grandchild that keeps the pipe open is still dropped inside this budget.
-/// It is spent twice, and that total stays under the 8s the security test
-/// allows for that case.
+/// How long to let a reader finish once git has exited. A ceiling, not a
+/// delay: a reader that already has EOF returns at once. A loaded machine can
+/// take hundreds of milliseconds to schedule that thread, and a finished
+/// `git log` must not be reported as abandoned. A process that keeps both
+/// pipes open costs it four times, twice per pipe: before and after git's
+/// group is stopped.
 const READER_BUDGET: Duration = Duration::from_secs(2);
 
 fn capture(
@@ -645,12 +634,8 @@ fn capture(
         .take()
         .ok_or_else(|| GitError::Spawn(io::Error::other("git stderr was not piped")))?;
     let exceeded = Arc::new(AtomicBool::new(false));
-    let stdout_exceeded = Arc::clone(&exceeded);
-    let stderr_exceeded = Arc::clone(&exceeded);
-    let stdout_thread =
-        thread::spawn(move || read_capped(stdout, MAX_GIT_OUTPUT, &stdout_exceeded));
-    let stderr_thread =
-        thread::spawn(move || read_capped(stderr, MAX_GIT_OUTPUT, &stderr_exceeded));
+    let stdout = read_on_a_thread(stdout, &exceeded);
+    let stderr = read_on_a_thread(stderr, &exceeded);
 
     let started = Instant::now();
     loop {
@@ -662,7 +647,9 @@ fn capture(
             Ok(true) => break,
             Ok(false) if started.elapsed() >= timeout => {
                 stop_group(pid, &mut child);
-                return Err(timed_out(command_name, timeout));
+                return Err(GitError::TimedOut {
+                    command: command_name.to_owned(),
+                });
             }
             Ok(false) => thread::sleep(Duration::from_millis(5)),
             // The pid may no longer be git's. Do not signal it.
@@ -670,7 +657,7 @@ fn capture(
         }
     }
 
-    let (stdout, stderr) = finish_both(stdout_thread, stderr_thread, pid);
+    let (stdout, stderr) = finish_both(&stdout, &stderr, pid);
     // A helper that left git's group, such as ssh's ControlPersist master,
     // may keep stderr open after git has exited. stdout reached its end, so
     // a git that succeeded is taken without the rest of its stderr; a failed
@@ -681,16 +668,19 @@ fn capture(
         exceeded: false,
         error: None,
     });
-    if let Some(error) = stdout.error.or(stderr.error) {
-        // git has exited and is not reaped yet. Stop the group, then reap.
-        let _ = reap_exited(pid, &mut child);
-        return Err(GitError::Spawn(error));
+    let failure = match stdout.error.or(stderr.error) {
+        Some(error) => Some(GitError::Spawn(error)),
+        None => (stdout.exceeded || stderr.exceeded).then(|| output_limit(command_name)),
+    };
+    if let Some(failure) = failure {
+        // git is not reaped yet, so its pid still names its group.
+        super::reap::kill_group(pid);
+        let _ = child.wait();
+        return Err(failure);
     }
-    if stdout.exceeded || stderr.exceeded {
-        let _ = reap_exited(pid, &mut child);
-        return Err(output_limit(command_name));
-    }
-    let status = reap_exited(pid, &mut child)?;
+    // What git left running with both pipes closed is not stopped: a job a
+    // hook put in the background, or the credential cache's daemon.
+    let status = child.wait().map_err(GitError::Spawn)?;
     if stderr_held && !status.success() {
         return Err(GitError::Spawn(abandoned_reader_error()));
     }
@@ -725,71 +715,37 @@ pub(crate) fn has_exited(child: &mut Child) -> io::Result<bool> {
     }
 }
 
-/// git has exited and has not been reaped. Stop what is left in its group,
-/// then reap it. The group's id is git's pid until this wait.
-fn reap_exited(pid: u32, child: &mut Child) -> Result<ExitStatus, GitError> {
-    #[cfg(unix)]
-    {
-        super::reap::kill_group(pid);
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-    }
-    child.wait().map_err(GitError::Spawn)
+fn read_on_a_thread(
+    reader: impl Read + Send + 'static,
+    exceeded: &Arc<AtomicBool>,
+) -> Receiver<CappedRead> {
+    let (tx, rx) = mpsc::channel();
+    let exceeded = Arc::clone(exceeded);
+    thread::spawn(move || {
+        let _ = tx.send(read_capped(reader, MAX_GIT_OUTPUT, &exceeded));
+    });
+    rx
 }
 
 /// Both reads, once git has exited. stderr is `None` when something outside
 /// git's group still holds it; a stdout held that way is an error, because
 /// the output would be cut short.
 fn finish_both(
-    stdout_thread: thread::JoinHandle<CappedRead>,
-    stderr_thread: thread::JoinHandle<CappedRead>,
+    stdout: &Receiver<CappedRead>,
+    stderr: &Receiver<CappedRead>,
     pid: u32,
 ) -> (CappedRead, Option<CappedRead>) {
-    let stdout_pending = pending_reader(stdout_thread);
-    let stderr_pending = pending_reader(stderr_thread);
-    match (
-        recv_reader(&stdout_pending, READER_BUDGET),
-        recv_reader(&stderr_pending, READER_BUDGET),
-    ) {
-        (Some(stdout), Some(stderr)) => (stdout, Some(stderr)),
-        (stdout, stderr) => {
-            // git has exited and is not reaped yet. A grandchild still holds a
-            // pipe. `setsid` may have moved it out of the group; the group
-            // itself is stopped while git's pid still names that group.
-            super::reap::kill_group(pid);
-            let stdout = stdout.unwrap_or_else(|| {
-                recv_reader(&stdout_pending, READER_BUDGET).unwrap_or_else(reader_abandoned)
-            });
-            let stderr = stderr.or_else(|| recv_reader(&stderr_pending, READER_BUDGET));
-            (stdout, stderr)
-        }
+    let finished = |reader: &Receiver<CappedRead>| reader.recv_timeout(READER_BUDGET).ok();
+    let (mut out, mut err) = (finished(stdout), finished(stderr));
+    if out.is_none() || err.is_none() {
+        // git has exited and is not reaped yet. A grandchild still holds a
+        // pipe. `setsid` may have moved it out of the group; the group
+        // itself is stopped while git's pid still names that group.
+        super::reap::kill_group(pid);
+        out = out.or_else(|| finished(stdout));
+        err = err.or_else(|| finished(stderr));
     }
-}
-
-struct PendingRead {
-    rx: mpsc::Receiver<thread::Result<CappedRead>>,
-}
-
-fn pending_reader(handle: thread::JoinHandle<CappedRead>) -> PendingRead {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(handle.join());
-    });
-    PendingRead { rx }
-}
-
-fn recv_reader(pending: &PendingRead, budget: Duration) -> Option<CappedRead> {
-    match pending.rx.recv_timeout(budget) {
-        Ok(Ok(read)) => Some(read),
-        Ok(Err(_)) => Some(CappedRead {
-            bytes: Vec::new(),
-            exceeded: false,
-            error: Some(io::Error::other("git output reader panicked")),
-        }),
-        Err(_) => None,
-    }
+    (out.unwrap_or_else(reader_abandoned), err)
 }
 
 fn reader_abandoned() -> CappedRead {
@@ -1056,36 +1012,35 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn not_a_repository_matches_the_fatal_line_only() {
-        let older = classify_failure(
-            Path::new("/tmp/plain"),
-            &["rev-parse", "--show-toplevel"],
-            status_raw(128),
-            "fatal: Not a git repository (or any of the parent directories): .git",
-        );
-        assert!(matches!(older, GitError::NotARepository(_)), "{older:?}");
-
-        let broken_gitfile = classify_failure(
-            Path::new("/tmp/broken"),
-            &["rev-parse", "--is-bare-repository"],
-            status_raw(128),
-            "fatal: gitfile does not point to a valid repository: /tmp/broken/.git",
-        );
-        assert!(
-            matches!(broken_gitfile, GitError::NotARepository(_)),
-            "{broken_gitfile:?}"
-        );
-
-        let mentioned = classify_failure(
-            Path::new("/tmp/plain"),
-            &["rev-parse"],
-            status_raw(128),
-            "fatal: cannot change to 'not a git repository': No such file or directory",
-        );
-        assert!(
-            matches!(mentioned, GitError::Command { .. }),
-            "{mentioned:?}"
-        );
+    fn not_a_repository_is_read_from_the_fatal_line_only() {
+        let cwd = Path::new("/tmp/plain");
+        for (stderr, not_a_repository) in [
+            (
+                "fatal: not a git repository (or any of the parent directories): .git",
+                true,
+            ),
+            // Git 2.15 writes a capital.
+            (
+                "fatal: Not a git repository (or any of the parent directories): .git",
+                true,
+            ),
+            (
+                "fatal: gitfile does not point to a valid repository: /tmp/plain/.git",
+                true,
+            ),
+            (
+                "fatal: cannot change to 'not a git repository': No such file or directory",
+                false,
+            ),
+        ] {
+            let error = classify_failure(cwd, &["rev-parse"], status_raw(128), stderr);
+            let as_expected = match &error {
+                GitError::NotARepository(path) => not_a_repository && path == cwd,
+                GitError::Command { .. } => !not_a_repository,
+                _ => false,
+            };
+            assert!(as_expected, "{stderr:?}: {error:?}");
+        }
     }
 
     #[test]
@@ -1112,19 +1067,6 @@ pub(super) mod tests {
                 "{old:?}"
             );
         }
-    }
-
-    #[test]
-    fn not_a_repository_is_typed() {
-        let error = classify_failure(
-            Path::new("/tmp/somewhere"),
-            &["rev-parse", "--show-toplevel"],
-            status_raw(128),
-            "fatal: not a git repository (or any of the parent directories): .git",
-        );
-        assert!(
-            matches!(error, GitError::NotARepository(path) if path == Path::new("/tmp/somewhere"))
-        );
     }
 
     /// An apostrophe in the path is escaped in git's suggested command as `'\''`.

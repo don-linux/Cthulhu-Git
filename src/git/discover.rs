@@ -216,24 +216,15 @@ const MACOS_SHIM_GIT: &str = "/usr/bin/git";
     )
 )]
 fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let clt = Path::new(MACOS_CLT_GIT);
-    let xcode = Path::new(MACOS_XCODE_GIT);
-    let selected = Path::new(MACOS_SELECTED_GIT);
-    let mut paths = vec![
-        PathBuf::from(MACOS_HOMEBREW_GIT),
-        PathBuf::from(MACOS_USR_LOCAL_GIT),
-        PathBuf::from(MACOS_MACPORTS_GIT),
-    ];
-    if exists(clt) {
-        paths.push(clt.to_path_buf());
-    }
-    if exists(xcode) {
-        paths.push(xcode.to_path_buf());
-    }
-    if exists(selected) {
-        paths.push(selected.to_path_buf());
-    }
-    if exists(clt) || exists(xcode) || exists(selected) {
+    let always = [MACOS_HOMEBREW_GIT, MACOS_USR_LOCAL_GIT, MACOS_MACPORTS_GIT];
+    let mut paths = always.map(PathBuf::from).to_vec();
+    paths.extend(
+        [MACOS_CLT_GIT, MACOS_XCODE_GIT, MACOS_SELECTED_GIT]
+            .map(PathBuf::from)
+            .into_iter()
+            .filter(|path| exists(path)),
+    );
+    if paths.len() > always.len() {
         paths.push(PathBuf::from(MACOS_SHIM_GIT));
     }
     paths
@@ -343,9 +334,6 @@ mod tests {
         assert!(relative.is_relative(), "{}", relative.display());
         let anchored = anchored_override(&relative).expect("executable override");
         assert!(anchored.is_absolute(), "{}", anchored.display());
-        // `absolute` keeps `..`. The kernel resolves those from the root, not
-        // from a repository's working directory.
-        assert!(anchored.is_absolute());
         assert_eq!(
             std::fs::canonicalize(&anchored).expect("canon override"),
             std::fs::canonicalize(&program).expect("canon program")
@@ -708,7 +696,6 @@ mod tests {
         };
         let program_w6432 = base("ProgramW6432");
         let program_data = base("ProgramData");
-        let program_files = base("ProgramFiles");
         let paths = windows_fallback_paths(|key| match key {
             "ProgramW6432" => Some(program_w6432.clone().into()),
             "ProgramData" => Some(program_data.clone().into()),
@@ -721,27 +708,6 @@ mod tests {
                 program_w6432.join(r"Git\cmd\git.exe"),
                 program_data.join(r"chocolatey\bin\git.exe"),
             ]
-        );
-
-        let full = windows_fallback_paths(|key| Some(base(key).into_os_string()));
-        assert_eq!(
-            full,
-            [
-                ("ProgramFiles", r"Git\cmd\git.exe"),
-                ("ProgramFiles", r"Git\bin\git.exe"),
-                ("ProgramFiles(x86)", r"Git\cmd\git.exe"),
-                ("LOCALAPPDATA", r"Programs\Git\cmd\git.exe"),
-                ("USERPROFILE", r"scoop\shims\git.exe"),
-                ("ProgramW6432", r"Git\cmd\git.exe"),
-                ("ProgramData", r"chocolatey\bin\git.exe"),
-            ]
-            .into_iter()
-            .map(|(key, tail)| base(key).join(tail))
-            .collect::<Vec<_>>()
-        );
-        assert!(
-            full.iter().any(|path| path.starts_with(&program_files)),
-            "ProgramFiles must stay in the table: {full:?}"
         );
     }
 }

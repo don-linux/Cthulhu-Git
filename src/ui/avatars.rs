@@ -16,8 +16,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cthulhu_git::git::Person;
 use cthulhu_git::github::{
-    ApiStatus, AvatarQuery, AvatarResolver, FetchError, HttpError, HttpResponse, MAX_BODY,
-    RepoContext, Token, Transport, UreqTransport, fetch_image, sha256_hex,
+    ApiStatus, AvatarQuery, AvatarResolver, FetchError, GitHubRepo, HttpError, HttpResponse,
+    MAX_BODY, RepoContext, Token, Transport, UreqTransport, fetch_image, sha256_hex,
 };
 use cthulhu_git::settings::write_atomically;
 use eframe::egui::epaint::RectShape;
@@ -30,7 +30,7 @@ use super::theme::Palette;
 
 const WORKERS: usize = 4;
 const IMAGE_TTL: Duration = Duration::from_hours(168);
-/// Short, so a token added later or a new Gravatar shows up within a day.
+/// Short, so a new Gravatar shows up within a day.
 const MISS_TTL: Duration = Duration::from_hours(24);
 /// Decoder limits: avatars are 96 px, nothing legitimate is near these.
 const MAX_SIDE: u32 = 1024;
@@ -44,9 +44,11 @@ enum Entry {
     Pending,
     Ready(TextureHandle),
     Missing,
-    /// No picture, but there was no GitHub repository to ask the API about.
-    /// A lookup that has one asks again.
-    MissingWithoutRepo,
+    /// No picture, but the API could not tell: see [`Loaded::Undecided`].
+    Undecided {
+        repo: Option<GitHubRepo>,
+        commit: bool,
+    },
     /// Nothing yet, but the API may answer later (it was paused or failed).
     Retry(Instant),
 }
@@ -61,7 +63,13 @@ struct Job {
 enum Loaded {
     Image(ColorImage),
     Missing,
-    MissingWithoutRepo,
+    /// No picture, and the API could not tell whether there is one. With what
+    /// the lookup had to ask about: another repository, or the first commit
+    /// this person wrote, asks again.
+    Undecided {
+        repo: Option<GitHubRepo>,
+        commit: bool,
+    },
     RetryAt(Instant),
 }
 
@@ -157,8 +165,12 @@ impl AvatarService {
     pub fn set_token(&mut self, token: Option<Token>) {
         let generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
         *lock(&self.latest) = (generation, token);
-        self.entries
-            .retain(|_, entry| !matches!(entry, Entry::Missing | Entry::Retry(_)));
+        self.entries.retain(|_, entry| {
+            !matches!(
+                entry,
+                Entry::Missing | Entry::Undecided { repo: Some(_), .. } | Entry::Retry(_)
+            )
+        });
         let shared = self.shared.clone();
         let latest = Arc::clone(&self.latest);
         thread::spawn(move || {
@@ -201,14 +213,12 @@ impl AvatarService {
                     ))
                 }
                 // Asked with a token that has since changed: ask again.
-                Loaded::Missing | Loaded::MissingWithoutRepo | Loaded::RetryAt(_)
-                    if done.generation != generation =>
-                {
+                _ if done.generation != generation => {
                     self.entries.remove(&done.key);
                     continue;
                 }
                 Loaded::Missing => Entry::Missing,
-                Loaded::MissingWithoutRepo => Entry::MissingWithoutRepo,
+                Loaded::Undecided { repo, commit } => Entry::Undecided { repo, commit },
                 Loaded::RetryAt(at) => Entry::Retry(at),
             };
             self.entries.insert(done.key, entry);
@@ -241,9 +251,17 @@ impl AvatarService {
         match self.entries.get(&key) {
             Some(Entry::Ready(texture)) => return Some(texture.clone()),
             Some(Entry::Pending | Entry::Missing) => return None,
-            Some(Entry::MissingWithoutRepo) if repo.is_none() => return None,
+            Some(Entry::Undecided {
+                repo: asked,
+                commit,
+            }) if repo.is_none_or(|context| {
+                asked.as_ref() == Some(&context.repo) && (*commit || authored.is_none())
+            }) =>
+            {
+                return None;
+            }
             Some(Entry::Retry(at)) if Instant::now() < *at => return None,
-            Some(Entry::MissingWithoutRepo | Entry::Retry(_)) | None => {}
+            Some(Entry::Undecided { .. } | Entry::Retry(_)) | None => {}
         }
         self.entries.insert(key.clone(), Entry::Pending);
         let job = Job {
@@ -311,7 +329,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
     let cache = shared.cache.as_ref();
-    let seen = |loaded| (loaded, shared.applied.load(Ordering::Acquire));
+    // Read before the cache: a token is applied after the misses on disk are
+    // dropped, so one found here was not written under a newer token.
+    let applied = shared.applied.load(Ordering::Acquire);
+    let seen = |loaded| (loaded, applied);
     // Avatars were turned off while this lookup waited. `RetryAt(now)` ends
     // the pending entry, so turning them back on asks again.
     let stopped = || seen(Loaded::RetryAt(Instant::now()));
@@ -364,7 +385,7 @@ fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
                     return seen(Loaded::Image(image));
                 }
             }
-            Err(FetchError::Missing | FetchError::Failed(_)) => {}
+            Err(FetchError::Missing) => {}
             Err(FetchError::Unavailable) => retryable = true,
         }
     }
@@ -381,10 +402,12 @@ fn load(job: &Job, shared: &Shared) -> (Loaded, u64) {
             .max(Duration::from_secs(1));
         return seen(Loaded::RetryAt(Instant::now() + wait));
     }
-    // Without a repository the API was not asked, so the miss is not final
-    // and stays off the disk.
-    if job.repo.is_none() {
-        return seen(Loaded::MissingWithoutRepo);
+    // Not final, so it stays off the disk.
+    if answer.undecided {
+        return seen(Loaded::Undecided {
+            repo: job.repo.as_ref().map(|context| context.repo.clone()),
+            commit: job.authored.is_some(),
+        });
     }
     // Setting a token clears the misses on disk. One found without it and
     // written after that would hide the person until it expires.
@@ -415,9 +438,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<ColorImage> {
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
     let mut picture = reader.decode().ok()?;
-    if picture.width() == 0 || picture.height() == 0 {
-        return None;
-    }
     if picture.width() != picture.height() || picture.width() > TEXTURE_SIDE {
         let side = picture.width().min(picture.height()).min(TEXTURE_SIDE);
         picture = picture.resize_to_fill(side, side, image::imageops::FilterType::Triangle);
@@ -474,7 +494,7 @@ impl DiskCache {
 
     fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         fs::create_dir_all(&self.dir)?;
-        write_atomically(path, &temporary_cache_path(path), bytes)
+        write_atomically(path, bytes)
     }
 
     fn clear_misses(&self) {
@@ -491,17 +511,6 @@ impl DiskCache {
             }
         }
     }
-}
-
-/// `{name}.img.{pid}.tmp` next to `{name}.img`, and the same for `.miss`.
-/// Including the real extension keeps a picture write from sharing a temp
-/// file with a miss write in the same process.
-fn temporary_cache_path(path: &Path) -> PathBuf {
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("part");
-    path.with_extension(format!("{extension}.{}.tmp", std::process::id()))
 }
 
 fn fresh(path: &std::path::Path, ttl: Duration) -> bool {
@@ -525,36 +534,19 @@ impl Transport for Offline {
 /// Up to two letters: the first of the first and last words of the name, or
 /// the first letter of the address.
 pub fn initials(person: &Person) -> String {
-    let words: Vec<&str> = person
+    let mut letters = person
         .name
         .split_whitespace()
-        .filter(|word| word.chars().next().is_some_and(char::is_alphanumeric))
-        .collect();
-    let mut text: String = match words.as_slice() {
-        [] => String::new(),
-        [only] => first_letter(only).into_iter().collect(),
-        [head, .., tail] => first_letter(head)
-            .into_iter()
-            .chain(first_letter(tail))
-            .collect(),
-    };
-    if text.is_empty() {
-        text = person
-            .email
-            .chars()
-            .find(|c| c.is_alphanumeric())
-            .map(single_upper)
-            .into_iter()
-            .collect();
-    }
-    if text.is_empty() {
-        text.push('?');
-    }
-    text
-}
-
-fn first_letter(word: &str) -> Option<char> {
-    word.chars().next().map(single_upper)
+        .filter_map(|word| word.chars().next())
+        .filter(|letter| letter.is_alphanumeric());
+    let first = letters
+        .next()
+        .or_else(|| person.email.chars().find(|c| c.is_alphanumeric()))
+        .unwrap_or('?');
+    std::iter::once(first)
+        .chain(letters.next_back())
+        .map(single_upper)
+        .collect()
 }
 
 /// The uppercase letter, unless uppercasing makes more than one (`ß` is
@@ -781,8 +773,19 @@ mod tests {
             ("a lookup in flight", Entry::Pending, true),
             (
                 "a miss without a repository",
-                Entry::MissingWithoutRepo,
+                Entry::Undecided {
+                    repo: None,
+                    commit: false,
+                },
                 true,
+            ),
+            (
+                "a miss in a repository the API does not show",
+                Entry::Undecided {
+                    repo: Some(lanterns().repo),
+                    commit: true,
+                },
+                false,
             ),
             ("a miss", Entry::Missing, false),
             ("a wait", Entry::Retry(Instant::now()), false),
@@ -861,6 +864,8 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     enum Reply {
         Picture,
+        /// 200 with [`NO_ACCOUNT`].
+        NoAccount,
         Status(u16),
         TimedOut,
         /// 403 with no requests left, and a reset GitHub puts a minute ago
@@ -911,6 +916,7 @@ mod tests {
             };
             let (status, headers, body) = match reply {
                 Reply::Picture => (200, Vec::new(), png(8, 8)),
+                Reply::NoAccount => (200, Vec::new(), NO_ACCOUNT.to_vec()),
                 Reply::Status(status) => (status, Vec::new(), Vec::new()),
                 Reply::TimedOut => return Err(HttpError::TimedOut),
                 Reply::LimitEnded => {
@@ -941,6 +947,10 @@ mod tests {
         Ask {
             repo: bool,
         },
+        /// The same in another GitHub repository.
+        AskElsewhere,
+        /// The same in the first repository, with this commit as theirs.
+        AskAsAuthor(&'static str),
         /// Turn avatars off while the first request is held, then let it go.
         TurnOff,
         TurnOn,
@@ -959,7 +969,7 @@ mod tests {
     enum End {
         Picture,
         Missing,
-        MissingWithoutRepo,
+        Undecided,
         /// Asked again on the next frame that draws the person.
         RetryNow,
         RetryLater,
@@ -982,6 +992,13 @@ mod tests {
     }
 
     const NOREPLY: &str = "1+ada@users.noreply.github.com";
+
+    /// A listing with one commit by Ada, whose address has no account.
+    const NO_ACCOUNT: &[u8] = br#"[{
+        "sha": "cd",
+        "commit": { "author": { "email": "ada@miskatonic.test" } },
+        "author": null
+    }]"#;
 
     /// One person and every host answers 404, without a hold or a token.
     /// Each row names what it changes; `case`, `steps`, `asked` and `end` always.
@@ -1013,14 +1030,66 @@ mod tests {
             case: "nothing without a repository: not final, and not asked again without one",
             steps: &[Step::Ask { repo: false }, Step::Ask { repo: false }],
             asked: &[Host::Gravatar],
-            end: End::MissingWithoutRepo,
+            end: End::Undecided,
             ..NOTHING_FOUND
         },
         Lookup {
             case: "nothing without a repository, then the API is asked in a GitHub one",
+            api: Reply::NoAccount,
             steps: &[Step::Ask { repo: false }, Step::Ask { repo: true }],
+            asked: &[Host::Gravatar, Host::Api, Host::Gravatar],
+            end: End::Missing,
+            miss_file: true,
+            ..NOTHING_FOUND
+        },
+        Lookup {
+            case: "GitHub links no account to the address: final in every repository",
+            api: Reply::NoAccount,
+            steps: &[Step::Ask { repo: true }, Step::AskElsewhere],
+            asked: &[Host::Api, Host::Gravatar],
+            end: End::Missing,
+            miss_file: true,
+            ..NOTHING_FOUND
+        },
+        Lookup {
+            case: "a repository the API does not show: asked again only in another one",
+            steps: &[
+                Step::Ask { repo: true },
+                Step::Ask { repo: true },
+                Step::AskElsewhere,
+            ],
             // A 404 for the head is an unpushed commit: the default branch is listed next.
-            asked: &[Host::Gravatar, Host::Api, Host::Api, Host::Gravatar],
+            asked: &[
+                Host::Api,
+                Host::Api,
+                Host::Gravatar,
+                Host::Api,
+                Host::Api,
+                Host::Gravatar,
+            ],
+            end: End::Undecided,
+            ..NOTHING_FOUND
+        },
+        Lookup {
+            case: "first seen as a co-author: asked once more with a commit they wrote",
+            people: &["west@arkham.test"],
+            api: Reply::NoAccount,
+            steps: &[
+                Step::Ask { repo: true },
+                Step::AskAsAuthor("ef"),
+                Step::AskAsAuthor("ef"),
+                Step::Ask { repo: true },
+            ],
+            asked: &[Host::Api, Host::Gravatar, Host::Api, Host::Gravatar],
+            end: End::Undecided,
+            ..NOTHING_FOUND
+        },
+        Lookup {
+            case: "first seen as a co-author, then their commit has no account: final",
+            people: &["west@arkham.test"],
+            api: Reply::NoAccount,
+            steps: &[Step::Ask { repo: true }, Step::AskAsAuthor("cd")],
+            asked: &[Host::Api, Host::Gravatar, Host::Gravatar],
             end: End::Missing,
             miss_file: true,
             ..NOTHING_FOUND
@@ -1108,8 +1177,7 @@ mod tests {
             rejected_token: true,
             steps: &[Step::Ask { repo: true }],
             asked: &[Host::ApiWithToken, Host::Api, Host::Gravatar],
-            end: End::Missing,
-            miss_file: true,
+            end: End::Undecided,
             ..NOTHING_FOUND
         },
         Lookup {
@@ -1130,8 +1198,7 @@ mod tests {
                 Host::Api,
                 Host::Gravatar,
             ],
-            end: End::Missing,
-            miss_file: true,
+            end: End::Undecided,
             ..NOTHING_FOUND
         },
         Lookup {
@@ -1170,7 +1237,7 @@ mod tests {
 
     fn lanterns() -> RepoContext {
         RepoContext {
-            repo: cthulhu_git::github::GitHubRepo {
+            repo: GitHubRepo {
                 owner: "miskatonic".to_owned(),
                 name: "lanterns".to_owned(),
             },
@@ -1209,6 +1276,8 @@ mod tests {
     #[test]
     fn a_lookup_ends_with_a_picture_a_miss_or_a_retry() {
         let context = lanterns();
+        let mut elsewhere = lanterns();
+        "whalers".clone_into(&mut elsewhere.repo.name);
         for row in LOOKUPS {
             let case = row.case;
             let (release, hold) = mpsc::channel();
@@ -1241,9 +1310,15 @@ mod tests {
             }
             for step in row.steps {
                 match *step {
-                    Step::Ask { repo } => {
+                    Step::Ask { .. } | Step::AskElsewhere | Step::AskAsAuthor(_) => {
+                        let (repo, authored) = match step {
+                            Step::Ask { repo: false } => (None, None),
+                            Step::AskElsewhere => (Some(&elsewhere), None),
+                            Step::AskAsAuthor(commit) => (Some(&context), Some(*commit)),
+                            _ => (Some(&context), None),
+                        };
                         for someone in &people {
-                            service.texture(&ctx, someone, repo.then_some(&context), None);
+                            service.texture(&ctx, someone, repo, authored);
                         }
                         settle(&mut service, &ctx, &people, held);
                     }
@@ -1296,7 +1371,7 @@ mod tests {
                 let end = match service.entries.get(&someone.email_key()) {
                     Some(Entry::Ready(_)) => End::Picture,
                     Some(Entry::Missing) => End::Missing,
-                    Some(Entry::MissingWithoutRepo) => End::MissingWithoutRepo,
+                    Some(Entry::Undecided { .. }) => End::Undecided,
                     Some(Entry::Retry(at)) if *at > now => End::RetryLater,
                     Some(Entry::Retry(_)) => End::RetryNow,
                     Some(Entry::Pending) | None => panic!("{case:?}: no answer for {someone:?}"),
@@ -1391,7 +1466,7 @@ mod tests {
         };
         let key = "ada@miskatonic.test";
         let image = cache.path(key, "img");
-        let tmp = temporary_cache_path(&image);
+        let tmp = image.with_added_extension(format!("{}.tmp", std::process::id()));
         let target = outside.path().join("precious.txt");
         let original = b"precious-outside-target\n";
         assert!(target.is_absolute());
@@ -1404,10 +1479,6 @@ mod tests {
                 .expect("temp meta")
                 .file_type()
                 .is_symlink()
-        );
-        assert_eq!(
-            tmp.file_name().and_then(|name| name.to_str()),
-            Some(format!("{}.img.{}.tmp", sha256_hex(key), std::process::id()).as_str())
         );
 
         cache.store_image(key, b"image-bytes");
@@ -1453,7 +1524,7 @@ mod tests {
             cache: Some(cache),
             resolver: Arc::new(Mutex::new(AvatarResolver::new(Arc::new(Offline)))),
             status: Arc::default(),
-            generation: Arc::new(AtomicU64::new(5)),
+            generation: Arc::new(AtomicU64::new(6)),
             applied: Arc::new(AtomicU64::new(5)),
         };
         let (loaded, generation) = load(&job, &shared);

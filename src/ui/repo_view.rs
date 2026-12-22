@@ -7,7 +7,7 @@
 //! terminal toggle at the right end.
 
 use cthulhu_git::git::{
-    Branch, CommitFile, CommitStats, Divergence, GraphBranch, Head, Person, Upstream,
+    Branch, CommitDetail, CommitFile, CommitStats, Divergence, GraphBranch, Head, Person, Upstream,
 };
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
@@ -57,7 +57,6 @@ pub fn show(
 ) -> Vec<Action> {
     let palette = theme::current(ui.ctx()).palette;
     let mut actions = Vec::new();
-    repo.diffs.poll(ui.ctx(), &repo.info.root);
     // The toggle buttons and dragging a sidebar edge past its minimum width
     // both flip these; the app saves the change.
     let branches_were_open = state.branches_open;
@@ -90,36 +89,15 @@ pub fn show(
                 ui.separator();
                 let (branch_label, branch_color) = branch_text(&repo.info.head, &palette);
                 let offer = sync_offer(&repo.info.head, &repo.branches);
-                let (fetch_on, pull_on, fetch_hover, pull_hover, branch_on, branch_hover) =
-                    match syncing {
-                        Some(SyncKind::Fetch) => {
-                            (false, false, "Fetching…", "Fetching…", false, "Fetching…")
-                        }
-                        Some(SyncKind::Pull) => {
-                            (false, false, "Pulling…", "Pulling…", false, "Pulling…")
-                        }
-                        Some(SyncKind::Checkout) => (
-                            false,
-                            false,
-                            "Switching…",
-                            "Switching…",
-                            false,
-                            "Switching…",
-                        ),
-                        // The folder being opened replaces this repository when
-                        // it lands, and a command started now would run on.
-                        None if state.busy => {
-                            (false, false, FOLDER_BUSY, FOLDER_BUSY, false, FOLDER_BUSY)
-                        }
-                        None => (
-                            offer.fetch_branch.is_some(),
-                            offer.pull,
-                            offer.fetch_hover,
-                            offer.pull_hover,
-                            true,
-                            "Switch branch",
-                        ),
-                    };
+                // Why the branch menu, fetch and pull all wait.
+                let blocked = match syncing {
+                    Some(SyncKind::Fetch) => Some("Fetching…"),
+                    Some(SyncKind::Pull) => Some("Pulling…"),
+                    Some(SyncKind::Checkout) => Some("Switching…"),
+                    // The folder being opened replaces this repository when
+                    // it lands, and a command started now would run on.
+                    None => state.busy.then_some(FOLDER_BUSY),
+                };
                 // The strip lives in the detail sidebar: hiding that hides it too.
                 let terminal_shown = terminal_open && detail_open;
                 let (terminal_tint, terminal_hover) = if terminal_shown {
@@ -135,43 +113,36 @@ pub fn show(
                         let toggle =
                             icons::icon_button(ui, Icon::Terminal, terminal_tint, terminal_hover);
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let reserve = sync_control_width(ui, "Fetch")
-                                + sync_control_width(ui, "Pull")
+                            let reserve = icons::icon_text_button_width(ui, "Fetch")
+                                + icons::icon_text_button_width(ui, "Pull")
                                 + ui.spacing().item_spacing.x;
                             let max_name = (ui.available_width() - reserve).max(0.0);
                             ui.scope(|ui| {
                                 ui.set_max_width(max_name);
-                                if let Some(name) = branch_menu(
-                                    ui,
-                                    repo,
-                                    branch_label,
-                                    branch_color,
-                                    branch_on,
-                                    branch_hover,
-                                ) {
+                                if let Some(name) =
+                                    branch_menu(ui, repo, branch_label, branch_color, blocked)
+                                {
                                     actions.push(Action::Checkout(name));
                                 }
                             });
                             if sync_labeled(
                                 ui,
+                                &palette,
                                 Icon::CloudDownload,
                                 "Fetch",
-                                fetch_on,
-                                palette.text,
-                                palette.text_muted,
-                                fetch_hover,
+                                blocked.is_none() && offer.fetch_branch.is_some(),
+                                blocked.unwrap_or(offer.fetch_hover),
                             ) && let Some(branch) = offer.fetch_branch.clone()
                             {
                                 actions.push(Action::Fetch(branch));
                             }
                             if sync_labeled(
                                 ui,
+                                &palette,
                                 Icon::ArrowDownToLine,
                                 "Pull",
-                                pull_on,
-                                palette.text,
-                                palette.text_muted,
-                                pull_hover,
+                                blocked.is_none() && offer.pull,
+                                blocked.unwrap_or(offer.pull_hover),
                             ) {
                                 actions.push(Action::Pull);
                             }
@@ -288,7 +259,8 @@ fn detail_column(
         ui.set_min_height(detail_h);
         detail_panel(ui, repo, palette, avatars);
     });
-    let splitter = ui.allocate_response(Vec2::new(ui.available_width(), splitter_h), Sense::drag());
+    // Out of the Tab order: it only follows the pointer.
+    let splitter = ui.allocate_response(Vec2::new(ui.available_width(), splitter_h), Sense::DRAG);
     splitter.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize the terminal")
     });
@@ -433,20 +405,16 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
             if listed.branch.current {
                 name = name.strong();
             }
+            // Out of the Tab order: the checkbox does the same.
             let response = ui
                 .add(
                     Label::new(name)
                         .truncate()
                         .selectable(false)
-                        .sense(Sense::click()),
+                        .sense(Sense::CLICK),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
-            // The branch name beside the checkbox is its accessible name. The
-            // empty label `without_text` sets would be read instead, so clear it.
-            ui.ctx().accesskit_node_builder(checkbox.id, |node| {
-                node.clear_label();
-                node.push_labelled_by(response.id.accesskit_id());
-            });
+            let _ = checkbox.labelled_by(response.id);
             if response.clicked() {
                 listed.checked = !listed.checked;
             }
@@ -472,13 +440,14 @@ fn branch_row(ui: &mut Ui, listed: &mut ListedBranch, lane: Option<usize>, palet
 
 fn branch_metrics(branch: &Branch) -> String {
     let commits = match branch.commit_count {
-        1 => "1 commit".to_owned(),
-        count => format!("{count} commits"),
+        None => String::new(),
+        Some(1) => "1 commit · ".to_owned(),
+        Some(count) => format!("{count} commits · "),
     };
     match &branch.upstream {
-        Upstream::None => format!("{commits} · no upstream"),
-        Upstream::Gone { name, .. } if name.is_empty() => format!("{commits} · upstream gone"),
-        Upstream::Gone { name, .. } => format!("{commits} · {name} · upstream gone"),
+        Upstream::None => format!("{commits}no upstream"),
+        Upstream::Gone { name, .. } if name.is_empty() => format!("{commits}upstream gone"),
+        Upstream::Gone { name, .. } => format!("{commits}{name} · upstream gone"),
         Upstream::Tracking {
             name,
             ahead,
@@ -490,9 +459,9 @@ fn branch_metrics(branch: &Branch) -> String {
                 behind: *behind,
             });
             if name.is_empty() {
-                format!("{commits} · {relation}")
+                format!("{commits}{relation}")
             } else {
-                format!("{commits} · {name} · {relation}")
+                format!("{commits}{name} · {relation}")
             }
         }
     }
@@ -513,19 +482,15 @@ fn detail_panel(
     ui.add(Label::new(RichText::new(title).strong().color(palette.text)).truncate());
     ui.add_space(6.0);
 
-    if selected.is_none() && repo.latest.is_none() {
+    let Some(oid) = shown_oid(selected.as_deref(), repo.latest.as_ref()) else {
         ui.label(RichText::new("No commits yet.").color(palette.text_muted));
         return;
-    }
-    if let Some(oid) = selected
-        .as_deref()
-        .or(repo.latest.as_ref().map(|commit| commit.oid.as_str()))
-    {
-        repo.hover.request(oid);
-    }
+    };
+    repo.hover.request(oid);
 
+    // Each commit scrolls on its own, so another one starts at its top.
     let open_changes = ScrollArea::vertical()
-        .id_salt(repo.view_id.with("detail"))
+        .id_salt(repo.view_id.with(("detail", oid)))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let open = commit_body(repo, selected.as_deref()).is_some_and(|body| {
@@ -536,9 +501,6 @@ fn detail_panel(
         })
         .inner;
     if open_changes
-        && let Some(oid) = selected
-            .as_deref()
-            .or(repo.latest.as_ref().map(|commit| commit.oid.as_str()))
         && let Some(CachedCommit::Ready(hover)) = repo.hover.cached(oid)
         && !hover.files.is_empty()
     {
@@ -546,34 +508,39 @@ fn detail_panel(
     }
 }
 
+/// The commit the sidebar shows: the one chosen from its hash or message, or
+/// else the latest one.
+fn shown_oid<'a>(selected: Option<&'a str>, latest: Option<&'a CommitDetail>) -> Option<&'a str> {
+    selected.or(latest.map(|commit| commit.oid.as_str()))
+}
+
 /// Drops the diff modal when the sidebar moves to a different commit.
 fn close_changes_for_other_commit(ctx: &egui::Context, repo: &mut OpenedRepo) {
-    let shown = history::selected_commit(ctx, repo.view_id)
-        .or_else(|| repo.latest.as_ref().map(|commit| commit.oid.clone()));
+    let selected = history::selected_commit(ctx, repo.view_id);
+    let shown = shown_oid(selected.as_deref(), repo.latest.as_ref());
     if repo
         .changes
         .as_ref()
-        .is_some_and(|changes| Some(changes.oid.as_str()) != shown.as_deref())
+        .is_some_and(|changes| Some(changes.oid.as_str()) != shown)
     {
         repo.changes = None;
     }
 }
 
-/// What the sidebar shows: the commit chosen from its hash or message, or
-/// else the latest one.
+/// What the sidebar shows of the commit [`shown_oid`] names.
 ///
 /// The latest commit's date and message are already known; the hover read
 /// adds the relative time, the tags, the short stat and the files for View
 /// changes, or says why it failed. A chosen commit paints from its row
 /// immediately, and its date stays on "Loading…" until `git show` returns.
 fn commit_body<'a>(repo: &'a OpenedRepo, selected: Option<&'a str>) -> Option<CommitBody<'a>> {
+    let oid = shown_oid(selected, repo.latest.as_ref())?;
     let latest = repo.latest.as_ref().filter(|_| selected.is_none());
-    let oid = selected.or(latest.map(|commit| commit.oid.as_str()))?;
     let row = repo.graph.rows.iter().find(|row| row.oid == oid);
     let (ready, failed) = match repo.hover.cached(oid) {
         Some(CachedCommit::Ready(hover)) => (Some(hover), None),
         Some(CachedCommit::Failed(message)) => (None, Some(message)),
-        Some(CachedCommit::Pending) | None => (None, None),
+        None => (None, None),
     };
     let (author, co_authors, message, date, notice) = if let Some(commit) = latest {
         let date = DetailDate::Known {
@@ -689,15 +656,7 @@ fn paint_commit(
     ui.add_space(2.0);
     match body.date {
         DetailDate::Known { absolute, unix } => {
-            let text = match unix {
-                Some(unix) => {
-                    format!(
-                        "{} · {absolute}",
-                        hover::relative_time(super::now_unix().cast_signed(), unix)
-                    )
-                }
-                None => absolute.to_owned(),
-            };
+            let text = hover::date_text(unix, absolute);
             sidebar_text(ui, RichText::new(text).color(palette.text));
         }
         DetailDate::Pending => {
@@ -766,13 +725,14 @@ fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, github: Option<&GitHubR
     ui.add_space(10.0);
 }
 
-/// GitHub mark beside the commit link. The mark opens the same page.
+/// GitHub mark beside the commit link. The mark opens the same page, and stays
+/// out of the Tab order.
 fn open_on_github(ui: &mut Ui, palette: &Palette, url: &str) {
     ui.horizontal(|ui| {
         let gap = ui.spacing().icon_spacing;
         ui.spacing_mut().item_spacing.x = gap;
         let mark = ui
-            .add(icons::tinted(ui, Icon::GitHub, palette.accent).sense(Sense::click()))
+            .add(icons::tinted(ui, Icon::GitHub, palette.accent).sense(Sense::CLICK))
             .on_hover_cursor(CursorIcon::PointingHand);
         mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "GitHub"));
         ui.hyperlink_to("Open on GitHub", url);
@@ -905,35 +865,35 @@ fn sync_offer(head: &Head, branches: &[ListedBranch]) -> SyncOffer {
     }
 }
 
-/// Width of an icon-and-word control, so the branch name stops before it.
-fn sync_control_width(ui: &Ui, text: &str) -> f32 {
-    icons::icon_text_button_width(ui, text)
-}
-
 /// Icon and word, one click. Dimmed, and not clickable, when the action cannot run.
 fn sync_labeled(
     ui: &mut Ui,
+    palette: &Palette,
     icon: Icon,
     word: &str,
     enabled: bool,
-    tint: Color32,
-    muted: Color32,
     hover: &str,
 ) -> bool {
-    let color = if enabled { tint } else { muted };
+    let color = if enabled {
+        palette.text
+    } else {
+        palette.text_muted
+    };
     icons::icon_text_button(ui, icon, word, color, hover, enabled).clicked()
 }
 
 /// Icon and branch name. Click opens the local branches; choosing another one
 /// checks it out. The current row is marked and does not emit a checkout.
+/// `blocked` says why the menu does not open, while a sync runs or a folder
+/// opens.
 fn branch_menu(
     ui: &mut Ui,
     repo: &OpenedRepo,
     label: RichText,
     color: Color32,
-    enabled: bool,
-    hover: &str,
+    blocked: Option<&str>,
 ) -> Option<String> {
+    let enabled = blocked.is_none();
     let button = Button::image_and_text(icons::tinted(ui, Icon::GitBranch, color), label)
         .frame_when_inactive(false)
         .truncate();
@@ -943,8 +903,7 @@ fn branch_menu(
     } else {
         (ui.add_enabled(false, button), None)
     };
-    // While a sync runs or a folder opens the menu is disabled, and only the
-    // disabled hover says why.
+    let hover = blocked.unwrap_or("Switch branch");
     let response = response.on_hover_text(hover).on_disabled_hover_text(hover);
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand);
@@ -968,9 +927,13 @@ fn pick_branch(ui: &mut Ui, repo: &OpenedRepo) -> Option<String> {
         .show(ui, |ui| {
             for listed in &repo.branches {
                 let current = listed.branch.current;
-                if ui.selectable_label(current, &listed.branch.name).clicked() && !current {
+                if ui.selectable_label(current, &listed.branch.name).clicked() {
+                    // egui closes the menu for a click of the pointer, not for
+                    // one from the keyboard.
                     ui.close();
-                    chosen = Some(listed.branch.name.clone());
+                    if !current {
+                        chosen = Some(listed.branch.name.clone());
+                    }
                 }
             }
             widgets::reveal_focus(ui);
@@ -997,7 +960,7 @@ mod tests {
             name: "main".to_owned(),
             oid: None,
             committer_time: None,
-            commit_count: count,
+            commit_count: Some(count),
             upstream,
             current: true,
         }
@@ -1009,6 +972,11 @@ mod tests {
             branch_metrics(&branch(0, Upstream::None)),
             "0 commits · no upstream"
         );
+        let uncounted = Branch {
+            commit_count: None,
+            ..branch(0, Upstream::None)
+        };
+        assert_eq!(branch_metrics(&uncounted), "no upstream");
         assert_eq!(
             branch_metrics(&branch(1, Upstream::None)),
             "1 commit · no upstream"

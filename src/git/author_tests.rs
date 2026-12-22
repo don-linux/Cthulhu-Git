@@ -18,7 +18,6 @@ const COAUTHOR_KEY: &str = "co-authored-by:";
 
 fn proptest_config() -> ProptestConfig {
     ProptestConfig {
-        cases: 64,
         failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
         ..ProptestConfig::default()
     }
@@ -612,20 +611,20 @@ proptest! {
         }
 
         let parsed = parse_graph_log(&stdout).expect("generated records parse");
-        assert_eq!(parsed.len(), commits.len());
+        prop_assert_eq!(parsed.len(), commits.len());
         for ((commit, trailer_text), parsed_commit) in commits.iter().zip(rendered).zip(parsed) {
             let (expected_author, expected_coauthors) = fold_spec(
                 &Person::new(commit.name.clone(), commit.email.clone()),
                 reference_co_authors(&trailer_text),
             );
-            assert_eq!(parsed_commit.oid, commit.oid);
-            assert_eq!(parsed_commit.parents, commit.parents);
-            assert_eq!(parsed_commit.summary, commit.subject);
-            assert_eq!(parsed_commit.author.name, commit.name);
-            assert_eq!(parsed_commit.author.email, commit.email);
-            assert_eq!(parsed_commit.author.aliases, expected_author.aliases);
-            assert_eq!(parsed_commit.co_authors, expected_coauthors);
-            assert!(
+            prop_assert_eq!(&parsed_commit.oid, &commit.oid);
+            prop_assert_eq!(&parsed_commit.parents, &commit.parents);
+            prop_assert_eq!(&parsed_commit.summary, &commit.subject);
+            prop_assert_eq!(&parsed_commit.author.name, &commit.name);
+            prop_assert_eq!(&parsed_commit.author.email, &commit.email);
+            prop_assert_eq!(&parsed_commit.author.aliases, &expected_author.aliases);
+            prop_assert_eq!(&parsed_commit.co_authors, &expected_coauthors);
+            prop_assert!(
                 parsed_commit
                     .co_authors
                     .iter()
@@ -647,7 +646,7 @@ proptest! {
     ) {
         let nl = if crlf { "\r\n" } else { "\n" };
         let text = lines.join(nl);
-        assert_eq!(parse_co_authors(&text), reference_co_authors(&text));
+        prop_assert_eq!(parse_co_authors(&text), reference_co_authors(&text));
     }
 
     #[test]
@@ -674,38 +673,38 @@ proptest! {
             .collect();
         let mut folded = author.clone();
         let kept = fold_as_recorded(&mut folded, co_authors.clone());
-        assert_eq!(folded.name, author.name);
-        assert_eq!(folded.email, author.email);
+        prop_assert_eq!(&folded.name, &author.name);
+        prop_assert_eq!(&folded.email, &author.email);
         let author_key = norm_email(&author.email);
         let author_name = author.name.trim().to_lowercase();
         if author_name.is_empty() {
-            assert_eq!(folded.aliases, Vec::<String>::new());
+            prop_assert_eq!(&folded.aliases, &Vec::<String>::new());
         }
         for person in &kept {
-            assert_ne!(person.email_key(), author_key);
+            prop_assert_ne!(&person.email_key(), &author_key);
         }
         for alias in &folded.aliases {
             let key = norm_email(alias);
-            assert_ne!(key, author_key);
-            assert!(co_authors.iter().any(|person| {
-                norm_email(&person.email) == key
-                    && person.name.trim().to_lowercase() == author_name
-            }));
+            prop_assert_ne!(&key, &author_key);
+            let mut same_name = co_authors
+                .iter()
+                .filter(|person| person.name.trim().to_lowercase() == author_name);
+            prop_assert!(same_name.any(|person| norm_email(&person.email) == key));
         }
         for person in &co_authors {
             let key = norm_email(&person.email);
             if key == author_key {
-                assert!(kept.iter().all(|kept| kept.email_key() != key));
-                assert!(folded.aliases.iter().all(|alias| norm_email(alias) != key));
+                prop_assert!(kept.iter().all(|kept| kept.email_key() != key));
+                prop_assert!(folded.aliases.iter().all(|alias| norm_email(alias) != key));
                 continue;
             }
             let same_name =
                 !author_name.is_empty() && person.name.trim().to_lowercase() == author_name;
             if same_name {
-                assert!(kept.iter().all(|kept| kept.email_key() != key));
-                assert!(folded.aliases.iter().any(|alias| norm_email(alias) == key));
+                prop_assert!(kept.iter().all(|kept| kept.email_key() != key));
+                prop_assert!(folded.aliases.iter().any(|alias| norm_email(alias) == key));
             } else {
-                assert!(kept.iter().any(|kept| kept.name == person.name && kept.email == person.email));
+                prop_assert!(kept.iter().any(|kept| kept.name == person.name && kept.email == person.email));
             }
         }
     }
@@ -713,11 +712,11 @@ proptest! {
     #[test]
     fn parse_remote_config_never_panics(bytes in arb_bytes()) {
         for remote in parse_remote_config(&bytes) {
-            assert_ne!(remote.name, "");
-            assert_ne!(remote.url, "");
-            assert_eq!(remote.url.trim(), remote.url);
-            assert!(!remote.name.contains('\n'));
-            assert!(!remote.name.contains('\0'));
+            prop_assert!(!remote.name.is_empty());
+            prop_assert!(!remote.url.is_empty());
+            prop_assert_eq!(remote.url.trim(), &remote.url);
+            prop_assert!(!remote.name.contains('\n'));
+            prop_assert!(!remote.name.contains('\0'));
         }
     }
 
@@ -740,6 +739,6 @@ proptest! {
             }
         }
         stdout.extend(remote_entry("remote.origin.url", ""));
-        assert_eq!(parse_remote_config(&stdout), expected);
+        prop_assert_eq!(parse_remote_config(&stdout), expected);
     }
 }

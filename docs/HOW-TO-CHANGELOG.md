@@ -173,5 +173,5 @@ supported, move the runner in
 glibc line in the notes.
 
 The icon in every package is rendered from
-[`assets/icon.svg`](../assets/icon.svg) during the build; see the README's
-"Icon" section.
+[`assets/icon.svg`](../assets/icon.svg) during the build; see
+[`ICONS.md`](ICONS.md#application-icon).

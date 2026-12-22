@@ -15,6 +15,7 @@ app makes HTTPS requests for author avatars, only while Settings → History →
 | Avatar of `id+login@users.noreply.github.com`, or of `cursoragent@cursor.com` | `avatars.githubusercontent.com` | The id in the address, or Cursor Agent's known id |
 | Avatar of an older `login@users.noreply.github.com` | `github.com` (`/{login}.png`), then its redirect | The login |
 | Commit authors, for a repository on GitHub (`upstream`, then `origin`, then the first GitHub remote) | `api.github.com` | Owner, repository and a commit hash; the token, if one is set |
+| The picture the API names for a commit's author | `avatars.githubusercontent.com` | The account id in the URL the API gave |
 | Avatar of every address, after the above | `gravatar.com` | The SHA-256 of the trimmed, lowercased address, never the address |
 | Who a token belongs to, after a Save that stores it in the keychain, or Verify, on Settings → GitHub Auth (whatever the avatar switch says) | `api.github.com` (`/user`) | The token |
 
@@ -30,7 +31,8 @@ answers up to 100 commits, and pictures are cached for a week, so the limit
 is rarely reached. At the limit the app waits until `x-ratelimit-reset` (a
 minute for a secondary limit without `retry-after`, ten minutes when no time
 is given, never more than a day) and draws initials; that wait is not
-remembered as "no avatar".
+remembered as "no avatar". Neither is the two-minute one after a request to
+the API that timed out or could not connect.
 
 ## GitHub Auth (optional)
 

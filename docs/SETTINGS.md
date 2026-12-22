@@ -38,7 +38,7 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/settings.rs` | `Settings::default_path` | Per-OS location (via `directories::ProjectDirs`) |
 | `src/settings.rs` | `Settings::load_from` | Read + parse; dedupes and caps recents |
 | `src/settings.rs` | `Settings::save_to` | Atomic write, one save at a time per process |
-| `src/settings.rs` | `write_atomically` | The temp-file-and-rename write, shared with the avatar cache: a planted temp symlink is removed, the temp file is created with `create_new` and synced before the rename |
+| `src/settings.rs` | `write_atomically` | The temp-file-and-rename write (`{name}.{pid}.tmp`), shared with the avatar cache: a planted temp symlink is removed, the temp file is created with `create_new` and synced before the rename |
 | `src/settings.rs` | `remember_repository`, `forget_last_repository`, `forget_recent` | Last and recent repositories. `forget_recent` is the × on a Home card; it also stops reopening that repository on launch |
 | `src/settings.rs` | `set_ui_font` | Stores the sanitized interface face id (trimmed, hidden characters stripped, at most 128 bytes); a blank name or one with an interior newline clears it |
 | `src/settings.rs` | `set_terminal_font` | The same for the terminal face id |
@@ -58,7 +58,7 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/ui/mod.rs` | `Action::SetHistoryColumns` | Stores `history_columns` (normalized) and saves, only when it changed |
 | `src/ui/mod.rs` | `Action::SetAuthorAvatars` | Stores `author_avatars`, switches the avatar service, saves |
 | `src/ui/github_auth.rs` | `GitHubAuth`, `Change::InKeychain` | Reads, saves and removes the GitHub token in the system keychain on a worker thread; reports `InKeychain` so the app stores `github_token_in_keyring`. A failed save leaves the flag alone, so a token saved earlier is still read next launch |
-| `src/ui/mod.rs` | `CthulhuApp::poll_github` | Applies `InKeychain` (saves only when the flag changes) and hands the token to the avatar service |
+| `src/ui/mod.rs` | `CthulhuApp::poll_github` | Applies `InKeychain`, saving even when this window's copy already agrees, since another window may have changed the file, and hands the token to the avatar service |
 | `src/github/token.rs` | `Keychain::load`, `Keychain::save`, `Keychain::delete`, `SystemKeychain` | The keychain entry, on one worker thread. A stored value that is not a token is an error, not "nothing stored" |
 | `src/settings.rs` | `lenient_columns`, `lenient_per_mille` | Per-field validation of `history_columns`; `180.0` reads as 180 |
 | `src/ui/settings.rs` | `history_page`, `github_page` | The History and GitHub Auth pages |
@@ -119,10 +119,11 @@ closed resets the zoom and the layout, and leaves `settings.json` alone.
 | `author_avatars` | Download author pictures from GitHub and Gravatar (Settings → History). Off draws initials and sends nothing | `true` |
 | `github_token_in_keyring` | A GitHub token was saved in the system keychain (Settings → GitHub Auth), so it is read at startup. The token itself is never written to this file. `false` means the keychain is never asked, so a user without a token never sees a keychain prompt | `false` |
 
-A font field that is not a string counts as `null`, and
-`recent_repositories: null` as `[]`. Any other field of the wrong type makes
-the file invalid: the app runs on the defaults, says so, and does not write
-the file that session. Font ids are matched without regard to case.
+A font field that is not a string counts as `null`,
+`recent_repositories: null` as `[]`, and `history_columns` falls back as the
+table says. Any other field of the wrong type makes the file invalid: the app
+runs on the defaults, says so, and does not write the file that session. Font
+ids are matched without regard to case.
 
 Only repository roots are stored, never subfolders. Paths that are not valid
 Unicode are not stored (JSON strings are UTF-8).
@@ -144,9 +145,10 @@ address: `.img` for a picture (kept 7 days) and `.miss` when none was found
 (kept 1 day, and cleared when the token changes). Only PNG and JPEG are kept
 as `.img`; any other format, GIF included, is a `.miss` and the row shows
 initials. A wait for GitHub's rate limit, a server error or a dropped
-connection is never written as a `.miss`, and neither is a miss found outside
-a GitHub repository, where the API was not asked: opening a GitHub repository
-asks again.
+connection is never written as a `.miss`, and neither is a miss the API could
+not settle: outside a GitHub repository, in one it does not show (a private
+one without a token), or for someone with no pushed commit to ask about.
+Those are asked again in another repository, or once there is such a commit.
 Deleting the folder is safe.
 
 ## Add a setting

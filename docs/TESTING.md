@@ -12,14 +12,19 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `tests/repo.rs` | `inspect`, history, fetch, pull and switch against real temporary repositories. |
 | `tests/repo_states.rs` | Unusual repository states: worktrees, submodules, bare, shallow, SHA-256, broken `HEAD` or gitfile, odd names and subjects; and switching: a dirty file, an edit carried over, a branch open in another worktree, a name that starts with a dash, git older than 2.23. |
 | `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer; and a git whose stderr a process outside its group still holds: its output is used if it succeeded. The Windows search (`git.exe` and the Git for Windows fallbacks) is also simulated on Linux. |
-| `tests/git_child.rs` | The argv and environment of a git child, the error when it cannot start, the kill when it does not end. |
+| `tests/git_child.rs` | The environment of a git child, the error when it cannot start, the kill when it does not end, and the background job that outlives it when it does. Its argv is checked in `tests/git_security.rs`. |
 | `tests/settings_files.rs`, `src/settings.rs` | Loading and saving settings: hostile contents, symlinks, read-only folders, concurrent saves. |
-| `src/git/proptest_tests.rs`, `src/git/author_tests.rs` | Parsers that never panic: git versions, short OIDs, failure classification, the graph log and its co-author trailers. |
+| `src/git/proptest_tests.rs`, `src/git/author_tests.rs` | Parsers that never panic: git versions, failure classification, the graph log and its co-author trailers. |
 | `src/github/http.rs`, `src/github/token.rs` | The host allowlist and redirects, size caps, the keychain worker and `gh` import, and where the token may go. |
 | `src/ui/network_tests.rs` | Avatar images, issue links and relative times, the Settings pages (GitHub Auth with `memory_keychain()`, the bundled faces, History, About) and the author card, with no network and no real keychain. The avatar JSON, headers and rate limits are tested in `src/github/client.rs` and `src/github/resolver.rs`. |
+| `src/ui/state_tests.rs`, `src/ui/task.rs` | The window's state without its screens, with the workers' answers planted: saves that fail or meet another window's, the banner, the result of a sync or a history load, the folder dialog, when Home reads its cards; and a worker that panics. |
 | `src/ui/app_tests.rs`, `src/ui/app_tests/workers.rs` | The window's state machine: opening, failing, Home, settings that cannot be read, the history worker. `app_tests.rs` runs on every OS, each case with a settings file of its own; `workers.rs` is Unix only, because its fake git is a shell script. |
 | `src/ui/repo_view_tests.rs`, `src/ui/history_tests.rs` | The repository view and the history table: columns, long text, keyboard, scrolling. |
-| `src/ui/terminal.rs` | The terminal: keys, mouse, colors, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
+| `src/ui/home.rs`, `src/ui/settings.rs` | Home: its cards, its brand column and its banners. Settings: the folder button, the account and rate limit lines, a saved font that is not bundled, the shell preview. |
+| `src/ui/widgets.rs` | What the screens share: Tab on every screen and the focus outline, the "copied" notice, the centered column. |
+| `src/ui/hover.rs`, `src/ui/changes.rs` | The commit card: relative times, issue and mail links, and the cache of git reads. The changes window: its file list and the diff beside it. |
+| `src/ui/github_auth.rs` | The GitHub token's states: typed, taken from the environment, saved, verified, removed, and a keychain or a settings file that fails. |
+| `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
 
 ## What only a person can check
 

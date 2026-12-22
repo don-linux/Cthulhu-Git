@@ -13,6 +13,7 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 
+use super::hover;
 use super::icons::{self, Icon};
 use super::theme;
 use super::widgets;
@@ -189,7 +190,9 @@ fn brand_block(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>) 
         ui.add_space(6.0);
         status_line(ui, state);
     });
-    for message in [state.settings_unread, state.no_git, state.error]
+    // A repository that did not open because git cannot run says the same.
+    let error = state.error.filter(|error| state.no_git != Some(*error));
+    for message in [state.settings_unread, state.no_git, error]
         .into_iter()
         .flatten()
     {
@@ -280,6 +283,7 @@ fn recent_card(ui: &mut Ui, path: &Path, facts: &Facts<'_>, enabled: bool) -> Op
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, path_text.clone()));
     let hovered = enabled && ui.rect_contains_pointer(rect);
     paint_card(ui, rect, hovered, enabled, &palette);
+    widgets::focus_ring(ui, &response);
     let inner = card_inner(rect);
     let mut body = ui.new_child(
         UiBuilder::new()
@@ -410,7 +414,8 @@ fn card_body(ui: &mut Ui, path: &Path, facts: &Facts<'_>, hovered: bool) {
                 } else {
                     card_line(ui, RichText::new(&line.subject).color(palette.text));
                 }
-                card_line(ui, muted_small(&line.when, palette.text_muted));
+                let when = hover::date_text(None, &line.when);
+                card_line(ui, muted_small(&when, palette.text_muted));
             } else {
                 card_line(ui, RichText::new(" "));
                 card_line(ui, muted_small(" ", palette.text_muted));

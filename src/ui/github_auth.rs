@@ -42,10 +42,9 @@ pub enum Notice {
 
 enum Outcome {
     Loaded(Result<Option<Token>, TokenError>),
-    Saved(Token, Result<(), TokenError>),
-    /// Kept for this session. The settings cannot be written, so the flag
-    /// that would send the next launch to the keychain is lost.
-    Kept(Token),
+    /// `None` when the keychain was not asked: the settings cannot be written,
+    /// so the flag that would send the next launch there is lost.
+    Saved(Token, Option<Result<(), TokenError>>),
     /// `None` when the keychain was not asked.
     Removed(Option<Result<(), TokenError>>),
     Verified(Result<(GitHubUser, RateLimit), ApiError>),
@@ -139,6 +138,7 @@ impl GitHubAuth {
     /// Reads the token saved by an earlier session.
     pub fn load(&mut self, ctx: &Context) {
         self.stored = Stored::Unread;
+        self.notice = None;
         let keychain = Arc::clone(&self.keychain);
         self.run(ctx, move || Outcome::Loaded(keychain.load()));
     }
@@ -156,13 +156,9 @@ impl GitHubAuth {
             return;
         };
         self.forget_draft(ctx);
-        if !persist {
-            self.run(ctx, move || Outcome::Kept(token));
-            return;
-        }
         let keychain = Arc::clone(&self.keychain);
         self.run(ctx, move || {
-            let result = keychain.save(&token);
+            let result = persist.then(|| keychain.save(&token));
             Outcome::Saved(token, result)
         });
     }
@@ -192,8 +188,13 @@ impl GitHubAuth {
         }
     }
 
+    /// Without the token in hand, asks the keychain for it again: its prompt
+    /// may have been dismissed.
     pub fn verify(&mut self, ctx: &Context) {
         let Some(token) = self.token.clone() else {
+            if self.stored == Stored::Unread {
+                self.load(ctx);
+            }
             return;
         };
         self.notice = Some(Notice::Info("Checking the token with GitHub…".to_owned()));
@@ -276,7 +277,7 @@ impl GitHubAuth {
                 self.rate = None;
                 changes.push(Change::Token(Some(token)));
                 match result {
-                    Ok(()) => {
+                    Some(Ok(())) => {
                         self.stored = Stored::Keychain;
                         changes.push(Change::InKeychain(true));
                         self.verify(ctx);
@@ -285,25 +286,21 @@ impl GitHubAuth {
                     // still be in the keychain for the next launch. This one
                     // is not, even after a timeout: the keychain worker puts
                     // the previous value back if the write lands late.
-                    Err(error) => {
+                    Some(Err(error)) => {
                         self.stored = self.for_this_session();
                         self.notice = Some(Notice::Error(format!(
                             "{error} The token is used until Cthulhu Git closes, and is not saved."
                         )));
                     }
+                    None => {
+                        self.stored = self.for_this_session();
+                        self.notice = Some(Notice::Error(
+                            "The settings could not be read at startup, so the token is used \
+                             until Cthulhu Git closes, and is not saved."
+                                .to_owned(),
+                        ));
+                    }
                 }
-            }
-            Outcome::Kept(token) => {
-                self.token = Some(token.clone());
-                self.user = None;
-                self.rate = None;
-                self.stored = self.for_this_session();
-                changes.push(Change::Token(Some(token)));
-                self.notice = Some(Notice::Error(
-                    "The settings could not be read at startup, so the token is used until \
-                     Cthulhu Git closes, and is not saved."
-                        .to_owned(),
-                ));
             }
             Outcome::Removed(result) => {
                 self.token = None;
@@ -483,7 +480,7 @@ pub(crate) mod tests {
         sender
             .send(Outcome::Saved(
                 Token::parse(TOKEN).expect("a valid test token"),
-                Ok(()),
+                Some(Ok(())),
             ))
             .expect("send");
         let mut auth = GitHubAuth {
@@ -687,6 +684,42 @@ pub(crate) mod tests {
         }
     }
 
+    /// Verify is how a dismissed keychain prompt is asked for again without
+    /// restarting: the other buttons replace the token or remove it.
+    #[test]
+    fn verify_asks_again_for_a_token_the_keychain_did_not_give() {
+        struct UnlockedLater {
+            asked: bool,
+        }
+        impl SecretStore for UnlockedLater {
+            fn get(&mut self) -> Result<Option<Zeroizing<String>>, TokenError> {
+                if std::mem::replace(&mut self.asked, true) {
+                    Ok(Some(Zeroizing::new(TOKEN.to_owned())))
+                } else {
+                    Err(TokenError::Locked("dismissed".to_owned()))
+                }
+            }
+            fn set(&mut self, _: &str) -> Result<(), TokenError> {
+                Ok(())
+            }
+            fn delete(&mut self) -> Result<(), TokenError> {
+                Ok(())
+            }
+        }
+        let ctx = Context::default();
+        let keychain = Keychain::new(UnlockedLater { asked: false });
+        let mut auth = GitHubAuth::new(Arc::new(Offline), |_| None, keychain);
+        auth.load(&ctx);
+        settle(&mut auth, &ctx);
+        assert_eq!(auth.stored(), Stored::Unread);
+        assert!(auth.notice().is_some(), "the first read failed in silence");
+        auth.verify(&ctx);
+        settle(&mut auth, &ctx);
+        assert_eq!(auth.stored(), Stored::Keychain);
+        assert!(auth.has_token());
+        assert_eq!(auth.notice(), None, "the failure is over");
+    }
+
     /// A token check that fails says why, and names no account.
     #[test]
     fn a_failed_check_says_why() {
@@ -801,7 +834,7 @@ pub(crate) mod tests {
             sender
                 .send(Outcome::Saved(
                     Token::parse(TOKEN).expect("a valid test token"),
-                    Err(error.clone()),
+                    Some(Err(error.clone())),
                 ))
                 .expect("send");
             let mut auth = GitHubAuth {
@@ -841,12 +874,7 @@ pub(crate) mod tests {
             ..offline()
         };
         auth.save_draft(&ctx, false);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut changes = Vec::new();
-        while changes.is_empty() && std::time::Instant::now() < deadline {
-            changes = auth.poll(&ctx);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        let changes = settle(&mut auth, &ctx);
         assert_eq!(auth.stored(), Stored::Session { older: false });
         let Some(Notice::Error(text)) = auth.notice() else {
             panic!("expected an error notice, got {:?}", auth.notice());

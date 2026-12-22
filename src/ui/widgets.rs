@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{
     self, Align2, Button, Color32, Context, CursorIcon, Frame, Id, Margin, Order, Response,
-    RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 
 use super::icons::{self, Icon};
@@ -127,6 +127,19 @@ pub fn reveal_focus(ui: &Ui) {
     }
 }
 
+/// Outlines a control painted by hand while it has the keyboard focus, with
+/// the stroke egui gives its own.
+pub fn focus_ring(ui: &Ui, response: &Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            CORNER_RADIUS,
+            ui.visuals().widgets.active.bg_stroke,
+            StrokeKind::Inside,
+        );
+    }
+}
+
 /// A clickable row: the active fill when `selected`, the hover fill under
 /// the pointer. `add` lays out its contents at the row's full width. A
 /// screen reader reads `name`, and whether the row is selected.
@@ -162,6 +175,7 @@ pub fn selectable_row(
             },
         )
         .response;
+    focus_ring(ui, &response);
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::accesskit::Role::Button,
@@ -278,8 +292,8 @@ mod tests {
 
     use crate::ui::home::tests::idle_home;
     use crate::ui::test_support::{
-        PIXELS_PER_POINT, WINDOW_SIZE, changes_modal, listed_branch, repo_at, seed_latest_hover,
-        settings_at_rest, show_repo, store_hover,
+        PIXELS_PER_POINT, WINDOW_SIZE, buttons_labeled, changes_modal, listed_branch, repo_at,
+        seed_latest_hover, settings_at_rest, show_repo, store_hover,
     };
 
     use super::{CLIPBOARD_TOAST_SECS, centered_column, copy_commit_hash, show_clipboard_toast};
@@ -349,6 +363,41 @@ mod tests {
                 (column.width() - width).abs() < 1.0 && (left - right).abs() < 1.0,
                 "{case:?}: {column:?} in {outer:?}"
             );
+        }
+    }
+
+    /// egui outlines its own buttons under the keyboard. A Home card and a row
+    /// are painted by hand, and get the same outline.
+    #[test]
+    fn a_card_and_a_row_show_the_keyboard_focus() {
+        let home = idle_home(
+            WINDOW_SIZE,
+            vec![PathBuf::from("/repos/rlyeh")],
+            HashMap::new(),
+        );
+        // (control, the screen it is on)
+        let cases = [("/repos/rlyeh", home), ("History", settings_at_rest())];
+        for (name, mut harness) in cases {
+            let outlined = |harness: &Harness<'_, ()>| {
+                let stroke = harness.ctx.global_style().visuals.widgets.active.bg_stroke;
+                let rect = buttons_labeled(harness, name)[0].rect();
+                harness
+                    .output()
+                    .shapes
+                    .iter()
+                    .any(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(shape) => {
+                            shape.stroke == stroke && shape.rect.expand(1.0).contains_rect(rect)
+                        }
+                        _ => false,
+                    })
+            };
+            harness.step();
+            assert!(!outlined(&harness), "{name:?}: outlined without the focus");
+            buttons_labeled(&harness, name)[0].focus();
+            harness.step();
+            harness.step();
+            assert!(outlined(&harness), "{name:?}: nothing shows the focus");
         }
     }
 

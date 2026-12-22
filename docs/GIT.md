@@ -50,6 +50,9 @@ Every invocation goes through one helper:
   not wait for input or follow replace refs, and an empty `GIT_GRAFT_FILE`, so
   `.git/info/grafts` hides no history. Optional locks are skipped; a
   fast-forward pull still updates the index and working tree;
+- `SSH_ASKPASS_REQUIRE=force`, unless you set it: ssh asks for a passphrase or
+  about a new host through `SSH_ASKPASS`, or fails at once. On the terminal
+  the app was started from, its question would stop it until the time limit;
 - `LC_ALL=C` and `LANGUAGE=C` so the messages the app matches on stay in
   English. A read also gets `GIT_NO_LAZY_FETCH=1`, unless you set it, so it
   does not download a missing object of a partial clone, and an empty
@@ -67,7 +70,9 @@ Every invocation goes through one helper:
   is killed after 1 s, reads after 60 s, and fetch, pull or a switch after
   3 minutes. On Linux and macOS the limit signals the whole process group, and
   on Windows `taskkill` ends git's process tree, so a helper git spawned does
-  not keep the pipe open;
+  not keep the pipe open. When git ends by itself, what it leaves running with
+  its output closed goes on, as in a terminal: a job that a hook put in the
+  background, or the credential cache's daemon;
 - on Windows the process is created with `CREATE_NO_WINDOW` so no console
   flashes.
 

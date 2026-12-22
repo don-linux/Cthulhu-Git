@@ -2,7 +2,6 @@
 //! what stays reachable at the minimum window.
 
 use std::cell::RefCell;
-use std::fs;
 use std::rc::Rc;
 
 use cthulhu_git::git::{Head, Upstream};
@@ -17,11 +16,13 @@ use super::repo_view;
 use super::terminal::Terminal;
 #[cfg(unix)]
 use super::terminal::{begin_test_shell, end_test_shell, focus_id};
+#[cfg(unix)]
+use super::test_support::temp_dir;
 use super::test_support::{
-    ActionLog, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text, bar_buttons,
-    button_covering, button_dump, button_label, buttons_labeled, changes_modal, commit,
-    describe_action, describe_actions, hover_tooltip, label_rect, listed_branch, opened,
-    press_primary, repo_at, seed_latest_hover, settings_at_rest, show_repo, temp_dir,
+    ActionLog, FixtureCommit, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text,
+    bar_buttons, button_covering, button_dump, button_label, buttons_labeled, changes_modal,
+    click_labeled, commit, describe_action, describe_actions, hover_tooltip, label_rect,
+    listed_branch, opened, repo_at, seed_latest_hover, settings_at_rest, show_repo,
     top_bar_buttons, ui_harness, visible_text,
 };
 use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind, theme};
@@ -222,19 +223,35 @@ fn click_menu_row(harness: &mut Harness<'static, ()>, name: &str) {
     harness.step();
 }
 
-/// The selected row's center ignores a pointer click that jumps in from the bar.
-/// A press near the top of the row, then one a few points lower, is taken.
-fn click_selected_row(harness: &mut Harness<'static, ()>, name: &str) {
-    let rect = menu_row(harness, name).rect();
-    let x = rect.center().x;
-    for y in [rect.top() + 2.0, rect.top() + 6.0] {
-        let pos = egui::pos2(x, y);
-        harness.hover_at(pos);
+/// Picks the row of the branch already checked out, with the pointer or with
+/// `key`: it asks for nothing, and the menu closes.
+fn assert_current_row_only_closes(
+    harness: &mut Harness<'static, ()>,
+    actions: &ActionLog,
+    current: &str,
+    key: Option<egui::Key>,
+) {
+    open_branch_menu(harness, "feature");
+    if let Some(key) = key {
+        menu_row(harness, current).focus();
         harness.step();
-        for pressed in [true, false] {
-            press_primary(harness, pos, pressed);
-        }
+        harness.key_press(key);
+        // The key goes down on one frame and up on the next.
+        harness.step();
+    } else {
+        click_menu_row(harness, current);
     }
+    assert!(
+        actions.borrow().is_empty(),
+        "{key:?}: picking the current branch emitted {}",
+        describe_actions(&actions.borrow())
+    );
+    harness.step();
+    assert!(
+        buttons_labeled(harness, "feature").is_empty(),
+        "{key:?}: picking the current branch left the menu open\n{}",
+        button_dump(harness)
+    );
 }
 
 fn menu_row<'a>(harness: &'a Harness<'_, ()>, name: &str) -> egui_kittest::Node<'a> {
@@ -331,35 +348,81 @@ fn a_long_name_fills_the_bar_and_a_bidi_summary_stays_inside_the_minimum_window(
     }
 }
 
+/// `main` and `feature`, a commit on GitHub, and the terminal beneath it.
+fn full_repository(size: egui::Vec2) -> Harness<'static, ()> {
+    let mut repo = repo_at(
+        "names",
+        Head::Branch("main".to_owned()),
+        vec![listed_branch("main", true), listed_branch("feature", false)],
+    );
+    repo.github = Some(GitHubRepo {
+        owner: "ada".to_owned(),
+        name: "names".to_owned(),
+    });
+    seed_latest_hover(&mut repo);
+    // The repository's folder does not exist, so the terminal shows its
+    // exit notice without starting a shell. Its divider is drawn all the same.
+    Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(PIXELS_PER_POINT)
+        .build_ui(move |ui| {
+            let _ = show_repo(ui, &mut repo, true, true, true);
+        })
+}
+
+/// A branch's name does what its checkbox does, the GitHub mark what the link
+/// beside it does, and the terminal's divider only follows the pointer. Tab
+/// stopping on them would double the way through a long list.
+#[test]
+fn tab_passes_by_what_repeats_another_control() {
+    let harness = full_repository(egui::Vec2::new(1600.0, 600.0));
+    let focusable = |node: &egui_kittest::Node<'_>| {
+        node.accesskit_node()
+            .data()
+            .supports_action(egui::accesskit::Action::Focus)
+    };
+    let mut cases = vec![
+        (
+            "the GitHub mark",
+            harness.get_by_role_and_label(Role::Link, "GitHub"),
+            false,
+        ),
+        (
+            "the link beside it",
+            harness.get_by_role_and_label(Role::Link, "Open on GitHub"),
+            true,
+        ),
+        (
+            "the divider",
+            harness.get_by_role_and_label(Role::Splitter, "Resize the terminal"),
+            false,
+        ),
+        (
+            "a branch's checkbox",
+            harness.get_by_role_and_label(Role::CheckBox, "feature"),
+            true,
+        ),
+    ];
+    cases.push(("a branch's name", branch_row(&harness, "feature").1, false));
+    for (case, node, stops) in cases {
+        assert_eq!(focusable(&node), stops, "{case:?}");
+    }
+}
+
 /// Screen readers need a name on every control: anything that takes a
 /// click or the keyboard focus, including the icon-only buttons, the branch
-/// checkboxes, the history cells and the terminal's divider.
+/// checkboxes, the history cells and the token field.
 #[test]
 fn every_control_has_an_accessible_name() {
     /// Each name to find, and whether it reads as selected: `None` for a
     /// control that is not one of several choices.
     type Names = &'static [(&'static str, Option<bool>)];
-    let repository = |size: egui::Vec2| {
-        let mut repo = repo_at(
-            "names",
-            Head::Branch("main".to_owned()),
-            vec![listed_branch("main", true), listed_branch("feature", false)],
-        );
-        repo.github = Some(GitHubRepo {
-            owner: "ada".to_owned(),
-            name: "names".to_owned(),
-        });
-        seed_latest_hover(&mut repo);
-        // The repository's folder does not exist, so the terminal shows its
-        // exit notice without starting a shell. Its divider is drawn all the same.
-        Harness::builder()
-            .with_size(size)
-            .with_pixels_per_point(PIXELS_PER_POINT)
-            .build_ui(move |ui| {
-                let _ = show_repo(ui, &mut repo, true, true, true);
-            })
+    let settings = |page: &str| {
+        let mut harness = settings_at_rest();
+        click_labeled(&harness, page);
+        harness.step();
+        harness
     };
-    let settings = settings_at_rest();
     let modal = changes_modal(vec![
         cthulhu_git::git::CommitFile {
             path: "guide/setup.md".to_owned(),
@@ -374,10 +437,10 @@ fn every_control_has_an_accessible_name() {
             deletions: None,
         },
     ]);
-    let cases: [(&str, Harness<'_, ()>, Names); 4] = [
+    let cases: [(&str, Harness<'_, ()>, Names); 8] = [
         (
             "the repository at the smallest window",
-            repository(WINDOW_SIZE),
+            full_repository(WINDOW_SIZE),
             &[
                 ("Settings", None),
                 ("Open another repository", None),
@@ -387,18 +450,38 @@ fn every_control_has_an_accessible_name() {
         ),
         (
             "the repository wide enough for every history column",
-            repository(egui::Vec2::new(1600.0, 600.0)),
+            full_repository(egui::Vec2::new(1600.0, 600.0)),
             &[("Settings", None), ("main", None), ("feature", None)],
         ),
         (
-            "Settings",
-            settings,
+            "Settings, Appearance",
+            settings("Appearance"),
             &[
                 ("Appearance", Some(true)),
                 ("Terminal", Some(false)),
                 ("Ubuntu", Some(true)),
                 ("Inter", Some(false)),
             ],
+        ),
+        (
+            "Settings, Terminal",
+            settings("Terminal"),
+            &[("Terminal", Some(true)), ("Built-in", Some(false))],
+        ),
+        (
+            "Settings, History",
+            settings("History"),
+            &[("Reset all column widths", None)],
+        ),
+        (
+            "Settings, GitHub Auth",
+            settings("GitHub Auth"),
+            &[("GitHub token", None), ("Verify", None)],
+        ),
+        (
+            "Settings, About",
+            settings("About"),
+            &[("Copy version info", None)],
         ),
         (
             "a commit's changes",
@@ -450,10 +533,7 @@ fn every_control_has_an_accessible_name() {
 
 #[test]
 fn fetch_and_pull_sit_beside_the_branch_name() {
-    let scratch = temp_dir("cthulhu-ui-beside-");
     let mut repo = opened("beside", &[commit("one")], false);
-    repo.info.root = scratch.path().join("beside");
-    fs::create_dir_all(&repo.info.root).expect("repo root");
     seed_latest_hover(&mut repo);
     repo.branches[0].branch.upstream = Upstream::Tracking {
         name: "origin/main".to_owned(),
@@ -514,8 +594,6 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
 
     let long = "b".repeat(240);
     let mut repo = opened("beside-long", &[commit("one")], false);
-    repo.info.root = scratch.path().join("beside-long");
-    fs::create_dir_all(&repo.info.root).expect("repo root");
     seed_latest_hover(&mut repo);
     repo.info.head = Head::Branch(long.clone());
     repo.branches[0].branch.name = long.clone();
@@ -590,36 +668,6 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
             painted.rect.right()
         );
     }
-}
-
-#[test]
-fn a_bidi_branch_name_stays_inside_the_bottom_bar() {
-    let name = "topic\u{202E}evil";
-    let mut repo = opened("bidi-branch", &[commit("one")], false);
-    repo.info.head = Head::Branch(name.to_owned());
-    repo.branches[0].branch.name = name.to_owned();
-    let harness = ui_harness(|ui| {
-        let _ = show_repo(ui, &mut repo, false, false, false);
-    });
-    let nodes = bottom_row_nodes(&harness);
-    assert_eq!(nodes.len(), 7, "bottom row\n{}", button_dump(&harness));
-    let index = nodes
-        .iter()
-        .position(|node| button_label(node).contains('\u{202E}'))
-        .unwrap_or_else(|| {
-            panic!(
-                "no bottom-row button contains U+202E\n{}",
-                button_dump(&harness)
-            )
-        });
-    assert_eq!(index, 3, "U+202E button is not the branch control");
-    assert_in_window(nodes[3].rect(), "bidi branch");
-    assert!(
-        nodes[4].rect().left() < nodes[5].rect().left(),
-        "Fetch is not left of Pull"
-    );
-    assert_eq!(button_label(&nodes[4]), "Fetch");
-    assert_eq!(button_label(&nodes[5]), "Pull");
 }
 
 /// git lists every file a pull or a switch would overwrite, so the error
@@ -927,54 +975,42 @@ fn leaving_the_terminal_any_way_reads_the_repository_again() {
     }
 }
 
-fn branch_menu_repo(name: &str, head: Head, branches: Vec<ListedBranch>) -> OpenedRepo {
-    repo_at(name, head, branches)
-}
-
 #[test]
 fn the_branch_menu_checks_out_another_branch_and_not_the_current_one() {
-    let (mut harness, _drive, actions) = drive_repo(closed_repo(branch_menu_repo(
-        "checkout-feature",
-        Head::Branch("main".to_owned()),
-        vec![listed_branch("main", true), listed_branch("feature", false)],
-    )));
-    assert_eq!(
-        button_label(&bottom_row_nodes(&harness)[3]),
-        "main",
-        "bottom row\n{}",
-        button_dump(&harness)
-    );
-    open_branch_menu(&mut harness, "feature");
-    assert_no_checkout(&actions.borrow());
-    assert_marked_current(&harness, "main", "feature");
-    click_menu_row(&mut harness, "feature");
-    assert_only_checkout(&actions.borrow(), "feature");
+    // A name that reads like an option reaches the action as it is.
+    for other in ["feature", "-switch"] {
+        let (mut harness, _drive, actions) = drive_repo(closed_repo(repo_at(
+            "checkout-other",
+            Head::Branch("main".to_owned()),
+            vec![listed_branch("main", true), listed_branch(other, false)],
+        )));
+        assert_eq!(
+            button_label(&bottom_row_nodes(&harness)[3]),
+            "main",
+            "bottom row\n{}",
+            button_dump(&harness)
+        );
+        open_branch_menu(&mut harness, other);
+        assert_no_checkout(&actions.borrow());
+        assert_marked_current(&harness, "main", other);
+        click_menu_row(&mut harness, other);
+        assert_only_checkout(&actions.borrow(), other);
+    }
 
-    // The selected row is its own open. A second click in the same harness
-    // does not land on a menu row.
-    let (mut harness, _drive, actions) = drive_repo(closed_repo(branch_menu_repo(
-        "checkout-current",
-        Head::Branch("main".to_owned()),
-        vec![listed_branch("main", true), listed_branch("feature", false)],
-    )));
-    open_branch_menu(&mut harness, "feature");
-    click_selected_row(&mut harness, "main");
-    assert!(
-        actions.borrow().is_empty(),
-        "clicking the current branch emitted {}",
-        describe_actions(&actions.borrow())
-    );
-    assert!(
-        buttons_labeled(&harness, "feature").is_empty(),
-        "clicking the current row left the menu open\n{}",
-        button_dump(&harness)
-    );
+    for key in [None, Some(egui::Key::Enter)] {
+        let (mut harness, _drive, actions) = drive_repo(closed_repo(repo_at(
+            "checkout-current",
+            Head::Branch("main".to_owned()),
+            vec![listed_branch("main", true), listed_branch("feature", false)],
+        )));
+        assert_current_row_only_closes(&mut harness, &actions, "main", key);
+    }
 
     // Sixty branches are taller than the smallest window. The menu scrolls,
     // so the last one can still be checked out.
     let mut many = vec![listed_branch("main", true)];
     many.extend((1..60).map(|index| listed_branch(&format!("branch-{index:02}"), false)));
-    let (mut harness, _drive, actions) = drive_repo(closed_repo(branch_menu_repo(
+    let (mut harness, _drive, actions) = drive_repo(closed_repo(repo_at(
         "checkout-last",
         Head::Branch("main".to_owned()),
         many,
@@ -1005,28 +1041,6 @@ fn the_branch_menu_checks_out_another_branch_and_not_the_current_one() {
     );
     click_menu_row(&mut harness, "branch-59");
     assert_only_checkout(&actions.borrow(), "branch-59");
-}
-
-#[test]
-fn a_branch_named_like_an_option_is_passed_through_unchanged() {
-    let repo = repo_at(
-        "switch",
-        Head::Branch("main".to_owned()),
-        vec![listed_branch("main", true), listed_branch("-switch", false)],
-    );
-    let (mut harness, _drive, actions) = drive_repo(closed_repo(repo));
-    open_branch_menu(&mut harness, "-switch");
-    assert_no_checkout(&actions.borrow());
-    click_menu_row(&mut harness, "-switch");
-    {
-        let borrowed = actions.borrow();
-        assert_only_checkout(&borrowed, "-switch");
-        let Action::Checkout(payload) = &borrowed[0] else {
-            unreachable!("assert_only_checkout");
-        };
-        assert_ne!(payload.as_bytes(), b"switch");
-        assert_ne!(payload.as_bytes(), b"--switch");
-    }
 }
 
 #[test]
@@ -1080,21 +1094,7 @@ fn detached_and_unborn_heads_still_list_other_branches() {
         Head::Unborn("new".to_owned()),
         vec![listed_branch("new", true), listed_branch("feature", false)],
     )));
-    open_branch_menu(&mut harness, "feature");
-    click_selected_row(&mut harness, "new");
-    assert!(
-        actions
-            .borrow()
-            .iter()
-            .all(|action| !matches!(action, Action::Checkout(_))),
-        "clicking the unborn row emitted {}",
-        describe_actions(&actions.borrow())
-    );
-    assert!(
-        buttons_labeled(&harness, "feature").is_empty(),
-        "clicking the unborn row left the menu open\n{}",
-        button_dump(&harness)
-    );
+    assert_current_row_only_closes(&mut harness, &actions, "new", None);
 }
 
 #[test]
@@ -1334,6 +1334,53 @@ fn a_listed_branch_shows_its_lane_color_and_its_counts_under_its_name() {
             label.left()
         );
     }
+}
+
+/// The commit chosen after scrolling down another one's details shows from
+/// its top.
+#[test]
+fn another_commit_starts_at_the_top_of_the_sidebar() {
+    let commits = [("a", "newer"), ("b", "older")].map(|(digit, summary)| FixtureCommit {
+        oid: digit.repeat(40),
+        summary: summary.to_owned(),
+    });
+    let mut repo = opened("sidebar-scroll", &commits, false);
+    // Both are long enough to scroll. The last one seeded stays the latest.
+    let long = "a line of the message\n".repeat(80);
+    for commit in commits.iter().rev() {
+        let latest = repo.latest.as_mut().expect("latest commit");
+        latest.oid.clone_from(&commit.oid);
+        latest.message.clone_from(&long);
+        seed_latest_hover(&mut repo);
+    }
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1200.0, 400.0))
+        .build_ui(move |ui| {
+            let _ = show_repo(ui, &mut repo, false, true, false);
+        });
+    harness.run();
+    let top = label_rect(&harness, "Hash");
+    harness.hover_at(
+        harness.get_by_label("Latest commit").rect().center_bottom() + egui::vec2(0.0, 40.0),
+    );
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Unknown,
+        delta: egui::vec2(0.0, -300.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    let scrolled = label_rect(&harness, "Hash");
+    assert!(
+        scrolled.top() < top.top(),
+        "the sidebar did not scroll: {scrolled:?}"
+    );
+
+    harness.get_by_label("older").click();
+    harness.run();
+    harness.get_by_label("Selected commit");
+    assert_eq!(label_rect(&harness, "Hash"), top);
 }
 
 /// The divider over the terminal shows the resize cursor as soon as the

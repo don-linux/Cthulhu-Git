@@ -40,13 +40,6 @@ pub(super) const WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
 
 pub(super) const PIXELS_PER_POINT: f32 = 2.0;
 
-/// `true` when creating a temp directory failed because the quota is exhausted.
-fn is_quota(error: &std::io::Error) -> bool {
-    error.kind() == ErrorKind::QuotaExceeded
-        || error.raw_os_error() == Some(122)
-        || error.to_string().to_ascii_lowercase().contains("quota")
-}
-
 pub(super) fn quota_temp_root() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
@@ -61,7 +54,7 @@ pub(super) fn quota_temp_root() -> PathBuf {
 pub(super) fn temp_dir(prefix: &str) -> TempDir {
     match TempDir::with_prefix(prefix) {
         Ok(dir) => dir,
-        Err(error) if is_quota(&error) => {
+        Err(error) if error.kind() == ErrorKind::QuotaExceeded => {
             let root = quota_temp_root();
             fs::create_dir_all(&root).unwrap_or_else(|create| {
                 panic!(
@@ -87,15 +80,18 @@ pub(super) fn ui_harness<'a>(show: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a
         .build_ui(show)
 }
 
-/// Presses or releases the primary button at `pos`, then runs a frame.
-pub(super) fn press_primary<State>(
+/// Presses or releases `button` at `pos`, then runs a frame. The tests that
+/// drag or click by hand have a shell in the window, and those run on Unix.
+#[cfg(unix)]
+pub(super) fn press<State>(
     harness: &mut Harness<'_, State>,
     pos: egui::Pos2,
+    button: egui::PointerButton,
     pressed: bool,
 ) {
     harness.event(egui::Event::PointerButton {
         pos,
-        button: egui::PointerButton::Primary,
+        button,
         pressed,
         modifiers: egui::Modifiers::NONE,
     });
@@ -148,7 +144,7 @@ pub(super) fn top_bar_buttons<State>(harness: &Harness<'_, State>) -> Vec<egui::
 }
 
 pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> OpenedRepo {
-    let commit_count = commits.len() as u64;
+    let commit_count = Some(commits.len() as u64);
     let latest = commits.first().map(|commit| CommitDetail {
         oid: commit.oid.clone(),
         author: Person::new("Ada Lovelace", "ada@example.invalid"),
@@ -249,7 +245,7 @@ pub(super) fn listed_branch(name: &str, current: bool) -> ListedBranch {
             name: name.to_owned(),
             oid: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
             committer_time: Some(1_700_000_000),
-            commit_count: 1,
+            commit_count: Some(1),
             upstream: Upstream::None,
             current,
         },

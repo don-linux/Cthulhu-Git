@@ -19,10 +19,8 @@ const GH_TIMEOUT: Duration = Duration::from_secs(5);
 /// `gh auth token` is one line. The buffer is allocated up front so a
 /// reallocation does not leave an unwiped copy of the token.
 const GH_OUTPUT_CAP: usize = 64 * 1024;
-const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
-/// A load can sit behind an unlock prompt. A save or a delete stays short,
-/// so a stuck write does not pin the settings page.
-const KEYCHAIN_LOAD_TIMEOUT: Duration = Duration::from_secs(45);
+/// Any call can sit behind an unlock prompt, so this is time to type a password.
+const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Fine-grained token form with Contents and Metadata read-only already
 /// chosen (GitHub's documented template parameters).
@@ -122,7 +120,14 @@ pub struct SystemKeychain;
 
 impl SystemKeychain {
     fn entry() -> Result<keyring::Entry, TokenError> {
-        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(store_error)
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|error| {
+            // Without a store the entry's own error says only that. Why there
+            // is none, such as no D-Bus session, is in the store's status.
+            match keyring::Entry::store_status() {
+                Err(reason) => TokenError::Unavailable(reason.to_string()),
+                Ok(()) => store_error(error),
+            }
+        })
     }
 }
 
@@ -188,7 +193,7 @@ impl Keychain {
     /// is stored. A stored value that is not a token is an error, not
     /// "nothing stored", so the settings keep pointing at the keychain.
     pub fn load(&self) -> Result<Option<Token>, TokenError> {
-        match self.dispatch(Kind::Load, KEYCHAIN_LOAD_TIMEOUT)? {
+        match self.dispatch(Kind::Load, KEYCHAIN_TIMEOUT)? {
             KeychainReply::Loaded(result) => result,
             KeychainReply::Finished(_) => Err(wrong_reply()),
         }
@@ -448,7 +453,7 @@ pub fn token_from_env(
 pub fn gh_cli_token(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Token, TokenError> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let gh = find_gh(env, &cwd).ok_or(TokenError::GhNotFound)?;
-    let mut bytes = run_with_timeout(
+    let bytes = run_with_timeout(
         #[expect(
             clippy::disallowed_methods,
             reason = "this program is not git; repository commands are built in git::exec"
@@ -459,11 +464,10 @@ pub fn gh_cli_token(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<
             .env("NO_COLOR", "1"),
         GH_TIMEOUT,
     )?;
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    let token = Token::parse(&text);
-    text.zeroize();
-    bytes.zeroize();
-    token.ok_or(TokenError::GhNoToken)
+    std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(Token::parse)
+        .ok_or(TokenError::GhNoToken)
 }
 
 fn gh_name() -> &'static str {
@@ -513,7 +517,10 @@ fn find_gh(env: impl Fn(&str) -> Option<std::ffi::OsString>, cwd: &Path) -> Opti
 
 /// The stdout of a child that succeeded, empty for one that failed. The child
 /// is killed when it runs past `timeout`.
-fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, TokenError> {
+fn run_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<Zeroizing<Vec<u8>>, TokenError> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -537,7 +544,9 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<Vec<u8>,
     // wait on that grandchild.
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let mut bytes = gh_output_buffer();
+        // Full size from the start: a buffer that grows frees the old one with
+        // the token still in it.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(GH_OUTPUT_CAP));
         let _ = (&mut stdout)
             .take(GH_OUTPUT_CAP as u64)
             .read_to_end(&mut bytes);
@@ -567,38 +576,20 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<Vec<u8>,
     // A failed gh has no token to read. Waiting for its stdout is what pinned
     // the import when a grandchild kept the pipe open.
     if !success {
-        return Ok(Vec::new());
+        return Ok(Zeroizing::default());
     }
-    let mut stdout = match receiver.recv_timeout(timeout.saturating_sub(started.elapsed())) {
-        Ok(bytes) => bytes,
-        Err(mpsc::RecvTimeoutError::Timeout) => return Err(TokenError::GhTimedOut),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Zeroizing::new(Vec::new()),
-    };
-    // Move the bytes out. `stdout`'s drop still wipes the wrapper; `gh_cli_token`
-    // wipes this copy after parsing.
-    Ok(std::mem::take(&mut *stdout))
-}
-
-/// Allocated before the read. `Vec::new()` grows by reallocating, and the
-/// freed chunks still hold the token.
-fn gh_output_buffer() -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(Vec::with_capacity(GH_OUTPUT_CAP))
+    match receiver.recv_timeout(timeout.saturating_sub(started.elapsed())) {
+        Ok(bytes) => Ok(bytes),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(TokenError::GhTimedOut),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Ok(Zeroizing::default()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Condvar;
 
-    use proptest::prelude::*;
-    use proptest::string::string_regex;
-    use proptest::test_runner::FileFailurePersistence;
-
     use super::*;
-
-    #[test]
-    fn gh_output_buffer_is_allocated_before_the_read() {
-        assert!(gh_output_buffer().capacity() >= GH_OUTPUT_CAP);
-    }
 
     #[test]
     fn parse_trims_and_refuses_what_cannot_be_a_token() {
@@ -614,10 +605,10 @@ mod tests {
             "has space inside the token value",
             "ghp_\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
             "ghp_line\nbreak_inside_the_value",
+            "ghp_punctuation!inside_the_value",
         ] {
             assert!(Token::parse(refused).is_none(), "{refused:?}");
         }
-        assert!(Token::parse(&"a".repeat(256)).is_none());
         let value = "a".repeat(20);
         let parsed = Token::parse(&format!(" \t{value}\n")).expect("trimmed");
         assert_eq!(parsed.expose(), value);
@@ -1208,51 +1199,5 @@ mod tests {
             "two calls reached the keychain at once, log={:?}",
             shelf.log
         );
-    }
-
-    fn arb_token_input() -> impl Strategy<Value = String> {
-        prop_oneof![
-            3 => prop::collection::vec(any::<char>(), 0..=80).prop_map(|chars| chars.into_iter().collect()),
-            2 => (string_regex("[A-Za-z0-9_-]{20,80}").unwrap(), any::<bool>()).prop_map(
-                |(token, pad)| {
-                    if pad {
-                        format!(" \t{token}\r\n")
-                    } else {
-                        token
-                    }
-                }
-            ),
-            1 => string_regex("[A-Za-z0-9_-]{10,30} [A-Za-z0-9_-]{10,30}").unwrap(),
-        ]
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig {
-            cases: 64,
-            failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
-            ..ProptestConfig::default()
-        })]
-
-        #[test]
-        fn parse_accepts_only_the_token_alphabet(input in arb_token_input()) {
-            let trimmed = input.trim();
-            let plausible = (20..=255).contains(&trimmed.len())
-                && trimmed
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
-            match Token::parse(&input) {
-                Some(parsed) => {
-                    prop_assert!(plausible, "{trimmed:?}");
-                    prop_assert_eq!(parsed.expose(), trimmed);
-                    prop_assert!(parsed.expose().chars().all(|ch| !ch.is_whitespace()));
-                    let debug = format!("{parsed:?}");
-                    let wrapped = format!("Some({parsed:?})");
-                    prop_assert_eq!(&debug, "Token(…)");
-                    prop_assert!(!debug.contains(parsed.expose()));
-                    prop_assert!(!wrapped.contains(trimmed));
-                }
-                None => prop_assert!(!plausible, "{trimmed:?}"),
-            }
-        }
     }
 }

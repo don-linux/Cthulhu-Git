@@ -27,17 +27,19 @@ mod repo_view;
 #[cfg(test)]
 mod repo_view_tests;
 mod settings;
+#[cfg(test)]
+mod state_tests;
 mod task;
 mod terminal;
 #[cfg(test)]
 mod test_support;
-pub mod theme;
+mod theme;
 mod widgets;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -52,6 +54,7 @@ use eframe::egui;
 use avatars::AvatarService;
 use folder_picker::FolderPicker;
 use github_auth::GitHubAuth;
+use task::{Stopped, Task};
 
 /// Newest commits read for the branch graph; the view says when there are more.
 const HISTORY_LIMIT: usize = 1000;
@@ -161,7 +164,7 @@ type OpenResult = Result<Refreshed, GitError>;
 
 struct Opening {
     path: PathBuf,
-    receiver: Receiver<OpenResult>,
+    task: Task<OpenResult>,
 }
 
 /// Why a worker gave the window no answer it can use.
@@ -174,17 +177,9 @@ enum JobError {
     Stopped(&'static str),
 }
 
-/// One home-screen scan. Dropping it disconnects the worker, which stops
-/// after the git command it is already in.
-struct GlanceScan {
-    /// One `Err` instead of any glance when git could not be run.
-    receiver: Receiver<Result<GlanceMsg, GitError>>,
-}
-
-struct GlanceMsg {
-    path: PathBuf,
-    glance: home::Glance,
-}
+/// What the home-screen scan reads of one card, or one `Err` instead of any
+/// when git could not be run.
+type GlanceResult = Result<(PathBuf, home::Glance), GitError>;
 
 pub struct CthulhuApp {
     settings: Settings,
@@ -217,17 +212,20 @@ pub struct CthulhuApp {
     /// `None` until Settings has asked. A failure is asked again the next
     /// time Settings opens: the user may have fixed git meanwhile.
     git_version: Option<Result<String, JobError>>,
-    git_probe: Option<Receiver<Result<String, GitError>>>,
-    /// Branch and latest commit for the recent list. Missing means the scan
-    /// has not reported that path yet.
+    git_probe: Option<Task<Result<String, GitError>>>,
+    /// Branch and latest commit for the recent list, kept until the next scan
+    /// reports that path again. Missing means no scan has yet.
     glances: HashMap<PathBuf, home::Glance>,
     /// Paths the current or previous home scan was started with, in order.
     glance_paths: Vec<PathBuf>,
-    glance_scan: Option<GlanceScan>,
+    /// The scan under way. Dropping it disconnects the worker, which stops
+    /// after the git command it is already in.
+    glance_scan: Option<Receiver<GlanceResult>>,
     /// Why the Home scan could not run git. Home says it once; the cards
     /// then show no facts rather than each one "Can't read".
     glance_git_error: Option<String>,
-    /// The previous frame was Home. Returning to it scans again.
+    /// The previous frame showed Home. Returning to it, from a repository or
+    /// from Settings, scans again.
     was_home: bool,
 }
 
@@ -340,36 +338,27 @@ impl CthulhuApp {
         if self.git_version.is_some() || self.git_probe.is_some() {
             return;
         }
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            let answer = Git::discover().map(|git| git.version.to_string());
-            let _ = sender.send(answer);
-            ctx.request_repaint();
-        });
-        self.git_probe = Some(receiver);
+        self.git_probe = Some(Task::spawn(ctx, || {
+            Git::discover().map(|git| git.version.to_string())
+        }));
     }
 
     fn poll_git_version(&mut self) {
-        let Some(probe) = &self.git_probe else {
+        let Some(answer) = self.git_probe.as_ref().and_then(Task::poll) else {
             return;
         };
-        let answer = match probe.try_recv() {
-            Ok(answer) => answer.map_err(JobError::from),
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                Err(JobError::Stopped("The Git check stopped unexpectedly."))
-            }
-        };
-        self.git_version = Some(answer);
         self.git_probe = None;
+        self.git_version = Some(match answer {
+            Ok(answer) => answer.map_err(JobError::from),
+            Err(Stopped) => Err(JobError::Stopped("The Git check stopped unexpectedly.")),
+        });
     }
 
     /// Starts a scan when Home appears or the recent list changes. Repos are
     /// read one after another on one thread, and each result repaints.
     fn sync_glances(&mut self, ctx: &egui::Context) {
         self.poll_glances();
-        let on_home = matches!(self.screen, Screen::Home);
+        let on_home = matches!(self.screen, Screen::Home) && !self.settings_open;
         let entered = on_home && !self.was_home;
         self.was_home = on_home;
         if !on_home {
@@ -383,8 +372,12 @@ impl CthulhuApp {
 
     fn start_glance(&mut self, ctx: &egui::Context) {
         let paths = self.settings.recent_repositories.clone();
-        self.glances.clear();
-        self.glance_git_error = None;
+        self.glances.retain(|path, _| paths.contains(path));
+        // The scan says again whether git runs. A repository that did not open
+        // for the same reason left the same text on the banner.
+        if let Some(stale) = self.glance_git_error.take() {
+            self.drop_error(&stale);
+        }
         self.glance_paths.clone_from(&paths);
         // Drop the previous receiver before the new thread starts, so the old
         // worker notices and does not keep reading after the list changed.
@@ -394,37 +387,30 @@ impl CthulhuApp {
         }
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
-        thread::spawn(move || scan_glances(paths, sender, ctx));
-        self.glance_scan = Some(GlanceScan { receiver });
+        // Without a thread the cards keep what they last said.
+        let _ = thread::Builder::new()
+            .name("glances".to_owned())
+            .spawn(move || scan_glances(paths, sender, ctx));
+        self.glance_scan = Some(receiver);
     }
 
     fn poll_glances(&mut self) {
-        let Some(scan) = &self.glance_scan else {
+        let Some(scan) = self.glance_scan.take() else {
             return;
         };
-        let mut incoming = Vec::new();
-        let mut disconnected = false;
-        loop {
-            match scan.receiver.try_recv() {
-                Ok(msg) => incoming.push(msg),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
-            }
-        }
-        if disconnected {
-            self.glance_scan = None;
-        }
         // `start_glance` drops the receiver of a list it replaces, so every
         // message is about `glance_paths`.
-        for msg in incoming {
-            match msg {
-                Ok(msg) => {
-                    self.glances.insert(msg.path, msg.glance);
+        loop {
+            match scan.try_recv() {
+                Ok(Ok((path, glance))) => {
+                    self.glances.insert(path, glance);
                 }
-                Err(error) => self.glance_git_error = Some(error.to_string()),
+                Ok(Err(error)) => self.glance_git_error = Some(error.to_string()),
+                Err(TryRecvError::Empty) => {
+                    self.glance_scan = Some(scan);
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => return,
             }
         }
     }
@@ -438,12 +424,12 @@ impl CthulhuApp {
     fn apply_github_change(&mut self, change: github_auth::Change) {
         match change {
             github_auth::Change::Token(token) => self.avatars.set_token(token),
+            // Saved even when this window's copy already says so: another
+            // window may have changed the file.
             github_auth::Change::InKeychain(stored) => {
-                if self.settings.github_token_in_keyring != stored {
-                    self.update_settings(move |settings| {
-                        settings.github_token_in_keyring = stored;
-                    });
-                }
+                self.update_settings(move |settings| {
+                    settings.github_token_in_keyring = stored;
+                });
             }
         }
     }
@@ -457,14 +443,9 @@ impl CthulhuApp {
         // Settings has a folder button too. The repository, or why it did not
         // open, is what the user looks for next, not the settings it covers.
         self.close_settings();
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
         let worker_path = path.clone();
-        thread::spawn(move || {
-            let _ = sender.send(load(&worker_path, saved));
-            ctx.request_repaint();
-        });
-        self.opening = Some(Opening { path, receiver });
+        let task = Task::spawn(ctx, move || load(&worker_path, saved));
+        self.opening = Some(Opening { path, task });
     }
 
     fn close_settings(&mut self) {
@@ -474,25 +455,20 @@ impl CthulhuApp {
 
     /// Installs the open's result if it arrives within `wait`.
     fn poll_opening(&mut self, ctx: &egui::Context, wait: Duration) {
-        let Some(opening) = &self.opening else {
+        let Some(Opening { path, task }) = self.opening.take() else {
             return;
         };
-        let result = match opening.receiver.recv_timeout(wait) {
-            Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => return,
-            Err(RecvTimeoutError::Disconnected) => {
-                // A worker that died says nothing about the folder: it stays
-                // the last repository.
-                self.opening = None;
-                self.note_error("Opening stopped unexpectedly. Try again.");
-                return;
+        match task.wait(wait) {
+            None => self.opening = Some(Opening { path, task }),
+            Some(Ok(result)) => {
+                self.finish_open(&path, result);
+                // Not left to the end of the frame: the center would first
+                // say "No commits yet."
+                self.sync_graph(ctx);
             }
-        };
-        let Some(opening) = self.opening.take() else {
-            return;
-        };
-        if self.finish_open(&opening.path, result) {
-            self.start_open_graph(ctx);
+            // A worker that died says nothing about the folder: it stays the
+            // last repository.
+            Some(Err(Stopped)) => self.note_error("Opening stopped unexpectedly. Try again."),
         }
     }
 
@@ -502,7 +478,7 @@ impl CthulhuApp {
     ///
     /// The history graph is not part of this result. A later log failure stays
     /// on the repository screen and keeps `last_repository`.
-    fn finish_open(&mut self, path: &Path, result: OpenResult) -> bool {
+    fn finish_open(&mut self, path: &Path, result: OpenResult) {
         match result {
             Ok(refreshed) => {
                 // The history of the repository it replaces is not waited for.
@@ -522,11 +498,13 @@ impl CthulhuApp {
                     history_failure: None,
                     read_failure: None,
                     detached_oid: refreshed.detached_oid,
+                    // Only the current branch starts checked, so the graph is
+                    // one line until the user marks more.
                     branches: refreshed
                         .branches
                         .into_iter()
                         .map(|branch| ListedBranch {
-                            checked: checked_when_opened(&branch),
+                            checked: branch.current,
                             branch,
                         })
                         .collect(),
@@ -539,7 +517,6 @@ impl CthulhuApp {
                     changes: None,
                 }));
                 self.clear_error();
-                true
             }
             Err(error) => {
                 self.note_error(&error.to_string());
@@ -560,25 +537,8 @@ impl CthulhuApp {
                         }
                     });
                 }
-                false
             }
         }
-    }
-
-    /// One history worker for the repository just installed, when it has commits.
-    ///
-    /// No tips means an unborn repository, so the center stays "No commits yet."
-    fn start_open_graph(&mut self, ctx: &egui::Context) {
-        let tips = {
-            let Screen::Repo(repo) = &self.screen else {
-                return;
-            };
-            selected_tips(&repo.branches, repo.detached_oid.as_deref())
-        };
-        if tips.is_empty() {
-            return;
-        }
-        self.start_graph_load(ctx, tips);
     }
 
     fn poll_picker(&mut self, ctx: &egui::Context) {
@@ -915,11 +875,7 @@ struct Refreshed {
     clippy::needless_pass_by_value,
     reason = "the worker thread owns the sender and the egui context until the scan ends"
 )]
-fn scan_glances(
-    paths: Vec<PathBuf>,
-    sender: Sender<Result<GlanceMsg, GitError>>,
-    ctx: egui::Context,
-) {
+fn scan_glances(paths: Vec<PathBuf>, sender: Sender<GlanceResult>, ctx: egui::Context) {
     let git = match Git::discover() {
         Ok(git) => git,
         Err(error) => {
@@ -933,7 +889,7 @@ fn scan_glances(
             Ok(ready) => home::Glance::Ready(ready),
             Err(_) => home::Glance::Unreadable,
         };
-        if sender.send(Ok(GlanceMsg { path, glance })).is_err() {
+        if sender.send(Ok((path, glance))).is_err() {
             break;
         }
         ctx.request_repaint();
@@ -1000,7 +956,7 @@ struct SyncJob {
     /// `None` for a reload, which keeps the controls enabled and which a
     /// command replaces: the command reads the repository again anyway.
     kind: Option<SyncKind>,
-    receiver: Receiver<SyncOutcome>,
+    task: Task<SyncOutcome>,
     /// A reload was asked for while this job ran. The shell may have changed
     /// the repository after the job read it, so one more starts when it lands.
     reread: bool,
@@ -1052,14 +1008,6 @@ fn left_behind(stderr: &str) -> Option<String> {
         .then(|| stderr.trim_end().to_owned())
 }
 
-/// The branch that is checked the first time a repository opens.
-///
-/// Every other branch starts off, so the graph is one line until the user
-/// marks more. A branch that appears later, after fetch or pull, stays off too.
-fn checked_when_opened(branch: &Branch) -> bool {
-    branch.current
-}
-
 /// Keeps the sidebar checkboxes. A branch that was not in the list yet stays
 /// unchecked, so a fetch does not pull it into the graph.
 fn apply_refresh(repo: &mut OpenedRepo, refreshed: Refreshed) {
@@ -1103,7 +1051,7 @@ fn selected_tips(branches: &[ListedBranch], detached_oid: Option<&str>) -> Vec<G
 /// Home drops it; unchecking its branches does not (see `sync_graph`).
 struct GraphLoad {
     selection: Vec<GraphTip>,
-    receiver: Receiver<Result<HistoryGraph, GitError>>,
+    task: Task<Result<HistoryGraph, GitError>>,
 }
 
 impl CthulhuApp {
@@ -1147,13 +1095,7 @@ impl CthulhuApp {
         }
         let view_id = repo.view_id;
         let root = repo.info.root.clone();
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            let result = run_sync(&root, &command);
-            let _ = sender.send(result);
-            ctx.request_repaint();
-        });
+        let task = Task::spawn(ctx, move || run_sync(&root, &command));
         // A reload is not something the user asked for: the banner stays.
         if kind.is_some() {
             self.clear_error();
@@ -1161,7 +1103,7 @@ impl CthulhuApp {
         self.sync_job = Some(SyncJob {
             view_id,
             kind,
-            receiver,
+            task,
             reread: false,
         });
     }
@@ -1174,22 +1116,18 @@ impl CthulhuApp {
     /// succeeding, and then why the read failed, which the next read that
     /// works takes off.
     fn poll_sync(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.sync_job else {
+        let Some(outcome) = self.sync_job.as_ref().and_then(|job| job.task.poll()) else {
             return;
-        };
-        let outcome = match job.receiver.try_recv() {
-            Ok(outcome) => outcome,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => SyncOutcome {
-                command: Err(JobError::Stopped(
-                    "The Git command stopped unexpectedly. Try again.",
-                )),
-                refreshed: None,
-            },
         };
         let Some(job) = self.sync_job.take() else {
             return;
         };
+        let outcome = outcome.unwrap_or(SyncOutcome {
+            command: Err(JobError::Stopped(
+                "The Git command stopped unexpectedly. Try again.",
+            )),
+            refreshed: None,
+        });
         let Screen::Repo(repo) = &mut self.screen else {
             return;
         };
@@ -1250,20 +1188,17 @@ impl CthulhuApp {
             return;
         }
 
-        let result = {
-            let Some(load) = &self.graph_load else {
-                return;
-            };
-            match load.receiver.try_recv() {
-                Ok(result) => result.map_err(JobError::from),
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => Err(JobError::Stopped(
-                    "The history graph stopped unexpectedly. Try again.",
-                )),
-            }
+        let Some(answer) = self.graph_load.as_ref().and_then(|load| load.task.poll()) else {
+            return;
         };
         let Some(load) = self.graph_load.take() else {
             return;
+        };
+        let result = match answer {
+            Ok(result) => result.map_err(JobError::from),
+            Err(Stopped) => Err(JobError::Stopped(
+                "The history graph stopped unexpectedly. Try again.",
+            )),
         };
 
         if let Screen::Repo(repo) = &mut self.screen
@@ -1296,1046 +1231,40 @@ impl CthulhuApp {
         self.replace_error(stale.as_deref(), None);
     }
 
+    /// Reads the history of what is checked, unless it is on screen, on its
+    /// way, or the read that failed last.
     fn sync_graph(&mut self, ctx: &egui::Context) {
-        enum Next {
-            Ignore,
-            /// The graph on screen is the one wanted.
-            Settle,
-            Clear,
-            Start(Vec<GraphTip>),
-        }
-
-        let Screen::Repo(repo) = &self.screen else {
+        let Screen::Repo(repo) = &mut self.screen else {
             return;
         };
         let desired = selected_tips(&repo.branches, repo.detached_oid.as_deref());
-        let next = if desired == repo.graph_selection {
-            if repo.history_failure.is_none() {
-                Next::Ignore
-            } else {
-                Next::Settle
+        if desired == repo.graph_selection {
+            if repo.history_failure.is_some() {
+                self.settle_graph();
             }
         } else if desired.is_empty() {
-            Next::Clear
-        } else if self.graph_load.is_some() || desired == repo.graph_requested {
+            // A load in flight is kept: dropping it would let a branch checked
+            // again start a second `git log` beside it. `poll_graph` drops its
+            // result unless that selection is back by then.
+            repo.graph = HistoryGraph::default();
+            repo.graph_selection.clear();
+            self.settle_graph();
+        } else if self.graph_load.is_none() && desired != repo.graph_requested {
             // One `git log` at a time: a large repository would pile them up
             // as the checkboxes change. The load in flight finishes first;
             // `poll_graph` drops it if the selection moved on, and the next
             // frame starts the one wanted then.
-            Next::Ignore
-        } else {
-            Next::Start(desired)
-        };
-
-        match next {
-            Next::Ignore => {}
-            // A load in flight is kept: dropping it would let a branch checked
-            // again start a second `git log` beside it. `poll_graph` drops its
-            // result unless that selection is back by then.
-            Next::Clear => {
-                if let Screen::Repo(repo) = &mut self.screen {
-                    repo.graph = HistoryGraph::default();
-                    repo.graph_selection.clear();
-                }
-                self.settle_graph();
-            }
-            Next::Settle => self.settle_graph(),
-            Next::Start(tips) => self.start_graph_load(ctx, tips),
+            let root = repo.info.root.clone();
+            let requested = desired.clone();
+            self.graph_load = Some(GraphLoad {
+                selection: desired,
+                task: Task::spawn(ctx, move || reload_graph(&root, &requested)),
+            });
         }
-    }
-
-    fn start_graph_load(&mut self, ctx: &egui::Context, tips: Vec<GraphTip>) {
-        let Screen::Repo(repo) = &self.screen else {
-            return;
-        };
-        let root = repo.info.root.clone();
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
-        let requested = tips.clone();
-        thread::spawn(move || {
-            let result = reload_graph(&root, &requested);
-            let _ = sender.send(result);
-            ctx.request_repaint();
-        });
-        self.graph_load = Some(GraphLoad {
-            selection: tips,
-            receiver,
-        });
     }
 }
 
 fn reload_graph(root: &Path, tips: &[GraphTip]) -> Result<HistoryGraph, GitError> {
     let git = Git::discover()?;
     git::branch_graph(&git, root, tips, HISTORY_LIMIT)
-}
-
-#[cfg(test)]
-mod selection_tests {
-    use super::{ListedBranch, checked_when_opened, selected_tips};
-    use cthulhu_git::git::{Branch, Upstream};
-
-    fn branch(name: &str, current: bool) -> Branch {
-        Branch {
-            name: name.to_owned(),
-            oid: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
-            committer_time: Some(10),
-            commit_count: 1,
-            upstream: Upstream::None,
-            current,
-        }
-    }
-
-    fn listed(name: &str, current: bool, checked: bool) -> ListedBranch {
-        ListedBranch {
-            branch: branch(name, current),
-            checked,
-        }
-    }
-
-    #[test]
-    fn opening_checks_only_the_current_branch() {
-        assert!(checked_when_opened(&branch("feature", true)));
-        assert!(!checked_when_opened(&branch("main", false)));
-    }
-
-    #[test]
-    fn checking_main_makes_it_the_principal_lane() {
-        let mut branches = vec![listed("feature", true, true), listed("main", false, false)];
-        let alone = selected_tips(&branches, None);
-        assert_eq!(alone.len(), 1);
-        assert!(alone[0].principal);
-        assert!(alone[0].current);
-        assert_eq!(alone[0].name, "feature");
-
-        branches[1].checked = true;
-        let both = selected_tips(&branches, None);
-        assert_eq!(both.len(), 2);
-        assert!(
-            both.iter()
-                .any(|tip| tip.name == "main" && tip.principal && tip.color == 0 && !tip.current)
-        );
-        assert!(
-            both.iter()
-                .any(|tip| tip.name == "feature" && !tip.principal && tip.current)
-        );
-    }
-}
-
-#[cfg(test)]
-mod settings_load_tests {
-    use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex, mpsc};
-    use std::time::Duration;
-
-    use cthulhu_git::git::{Branch, GitError, Head, HistoryGraph, Person, RepoInfo, Upstream};
-    use cthulhu_git::github::{HttpError, HttpResponse, Transport};
-    use cthulhu_git::settings::Settings;
-    use eframe::egui;
-    use tempfile::TempDir;
-
-    use super::avatars::AvatarService;
-    use super::{
-        CthulhuApp, FolderPicker, GraphLoad, JobError, OpenResult, OpenedRepo, Opening, Refreshed,
-        Screen, SyncCommand, SyncJob, SyncKind, SyncOutcome, apply_refresh, loaded_settings,
-        selected_tips, test_support,
-    };
-
-    fn app_for_save(
-        settings: Settings,
-        settings_path: Option<PathBuf>,
-        settings_unread: Option<String>,
-    ) -> CthulhuApp {
-        CthulhuApp::idle(
-            settings,
-            settings_path,
-            settings_unread,
-            super::fonts::FontService::default(),
-            AvatarService::disabled(),
-            super::github_auth::tests::offline(),
-        )
-    }
-
-    /// An app saving to `settings.json` in a new folder, first written as `initial`.
-    fn app_saving(initial: Settings) -> (TempDir, PathBuf, CthulhuApp) {
-        let dir = TempDir::new().expect("temp dir");
-        let path = dir.path().join("settings.json");
-        initial.save_to(&path).expect("seed");
-        let app = app_for_save(initial, Some(path.clone()), None);
-        (dir, path, app)
-    }
-
-    /// Makes `path` fail `Settings::load_from` and restores it on drop.
-    ///
-    /// Mode bits are restored only on Unix. Other platforms leave the field
-    /// unread: the load is pointed at a directory instead of a chmod'd file.
-    struct Unreadable<'a> {
-        #[cfg_attr(not(unix), expect(dead_code, reason = "mode restore is Unix-only"))]
-        path: &'a Path,
-    }
-
-    impl<'a> Unreadable<'a> {
-        fn block(path: &'a Path) -> Self {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut permissions = fs::metadata(path).expect("metadata").permissions();
-                permissions.set_mode(0o0);
-                fs::set_permissions(path, permissions).expect("chmod");
-            }
-            Self { path }
-        }
-    }
-
-    impl Drop for Unreadable<'_> {
-        fn drop(&mut self) {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut permissions = fs::metadata(self.path).expect("metadata").permissions();
-                permissions.set_mode(0o644);
-                fs::set_permissions(self.path, permissions).expect("restore mode");
-            }
-        }
-    }
-
-    #[test]
-    fn failed_load_never_overwrites_settings_file() {
-        let dir = TempDir::new().expect("temp dir");
-        let path = dir.path().join("settings.json");
-        let original = b"{\n  \"github_token_in_keyring\": true,\n  \"theme\": \"abyss\"\n}\n";
-        fs::write(&path, original).expect("write");
-
-        let load_path = blocked_load_path(&path, dir.path());
-        let guard = Unreadable::block(&path);
-        let loaded = Settings::load_from(&load_path);
-        let (settings, unread) = loaded_settings(Some(loaded));
-        assert!(unread.is_some());
-
-        let mut app = app_for_save(settings, Some(path.clone()), unread);
-        app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
-        drop(guard);
-
-        assert_eq!(fs::read(&path).expect("read"), original);
-        assert_eq!(app.error, None, "a save was tried");
-        assert_eq!(
-            app.settings.theme.as_deref(),
-            Some("ink"),
-            "the change must still apply to this session"
-        );
-
-        // A file that fails later is named once, however many saves fail,
-        // below what the banner already said.
-        let folder = dir.path().join("folder");
-        fs::create_dir(&folder).expect("dir");
-        let earlier = "The last folder was not a repository.";
-        for case @ (_, before) in [
-            ("an empty banner", None),
-            ("an earlier error", Some(earlier)),
-        ] {
-            let mut app = app_for_save(Settings::default(), Some(folder.clone()), None);
-            app.error = before.map(str::to_owned);
-            for _ in 0..2 {
-                app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
-            }
-            let error = app.error.unwrap_or_default();
-            let lines: Vec<&str> = error.lines().collect();
-            assert_eq!(
-                lines.len(),
-                1 + usize::from(before.is_some()),
-                "{case:?}: {error}"
-            );
-            assert!(
-                lines[lines.len() - 1].contains("folder"),
-                "{case:?}: {error}"
-            );
-            if let Some(before) = before {
-                assert_eq!(lines[0], before, "{case:?}");
-            }
-        }
-    }
-
-    /// A change that could not be saved is not undone by the next one that is,
-    /// and the banner stops saying it was not saved.
-    #[test]
-    fn a_change_that_was_not_saved_goes_in_with_the_next_save() {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let path = dir.path().join("settings.json");
-        let earlier = "The last folder was not a repository.";
-        let mut app = app_for_save(Settings::default(), Some(path.clone()), None);
-        app.error = Some(earlier.to_owned());
-        // A folder in its place: the file can be neither read nor written.
-        fs::create_dir(&path).expect("folder in place of the file");
-        app.update_settings(|settings| settings.author_avatars = false);
-        app.update_settings(|settings| settings.terminal_hidden = false);
-        assert!(!app.settings.author_avatars, "the change was not applied");
-        assert_ne!(
-            app.error.as_deref(),
-            Some(earlier),
-            "the failure is not shown"
-        );
-
-        fs::remove_dir(&path).expect("remove the folder");
-        app.update_settings(|settings| settings.theme = Some("ink".to_owned()));
-        for (place, settings) in [
-            ("file", &Settings::load_from(&path).expect("reload")),
-            ("window", &app.settings),
-        ] {
-            assert!(
-                !settings.author_avatars,
-                "{place}: the first change was undone"
-            );
-            assert!(
-                !settings.terminal_hidden,
-                "{place}: the second change was undone"
-            );
-            assert_eq!(settings.theme.as_deref(), Some("ink"), "{place}");
-        }
-        assert_eq!(app.error.as_deref(), Some(earlier));
-
-        // Written once: another window's later choice is not taken back.
-        let mut other = Settings::load_from(&path).expect("other window");
-        other.author_avatars = true;
-        other.save_to(&path).expect("other saves");
-        app.update_settings(|settings| settings.theme = None);
-        assert!(
-            app.settings.author_avatars,
-            "an old change was applied again"
-        );
-    }
-
-    /// Reports every URL asked for, and refuses it.
-    struct Asked(Mutex<mpsc::Sender<String>>);
-
-    impl Transport for Asked {
-        fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
-            let _ = self.0.lock().unwrap().send(url.to_owned());
-            Err(HttpError::NotAllowed)
-        }
-    }
-
-    #[test]
-    fn a_save_keeps_what_another_window_wrote() {
-        let (dir, path, mut app) = app_saving(Settings {
-            author_avatars: true,
-            ..Settings::default()
-        });
-        let (sender, asked) = mpsc::channel();
-        app.avatars =
-            AvatarService::with_transport(Arc::new(Asked(Mutex::new(sender))), None, true);
-
-        let mut other = Settings::load_from(&path).expect("other reads");
-        other.author_avatars = false;
-        other.remember_repository(dir.path());
-        other.save_to(&path).expect("other saves");
-
-        app.update_settings(|settings| settings.set_ui_font(Some("inter".to_owned())));
-        let saved = Settings::load_from(&path).expect("reload");
-        assert_eq!(saved.ui_font.as_deref(), Some("inter"));
-        assert!(!saved.author_avatars);
-        assert_eq!(saved.last_repository.as_deref(), Some(dir.path()));
-        assert!(!app.settings.author_avatars);
-        let ada = Person::new("Ada", "ada@miskatonic.test");
-        app.avatars
-            .texture(&egui::Context::default(), &ada, None, None);
-        assert_eq!(
-            asked.recv_timeout(Duration::from_millis(500)).ok(),
-            None,
-            "avatars are still fetched after the other window turned them off"
-        );
-    }
-
-    /// The flag is what sends the next launch to the keychain: a removed
-    /// token clears it in the file, and a saved one sets it. The keychain
-    /// answers on a worker; the app's own frames collect the answer.
-    #[test]
-    fn the_keychain_flag_follows_the_token_into_the_settings_file() {
-        let ctx = egui::Context::default();
-        // A load that finds no token clears the flag, as a remove does.
-        for (case, before, after) in [
-            ("removed", true, false),
-            ("saved", false, true),
-            ("loaded from an empty keychain", true, false),
-        ] {
-            let (_dir, path, mut app) = app_saving(Settings {
-                github_token_in_keyring: before,
-                ..Settings::default()
-            });
-            match case {
-                "saved" => {
-                    app.github.draft = "ghp_abcdefghijklmnopqrstuvwxyz".to_owned();
-                    app.github.save_draft(&ctx, true);
-                }
-                "removed" => app.github.remove(&ctx),
-                _ => app.github.load(&ctx),
-            }
-            for _ in 0..500 {
-                if !app.github.busy() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-                app.poll_github(&ctx);
-            }
-            let saved = Settings::load_from(&path).expect("reload");
-            let notice = app.github.notice();
-            assert_eq!(saved.github_token_in_keyring, after, "{case:?}: {notice:?}");
-            let text = std::fs::read_to_string(&path).expect("read the settings file");
-            assert!(
-                !text.contains("ghp_abcdefghijklmnopqrstuvwxyz"),
-                "{case:?}: the token reached settings.json"
-            );
-        }
-    }
-
-    /// Settings asks `git --version` once. Neither an answer nor a question
-    /// still on its way is asked again. A failure waits for Settings to open
-    /// again (`Action::OpenSettings`).
-    #[test]
-    fn settings_asks_git_for_its_version_once() {
-        let ctx = egui::Context::default();
-        // (case, answer in, question on its way, asks git)
-        for (case, answer, waiting, asks) in [
-            ("first visit", None, false, true),
-            (
-                "answered",
-                Some(Ok("git version 2.43.0".to_owned())),
-                false,
-                false,
-            ),
-            (
-                "failed",
-                Some(Err(JobError::Stopped("no git"))),
-                false,
-                false,
-            ),
-            ("asking", None, true, false),
-        ] {
-            let mut app = app_for_save(Settings::default(), None, None);
-            app.git_version = answer;
-            let (sender, receiver) = mpsc::channel();
-            if waiting {
-                app.git_probe = Some(receiver);
-            }
-            app.ensure_git_version(&ctx);
-            // A new question drops the receiver of the one on its way.
-            let asked =
-                app.git_probe.is_some() && (!waiting || sender.send(Ok(String::new())).is_err());
-            assert_eq!(asked, asks, "{case:?}");
-        }
-    }
-
-    /// The folder dialog starts beside the most recent repository. A click
-    /// while a dialog is open or a repository is opening opens nothing and
-    /// leaves the error on screen.
-    #[test]
-    fn browse_opens_one_dialog_beside_the_last_repository() {
-        /// `None`: no dialog. `Some(start)`: a dialog that starts in `start`.
-        type Dialog<'a> = Option<Option<&'a Path>>;
-        let ctx = egui::Context::default();
-        let recent = [PathBuf::from("/a/b/repo"), PathBuf::from("/c/d/other")];
-        // (case, recent repositories, dialog open, repository opening, the dialog)
-        let rows: [(&str, &[PathBuf], bool, bool, Dialog<'_>); 4] = [
-            ("idle", &recent, false, false, Some(Some(Path::new("/a/b")))),
-            ("no recent repository", &[], false, false, Some(None)),
-            ("a dialog is open", &recent, true, false, None),
-            ("a repository is opening", &recent, false, true, None),
-        ];
-        for (case, recent, dialog, opening, start) in rows {
-            let settings = Settings {
-                recent_repositories: recent.to_vec(),
-                ..Settings::default()
-            };
-            let mut app = app_for_save(settings, None, None);
-            app.error = Some("The last folder was not a repository.".to_owned());
-            if dialog {
-                app.picker = Some(FolderPicker::wait(&ctx, std::future::ready(None)));
-            }
-            if opening {
-                app.opening = Some(Opening {
-                    path: recent[0].clone(),
-                    receiver: mpsc::channel::<OpenResult>().1,
-                });
-            }
-            let mut asked = None;
-            app.browse(|from| {
-                asked = Some(from.map(Path::to_path_buf));
-                FolderPicker::wait(&ctx, std::future::ready(None))
-            });
-            assert_eq!(
-                asked,
-                start.map(|from| from.map(Path::to_path_buf)),
-                "{case:?}: dialog opened, and where"
-            );
-            assert_eq!(app.error.is_none(), start.is_some(), "{case:?}: the error");
-            assert_eq!(app.picker.is_some(), start.is_some() || dialog, "{case:?}");
-        }
-    }
-
-    #[test]
-    fn a_failed_load_says_why_settings_will_not_be_saved() {
-        let dir = TempDir::new().expect("temp dir");
-        let missing = dir.path().join("missing.json");
-        let (_, unread) = loaded_settings(Some(Settings::load_from(&missing)));
-        assert!(unread.is_none());
-
-        let blocked = dir.path().join("not-a-file");
-        fs::create_dir(&blocked).expect("dir");
-        let (settings, unread) = loaded_settings(Some(Settings::load_from(&blocked)));
-        assert_eq!(settings, Settings::default());
-        let unread = unread.expect("the reason");
-        assert!(unread.contains("Could not read settings from"), "{unread}");
-
-        let (_, unread) = loaded_settings(None);
-        let unread = unread.expect("the reason");
-        assert!(unread.contains("settings will not be saved"), "{unread}");
-    }
-
-    /// The folder picked in the dialog opens; a cancelled dialog opens nothing.
-    #[test]
-    fn the_folder_picked_in_the_dialog_opens() {
-        let ctx = egui::Context::default();
-        let picked = PathBuf::from("/nonexistent/picked-in-the-dialog");
-        for (case, answer) in [("picked", Some(picked)), ("cancelled", None)] {
-            let mut app = app_for_save(Settings::default(), None, None);
-            let handle = answer.clone().map(rfd::FileHandle::from);
-            app.picker = Some(FolderPicker::wait(&ctx, std::future::ready(handle)));
-            for _ in 0..200 {
-                app.poll_picker(&ctx);
-                if app.picker.is_none() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            assert!(app.picker.is_none(), "{case:?}: the answer was never taken");
-            assert_eq!(
-                app.opening.as_ref().map(|opening| opening.path.clone()),
-                answer,
-                "{case:?}"
-            );
-        }
-    }
-
-    fn refreshed(name: &str, branches: &[(&str, bool)]) -> Refreshed {
-        Refreshed {
-            info: RepoInfo {
-                root: PathBuf::from("/repos").join(name),
-                name: name.to_owned(),
-                head: Head::Branch(branches[0].0.to_owned()),
-            },
-            branches: branches
-                .iter()
-                .map(|&(name, current)| Branch {
-                    name: name.to_owned(),
-                    oid: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
-                    committer_time: Some(1_700_000_000),
-                    commit_count: 1,
-                    upstream: Upstream::None,
-                    current,
-                })
-                .collect(),
-            latest: None,
-            detached_oid: None,
-            github: None,
-        }
-    }
-
-    /// A sync job of `kind` running for the repository on screen; the
-    /// sender answers for it.
-    fn run_job(app: &mut CthulhuApp, kind: Option<SyncKind>) -> mpsc::Sender<SyncOutcome> {
-        let (sender, receiver) = mpsc::channel();
-        app.sync_job = Some(SyncJob {
-            view_id: repo_on_screen(app).view_id,
-            kind,
-            receiver,
-            reread: false,
-        });
-        sender
-    }
-
-    /// A history load of the branches checked on screen; the sender answers
-    /// for it.
-    fn load_history(app: &mut CthulhuApp) -> mpsc::Sender<Result<HistoryGraph, GitError>> {
-        let (sender, receiver) = mpsc::channel();
-        app.graph_load = Some(GraphLoad {
-            selection: selected_tips(&repo_on_screen(app).branches, None),
-            receiver,
-        });
-        sender
-    }
-
-    fn repo_on_screen(app: &CthulhuApp) -> &OpenedRepo {
-        match &app.screen {
-            Screen::Repo(repo) => repo,
-            Screen::Home => panic!("no repository on screen"),
-        }
-    }
-
-    /// A reload still running when another repository opens answers for the
-    /// one it read, so the one on screen keeps its own branches.
-    #[test]
-    fn a_sync_result_lands_only_on_the_repository_that_ran_it() {
-        // (case, a second repository opens before the reload answers)
-        for case @ (_, another_opens) in [("same repository", false), ("another opened", true)] {
-            let mut app = app_for_save(Settings::default(), None, None);
-            app.finish_open(
-                Path::new("/repos/first"),
-                Ok(refreshed("first", &[("main", true)])),
-            );
-            let sender = run_job(&mut app, None);
-            if another_opens {
-                let second = refreshed("second", &[("trunk", true)]);
-                app.finish_open(Path::new("/repos/second"), Ok(second));
-            }
-            let reread = refreshed("first", &[("main", true), ("feature", false)]);
-            sender
-                .send(SyncOutcome {
-                    command: Ok(None),
-                    refreshed: Some(Ok(reread)),
-                })
-                .expect("send");
-            app.poll_sync(&egui::Context::default());
-            let repo = repo_on_screen(&app);
-            let names: Vec<&str> = repo
-                .branches
-                .iter()
-                .map(|listed| listed.branch.name.as_str())
-                .collect();
-            let expected: &[&str] = if another_opens {
-                &["trunk"]
-            } else {
-                &["main", "feature"]
-            };
-            assert_eq!(names, expected, "{case:?}");
-        }
-    }
-
-    /// Every job reads the repository again and keeps the checkboxes the user
-    /// set. A read that fails says why beside what the banner and the command
-    /// said, until one works.
-    #[test]
-    fn a_failed_read_says_why_until_one_works() {
-        const EARLIER: &str = "an earlier failure";
-        const WARNING: &str = "Warning: you are leaving 1 commit behind";
-        const STOPPED: &str = "The Git command stopped unexpectedly.";
-        let branches = [("main", true), ("feature", false)];
-        let reads = || Some(Ok(refreshed("reread", &branches)));
-        let root = || PathBuf::from("/repos/reread");
-        let gone = || Some(Err(GitError::NotADirectory(root())));
-        let other = || Some(Err(GitError::NotARepository(root())));
-        let gone_says = GitError::NotADirectory(root()).to_string();
-        let other_says = GitError::NotARepository(root()).to_string();
-        let (fetch, switch) = (Some(SyncKind::Fetch), Some(SyncKind::Checkout));
-        // (step, the job's kind, what git said, the read after it, banner)
-        let steps = [
-            ("a reload", None, Ok(None), reads(), vec![EARLIER]),
-            (
-                "a reload fails",
-                None,
-                Ok(None),
-                gone(),
-                vec![EARLIER, &gone_says],
-            ),
-            (
-                "and fails for another reason",
-                None,
-                Ok(None),
-                other(),
-                vec![EARLIER, &other_says],
-            ),
-            (
-                "its worker stops",
-                None,
-                Err(JobError::Stopped(STOPPED)),
-                None,
-                vec![EARLIER, STOPPED],
-            ),
-            ("a reload works", None, Ok(None), reads(), vec![EARLIER]),
-            (
-                "the read after a fetch fails",
-                fetch,
-                Ok(None),
-                gone(),
-                vec![EARLIER, &gone_says],
-            ),
-            (
-                "and the one after a switch that warned",
-                switch,
-                Ok(Some(WARNING.to_owned())),
-                other(),
-                vec![EARLIER, WARNING, &other_says],
-            ),
-            (
-                "a fetch whose worker stops before it reads",
-                fetch,
-                Err(JobError::Stopped(STOPPED)),
-                None,
-                vec![EARLIER, WARNING, STOPPED, &other_says],
-            ),
-            (
-                "a reload works again",
-                None,
-                Ok(None),
-                reads(),
-                vec![EARLIER, WARNING, STOPPED],
-            ),
-        ];
-        let mut app = app_for_save(Settings::default(), None, None);
-        let opened = refreshed("reread", &branches);
-        app.finish_open(&root(), Ok(opened));
-        app.error = Some(EARLIER.to_owned());
-        for (step, kind, command, refreshed, banner) in steps {
-            let sender = run_job(&mut app, kind);
-            sender
-                .send(SyncOutcome { command, refreshed })
-                .expect("send");
-            app.poll_sync(&egui::Context::default());
-            assert_eq!(app.error, Some(banner.join("\n")), "{step}");
-            let checked: Vec<(&str, bool)> = repo_on_screen(&app)
-                .branches
-                .iter()
-                .map(|listed| (listed.branch.name.as_str(), listed.checked))
-                .collect();
-            assert_eq!(checked, branches, "{step}");
-        }
-    }
-
-    /// Starting a command, opening a folder or going Home clears the banner,
-    /// but not what is still true.
-    #[test]
-    fn the_banner_keeps_what_is_still_true() {
-        type Step = fn(&mut CthulhuApp, &egui::Context);
-        const UNSAVED: &str = "Could not save the settings.";
-        let ctx = egui::Context::default();
-        let mut app = app_for_save(Settings::default(), None, None);
-        let opened = refreshed("kept", &[("main", true)]);
-        app.finish_open(Path::new("/repos/kept"), Ok(opened));
-        app.unsaved
-            .push((Box::new(|_: &mut Settings| {}), UNSAVED.to_owned()));
-        let Screen::Repo(repo) = &mut app.screen else {
-            panic!("no repository on screen");
-        };
-        repo.read_failure = Some("unread".to_owned());
-        repo.history_failure = Some("no history".to_owned());
-        let repository = [UNSAVED, "unread", "no history"].join("\n");
-        let missing = GitError::NotADirectory(PathBuf::from("/repos/missing"));
-        // Opening a card clears the banner first; then the open fails.
-        // (step, banner after it)
-        let steps: [(&str, Step, String); 5] = [
-            (
-                "a command",
-                |app, ctx| app.start_sync(ctx, SyncCommand::Checkout("main".to_owned())),
-                repository.clone(),
-            ),
-            (
-                "the folder dialog",
-                |app, ctx| app.browse(|_| FolderPicker::wait(ctx, std::future::pending())),
-                repository.clone(),
-            ),
-            (
-                "an open that fails",
-                |app, _| {
-                    app.clear_error();
-                    let path = PathBuf::from("/repos/missing");
-                    app.finish_open(&path, Err(GitError::NotADirectory(path.clone())));
-                },
-                format!("{repository}\n{missing}"),
-            ),
-            (
-                "an open whose worker died",
-                |app, ctx| {
-                    app.clear_error();
-                    app.opening = Some(Opening {
-                        path: PathBuf::from("/repos/died"),
-                        receiver: mpsc::channel().1,
-                    });
-                    app.poll_opening(ctx, Duration::ZERO);
-                },
-                format!("{repository}\nOpening stopped unexpectedly. Try again."),
-            ),
-            ("Home", |app, _| app.go_home(), UNSAVED.to_owned()),
-        ];
-        for (step, act, banner) in steps {
-            app.picker = None;
-            app.error = Some("a fetch failed".to_owned());
-            act(&mut app, &ctx);
-            assert_eq!(app.error.as_deref(), Some(banner.as_str()), "{step}");
-        }
-    }
-
-    /// Unchecking every branch leaves the load in flight running, and the
-    /// center says at once that no branch is selected.
-    #[test]
-    fn a_history_is_opening_only_while_a_branch_is_checked() {
-        let ctx = egui::Context::default();
-        for checked in [true, false] {
-            let mut app = app_for_save(Settings::default(), None, None);
-            let opened = refreshed("slow", &[("main", true)]);
-            app.finish_open(Path::new("/repos/slow"), Ok(opened));
-            let _still_reading = load_history(&mut app);
-            let Screen::Repo(repo) = &mut app.screen else {
-                panic!("no repository on screen");
-            };
-            repo.branches[0].checked = checked;
-            app.sync_graph(&ctx);
-            assert!(app.graph_load.is_some(), "checked {checked}: dropped");
-            assert_eq!(app.history_loading(), checked, "checked {checked}");
-        }
-    }
-
-    /// What is typed in the terminal while a job runs may come after the job
-    /// read the repository, so leaving the terminal reads it once more.
-    #[test]
-    fn leaving_the_terminal_while_a_job_runs_reads_again_after_it() {
-        let ctx = egui::Context::default();
-        for (case, kind) in [("a fetch", Some(SyncKind::Fetch)), ("a reload", None)] {
-            let mut app = app_for_save(Settings::default(), None, None);
-            let opened = refreshed("busy", &[("main", true)]);
-            app.finish_open(Path::new("/repos/busy"), Ok(opened));
-            let sender = run_job(&mut app, kind);
-            app.start_sync(&ctx, SyncCommand::Reload);
-            let job = app.sync_job.as_ref().expect("the job still runs");
-            assert!(job.kind == kind, "{case}: the reload took its place");
-            sender
-                .send(SyncOutcome {
-                    command: Ok(None),
-                    refreshed: None,
-                })
-                .expect("send");
-            app.poll_sync(&ctx);
-            let next = app.sync_job.as_ref().map(|job| job.kind.is_none());
-            assert_eq!(next, Some(true), "{case}: not read again");
-        }
-    }
-
-    /// The history of a large repository may still be loading when another one
-    /// opens. The new one's is read as soon as it has a commit.
-    #[test]
-    fn opening_a_repository_does_not_wait_for_the_history_of_the_last() {
-        let ctx = egui::Context::default();
-        let mut app = app_for_save(Settings::default(), None, None);
-        let first = refreshed("first", &[("main", true)]);
-        app.finish_open(Path::new("/repos/first"), Ok(first));
-        let _still_reading = load_history(&mut app);
-        let mut unborn = refreshed("second", &[("trunk", true)]);
-        unborn.branches.clear();
-        app.finish_open(Path::new("/repos/second"), Ok(unborn));
-        app.start_open_graph(&ctx);
-        app.sync_graph(&ctx);
-        assert!(app.graph_load.is_none(), "there is no history to read yet");
-
-        let Screen::Repo(repo) = &mut app.screen else {
-            panic!("no repository on screen");
-        };
-        apply_refresh(repo, refreshed("second", &[("trunk", true)]));
-        repo.branches[0].checked = true;
-        let tips = selected_tips(&repo.branches, None);
-        app.sync_graph(&ctx);
-        let asked = app.graph_load.map(|load| load.selection);
-        assert_eq!(asked, Some(tips));
-    }
-
-    /// The frame that installs an opened repository already draws its history
-    /// opening. `sync_graph` would start the same load only at the end of
-    /// that frame, after the center said "No commits yet."
-    #[test]
-    fn an_opened_repository_shows_its_history_opening_at_once() {
-        let ctx = egui::Context::default();
-        // (case, whether the repository has a commit, whether its history is
-        // opening as the frame goes on)
-        let cases = [("with commits", true, true), ("unborn", false, false)];
-        for (case, born, opening) in cases {
-            let mut app = app_for_save(Settings::default(), None, None);
-            let mut fresh = refreshed("fresh", &[("main", true)]);
-            if !born {
-                fresh.branches.clear();
-            }
-            let (sender, receiver) = mpsc::channel();
-            sender
-                .send(Ok(fresh))
-                .expect("the window holds the receiver");
-            app.opening = Some(Opening {
-                path: PathBuf::from("/repos/fresh"),
-                receiver,
-            });
-            app.poll_opening(&ctx, Duration::ZERO);
-            assert!(matches!(app.screen, Screen::Repo(_)), "{case:?}");
-            assert_eq!(app.history_loading(), opening, "{case:?}");
-        }
-    }
-
-    /// A fetch or a reload may bring what the history failed on, so a history
-    /// that failed is read again after one that worked, and only then.
-    #[test]
-    fn a_failed_history_is_read_again_after_a_sync_that_worked() {
-        let ctx = egui::Context::default();
-        let failed = || Err(JobError::Stopped("Fetch failed."));
-        for (worked, command) in [(true, Ok(None)), (false, failed())] {
-            let mut app = app_for_save(Settings::default(), None, None);
-            let mut repo = test_support::opened("failed", &[test_support::commit("one")], false);
-            let tips = std::mem::take(&mut repo.graph_selection);
-            repo.history_failure = Some("fatal: the history could not be read".to_owned());
-            let (sender, receiver) = mpsc::channel();
-            app.sync_job = Some(SyncJob {
-                view_id: repo.view_id,
-                kind: None,
-                receiver,
-                reread: false,
-            });
-            app.screen = Screen::Repo(Box::new(repo));
-            sender
-                .send(SyncOutcome {
-                    command,
-                    refreshed: None,
-                })
-                .expect("send");
-            app.poll_sync(&ctx);
-            app.sync_graph(&ctx);
-            let asked = app.graph_load.map(|load| load.selection);
-            assert_eq!(asked, worked.then_some(tips), "the sync worked: {worked}");
-        }
-    }
-
-    /// The bar waits for the command of the repository on screen, not for
-    /// one another repository started, nor for a reload.
-    #[test]
-    fn the_bar_waits_only_for_this_repositorys_command() {
-        // (case, the job's kind, the job is this repository's, what the bar waits for)
-        let cases = [
-            (
-                "this repository's fetch",
-                Some(SyncKind::Fetch),
-                true,
-                Some(SyncKind::Fetch),
-            ),
-            (
-                "another repository's fetch",
-                Some(SyncKind::Fetch),
-                false,
-                None,
-            ),
-            ("a reload", None, true, None),
-        ];
-        for (case, kind, own, waits) in cases {
-            let mut app = app_for_save(Settings::default(), None, None);
-            app.finish_open(
-                Path::new("/repos/bar"),
-                Ok(refreshed("bar", &[("main", true)])),
-            );
-            let view_id = if own {
-                repo_on_screen(&app).view_id
-            } else {
-                egui::Id::unique("another repository")
-            };
-            app.sync_job = Some(SyncJob {
-                view_id,
-                kind,
-                receiver: mpsc::channel().1,
-                reread: false,
-            });
-            // `SyncKind` has no `Debug`: the case names the row.
-            assert!(app.sync_for_open_repo() == waits, "{case:?}");
-        }
-    }
-
-    /// A history that fails says so beside what the banner said, such as the
-    /// commits a switch left behind, and takes back only that once it loads.
-    #[test]
-    fn a_history_adds_its_failure_to_the_banner_until_it_loads() {
-        const EARLIER: &str = "Warning: you are leaving 1 commit behind";
-        let root = || PathBuf::from("/repos/reloaded");
-        let (first, second) = (
-            GitError::NotADirectory(root()),
-            GitError::NotARepository(root()),
-        );
-        let says = |error: &GitError| format!("{EARLIER}\n{error}");
-        let (first_says, second_says) = (says(&first), says(&second));
-        // (what each load in turn gives, banner after it)
-        let steps = [
-            (Err(first), first_says),
-            (Err(second), second_says),
-            (Ok(HistoryGraph::default()), EARLIER.to_owned()),
-        ];
-        let mut app = app_for_save(Settings::default(), None, None);
-        let repo = test_support::opened("reloaded", &[test_support::commit("one")], false);
-        app.screen = Screen::Repo(Box::new(repo));
-        app.error = Some(EARLIER.to_owned());
-        for (step, (read, banner)) in steps.into_iter().enumerate() {
-            let loaded = read.is_ok();
-            load_history(&mut app).send(read).expect("send");
-            app.poll_graph();
-            assert_eq!(app.error.as_deref(), Some(&*banner), "load {step}");
-            let failed = repo_on_screen(&app).history_failure.is_some();
-            assert_eq!(failed, !loaded, "load {step}");
-        }
-    }
-
-    /// A history that failed is forgotten once what is checked is on screen
-    /// again, or nothing is, and checking its branch again reads it again. The
-    /// first load of a repository leaves no selection behind when it fails.
-    #[test]
-    fn going_back_from_a_failed_history_clears_it_and_asks_again() {
-        const FAILURE: &str = "fatal: the history could not be read";
-        let ctx = egui::Context::default();
-        // (case, branches on screen, branches still checked, banner before,
-        // banner after)
-        let cases = [
-            ("the first load", 0, 0, FAILURE, None),
-            ("every branch", 1, 0, FAILURE, None),
-            ("the branch that failed", 1, 1, FAILURE, None),
-            (
-                "another message",
-                1,
-                1,
-                "Fetch failed.",
-                Some("Fetch failed."),
-            ),
-        ];
-        for case @ (_, shown, kept, before, after) in cases {
-            let mut app = app_for_save(Settings::default(), None, None);
-            let commits = [test_support::commit("two"), test_support::commit("one")];
-            let mut repo = test_support::opened("failed", &commits, false);
-            let mut topic = test_support::opened("topic", &commits[1..], false).branches;
-            "topic".clone_into(&mut topic[0].branch.name);
-            topic[0].branch.current = false;
-            repo.branches.append(&mut topic);
-            let check = |repo: &mut OpenedRepo, count: usize| {
-                for (index, listed) in repo.branches.iter_mut().enumerate() {
-                    listed.checked = index < count;
-                }
-                selected_tips(&repo.branches, None)
-            };
-            repo.graph_selection = check(&mut repo, shown);
-            let failed = check(&mut repo, 2);
-            repo.graph_requested = failed.clone();
-            repo.history_failure = Some(FAILURE.to_owned());
-            check(&mut repo, kept);
-            app.screen = Screen::Repo(Box::new(repo));
-            app.error = Some(before.to_owned());
-
-            app.sync_graph(&ctx);
-            assert_eq!(repo_on_screen(&app).history_failure, None, "{case:?}");
-            assert_eq!(app.error.as_deref(), after, "{case:?}");
-            assert!(app.graph_load.is_none(), "{case:?}: read without need");
-
-            let Screen::Repo(repo) = &mut app.screen else {
-                panic!("{case:?}: the repository closed");
-            };
-            assert_eq!(check(repo, 2), failed, "{case:?}");
-            app.sync_graph(&ctx);
-            let asked = app.graph_load.map(|load| load.selection);
-            assert_eq!(asked, Some(failed), "{case:?}: not read again");
-        }
-    }
-
-    /// On Unix the settings file itself is unreadable. Elsewhere a directory
-    /// is not JSON, and the save still targets the original file.
-    #[cfg(unix)]
-    fn blocked_load_path(file: &Path, _dir: &Path) -> PathBuf {
-        file.to_path_buf()
-    }
-
-    #[cfg(not(unix))]
-    fn blocked_load_path(_file: &Path, dir: &Path) -> PathBuf {
-        dir.to_path_buf()
-    }
 }
