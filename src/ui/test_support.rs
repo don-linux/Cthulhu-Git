@@ -32,7 +32,7 @@ use super::{Action, ListedBranch, OpenedRepo, SyncKind};
 // unit test of the binary cannot reach any other way.
 #[path = "../../tests/common/mod.rs"]
 pub(super) mod harness;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "../../tests/common/spawn.rs"]
 pub(super) mod spawn;
 
