@@ -38,7 +38,9 @@ file when a limit changes.
   `core.sshCommand`. Starting the app with `GIT_NO_LAZY_FETCH=0` allows those
   downloads.
 - The terminal takes no text from an input method, such as Chinese or
-  Japanese. Dead keys, such as `´` then `a`, are untested on macOS.
+  Japanese. Dead keys, such as `´` then `a`, are untested on macOS. The
+  middle button pastes only what was selected in that terminal, not in another
+  program: egui does not offer the system's primary selection.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 1 second). Fetch, pull and a switch are killed after 3 minutes. The

@@ -475,6 +475,9 @@ struct InputState {
     cell: Option<(usize, usize)>,
     /// The buttons whose press the program heard and whose release it has not.
     buttons: [bool; 3],
+    /// What the pointer selected last, for the middle button. It outlives the
+    /// selection, which typing clears.
+    last_selected: String,
 }
 
 pub struct ShellSession {
@@ -1575,6 +1578,26 @@ fn handle_pointer(
             && let Some(selection) = session.term.lock().selection.as_mut()
         {
             selection.update(hit.point, hit.side);
+        }
+        // egui counts the clicks when the button goes up.
+        let word_or_line = if response.triple_clicked() {
+            Some(SelectionType::Lines)
+        } else {
+            response.double_clicked().then_some(SelectionType::Semantic)
+        };
+        if let Some(kind) = word_or_line {
+            session.term.lock().selection = Some(Selection::new(kind, hit.point, hit.side));
+        }
+        if cfg!(target_os = "linux") {
+            if released[0]
+                && let Some(text) = session.term.lock().selection_to_string()
+            {
+                session.input.last_selected = text;
+            }
+            if pressed[1] && response.hovered() && !session.input.last_selected.is_empty() {
+                let paste = paste_bytes(&session.input.last_selected, bracketed(session));
+                type_bytes(session, paste);
+            }
         }
     } else if over {
         // As in alacritty: the move first, with the buttons held before it.

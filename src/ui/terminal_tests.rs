@@ -1319,6 +1319,18 @@ fn click(harness: &mut Harness<'_, Strip>, pos: Pos2, button: egui::PointerButto
     harness.step();
 }
 
+/// Clicks `pos` with the primary button `times` in a row.
+#[cfg(unix)]
+fn click_in_a_row(harness: &mut Harness<'_, Strip>, pos: Pos2, times: usize) {
+    // Long enough after any other click for egui to start counting again.
+    for _ in 0..30 {
+        harness.step();
+    }
+    for _ in 0..times {
+        click(harness, pos, Primary);
+    }
+}
+
 /// Ends what one row sent. No report or key sequence contains it.
 #[cfg(unix)]
 const SENT_END: &str = "|end|";
@@ -1667,8 +1679,10 @@ fn the_mouse_reports_what_programs_ask_for() {
         assert_eq!(term.grid().display_offset(), 3, "the wheel in the history");
         term.scroll_display(Scroll::Bottom);
     };
+    // Only Linux terminals paste with the middle button.
+    let linux = cfg!(target_os = "linux");
     #[rustfmt::skip]
-    let rows: [Row; 17] = [
+    let rows: [Row; 20] = [
         ("a notch up", sgr, &|h| wheel(h, cell(h), 3.5), &up),
         ("a notch down", sgr, &|h| wheel(h, cell(h), -2.5), &down),
         ("a notch in the history", b"", &history, ""),
@@ -1695,6 +1709,19 @@ fn the_mouse_reports_what_programs_ask_for() {
         ("a drag without ?1002", sgr, &across, "^[[<0;2;2M^[[<0;7;2m"),
         ("a release above the strip", drags, &|h| drag(h, &[(1.5, 1.5), (1.5, -1.0), (1.5, -1.0)]),
             "^[[<0;2;2M^[[<32;2;1M^[[<0;2;1m"),
+        // The word is over by the time it is pasted: typing cleared it.
+        ("the middle button pastes the last selection", b"git show\x1b[H", &|h| {
+            let word = h.state().at(5.5, 0.5);
+            click_in_a_row(h, word, 2);
+            frame(h, &[Event::Text("x ".to_owned())]);
+            click(h, cell(h), Middle);
+        }, if linux { "x show" } else { "x " }),
+        ("the middle button, nothing selected yet", b"\x1b[?2004h", &|h| click(h, cell(h), Middle), ""),
+        ("the middle button outside the strip", b"git show\x1b[H", &|h| {
+            let (word, above) = (h.state().at(5.5, 0.5), h.state().at(3.5, -1.0));
+            click_in_a_row(h, word, 2);
+            click(h, above, Middle);
+        }, ""),
         // After a click, the button is no longer held.
         ("motion under ?1003", moves, &|h| {
             let (on, off) = (h.state().at(1.5, 1.5), h.state().at(4.5, 1.5));
@@ -1759,6 +1786,29 @@ fn a_drag_selects_from_the_side_it_starts_on() {
         press(&mut harness, to, Primary, false);
         let selected = harness.state().session().term.lock().selection_to_string();
         assert_eq!(selected.as_deref(), expected, "{case}");
+    }
+}
+
+/// Two clicks select the word under the pointer, and three its line.
+#[cfg(unix)]
+#[test]
+fn clicks_in_a_row_select_a_word_or_a_line() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let mut harness = echo_strip(dir.path());
+    let screen = b"\x1bcgit show 1a2b3c\r\nsecond line";
+    <Processor>::new().advance(&mut *harness.state().session().term.lock(), screen);
+    // (clicks, where in cells from the strip's corner, selected text)
+    for case @ (clicks, (col, row), expected) in [
+        (1, (5.75, 0.5), None),
+        (2, (5.75, 0.5), Some("show")),
+        (3, (5.75, 0.5), Some("git show 1a2b3c\n")),
+        // Clicking twice on something above the strip selects nothing in it.
+        (2, (1.5, -1.0), None),
+    ] {
+        let pos = harness.state().at(col, row);
+        click_in_a_row(&mut harness, pos, clicks);
+        let selected = harness.state().session().term.lock().selection_to_string();
+        assert_eq!(selected.as_deref(), expected, "{case:?}");
     }
 }
 
