@@ -179,3 +179,9 @@ missing_assert_message = "warn"
 panic_in_result_fn = "warn"
 rc_buffer = "warn"
 string_add = "warn"
+
+# alacritty_terminal 0.26.0 waits for the shell before closing the PTY master.
+# On macOS that wait can hang when the shell is still writing and the reader
+# has already stopped. The vendored copy closes the master first.
+[patch.crates-io]
+alacritty_terminal = { path = "vendor/alacritty_terminal" }

@@ -14,7 +14,7 @@ use egui_kittest::kittest::Queryable;
 
 #[cfg(unix)]
 use crate::ui::test_support::press;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::ui::test_support::spawn::spawn_silent;
 
 /// Each side keeps its minimum while there is room for both, and below
@@ -340,7 +340,7 @@ fn child_relative_shell_does_not_execute_a_planted_binary() {
 
 /// Shutting the event loop down is not an exit alacritty reaped, so the
 /// closer has to tell the strip. Otherwise it stays live and frozen.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn the_strip_learns_when_the_shell_loop_ends_without_an_exit() {
     let (_dir, ctx, session, closer) = plain_sh_in_temp();
@@ -352,7 +352,7 @@ fn the_strip_learns_when_the_shell_loop_ends_without_an_exit() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn close_all_stops_the_shell_before_it_returns() {
     let (_dir, _ctx, session, closer) = plain_sh_in_temp();
@@ -554,6 +554,28 @@ fn process_is_running(pid: u32) -> bool {
     };
     let state = rest.split_whitespace().next().unwrap_or("");
     matches!(state, "R" | "S" | "D" | "T")
+}
+
+/// `/bin/ps` is absolute so `PATH` cannot select a different binary. A
+/// zombie is not running: `state` starts with `Z`.
+#[cfg(target_os = "macos")]
+fn process_is_running(pid: u32) -> bool {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; repository commands are built in git::exec"
+    )]
+    let Ok(ps) = std::process::Command::new("/bin/ps")
+        .args(["-o", "state=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    let state = String::from_utf8_lossy(&ps.stdout);
+    let state = state.trim();
+    !state.is_empty() && !state.starts_with('Z')
 }
 
 /// The pid a shell writes to `path`.
@@ -1084,7 +1106,7 @@ fn the_grid_fills_the_strip_with_whole_cells() {
 /// The event loop reaped the shell before this closer runs, so the stop
 /// is skipped. Without that, the sleep in the recycled pid's place dies
 /// from the stop instead of from the TERM this test sends afterwards.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn closing_an_exited_shell_spares_the_process_that_took_its_pid() {
     use std::os::unix::process::CommandExt;

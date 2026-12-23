@@ -397,6 +397,16 @@ jobs:
           cp "$RUNNER_TEMP/AppIcon.icns" "$app/Contents/Resources/"
           sed "s/__VERSION__/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
+          got_version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+          got_min="$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")"
+          if [[ "$got_version" != "$version" ]]; then
+            printf 'CFBundleShortVersionString %s != %s\n' "$got_version" "$version" >&2
+            exit 1
+          fi
+          if [[ "$got_min" != "$MACOSX_DEPLOYMENT_TARGET" ]]; then
+            printf 'LSMinimumSystemVersion %s != %s\n' "$got_min" "$MACOSX_DEPLOYMENT_TARGET" >&2
+            exit 1
+          fi
           # Apple Silicon refuses to run unsigned code; an ad-hoc signature is
           # enough to start. The app is not notarized. On macOS Sequoia and
           # later the user allows it from System Settings; Gatekeeper does not
@@ -467,7 +477,7 @@ jobs:
           mkdir -p "$staging/fonts"
           tar -C assets/fonts --exclude="*.[ot]tf" -cf - . | tar -C "$staging/fonts" -xf -
           cp docs/FONTS.md "$staging/fonts"
-          dmg="dist/cthulhu-git-${LABEL}-macos-universal.dmg"
+          dmg="dist/cthulhu-git-macos.dmg"
           # -srcfolder sizes the temporary volume from the staged tree plus a
           # small padding (hdiutil(1)). That padding is sometimes smaller than
           # the copy, which then dies inside the volume:

@@ -55,13 +55,14 @@ file when a limit changes.
   `LongPathsEnabled` is 1. The resource compiler rejects a long-path
   manifest, and without that compile the executable loses its icon and
   version.
-- Import from GitHub CLI accepts a token of 20 to 255 characters. A longer
-  `gh auth token` answer, such as a GitHub App session token, is refused
-  with `GitHub CLI gave no token`.
 - On Windows, Fetch with a passphrase-protected SSH key and no `ssh-agent`
   waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
   and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load
   the key into the agent, or use a key without a passphrase.
+- On macOS the terminal does not sweep the shell's session. A job that
+  leaves the session can keep running after the terminal closes.
+- The Mac app is signed ad hoc. Keychain can ask again when that signature
+  changes. Avoiding the prompt needs a Developer ID.
 - The Windows installer and the portable zip are not signed. The Mac app is
   not signed or notarized by Apple.
 - Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak

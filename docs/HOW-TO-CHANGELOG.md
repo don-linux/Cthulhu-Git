@@ -158,7 +158,7 @@ patch version.
 
 | File | Platform |
 | --- | --- |
-| `cthulhu-git-vX.Y.Z-macos-universal.dmg` | macOS 11+, Apple Silicon and Intel in one app |
+| `cthulhu-git-macos.dmg` | built for macOS 11+, tested on macOS 26 |
 | `cthulhu-git-windows-setup.exe` | Windows x86-64, per-user installer |
 | `cthulhu-git-windows-portable.zip` | Windows x86-64, portable `.exe` |
 | `cthulhu-git-vX.Y.Z-x86_64.AppImage` | Linux x86-64, runs without installing |

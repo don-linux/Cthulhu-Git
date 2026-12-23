@@ -24,6 +24,14 @@ const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(45);
 /// chosen (GitHub's documented template parameters).
 pub const TOKEN_TEMPLATE_URL: &str = "https://github.com/settings/personal-access-tokens/new?name=Cthulhu+Git&description=Read-only+access+for+Cthulhu+Git&expires_in=90&contents=read";
 
+/// Shortest paste `parse` accepts. Classic GitHub tokens are longer; this
+/// only refuses a value that cannot be a token.
+const MIN_TOKEN_LEN: usize = 20;
+/// GitHub's stateless installation tokens (`ghs_APPID_JWT`) are about 520
+/// characters, and the length varies. 1024 leaves headroom without taking an
+/// unbounded paste.
+const MAX_TOKEN_LEN: usize = 1024;
+
 /// A GitHub token. `Debug` does not print it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Token(String);
@@ -31,12 +39,11 @@ pub struct Token(String);
 impl Token {
     /// Trims pasted text. Refuses anything that cannot be a token: too short
     /// or long, or with spaces, control or non-ASCII characters inside.
+    /// Dots stay: a stateless `ghs_` token is a JWT.
     pub fn parse(input: &str) -> Option<Self> {
         let value = input.trim();
-        let plausible = (20..=255).contains(&value.len())
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+        let plausible = (MIN_TOKEN_LEN..=MAX_TOKEN_LEN).contains(&value.len())
+            && value.bytes().all(is_token_byte);
         plausible.then(|| Self(value.to_owned()))
     }
 
@@ -46,6 +53,13 @@ impl Token {
     pub fn expose(&self) -> &str {
         &self.0
     }
+}
+
+/// GitHub tokens are ASCII letters, digits, `_` and `-`. A stateless `ghs_`
+/// token is a JWT, so it also carries `.`. Anything else, including spaces
+/// and control bytes, is refused.
+fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
 }
 
 impl fmt::Debug for Token {
@@ -448,9 +462,58 @@ mod tests {
         assert!(!format!("{parsed:?}").contains(&value));
         assert!(!format!("{:?}", Some(parsed)).contains(&value));
         assert!(Token::parse(&"a".repeat(19)).is_none());
-        assert!(Token::parse(&"a".repeat(255)).is_some());
-        assert!(Token::parse(&"a".repeat(256)).is_none());
+        assert!(Token::parse(&"a".repeat(MAX_TOKEN_LEN)).is_some());
+        assert!(Token::parse(&"a".repeat(MAX_TOKEN_LEN + 1)).is_none());
         assert!(Token::parse("ghp_token with a space inside").is_none());
+        assert!(Token::parse("ghp_token.with.dots.inside_ok").is_some());
+    }
+
+    /// Builds a synthetic `ghs_APPID_JWT` of `len` characters: two dots, and
+    /// the alphabet GitHub documents for both token formats.
+    fn stateless_ghs(len: usize) -> String {
+        let mut value = String::from("ghs_12345_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.");
+        assert!(
+            value.len() < len,
+            "the JWT prefix is already {len} characters"
+        );
+        value.push_str(&"A".repeat(len - value.len()));
+        value
+    }
+
+    /// `gh auth token` can return a stateless `ghs_` JWT of a few hundred
+    /// characters. Those values must parse; spaces, punctuation, a newline
+    /// inside, and a paste past the cap must not.
+    #[test]
+    fn parse_accepts_stateless_github_installation_tokens() {
+        let jwt_390 = stateless_ghs(390);
+        let jwt_520 = stateless_ghs(520);
+        let jwt_cap = stateless_ghs(MAX_TOKEN_LEN);
+        let classic_ghs = format!("ghs_{}", "a".repeat(36));
+        let with_space = format!("{jwt_390} x");
+        let with_bang = format!("{jwt_390}!");
+        let with_newline = format!("{jwt_390}\nAAAA");
+        let over_cap = stateless_ghs(MAX_TOKEN_LEN + 1);
+        let cases = [
+            ("classic ghs without dots", classic_ghs.as_str(), true),
+            ("390-character JWT from gh", jwt_390.as_str(), true),
+            ("520-character JWT GitHub documents", jwt_520.as_str(), true),
+            ("JWT padded to the parser cap", jwt_cap.as_str(), true),
+            ("JWT with a space", with_space.as_str(), false),
+            ("JWT with punctuation", with_bang.as_str(), false),
+            ("JWT with a newline inside", with_newline.as_str(), false),
+            ("JWT past the parser cap", over_cap.as_str(), false),
+        ];
+        for (case, value, accepted) in cases {
+            let parsed = Token::parse(value);
+            assert_eq!(parsed.is_some(), accepted, "{case:?}");
+            if let Some(token) = parsed {
+                assert_eq!(token.expose(), value, "{case:?}");
+                assert_eq!(format!("{token:?}"), "Token(…)", "{case:?}");
+                assert!(!format!("{token:?}").contains(value), "{case:?}");
+            }
+        }
+        let trimmed = Token::parse(&format!(" \t{jwt_390}\n")).expect("trimmed JWT");
+        assert_eq!(trimmed.expose(), jwt_390);
     }
 
     #[test]
