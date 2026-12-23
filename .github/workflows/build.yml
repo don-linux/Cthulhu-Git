@@ -292,7 +292,8 @@ jobs:
           cp docs/FONTS.md "dist/$name/fonts"
           cd dist
           7z a "$name.zip" "$name"
-          listing=$(7z l "$name.zip")
+          # 7z on Windows lists fonts\FONTS.md; the required names use /.
+          listing=$(7z l "$name.zip" | tr '\\' '/')
           for required in cthulhu-git.exe README.md LICENSE fonts/FONTS.md; do
             printf '%s\n' "$listing" | grep -F -q "$required" || {
               echo "portable zip is missing $required" >&2
