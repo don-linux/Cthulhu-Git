@@ -558,7 +558,9 @@ fn new_column_widths_are_drawn_and_saved() {
     // Wide enough that no column sits at its minimum.
     harness.set_size(eframe::egui::vec2(1600.0, 900.0));
     settle_open(&mut harness);
-    harness.run_steps(2);
+    // The column headers appear with the history rows, which can still be
+    // loading after the repository itself is open.
+    step_until_text(&mut harness, "Commit Message");
     let hash_width = |harness: &Harness<'_, CthulhuApp>| {
         label_rect(harness, "Commit Message").left() - label_rect(harness, "Commit Hash").left()
     };
@@ -890,5 +892,4 @@ fn settle_sync(harness: &mut Harness<'_, CthulhuApp>) {
     panic!("the sync did not finish; error={:?}", harness.state().error);
 }
 
-#[cfg(unix)]
 mod workers;

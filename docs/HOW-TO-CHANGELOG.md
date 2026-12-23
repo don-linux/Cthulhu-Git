@@ -159,7 +159,8 @@ patch version.
 | File | Platform |
 | --- | --- |
 | `cthulhu-git-macos.dmg` | built for macOS 11+, tested on macOS 26 |
-| `cthulhu-git-vX.Y.Z-x86_64-pc-windows-msvc.zip` | Windows x86-64, portable `.exe` |
+| `cthulhu-git-windows-setup.exe` | Windows x86-64, per-user installer |
+| `cthulhu-git-windows-portable.zip` | Windows x86-64, portable `.exe` |
 | `cthulhu-git-vX.Y.Z-x86_64.AppImage` | Linux x86-64, runs without installing |
 | `cthulhu-git-vX.Y.Z-x86_64.deb` | Debian, Ubuntu and derivatives; pulls in Git and the window libraries |
 | `cthulhu-git-vX.Y.Z-x86_64.rpm` | Fedora, openSUSE Tumbleweed; pulls in Git and the window libraries |

@@ -24,8 +24,9 @@ const MAX_PPID_STEPS: usize = 64;
 /// is not reparented to init before its pid is recorded.
 ///
 /// Windows has no process group here. `taskkill /T` follows each process to
-/// the ones it started, so one whose parent has exited is missed. Job Objects
-/// would not miss it, and they need `unsafe`, which this crate forbids.
+/// the ones it started, so one whose parent has exited is missed. A Job
+/// Object assigned at spawn still holds that process; `taskkill` stays the
+/// fallback when the job cannot be created or assigned.
 pub fn reap_process_tree(pid: u32) {
     #[cfg(unix)]
     {
@@ -86,16 +87,47 @@ fn taskkill_path(
 /// Nothing here is called after a wait on the process failed. Other than
 /// EINTR, which the caller retries, that failure is ECHILD, and the pid may
 /// already name another process.
+#[cfg(unix)]
 pub(super) fn kill_group(pid: u32) {
-    #[cfg(unix)]
-    {
-        if let Some(leader) = group_leader(pid) {
-            kill_group_of(leader);
+    if let Some(leader) = group_leader(pid) {
+        kill_group_of(leader);
+    }
+}
+
+/// Job for one git child. Dropping it without [`Self::kill`] leaves every
+/// process in the job running, so a hook that closed git's output survives.
+#[cfg(windows)]
+pub(super) struct GitJob {
+    job: Option<win32job::Job>,
+}
+
+#[cfg(windows)]
+impl GitJob {
+    /// Assign `child` right after spawn. Create or assign failure leaves the
+    /// job empty, and a later kill falls back to `taskkill`.
+    pub(super) fn assign(child: &std::process::Child) -> Self {
+        use std::os::windows::io::AsRawHandle;
+        let Ok(job) = win32job::Job::create() else {
+            return Self { job: None };
+        };
+        match job.assign_process(child.as_raw_handle() as isize) {
+            Ok(()) => Self { job: Some(job) },
+            Err(_) => Self { job: None },
         }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
+
+    /// End every process still in the job, including one whose parent already
+    /// exited. `false` when there is no job, so the caller uses `taskkill`.
+    pub(super) fn kill(&mut self) -> bool {
+        let Some(job) = self.job.take() else {
+            return false;
+        };
+        let armed = job.query_extended_limit_info().and_then(|mut info| {
+            info.limit_kill_on_job_close();
+            job.set_extended_limit_info(&info)
+        });
+        drop(job);
+        armed.is_ok()
     }
 }
 

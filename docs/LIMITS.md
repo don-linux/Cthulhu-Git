@@ -50,11 +50,20 @@ file when a limit changes.
   fails meanwhile.
 - A repository whose path is not valid Unicode opens, but is not remembered
   (JSON strings must be UTF-8).
-- No Windows installer: a portable zip. The Mac app is not signed or
-  notarized by Apple.
+- On Windows, a path longer than 260 characters is refused with
+  `Could not run git: The directory name is invalid` even when
+  `LongPathsEnabled` is 1. The resource compiler rejects a long-path
+  manifest, and without that compile the executable loses its icon and
+  version.
+- On Windows, Fetch with a passphrase-protected SSH key and no `ssh-agent`
+  waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
+  and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load
+  the key into the agent, or use a key without a passphrase.
 - On macOS the terminal does not sweep the shell's session. A job that
   leaves the session can keep running after the terminal closes.
 - The Mac app is signed ad hoc. Keychain can ask again when that signature
   changes. Avoiding the prompt needs a Developer ID.
+- The Windows installer and the portable zip are not signed. The Mac app is
+  not signed or notarized by Apple.
 - Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak
   yet.
