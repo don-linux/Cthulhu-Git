@@ -164,19 +164,29 @@ jobs:
           test -f /usr/share/icons/hicolor/256x256/apps/cthulhu-git.png
           dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/LICENSE'
           dpkg-deb --contents "$deb" | grep -F 'usr/share/doc/cthulhu-git/fonts/FONTS.md'
-          test -f /usr/share/doc/cthulhu-git/fonts/FONTS.md
+          dpkg-deb --contents "$deb" | grep -F 'usr/share/cthulhu-git/LICENSE'
+          dpkg-deb --contents "$deb" | grep -F 'usr/share/cthulhu-git/fonts/FONTS.md'
+          # The installed copies live outside doc: dpkg path-exclude=/usr/share/doc/*
+          # keeps only copyright, and some Ubuntu images set that.
+          test -f /usr/share/cthulhu-git/LICENSE
+          test -f /usr/share/cthulhu-git/fonts/FONTS.md
 
           rpm -qpi "$rpm"
           rpm -qpR "$rpm"
           rpm -qpl "$rpm" | grep -qx /usr/share/applications/cthulhu-git.desktop
           rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/FONTS.md
+          rpm -qpl "$rpm" | grep -qx /usr/share/cthulhu-git/fonts/FONTS.md
 
           # The binary embeds every bundled font, so both packages list each
           # notice by hand: a font added without its line fails here.
           while IFS= read -r -d '' licence; do
-            doc="/usr/share/doc/cthulhu-git/fonts/${licence#assets/fonts/}"
-            test -f "$doc"
+            rel="${licence#assets/fonts/}"
+            doc="/usr/share/doc/cthulhu-git/fonts/${rel}"
+            keep="/usr/share/cthulhu-git/fonts/${rel}"
+            dpkg-deb --contents "$deb" | grep -F "$doc"
+            test -f "$keep"
             rpm -qpl "$rpm" | grep -qx "$doc"
+            rpm -qpl "$rpm" | grep -qx "$keep"
           done < <(find assets/fonts -type f -name '*.txt' -print0)
 
           cd "$RUNNER_TEMP"
