@@ -72,7 +72,7 @@ const CLEARED_ENV: &[&str] = &[
 
 const FAKE_GIT_SCRIPT: &str = r#"#!/bin/sh
 # One shared fake git. Sidecar files next to the invoked launcher select behavior.
-# Windows starts git.cmd, which sets CTHULHU_FAKE_SELF to that launcher.
+# Windows starts git.exe, which sets CTHULHU_FAKE_SELF to that launcher.
 # The quoting test sets this and a PATH that hides the real git; printf is a builtin.
 self=${CTHULHU_FAKE_SELF:-$0}
 if [ -n "${CTHULHU_FAKE_ARGV_LOG-}" ]; then
@@ -227,52 +227,16 @@ fn link_fake(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Windows cannot run the shell script or a symlink. The same body lives in
-/// `fake-git.sh`; `git.cmd` answers `--version` itself and hands every other
-/// call to Git's `sh.exe`.
+/// `fake-git.sh`; the native launcher answers `--version` and hands every
+/// other call to Git's `sh.exe`.
 #[cfg(windows)]
 fn plant_windows_fake(dir: &Path, name: &str) -> PathBuf {
-    let script = dir.join("fake-git.sh");
-    common::write_executable(&script, FAKE_GIT_SCRIPT);
-    let path = dir.join(format!("{name}.cmd"));
-    let git_root = windows_git_root();
-    let body = format!(
-        "@echo off\r\n\
-         if \"%~1\"==\"--version\" (echo git version 2.43.0& exit /b 0)\r\n\
-         set \"CTHULHU_FAKE_SELF=%~f0\"\r\n\
-         set \"MSYS_NO_PATHCONV=1\"\r\n\
-         set \"MSYS2_ARG_CONV_EXCL=*\"\r\n\
-         \"{git_root}\\bin\\sh.exe\" \"%~dp0fake-git.sh\" %*\r\n\
-         exit /b %ERRORLEVEL%\r\n"
-    );
-    fs::write(&path, body).expect("write git.cmd");
-    path
-}
-
-#[cfg(windows)]
-fn windows_git_root() -> String {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this program is not git; repository commands are built in git::exec"
-    )]
-    let output = Command::new("git")
-        .arg("--exec-path")
-        .output()
-        .expect("git --exec-path");
-    assert!(output.status.success(), "git --exec-path failed");
-    let exec = String::from_utf8_lossy(&output.stdout);
-    let mut root = PathBuf::from(exec.trim());
-    for _ in 0..3 {
-        root = root
-            .parent()
-            .unwrap_or_else(|| panic!("git --exec-path has no Git root: {exec}"))
-            .to_path_buf();
-    }
-    root.to_string_lossy().replace('/', "\\")
+    common::fake_git::plant_script(dir, &format!("{name}.exe"), "fake-git.sh", FAKE_GIT_SCRIPT)
 }
 
 /// A git that drops `GIT_NO_LAZY_FETCH`, so a read of a partial clone may
-/// connect. Unix runs the script; Windows starts a `.cmd` that hands it to
-/// Git's `sh.exe`.
+/// connect. Unix runs the script; Windows starts a native launcher that
+/// hands it to Git's `sh.exe`.
 fn plant_old_git(dir: &Path, real: &Path) -> PathBuf {
     let body = format!(
         "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec {} \"$@\"\n",
@@ -286,19 +250,7 @@ fn plant_old_git(dir: &Path, real: &Path) -> PathBuf {
     }
     #[cfg(windows)]
     {
-        let script = dir.join("old-git.sh");
-        common::write_executable(&script, &body);
-        let path = dir.join("old-git.cmd");
-        let git_root = windows_git_root();
-        let launcher = format!(
-            "@echo off\r\n\
-             set \"MSYS_NO_PATHCONV=1\"\r\n\
-             set \"MSYS2_ARG_CONV_EXCL=*\"\r\n\
-             \"{git_root}\\bin\\sh.exe\" \"%~dp0old-git.sh\" %*\r\n\
-             exit /b %ERRORLEVEL%\r\n"
-        );
-        fs::write(&path, launcher).expect("write old-git.cmd");
-        path
+        common::fake_git::plant_script(dir, "old-git.exe", "old-git.sh", &body)
     }
 }
 
@@ -310,7 +262,7 @@ fn probe_fake(path: &Path) -> Git {
     let inputs = DiscoverInputs {
         override_path: Some(path.to_path_buf().into()),
         path_var: None,
-        exe_name: if cfg!(windows) { "git.cmd" } else { "git" },
+        exe_name: if cfg!(windows) { "git.exe" } else { "git" },
         fallbacks: Vec::new(),
         skip_paths: Vec::new(),
     };

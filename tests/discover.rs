@@ -1,33 +1,45 @@
 //! Discovery against fake git executables, and what a discovered fake's
 //! run returns when a helper that left its group holds stderr.
 //!
-//! Every fake is a symlink to one shared shell script that prints the version
-//! stored next to the link, so a case writes only that sidecar.
-//! `common::shared_script` plants the script once.
+//! On Unix every fake is a symlink to one shared shell script that prints the
+//! version stored next to the link. On Windows the fake is a native `git.exe`
+//! that answers `--version` from that sidecar.
 //! These tests never change the parent process environment or cwd: the
 //! relative-override cases re-exec a child when they must `chdir`.
-#![cfg(unix)]
-
 #[path = "common/mod.rs"]
 mod common;
 #[path = "common/discover_inputs.rs"]
 mod discover_inputs;
 
-use discover_inputs::inputs;
+use discover_inputs::inputs as shared_inputs;
+
+/// Windows fakes are `git.exe`. The library search already looks for that name.
+fn inputs(path_dirs: &[&Path], fallbacks: Vec<PathBuf>) -> DiscoverInputs {
+    let mut inputs = shared_inputs(path_dirs, fallbacks);
+    if cfg!(windows) {
+        inputs.exe_name = "git.exe";
+    }
+    inputs
+}
 
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(unix)]
 use std::sync::{OnceLock, mpsc};
+#[cfg(unix)]
 use std::thread;
+#[cfg(unix)]
 use std::time::Duration;
 
 use cthulhu_git::git::{DiscoverInputs, GitError, GitVersion, OVERRIDE_VAR, discover_with};
 use tempfile::TempDir;
 
+#[cfg(unix)]
 const SCRIPT: &str = r#"#!/bin/sh
 version=$(cat "$0.version")
 [ "$version" = broken ] && exit 1
@@ -72,6 +84,7 @@ const CHILD_CWD_VAR: &str = "CTHULHU_DISCOVER_CHILD_CWD";
 const CHILD_PATH_GIT_VAR: &str = "CTHULHU_DISCOVER_CHILD_PATH_GIT";
 const CHILD_OVERRIDE_VAR: &str = "CTHULHU_DISCOVER_CHILD_OVERRIDE";
 
+#[cfg(unix)]
 fn shared_script() -> &'static Path {
     static SCRIPT_PATH: OnceLock<PathBuf> = OnceLock::new();
     SCRIPT_PATH.get_or_init(|| {
@@ -93,11 +106,20 @@ fn shared_script() -> &'static Path {
 /// `"garbage"` prints non-version stdout (including a non-UTF-8 byte) and exits 0.
 fn fake(dir: &Path, name: &str, version: &str) -> PathBuf {
     fs::create_dir_all(dir).expect("fake dir");
-    let path = dir.join(name);
-    fs::write(dir.join(format!("{name}.version")), version).expect("version file");
-    let _ = fs::remove_file(&path);
-    symlink(shared_script(), &path).expect("symlink");
-    path
+    #[cfg(unix)]
+    {
+        let path = dir.join(name);
+        fs::write(dir.join(format!("{name}.version")), version).expect("version file");
+        let _ = fs::remove_file(&path);
+        symlink(shared_script(), &path).expect("symlink");
+        path
+    }
+    #[cfg(windows)]
+    {
+        // `--version` is answered by the executable: the probe budget is 1s,
+        // and `cmd.exe` can miss it when the suite is loaded.
+        common::fake_git::plant_version(dir, &format!("{name}.exe"), version)
+    }
 }
 
 fn temp() -> TempDir {
@@ -229,6 +251,7 @@ fn only_old_candidates_report_too_old() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn simulated_windows_layout_uses_git_exe_and_fallbacks() {
     let tmp = temp();
@@ -256,7 +279,13 @@ fn simulated_windows_layout_uses_git_exe_and_fallbacks() {
 
 fn child_path(path_git_dir: &Path) -> OsString {
     let mut path = OsString::from(path_git_dir);
+    #[cfg(unix)]
     path.push(":/usr/bin:/bin");
+    #[cfg(windows)]
+    {
+        path.push(";");
+        path.push(std::env::var_os("PATH").unwrap_or_default());
+    }
     path
 }
 
@@ -296,7 +325,12 @@ fn a_relative_override_runs_the_git_in_the_start_directory() {
     fake(&cwd, "git", "2.43.0");
     fake(&path_dir, "git", "2.40.0");
 
-    for relative in ["git", "./git"] {
+    let relatives: &[&str] = if cfg!(windows) {
+        &["git.exe", "./git.exe"]
+    } else {
+        &["git", "./git"]
+    };
+    for relative in relatives {
         let output = reexec_child(relative, &cwd, &path_dir);
         common::child::assert_child_ok(&output, &format!("CTHULHU_GIT={relative}"));
     }
@@ -335,12 +369,14 @@ fn child_relative_override_runs_the_git_in_the_start_directory() {
     );
 }
 
+#[cfg(unix)]
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().expect("file name").to_os_string();
     name.push(suffix);
     path.with_file_name(name)
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "helper run by a fake git, as in a_timed_out_version_probe_stops_its_setsid_grandchild; setsid and sleep"]
 fn harness_setsid_sleeper() {
@@ -350,6 +386,7 @@ fn harness_setsid_sleeper() {
     common::become_setsid_sleeper(Path::new(&path));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_timed_out_version_probe_stops_its_setsid_grandchild() {
     let tmp = temp();
@@ -389,6 +426,7 @@ fn a_timed_out_version_probe_stops_its_setsid_grandchild() {
 /// output. A git that failed still fails: its stderr would say why. A
 /// helper that holds stdout fails even a git that succeeded: what it read
 /// may be cut short.
+#[cfg(unix)]
 #[test]
 fn a_git_whose_stderr_a_setsid_helper_holds_returns_its_output_if_it_succeeded() {
     // (case, the stream the helper holds, git's exit code, the output comes back)
@@ -423,6 +461,7 @@ fn a_git_whose_stderr_a_setsid_helper_holds_returns_its_output_if_it_succeeded()
 }
 
 /// Stops the sleeper a fake git recorded, so it does not outlive the test.
+#[cfg(unix)]
 fn stop_recorded(path: &Path) {
     let pid = fs::read_to_string(path)
         .ok()
@@ -434,6 +473,7 @@ fn stop_recorded(path: &Path) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_silent_git_on_path_is_skipped_for_the_next_one() {
     let tmp = temp();

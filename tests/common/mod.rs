@@ -31,6 +31,8 @@ use tempfile::TempDir;
 
 pub mod child;
 pub mod executable;
+#[cfg(windows)]
+pub mod fake_git;
 
 pub use executable::write_executable;
 
