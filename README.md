@@ -57,7 +57,7 @@ is behind `cfg` and compiles for all three targets.
 | Platform | Status |
 | -------- | ------ |
 | Linux x86_64 | Built, tested and run; packaged by CI on Ubuntu 24.04 as AppImage, `.deb`, `.rpm` and `.tar.gz` (glibc 2.39+: Ubuntu 24.04, Debian 13, Fedora 40 or later) |
-| Windows x86_64 | Tests run in CI; packaged by CI (`x86_64-pc-windows-msvc`). The window has not been run on a real machine yet |
+| Windows x86_64 | Built, tested and run in a virtual machine: Windows Server 2022 Datacenter 21H2 (build 10.0.20348.6019), with Git 2.56.1.windows.1 and Windows PowerShell 5.1. Tests run in CI (`windows-2025`); packaged by CI as a per-user installer and a portable zip, not signed. Windows 10 and 11 desktop editions and Windows on ARM64 have not been tested |
 | macOS Apple Silicon and Intel | Tests run in CI on Apple Silicon; the Intel build is only compiled. Packaged as one universal app (`aarch64` + `x86_64`, macOS 11+). The window has not been run on a real machine yet |
 
 Downloads for every platform are on the

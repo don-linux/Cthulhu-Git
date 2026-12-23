@@ -62,7 +62,7 @@ file when a limit changes.
   waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
   and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load
   the key into the agent, or use a key without a passphrase.
-- No Windows installer: a portable zip. The Mac app is not signed or
-  notarized by Apple.
+- The Windows installer and the portable zip are not signed. The Mac app is
+  not signed or notarized by Apple.
 - Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak
   yet.
