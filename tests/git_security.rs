@@ -7,13 +7,12 @@
 //! rules. Tests do not change this process's environment or working directory.
 //! Inherited variables are applied only to a child re-exec of this binary.
 
-#![cfg(unix)]
-
 #[path = "common/mod.rs"]
 mod common;
 
 use std::env;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -35,6 +34,7 @@ const CHILD_BRANCH: &str = "CTHULHU_CHILD_BRANCH";
 const CHILD_HISTORY: &str = "CTHULHU_CHILD_HISTORY";
 const CHILD_REQUIRED: &str = "CTHULHU_CHILD_REQUIRED";
 const CHILD_SENTINEL: &str = "CTHULHU_CHILD_SENTINEL";
+#[cfg(unix)]
 const SUGGESTION_MARK: &str = "If you trust it, run: ";
 
 /// Any positive limit runs the same `--max-count` log the window asks for.
@@ -71,13 +71,15 @@ const CLEARED_ENV: &[&str] = &[
 ];
 
 const FAKE_GIT_SCRIPT: &str = r#"#!/bin/sh
-# One shared fake git. Sidecar files next to the invoked symlink select behavior.
+# One shared fake git. Sidecar files next to the invoked launcher select behavior.
+# Windows starts git.exe, which sets CTHULHU_FAKE_SELF to that launcher.
 # The quoting test sets this and a PATH that hides the real git; printf is a builtin.
+self=${CTHULHU_FAKE_SELF:-$0}
 if [ -n "${CTHULHU_FAKE_ARGV_LOG-}" ]; then
   printf '%s\0' "$@" > "$CTHULHU_FAKE_ARGV_LOG"
   exit 0
 fi
-mode=$(cat "$0.mode" 2>/dev/null || echo version)
+mode=$(cat "$self.mode" 2>/dev/null || echo version)
 case "$mode" in
   version)
     echo "git version 2.43.0"
@@ -96,8 +98,9 @@ case "$mode" in
       if [ "$arg" = "--show-toplevel" ]; then
         # 32 MiB of ASCII, four times the client's 8 MiB cap (MAX_GIT_OUTPUT):
         # the cap is reached while this producer still writes, and must stop it.
-        dd if=/dev/zero bs=1048576 count=32 2>/dev/null | tr '\0' 'A' &
-        echo $! > "$0.producer"
+        # The producer records its own Windows pid before it writes, so a
+        # kill that lands as soon as the cap is hit still leaves the file.
+        { echo $(cat /proc/$$/winpid 2>/dev/null || echo $$) > "$self.producer"; dd if=/dev/zero bs=1048576 count=32 2>/dev/null | tr '\0' 'A'; } &
         wait
         echo
         exit 0
@@ -113,7 +116,7 @@ case "$mode" in
     fi
     # Exit 0 while a grandchild keeps stdout open. The caller must still return.
     sleep 30 >&1 &
-    echo $! > "$0.writer"
+    echo $(cat /proc/$!/winpid 2>/dev/null || echo $!) > "$self.writer"
     exit 0
     ;;
   fail-stderr)
@@ -121,20 +124,20 @@ case "$mode" in
       echo "git version 2.43.0"
       exit 0
     fi
-    if [ -f "$0.stderr" ]; then
-      cat "$0.stderr" >&2
+    if [ -f "$self.stderr" ]; then
+      cat "$self.stderr" >&2
     fi
-    if [ -f "$0.exit" ]; then
-      exit "$(cat "$0.exit")"
+    if [ -f "$self.exit" ]; then
+      exit "$(cat "$self.exit")"
     fi
     exit 128
     ;;
   record-argv)
-    if [ ! -f "$0.log" ]; then
+    if [ ! -f "$self.log" ]; then
       echo "missing argv log sidecar" >&2
       exit 1
     fi
-    log=$(cat "$0.log")
+    log=$(cat "$self.log")
     printf '%s\0' "$@" > "$log"
     exit 0
     ;;
@@ -143,11 +146,11 @@ case "$mode" in
       echo "git version 2.43.0"
       exit 0
     fi
-    if [ ! -f "$0.log" ]; then
+    if [ ! -f "$self.log" ]; then
       echo "missing argv log sidecar" >&2
       exit 1
     fi
-    log=$(cat "$0.log")
+    log=$(cat "$self.log")
     printf '%s\0' "$@" > "$log"
     exit 0
     ;;
@@ -160,8 +163,8 @@ case "$mode" in
     for arg in "$@"; do
       case "$arg" in
         for-each-ref)
-          echo for-each-ref >> "$0.invocations"
-          cat "$0.refs"
+          echo for-each-ref >> "$self.invocations"
+          cat "$self.refs"
           exit 0
           ;;
       esac
@@ -172,14 +175,14 @@ case "$mode" in
   garble)
     # The git named in `.real`, except for the read whose words are in
     # `.read`: that one succeeds and prints the `.stdout` sidecar.
-    read=$(cat "$0.read")
+    read=$(cat "$self.read")
     case " $* " in
       *" $read "*)
-        cat "$0.stdout"
+        cat "$self.stdout"
         exit 0
         ;;
     esac
-    exec "$(cat "$0.real")" "$@"
+    exec "$(cat "$self.real")" "$@"
     ;;
   *)
     echo "unknown fake git mode: $mode" >&2
@@ -187,6 +190,17 @@ case "$mode" in
     ;;
 esac
 "#;
+
+/// Git for Windows and its `sh` both accept `/`. A backslash in a config
+/// value or a hook body is an escape, so every path that git or the script
+/// reads is written with `/`.
+fn git_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+fn sh_path(path: &Path) -> String {
+    common::sh_quote(Path::new(&git_path(path)))
+}
 
 fn sidecar(link: &Path, suffix: &str) -> PathBuf {
     let mut name = link.file_name().expect("fake git name").to_os_string();
@@ -196,13 +210,48 @@ fn sidecar(link: &Path, suffix: &str) -> PathBuf {
 
 fn link_fake(dir: &Path, name: &str) -> PathBuf {
     fs::create_dir_all(dir).expect("fake git dir");
-    let path = dir.join(name);
-    symlink(
-        common::shared_script("cthulhu-git-security-fake-git.sh", FAKE_GIT_SCRIPT),
-        &path,
-    )
-    .expect("symlink fake git");
-    path
+    #[cfg(unix)]
+    {
+        let path = dir.join(name);
+        symlink(
+            common::shared_script("cthulhu-git-security-fake-git.sh", FAKE_GIT_SCRIPT),
+            &path,
+        )
+        .expect("symlink fake git");
+        path
+    }
+    #[cfg(windows)]
+    {
+        plant_windows_fake(dir, name)
+    }
+}
+
+/// Windows cannot run the shell script or a symlink. The same body lives in
+/// `fake-git.sh`; the native launcher answers `--version` and hands every
+/// other call to Git's `sh.exe`.
+#[cfg(windows)]
+fn plant_windows_fake(dir: &Path, name: &str) -> PathBuf {
+    common::fake_git::plant_script(dir, &format!("{name}.exe"), "fake-git.sh", FAKE_GIT_SCRIPT)
+}
+
+/// A git that drops `GIT_NO_LAZY_FETCH`, so a read of a partial clone may
+/// connect. Unix runs the script; Windows starts a native launcher that
+/// hands it to Git's `sh.exe`.
+fn plant_old_git(dir: &Path, real: &Path) -> PathBuf {
+    let body = format!(
+        "#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec {} \"$@\"\n",
+        sh_path(real)
+    );
+    #[cfg(unix)]
+    {
+        let path = dir.join("old-git");
+        common::write_executable(&path, &body);
+        path
+    }
+    #[cfg(windows)]
+    {
+        common::fake_git::plant_script(dir, "old-git.exe", "old-git.sh", &body)
+    }
 }
 
 fn write_mode(link: &Path, mode: &str) {
@@ -213,7 +262,7 @@ fn probe_fake(path: &Path) -> Git {
     let inputs = DiscoverInputs {
         override_path: Some(path.to_path_buf().into()),
         path_var: None,
-        exe_name: "git",
+        exe_name: if cfg!(windows) { "git.exe" } else { "git" },
         fallbacks: Vec::new(),
         skip_paths: Vec::new(),
     };
@@ -225,11 +274,8 @@ fn probe_fake(path: &Path) -> Git {
 fn plant_poke(fixture: &Fixture, key: &str, name: &str) -> PathBuf {
     let marker = fixture.marker(name);
     let script = fixture.tmp.path().join(format!("{name}.sh"));
-    common::write_executable(
-        &script,
-        &format!("#!/bin/sh\ntouch {}\n", common::sh_quote(&marker)),
-    );
-    fixture.git(&["config", "--local", key, &script.display().to_string()]);
+    common::write_executable(&script, &format!("#!/bin/sh\ntouch {}\n", sh_path(&marker)));
+    fixture.git(&["config", "--local", key, &git_path(&script)]);
     marker
 }
 
@@ -241,7 +287,11 @@ fn repo_git(git: &Git, scratch: &Path, root: &Path, args: &[&str]) -> String {
 }
 
 fn make_stat_dirty(path: &Path) {
-    let file = fs::File::open(path).expect("tracked file");
+    // Windows refuses `set_modified` on a handle opened read-only.
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("tracked file");
     file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_hours(24))
         .expect("set mtime so status must re-read the file");
 }
@@ -314,7 +364,7 @@ impl Fixture {
     }
 
     fn canonical_root(&self) -> PathBuf {
-        fs::canonicalize(&self.root).expect("canonical root")
+        common::canonical(&self.root)
     }
 
     fn marker(&self, name: &str) -> PathBuf {
@@ -335,7 +385,7 @@ struct ChildCheck<'a> {
 }
 
 fn assert_child_opens(check: &ChildCheck<'_>) {
-    let root = fs::canonicalize(check.target).expect("canonical target");
+    let root = common::canonical(check.target);
     let sentinel = check
         .target
         .parent()
@@ -414,10 +464,12 @@ fn opened_history_lines(git: &Git, info: &RepoInfo) -> String {
         .join("\n")
 }
 
+#[cfg(unix)]
 fn dubious_stderr(path: &str) -> String {
     format!("fatal: detected dubious ownership in repository at '{path}'\n")
 }
 
+#[cfg(unix)]
 fn inspect_fake_stderr_at(dir: &Path, repo: &Path, stderr: &str) -> GitError {
     let fake = link_fake(dir, "fake-git");
     write_mode(&fake, "fail-stderr");
@@ -428,6 +480,7 @@ fn inspect_fake_stderr_at(dir: &Path, repo: &Path, stderr: &str) -> GitError {
     inspect(&git, repo).expect_err("fake git must fail the open")
 }
 
+#[cfg(unix)]
 fn assert_suggestion_is_shell_safe(message: &str, expected_path: &str, marker: &Path) {
     let suggestion = message.split_once(SUGGESTION_MARK).map_or_else(
         || panic!("UnsafeRepository display should suggest a command:\n{message}"),
@@ -517,7 +570,7 @@ fn opening_and_history_never_run_repo_hooks() {
     let fixture = Fixture::with_tracked_commit();
     let marker = fixture.marker("hooks-ran");
     let hooks = fixture.tmp.path().join("hooks");
-    let body = format!("#!/bin/sh\ntouch {}\n", common::sh_quote(&marker));
+    let body = format!("#!/bin/sh\ntouch {}\n", sh_path(&marker));
     for name in [
         "pre-commit",
         "post-commit",
@@ -528,14 +581,9 @@ fn opening_and_history_never_run_repo_hooks() {
     ] {
         common::write_executable(&hooks.join(name), &body);
     }
-    fixture.git(&[
-        "config",
-        "--local",
-        "core.hooksPath",
-        &hooks.display().to_string(),
-    ]);
+    fixture.git(&["config", "--local", "core.hooksPath", &git_path(&hooks)]);
     open_and_keep_history(&fixture, &marker, "core.hooksPath");
-    let hooks_path = format!("core.hooksPath={}", hooks.display());
+    let hooks_path = format!("core.hooksPath={}", git_path(&hooks));
     assert_git_itself_runs_it(
         &fixture,
         &marker,
@@ -592,7 +640,7 @@ fn inherited_git_variables_do_not_change_the_history() {
     let head = fixture.git(&["rev-parse", "HEAD"]);
     let shallow = fixture.marker("shallow");
     fs::write(&shallow, format!("{head}\n")).expect("shallow file");
-    let extra = [("GIT_SHALLOW_FILE", shallow.display().to_string())];
+    let extra = [("GIT_SHALLOW_FILE", git_path(&shallow))];
 
     assert_child_opens(&ChildCheck {
         target: &fixture.root,
@@ -613,6 +661,7 @@ fn graph_tip(name: &str, oid: impl Into<String>) -> GraphTip {
     }
 }
 
+#[cfg(unix)]
 fn assert_dubious_path_is_quoted(path: &str, marker: &Path, dir: &Path) {
     // The opened folder sits inside the path git named, so that path is the
     // one the suggestion must quote. A path that does not contain cwd is
@@ -627,6 +676,7 @@ fn assert_dubious_path_is_quoted(path: &str, marker: &Path, dir: &Path) {
     assert_suggestion_is_shell_safe(&message, path, marker);
 }
 
+#[cfg(unix)]
 #[test]
 fn unsafe_repository_suggestion_pastes_as_one_shell_word() {
     let tmp = TempDir::with_prefix("cthulhu-git-security-quote-").expect("temp dir");
@@ -878,13 +928,13 @@ fn write_passthrough_filter(path: &Path, marker: &Path, label: &str) {
     let body = format!(
         "#!/bin/sh\ncat\nprintf '%s\\n' {} >> {}\n",
         label,
-        common::sh_quote(marker)
+        sh_path(marker)
     );
     common::write_executable(path, &body);
 }
 
 fn write_stripping_clean(path: &Path, marker: &Path) {
-    let quoted = common::sh_quote(marker);
+    let quoted = sh_path(marker);
     // Drop one trailing X. `$(cat)` would also drop the newline that distinguishes
     // `two\n` from `two`, so the bytes are copied with `dd`.
     let body = format!(
@@ -910,8 +960,8 @@ fn write_post_checkout(dir: &Path, log: &Path, marker: &Path) {
     fs::create_dir_all(dir).expect("hooks directory");
     let body = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ntouch {}\n",
-        common::sh_quote(log),
-        common::sh_quote(marker)
+        sh_path(log),
+        sh_path(marker)
     );
     common::write_executable(&dir.join("post-checkout"), &body);
 }
@@ -1014,8 +1064,8 @@ fn switch_never_creates_a_branch_from_a_remote() {
         "origin and evil must publish different shared commits"
     );
 
-    let origin_path = fs::canonicalize(&origin.root).expect("origin path");
-    let evil_path = fs::canonicalize(&evil.root).expect("evil path");
+    let origin_path = common::canonical(&origin.root);
+    let evil_path = common::canonical(&evil.root);
     local.git(&[
         "remote",
         "add",
@@ -1049,12 +1099,7 @@ fn switch_never_creates_a_branch_from_a_remote() {
         "[checkout]\n\tguess = true\n\tdefaultRemote = evil\n",
     )
     .expect("included checkout config");
-    local.git(&[
-        "config",
-        "--local",
-        "include.path",
-        &included.display().to_string(),
-    ]);
+    local.git(&["config", "--local", "include.path", &git_path(&included)]);
     assert_eq!(
         local.git(&["config", "--get", "checkout.defaultRemote"]),
         "evil"
@@ -1117,20 +1162,15 @@ fn switch_runs_post_checkout_and_filters_like_the_terminal() {
         "config",
         "--local",
         "filter.evil.clean",
-        &fixture.tmp.path().join("clean.sh").display().to_string(),
+        &git_path(&fixture.tmp.path().join("clean.sh")),
     ]);
     fixture.git(&[
         "config",
         "--local",
         "filter.evil.smudge",
-        &fixture.tmp.path().join("smudge.sh").display().to_string(),
+        &git_path(&fixture.tmp.path().join("smudge.sh")),
     ]);
-    fixture.git(&[
-        "config",
-        "--local",
-        "core.hooksPath",
-        &hooks.display().to_string(),
-    ]);
+    fixture.git(&["config", "--local", "core.hooksPath", &git_path(&hooks)]);
     fixture.write(".gitattributes", "* filter=evil\n");
     fixture.write("tracked.txt", "two\n");
     fixture.git(&["add", "--", ".gitattributes", "tracked.txt"]);
@@ -1199,10 +1239,10 @@ fn hover_and_file_diff_never_run_a_repo_textconv() {
         &script,
         &format!(
             "#!/bin/sh\nprintf 'pwned\\n' >> {}\ncat\n",
-            common::sh_quote(&marker)
+            sh_path(&marker)
         ),
     );
-    let script_arg = script.display().to_string();
+    let script_arg = git_path(&script);
     fixture.git(&["config", "diff.pwn.textconv", &script_arg]);
     fixture.write(".gitattributes", "* diff=pwn\n");
     fixture.write("note.txt", "hello\n");
@@ -1243,9 +1283,9 @@ fn reading_a_partial_clone_never_runs_its_ssh_command() {
         .expect("leave the blob out");
     let marker = fixture.marker("ssh-ran");
     let ssh = fixture.tmp.path().join("ssh.sh");
-    let body = format!("#!/bin/sh\ntouch {}\nexit 1\n", common::sh_quote(&marker));
+    let body = format!("#!/bin/sh\ntouch {}\nexit 1\n", sh_path(&marker));
     common::write_executable(&ssh, &body);
-    let ssh = ssh.display().to_string();
+    let ssh = git_path(&ssh);
     for (key, value) in [
         ("remote.origin.promisor", "true"),
         ("remote.origin.url", "ssh://host.invalid/repo"),
@@ -1256,12 +1296,7 @@ fn reading_a_partial_clone_never_runs_its_ssh_command() {
     ] {
         fixture.git(&["config", key, value]);
     }
-    let old_git = fixture.tmp.path().join("old-git");
-    let real = common::sh_quote(&fixture.git.path);
-    common::write_executable(
-        &old_git,
-        &format!("#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec {real} \"$@\"\n"),
-    );
+    let old_git = plant_old_git(fixture.tmp.path(), &fixture.git.path);
     let git = Git {
         path: old_git.clone(),
         version: fixture.git.version.clone(),
@@ -1311,7 +1346,7 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
     };
     git_there(&["worktree", "add", &utf8(&linked), "linked"]);
     let marker = fixture.marker("planted-ran");
-    let trap = format!("#!/bin/sh\ntouch {}\nexit 1\n", common::sh_quote(&marker));
+    let trap = format!("#!/bin/sh\ntouch {}\nexit 1\n", sh_path(&marker));
     let ssh = fixture.tmp.path().join("ssh.sh");
     common::write_executable(&ssh, &trap);
     common::write_executable(&planted.join("hooks/post-checkout"), &trap);
@@ -1320,7 +1355,7 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
         ("branch.main.merge", "refs/heads/main"),
         ("remote.origin.url", "ssh://host.invalid/repo"),
         ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
-        ("core.sshCommand", &utf8(&ssh)),
+        ("core.sshCommand", &git_path(&ssh)),
     ] {
         git_there(&["config", key, value]);
     }

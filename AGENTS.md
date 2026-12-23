@@ -99,9 +99,9 @@ change, not in the test.
   that git reads as false, such as `0`, allows it. An empty one does not.
 - A git that does not finish is killed when its timeout ends: on Linux and
   macOS with its process group and the descendants that left it; on Windows
-  with its process tree, through `taskkill`. A process whose parent already
-  exited is out of that tree, and Job Objects, which would hold it, need
-  `unsafe`.
+  with a Job Object assigned at spawn, which still holds a process whose
+  parent already exited. `taskkill` walks the tree only when that job cannot
+  be created or assigned.
 - Git output, HTTP bodies and images are capped in size.
 - The settings file is never corrupted, never overwritten after a failed
   load, and never written through a symlink.

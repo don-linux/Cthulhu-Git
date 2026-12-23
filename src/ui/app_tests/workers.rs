@@ -3,10 +3,12 @@
 //! where `HOME` and the XDG folders are empty, so neither the user's git
 //! config nor their shell's startup files reach it. Most cases name a fake
 //! git through `CTHULHU_GIT` or `PATH`; the two about the terminal run the
-//! git found on this machine. Unix only: the fake git is a shell script.
+//! git found on this machine. On Windows the fake is a native `git.exe` that
+//! starts the shell script, and the slow-launch case stays on Unix.
 
 use std::ffi::OsStr;
 use std::io::ErrorKind;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::process::Output;
 
@@ -14,8 +16,10 @@ use eframe::egui;
 
 use super::*;
 use crate::ui::terminal::Terminal;
+use crate::ui::test_support::click_labeled;
 use crate::ui::test_support::harness::child;
-use crate::ui::test_support::{click_labeled, quota_temp_root};
+#[cfg(unix)]
+use crate::ui::test_support::quota_temp_root;
 use crate::ui::{SyncCommand, SyncKind};
 
 const CHILD_ENV: &str = "CTHULHU_UI_APP_CHILD";
@@ -49,6 +53,7 @@ fn reexec_env(test_name: &str, extra: &[(&str, &OsStr)], clear_git_override: boo
         .env(CHILD_ENV, "1")
         .env("XDG_CONFIG_HOME", config.path())
         .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
         .env("XDG_DATA_HOME", home.path().join("data"))
         .env("XDG_CACHE_HOME", home.path().join("cache"))
         .env_remove("GIT_DIR")
@@ -95,7 +100,12 @@ fn child_name(name: &str) -> String {
 #[test]
 fn a_broken_git_is_named_once_on_home_and_in_about() {
     let tmp = temp_dir("cthulhu-ui-bad-git-");
-    let not_git = tmp.path().join("git");
+    // Unix refuses a file without the execute bit. Windows treats every file
+    // as runnable, so the override names a path that is not there.
+    let not_git = tmp
+        .path()
+        .join(if cfg!(windows) { "git.exe" } else { "git" });
+    #[cfg(unix)]
     fs::write(&not_git, "not a program\n").expect("write");
     let output = reexec_env(
         &child_name("child_a_broken_git_is_named_once_on_home_and_in_about"),
@@ -169,8 +179,8 @@ fn child_a_broken_git_is_named_once_on_home_and_in_about() {
     click_labeled(&harness, "Settings");
     harness.run_steps(2);
     let git = PathBuf::from(std::env::var_os("CTHULHU_GIT").expect("CTHULHU_GIT"));
-    fs::remove_file(&git).expect("remove the broken git");
-    symlink(shared_fake_script(), &git).expect("a git that runs");
+    let _ = fs::remove_file(&git);
+    install_fake_at(&git);
     click_labeled(&harness, "Back");
     harness.run_steps(2);
     assert_said(&mut harness, "once git runs", true);
@@ -419,10 +429,22 @@ const GRAPH_FAIL_TEXT: &str = "fatal: graph log failed on purpose";
 const FAKE_GIT_SCRIPT: &str = r#"#!/bin/sh
 # Metadata commands return immediately. Only `log` with `--max-count` waits or fails.
 # `log -1` is the latest-commit read and must not take either path.
-# Sidecars, next to the invoked symlink: .mode .subject .message .failtext .paths .hits
+# Sidecars, next to the invoked launcher: .mode .subject .message .failtext .paths .hits
 # .hold (a slow history log waits until it is gone, or a minute)
 # .feature (a second branch, `feature`, on the same commit)
 # .openwait (seconds `for-each-ref` sleeps, so the open is slow)
+# Windows starts git.exe, which sets CTHULHU_FAKE_SELF to that launcher.
+self=${CTHULHU_FAKE_SELF:-$0}
+
+# Git's sh prints `/c/...` for `pwd -P`. The client and the path rules use
+# the Windows path with forward slashes.
+repo_pwd() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$(pwd -P)"
+  else
+    pwd -P
+  fi
+}
 
 if [ "${1-}" = "--version" ]; then
   echo "git version 2.43.0"
@@ -454,7 +476,7 @@ emit_detail() {
 }
 
 record_start() {
-  hit_root=$0.hits
+  hit_root=$self.hits
   mkdir -p "$hit_root" || exit 1
   n=0
   while ! mkdir "$hit_root/$n" 2>/dev/null; do
@@ -477,7 +499,7 @@ resolve_rule() {
   RULE_ACTION=
   RULE_SUBJECT=
   RULE_MESSAGE=
-  if [ -f "$0.paths" ]; then
+  if [ -f "$self.paths" ]; then
     while IFS=$(printf '\t') read -r rule_action rule_subject rule_message rule_path; do
       if [ -z "$rule_path" ]; then
         continue
@@ -488,27 +510,27 @@ resolve_rule() {
         RULE_MESSAGE=$rule_message
         return 0
       fi
-    done < "$0.paths"
+    done < "$self.paths"
     echo "fake git: no history rule for $here" >&2
     exit 1
   fi
-  RULE_ACTION=$(cat "$0.mode" 2>/dev/null || echo ok)
-  RULE_SUBJECT=$(cat "$0.subject" 2>/dev/null || echo row-subject)
-  if [ -f "$0.message" ]; then
-    RULE_MESSAGE=$(cat "$0.message")
+  RULE_ACTION=$(cat "$self.mode" 2>/dev/null || echo ok)
+  RULE_SUBJECT=$(cat "$self.subject" 2>/dev/null || echo row-subject)
+  if [ -f "$self.message" ]; then
+    RULE_MESSAGE=$(cat "$self.message")
   else
     RULE_MESSAGE=$RULE_SUBJECT
   fi
 }
 
 history_log() {
-  here=$(pwd -P) || exit 1
+  here=$(repo_pwd) || exit 1
   record_start "$here"
   resolve_rule "$here"
   case "$RULE_ACTION" in
     slow)
       tries=0
-      while [ -e "$0.hold" ] && [ "$tries" -lt 600 ]; do
+      while [ -e "$self.hold" ] && [ "$tries" -lt 600 ]; do
         sleep 0.1
         tries=$((tries + 1))
       done
@@ -532,13 +554,13 @@ history_log() {
 }
 
 detail_log() {
-  here=$(pwd -P) || exit 1
+  here=$(repo_pwd) || exit 1
   resolve_rule "$here"
   emit_detail "$RULE_MESSAGE"
 }
 
-OID=$(cat "$0.oid" 2>/dev/null || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
-FAIL_TEXT=$(cat "$0.failtext" 2>/dev/null || echo "fatal: graph log failed on purpose")
+OID=$(cat "$self.oid" 2>/dev/null || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+FAIL_TEXT=$(cat "$self.failtext" 2>/dev/null || echo "fatal: graph log failed on purpose")
 
 has_max_count=0
 subcommand=
@@ -572,7 +594,7 @@ case "$subcommand" in
       exit 0
     fi
     if saw --show-toplevel "$@"; then
-      pwd -P
+      repo_pwd
       exit 0
     fi
     if saw --verify "$@"; then
@@ -585,11 +607,11 @@ case "$subcommand" in
     exit 0
     ;;
   for-each-ref)
-    if [ -f "$0.openwait" ]; then
-      sleep "$(cat "$0.openwait")"
+    if [ -f "$self.openwait" ]; then
+      sleep "$(cat "$self.openwait")"
     fi
     printf '%s\037%s\037%s\037%s\037%s\037%s\n' main "$OID" "" "" "" 1700000000
-    if [ -f "$0.feature" ]; then
+    if [ -f "$self.feature" ]; then
       printf '%s\037%s\037%s\037%s\037%s\037%s\n' feature "$OID" "" "" "" 1700000000
     fi
     exit 0
@@ -614,6 +636,7 @@ echo "unexpected fake git ($subcommand): $*" >&2
 exit 1
 "#;
 
+#[cfg(unix)]
 fn shared_fake_script() -> &'static Path {
     static SCRIPT: OnceLock<PathBuf> = OnceLock::new();
     SCRIPT.get_or_init(|| {
@@ -623,6 +646,24 @@ fn shared_fake_script() -> &'static Path {
         harness::write_executable(&path, FAKE_GIT_SCRIPT);
         path
     })
+}
+
+fn install_fake_at(link: &Path) {
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(link);
+        symlink(shared_fake_script(), link).expect("symlink fake git");
+    }
+    #[cfg(windows)]
+    {
+        let dir = link.parent().expect("fake git directory");
+        let name = link
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("fake git name");
+        let planted = harness::fake_git::plant_script(dir, name, "fake-git.sh", FAKE_GIT_SCRIPT);
+        assert_eq!(planted, link, "planted fake git path");
+    }
 }
 
 fn sidecar(link: &Path, suffix: &str) -> PathBuf {
@@ -640,8 +681,10 @@ struct FakeGit {
 impl FakeGit {
     fn install() -> Self {
         let dir = temp_dir("cthulhu-ui-git-");
-        let link = dir.path().join("git");
-        symlink(shared_fake_script(), &link).expect("symlink fake git");
+        let link = dir
+            .path()
+            .join(if cfg!(windows) { "git.exe" } else { "git" });
+        install_fake_at(&link);
         Self { _dir: dir, link }
     }
 
@@ -655,14 +698,31 @@ fn reexec_with_fake(test_name: &str, fake: &FakeGit) -> Output {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
     ))
     .expect("join PATH");
-    reexec_env(
-        test_name,
-        &[
-            ("PATH", path.as_os_str()),
-            ("CTHULHU_UI_FAKE_GIT", fake.link.as_os_str()),
-        ],
-        true,
-    )
+    // Windows searches PATH for git.exe only, so the fake is named through
+    // CTHULHU_GIT. Unix keeps the fake first on PATH.
+    #[cfg(windows)]
+    {
+        let _ = path;
+        reexec_env(
+            test_name,
+            &[
+                ("CTHULHU_GIT", fake.link.as_os_str()),
+                ("CTHULHU_UI_FAKE_GIT", fake.link.as_os_str()),
+            ],
+            false,
+        )
+    }
+    #[cfg(unix)]
+    {
+        reexec_env(
+            test_name,
+            &[
+                ("PATH", path.as_os_str()),
+                ("CTHULHU_UI_FAKE_GIT", fake.link.as_os_str()),
+            ],
+            true,
+        )
+    }
 }
 
 fn fake_from_env() -> PathBuf {
@@ -677,7 +737,7 @@ fn repo_dir(name: &str) -> (TempDir, PathBuf) {
 }
 
 fn canonical_repo(root: &Path) -> PathBuf {
-    fs::canonicalize(root).expect("canonical repo")
+    harness::canonical(root)
 }
 
 struct GraphCase<'a> {
@@ -709,6 +769,13 @@ fn write_graph_cases(link: &Path, cases: &[GraphCase<'_>]) {
     for case in cases {
         let path = canonical_repo(case.root);
         let path = path.to_str().expect("utf-8 repo path");
+        // Git's sh reports the working directory with forward slashes.
+        let path = if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.to_owned()
+        };
+        let path = path.as_str();
         assert!(
             !case.action.contains('\t')
                 && !case.subject.contains('\t')
@@ -773,8 +840,7 @@ fn assert_one_history_log(link: &Path, root: &Path) {
         hits[0].finished,
         "the history log was started but has not finished: {hits:?}"
     );
-    let ran = fs::canonicalize(&hits[0].path)
-        .unwrap_or_else(|error| panic!("history log directory {}: {error}", hits[0].path));
+    let ran = harness::canonical(Path::new(&hits[0].path));
     assert_eq!(
         ran,
         canonical_repo(root),
@@ -935,7 +1001,7 @@ fn assert_history_contains(link: &Path, root: &Path) {
     let hits = history_hits(link);
     assert!(
         hits.iter()
-            .any(|hit| { fs::canonicalize(&hit.path).is_ok_and(|path| path == expected) }),
+            .any(|hit| harness::canonical(Path::new(&hit.path)) == expected),
         "no history log for {}\n{hits:?}",
         expected.display()
     );
@@ -1178,6 +1244,7 @@ fn child_a_second_open_never_shows_the_first_repositorys_history() {
 
 /// Launch waits for a quick open, so the first frame is the repository, and
 /// shows the window on Home while a slow one runs.
+#[cfg(unix)]
 #[test]
 fn launch_shows_the_window_while_a_slow_open_runs() {
     let fake = FakeGit::install();
@@ -1188,6 +1255,7 @@ fn launch_shows_the_window_while_a_slow_open_runs() {
     assert_child_ok(&output, "CHILD_OK slow_launch");
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "helper run by launch_shows_the_window_while_a_slow_open_runs; a git and HOME of its own"]
 fn child_launch_shows_the_window_while_a_slow_open_runs() {
@@ -1311,7 +1379,16 @@ fn check_branch(harness: &mut Harness<'_, CthulhuApp>, name: &str, checked: bool
 }
 
 /// Steps for a second with a held history log, which stays the only one.
+/// The held log is waited for first: on Windows the fake starts through
+/// `cmd` and `sh`, and the hit file can land after the repository is open.
 fn no_other_log_starts(harness: &mut Harness<'_, CthulhuApp>, link: &Path) {
+    for _ in 0..OPEN_ATTEMPTS {
+        harness.step();
+        if history_hits(link).iter().any(|hit| !hit.finished) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
     for _ in 0..10 {
         harness.step();
         thread::sleep(Duration::from_millis(100));
@@ -1338,7 +1415,13 @@ fn wait_for_graph(harness: &mut Harness<'_, CthulhuApp>, expected: &[&str], lost
         }
         thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!(names(harness), expected, "{lost}");
+    assert_eq!(
+        names(harness),
+        expected,
+        "{lost}; error={:?}\n{}",
+        harness.state().error,
+        visible_text(harness)
+    );
 }
 
 fn assert_second_repo_without_first(harness: &Harness<'_, CthulhuApp>) {

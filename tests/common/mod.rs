@@ -31,6 +31,8 @@ use tempfile::TempDir;
 
 pub mod child;
 pub mod executable;
+#[cfg(windows)]
+pub mod fake_git;
 
 pub use executable::write_executable;
 
@@ -268,6 +270,10 @@ pub fn assert_opens(target: &Path, root: &Path, branch: &str) -> (Git, RepoInfo)
 
 /// Reads the pid a fake git recorded in `path` and waits for it to die.
 pub fn assert_recorded_pid_is_dead(path: &Path) {
+    assert!(
+        process_is_alive(std::process::id()),
+        "process_is_alive must report this test process as alive"
+    );
     let text = fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("missing pid file {}: {error}", path.display()));
     let pid: u32 = text
@@ -354,19 +360,37 @@ fn process_is_alive(pid: u32) -> bool {
     !state.is_empty() && !state.starts_with('Z')
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
 fn process_is_alive(pid: u32) -> bool {
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return true;
+    };
+    let tasklist = PathBuf::from(root).join(r"System32\tasklist.exe");
+    if !tasklist.is_absolute() || !tasklist.is_file() {
+        return true;
+    }
     #[expect(
         clippy::disallowed_methods,
         reason = "this program is not git; repository commands are built in git::exec"
     )]
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
+    let Ok(output) = Command::new(&tasklist)
+        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .output()
+    else {
+        return true;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.split_whitespace()
+        .any(|word| word.parse::<u32>().ok() == Some(pid))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn process_is_alive(pid: u32) -> bool {
+    let _ = pid;
+    true
 }
 
 /// POSIX single quotes. An embedded apostrophe is `'\''`.
