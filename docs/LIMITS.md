@@ -66,4 +66,13 @@ file when a limit changes.
 - The Windows installer and the portable zip are not signed. The Mac app is
   not signed or notarized by Apple.
 - Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak
-  yet.
+  yet. The Ubuntu 24.04.5 virtual machine that ran 0.0.9 used X11; Wayland
+  was not tried. The `.rpm` was built and listed, and was not installed on
+  Fedora.
+- On Linux the GitHub token is stored in the Secret Service. Saving needs a
+  default collection (GNOME Keyring, KWallet). A session with no Secret
+  Service daemon, or a daemon that has only a session collection, keeps the
+  token until the window closes and does not save it.
+- Settings → GitHub Auth → Verify asks GitHub who the token belongs to
+  (`GET /user`). A GitHub App installation token (`ghs_`) is refused there,
+  even though Import from GitHub CLI can fill the field with one.

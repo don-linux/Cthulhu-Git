@@ -6,7 +6,9 @@ Each face below is compiled into the binary from `assets/fonts/`. A character
 none of them has, such as Chinese, Japanese or Arabic, is drawn with a font of
 the operating system, which eframe looks up. A license file sits next to every
 face and has to stay there: the licenses require the notice to travel with the
-font.
+font. Linux packages install those notices under `/usr/share/doc/cthulhu-git/fonts/`
+and again under `/usr/share/cthulhu-git/fonts/`, because some dpkg
+configurations drop `/usr/share/doc` except `copyright`.
 
 Emoji are drawn from Noto Color Emoji (`assets/fonts/noto-color-emoji/`,
 SIL OFL 1.1). An emoji newer than that font may come from the system.

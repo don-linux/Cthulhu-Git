@@ -162,7 +162,7 @@ patch version.
 | `cthulhu-git-windows-setup.exe` | Windows x86-64, per-user installer |
 | `cthulhu-git-windows-portable.zip` | Windows x86-64, portable `.exe` |
 | `cthulhu-git-vX.Y.Z-x86_64.AppImage` | Linux x86-64, runs without installing |
-| `cthulhu-git-vX.Y.Z-x86_64.deb` | Debian, Ubuntu and derivatives; pulls in Git and the window libraries |
+| `cthulhu-git-vX.Y.Z-x86_64.deb` | Debian, Ubuntu and derivatives; pulls in Git and the window libraries. Font notices also sit in `/usr/share/cthulhu-git/`, so a dpkg that drops `/usr/share/doc` still keeps them |
 | `cthulhu-git-vX.Y.Z-x86_64.rpm` | Fedora, openSUSE Tumbleweed; pulls in Git and the window libraries |
 | `cthulhu-git-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | Linux x86-64, binary plus `.desktop` file and icons |
 | `checksums.txt` | SHA-256 of every file above |
