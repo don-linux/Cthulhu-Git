@@ -69,10 +69,12 @@ Every invocation goes through one helper:
 - stdout or stderr over 8 MiB is an error, never a cut answer. `git --version`
   is killed after 1 s, reads after 60 s, and fetch, pull or a switch after
   3 minutes. On Linux and macOS the limit signals the whole process group, and
-  on Windows `taskkill` ends git's process tree, so a helper git spawned does
-  not keep the pipe open. When git ends by itself, what it leaves running with
-  its output closed goes on, as in a terminal: a job that a hook put in the
-  background, or the credential cache's daemon;
+  on Windows a Job Object assigned at spawn ends git and every helper still
+  in that job, including one whose parent already exited, so a helper git
+  spawned does not keep the pipe open. `taskkill` is the fallback when the
+  job cannot be created or assigned. When git ends by itself, what it leaves
+  running with its output closed goes on, as in a terminal: a job that a hook
+  put in the background, or the credential cache's daemon;
 - on Windows the process is created with `CREATE_NO_WINDOW` so no console
   flashes.
 

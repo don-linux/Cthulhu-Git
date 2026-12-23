@@ -625,6 +625,10 @@ fn capture(
         Err(error) => return Err(classify_spawn_error(command, error, workdir)),
     };
     let pid = child.id();
+    // Assigned before the pipes are read so a helper git starts is already
+    // in the job. Create or assign failure leaves `taskkill` as the fallback.
+    #[cfg(windows)]
+    let mut job = super::reap::GitJob::assign(&child);
     let stdout = child
         .stdout
         .take()
@@ -640,13 +644,23 @@ fn capture(
     let started = Instant::now();
     loop {
         if exceeded.load(Ordering::Relaxed) {
-            stop_group(pid, &mut child);
+            stop_group(
+                pid,
+                &mut child,
+                #[cfg(windows)]
+                &mut job,
+            );
             return Err(output_limit(command_name));
         }
         match has_exited(&mut child) {
             Ok(true) => break,
             Ok(false) if started.elapsed() >= timeout => {
-                stop_group(pid, &mut child);
+                stop_group(
+                    pid,
+                    &mut child,
+                    #[cfg(windows)]
+                    &mut job,
+                );
                 return Err(GitError::TimedOut {
                     command: command_name.to_owned(),
                 });
@@ -657,7 +671,13 @@ fn capture(
         }
     }
 
-    let (stdout, stderr) = finish_both(&stdout, &stderr, pid);
+    let (stdout, stderr) = finish_both(
+        &stdout,
+        &stderr,
+        pid,
+        #[cfg(windows)]
+        &mut job,
+    );
     // A helper that left git's group, such as ssh's ControlPersist master,
     // may keep stderr open after git has exited. stdout reached its end, so
     // a git that succeeded is taken without the rest of its stderr; a failed
@@ -674,12 +694,17 @@ fn capture(
     };
     if let Some(failure) = failure {
         // git is not reaped yet, so its pid still names its group.
-        super::reap::kill_group(pid);
+        stop_leftovers(
+            pid,
+            #[cfg(windows)]
+            &mut job,
+        );
         let _ = child.wait();
         return Err(failure);
     }
     // What git left running with both pipes closed is not stopped: a job a
-    // hook put in the background, or the credential cache's daemon.
+    // hook put in the background, or the credential cache's daemon. Dropping
+    // the Windows job without killing it is what lets that happen.
     let status = child.wait().map_err(GitError::Spawn)?;
     if stderr_held && !status.success() {
         return Err(GitError::Spawn(abandoned_reader_error()));
@@ -734,6 +759,7 @@ fn finish_both(
     stdout: &Receiver<CappedRead>,
     stderr: &Receiver<CappedRead>,
     pid: u32,
+    #[cfg(windows)] job: &mut super::reap::GitJob,
 ) -> (CappedRead, Option<CappedRead>) {
     let finished = |reader: &Receiver<CappedRead>| reader.recv_timeout(READER_BUDGET).ok();
     let (mut out, mut err) = (finished(stdout), finished(stderr));
@@ -741,11 +767,31 @@ fn finish_both(
         // git has exited and is not reaped yet. A grandchild still holds a
         // pipe. `setsid` may have moved it out of the group; the group
         // itself is stopped while git's pid still names that group.
-        super::reap::kill_group(pid);
+        stop_leftovers(
+            pid,
+            #[cfg(windows)]
+            job,
+        );
         out = out.or_else(|| finished(stdout));
         err = err.or_else(|| finished(stderr));
     }
     (out.unwrap_or_else(reader_abandoned), err)
+}
+
+/// Stop helpers that outlived git while a pipe is still open, or that git
+/// left after a failed read. Unix signals the group. Windows closes the job
+/// when one was assigned, and otherwise walks the tree with `taskkill`.
+fn stop_leftovers(pid: u32, #[cfg(windows)] job: &mut super::reap::GitJob) {
+    #[cfg(unix)]
+    {
+        super::reap::kill_group(pid);
+    }
+    #[cfg(windows)]
+    {
+        if !job.kill() {
+            super::reap::reap_process_tree(pid);
+        }
+    }
 }
 
 fn reader_abandoned() -> CappedRead {
@@ -764,11 +810,19 @@ fn abandoned_reader_error() -> io::Error {
 /// child. `wait` is not used: a process stuck
 /// in uninterruptible I/O would pin the caller, which is the stall this
 /// timeout exists to bound.
-fn stop_group(pid: u32, child: &mut Child) {
-    super::reap::reap_process_tree(pid);
-    // `taskkill` may be missing or fail. Git itself ends even so.
+fn stop_group(pid: u32, child: &mut Child, #[cfg(windows)] job: &mut super::reap::GitJob) {
     #[cfg(windows)]
-    let _ = child.kill();
+    {
+        if !job.kill() {
+            super::reap::reap_process_tree(pid);
+        }
+        // The job or `taskkill` may have missed git itself. End it even so.
+        let _ = child.kill();
+    }
+    #[cfg(unix)]
+    {
+        super::reap::reap_process_tree(pid);
+    }
     reap(child, Duration::from_millis(50));
 }
 
