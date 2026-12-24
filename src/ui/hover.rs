@@ -4,9 +4,9 @@
 //!
 //! The details come from one `git show` per commit, run on a worker thread
 //! the first time the card or the detail sidebar asks for that commit.
-//! [`Reads`] keeps the newest [`MAX_ENTRIES`] answers and asks again for one
-//! that failed, after [`RETRY_FAILED`] or a sync that worked. The patches of
-//! View changes use the same cache.
+//! [`Reads`] keeps the newest answers and asks again for one that failed,
+//! after [`RETRY_FAILED`] or a sync that worked. The changes of a file, in
+//! View changes and in Commit, use the same cache.
 
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
@@ -31,8 +31,8 @@ use super::widgets;
 const CARD_WIDTH: f32 = 440.0;
 const AUTHOR_AVATAR: f32 = 40.0;
 const CO_AUTHOR_AVATAR: f32 = 22.0;
-/// Reads each cache keeps, so it cannot grow without bound. Going back to a
-/// commit, or to a file of one, does not ask git again.
+/// Reads a cache keeps unless it says otherwise, so it cannot grow without
+/// bound. Going back to a commit, or to a file of one, does not ask git again.
 const MAX_ENTRIES: usize = 256;
 /// A failed read is asked again once this has passed: the cause, such as a
 /// git that was busy or an object not fetched yet, may be gone.
@@ -47,15 +47,15 @@ pub(super) enum State<V> {
 
 /// What [`Reads::cached`] found for one key.
 pub(super) enum Cached<'a, V> {
-    Ready(&'a V),
+    Ready(V),
     Failed(&'a str),
 }
 
-pub(super) type CachedCommit<'a> = Cached<'a, CommitHover>;
+pub(super) type CachedCommit<'a> = Cached<'a, &'a CommitHover>;
 
 /// Reads already done, the one git read in flight, and the newest asked for
 /// while it runs. `W` is what a request carries besides its key.
-pub struct Reads<K, V, W> {
+pub struct Reads<K, V, W, const LIMIT: usize = MAX_ENTRIES> {
     entries: HashMap<K, State<V>>,
     order: Vec<K>,
     inflight: Option<(K, Task<Result<V, GitError>>)>,
@@ -66,7 +66,7 @@ pub struct Reads<K, V, W> {
     stale: HashSet<K>,
 }
 
-impl<K, V, W> Default for Reads<K, V, W> {
+impl<K, V, W, const LIMIT: usize> Default for Reads<K, V, W, LIMIT> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
@@ -78,7 +78,7 @@ impl<K, V, W> Default for Reads<K, V, W> {
     }
 }
 
-impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
+impl<K: Clone + Eq + Hash, V: PartialEq, W, const LIMIT: usize> Reads<K, V, W, LIMIT> {
     /// Collects a finished read and starts the next one with `start`.
     /// `stopped` is the message for a worker that ended without an answer.
     pub(super) fn advance(
@@ -97,7 +97,13 @@ impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
             let key = key.clone();
             self.inflight = None;
             self.stale.remove(&key);
-            self.insert(key, state);
+            // The same answer again: the one on screen stays, with the place
+            // the reader scrolled to.
+            if !matches!((&state, self.entries.get(&key)),
+                (State::Ready(new), Some(State::Ready(shown))) if new == shown)
+            {
+                self.insert(key, state);
+            }
         }
         if self.inflight.is_none()
             && let Some((key, carried)) = self.wanted.take()
@@ -112,7 +118,7 @@ impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
             self.order.push(key.clone());
         }
         self.entries.insert(key, state);
-        while self.order.len() > MAX_ENTRIES {
+        while self.order.len() > LIMIT {
             let old = self.order.remove(0);
             self.entries.remove(&old);
         }
@@ -169,13 +175,22 @@ impl<K: Clone + Eq + Hash, V, W> Reads<K, V, W> {
     }
 
     /// The answer for `key`. `None` until its first read ends.
-    pub(super) fn cached<Q>(&self, key: &Q) -> Option<Cached<'_, V>>
+    pub(super) fn cached<Q>(&self, key: &Q) -> Option<Cached<'_, &V>>
     where
         K: Borrow<Q>,
         Q: Eq + Hash + ?Sized,
     {
         self.entries.get(key).map(|state| match state {
             State::Ready(value) => Cached::Ready(value.as_ref()),
+            State::Failed(message, _) => Cached::Failed(message),
+        })
+    }
+
+    /// Like [`cached`](Self::cached), for an answer that also keeps where the
+    /// reader is in it.
+    pub(super) fn cached_mut(&mut self, key: &K) -> Option<Cached<'_, &mut V>> {
+        self.entries.get_mut(key).map(|state| match state {
+            State::Ready(value) => Cached::Ready(value.as_mut()),
             State::Failed(message, _) => Cached::Failed(message),
         })
     }

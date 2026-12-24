@@ -1,38 +1,39 @@
-//! The modal that lists a commit's files and paints one unified diff.
+//! The modal that lists a commit's files and shows how one changed.
 //!
 //! The file list comes from the hover read. The patch is a separate `git show
 //! -p` of the file that was clicked, so a large commit does not pull every
-//! diff up front. egui draws only the visible lines.
+//! diff up front.
 
 use super::task::Task;
 use std::path::{Path, PathBuf};
 
-use cthulhu_git::git::{self, CommitFile, DiffKind, DiffLine, FileDiff, Git};
+use cthulhu_git::git::{self, CommitFile, Git};
 use eframe::egui::{
-    self, Align, Color32, FontId, FontSelection, Frame, Label, Layout, Margin, Rect, RichText,
-    ScrollArea, Sense, Stroke, TextStyle, Ui, Vec2, WidgetInfo,
-    text::{LayoutJob, TextFormat},
+    self, Align, Color32, FontSelection, Label, Layout, Margin, Rect, RichText, ScrollArea,
+    TextStyle, Ui, Vec2, text::LayoutJob,
 };
 
-use super::hover::{Cached, Reads};
-use super::theme::Palette;
+use super::diff_view::{self, DiffView};
+use super::hover::Reads;
+use super::theme::{self, Palette};
 use super::widgets;
 
 const LIST_WIDTH: f32 = 280.0;
-const MODAL_BACKDROP_ALPHA: u8 = 160;
 
-/// Patches already read, and the one `git show -p` in flight. A request
+/// Changes already read, and the one `git show -p` in flight. A request
 /// carries the pre-image path of a rename.
-pub type DiffCache = Reads<(String, String), FileDiff, Option<String>>;
+pub type DiffCache = Reads<(String, String), DiffView, Option<String>, { diff_view::KEPT }>;
 
 impl DiffCache {
     pub fn poll(&mut self, ctx: &egui::Context, root: &Path) {
         self.advance("The diff stopped unexpectedly.", |(oid, path), previous| {
             let root: PathBuf = root.to_path_buf();
             let (oid, path) = (oid.clone(), path.clone());
+            let theme = theme::current(ctx);
             Task::spawn(ctx, move || {
-                Git::discover()
-                    .and_then(|git| git::file_diff(&git, &root, &oid, &path, previous.as_deref()))
+                let git = Git::discover()?;
+                let change = git::file_diff(&git, &root, &oid, &path, previous.as_deref())?;
+                Ok(DiffView::new(change, &path, theme))
             })
         });
     }
@@ -79,34 +80,17 @@ pub fn show(
     }
     diffs.poll(ctx, root);
 
-    // egui moves a modal that is larger than the window but never shrinks it,
-    // so the floors stay below the app's 520×400 minimum window.
-    let available = ctx.content_rect();
-    let width = (available.width() - 80.0).clamp(280.0, 1200.0);
-    let height = (available.height() - 80.0).clamp(200.0, 800.0);
-    let response = egui::Modal::new(egui::Id::unique(("commit-changes", changes.oid.as_str())))
-        .frame(Frame::NONE)
-        .backdrop_color(Color32::from_black_alpha(MODAL_BACKDROP_ALPHA))
-        .show(ctx, |ui| {
-            Frame::popup(ui.style())
-                .fill(palette.surface)
-                .stroke(Stroke::new(1.0, palette.border))
-                .corner_radius(widgets::CORNER_RADIUS)
-                .inner_margin(Margin::same(16))
-                .show(ui, |ui| {
-                    ui.set_min_size(Vec2::new(width, height));
-                    ui.set_max_size(Vec2::new(width, height));
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    let title = format!("Changes · {}", git::short_oid(&changes.oid));
-                    ui.label(RichText::new(title).strong().size(18.0).color(palette.text));
-                    let body = ui.available_height();
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        file_list(ui, changes, palette, body);
-                        diff_pane(ui, changes, diffs, palette, body);
-                    });
-                });
+    let id = ("commit-changes", changes.oid.clone());
+    let response = widgets::file_modal(ctx, id, palette, |ui| {
+        let title = format!("Changes · {}", git::short_oid(&changes.oid));
+        ui.label(RichText::new(title).strong().size(18.0).color(palette.text));
+        let body = ui.available_height();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            file_list(ui, changes, palette, body);
+            diff_pane(ui, changes, diffs, palette, body);
         });
+    });
     response.should_close()
 }
 
@@ -122,7 +106,11 @@ fn file_list(ui: &mut Ui, changes: &mut Changes, palette: &Palette, height: f32)
                 ui.set_width(ui.available_width());
                 let mut clicked = None;
                 for (index, file) in changes.files.iter().enumerate() {
-                    if file_row(ui, palette, file, index == changes.selected).clicked() {
+                    let paths = (file.path.as_str(), file.previous.as_deref());
+                    let row = path_row(ui, palette, paths, index == changes.selected, |ui| {
+                        file_counts(ui, file, palette);
+                    });
+                    if row.clicked() {
                         clicked = Some(index);
                     }
                 }
@@ -134,52 +122,53 @@ fn file_list(ui: &mut Ui, changes: &mut Changes, palette: &Palette, height: f32)
     });
 }
 
-fn file_row(ui: &mut Ui, palette: &Palette, file: &CommitFile, selected: bool) -> egui::Response {
-    let text = row_text(ui, file, palette);
+const ROW_MARGIN: Margin = Margin::symmetric(8, 6);
+
+fn text_height(ui: &Ui) -> f32 {
+    ui.text_style_height(&TextStyle::Body)
+        .max(ui.spacing().interact_size.y)
+}
+
+/// The row of one file: its path, the one it had before a rename, and `badge`
+/// at its right end.
+pub fn path_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    (path, previous): (&str, Option<&str>),
+    selected: bool,
+    badge: impl FnOnce(&mut Ui),
+) -> egui::Response {
+    let text = row_text(ui, path, previous, palette);
     let name = text.text.clone();
-    widgets::selectable_row(
-        ui,
-        palette,
-        &file.path,
-        &name,
-        selected,
-        Margin::symmetric(8, 6),
-        |ui| {
-            // A commit can change thousands of files. Every row keeps its
-            // place and its button, for Tab and a screen reader, but only the
-            // ones in view lay out their text.
-            let height = ui.text_style_height(&TextStyle::Body);
-            let size = Vec2::new(
-                ui.available_width(),
-                height.max(ui.spacing().interact_size.y),
-            );
-            if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
-                ui.allocate_space(size);
-                return;
-            }
-            ui.horizontal(|ui| {
-                let counts = 88.0;
-                let path_width = (ui.available_width() - counts).max(0.0);
-                ui.scope(|ui| {
-                    ui.set_max_width(path_width);
+    widgets::selectable_row(ui, palette, path, &name, selected, ROW_MARGIN, |ui| {
+        // A change can touch thousands of files. Every row keeps its
+        // place and its button, for Tab and a screen reader, but only the
+        // ones in view lay out their text.
+        let size = Vec2::new(ui.available_width(), text_height(ui));
+        if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
+            ui.allocate_space(size);
+            return;
+        }
+        ui.horizontal(|ui| {
+            // The badge goes first, so the path takes the width it leaves.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                badge(ui);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(Label::new(text).truncate().selectable(false));
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    file_counts(ui, file, palette);
-                });
             });
-        },
-    )
+        });
+    })
 }
 
 /// The file name first, then its folder. The row is cut at its end, and with
 /// the whole path first every row of a deep tree read the same `src/main/…`.
 /// A rename names where the file was: its old name when only the name
 /// changed, its old path when it moved.
-fn row_text(ui: &Ui, file: &CommitFile, palette: &Palette) -> LayoutJob {
-    let (folder, name) = split_path(&file.path);
+fn row_text(ui: &Ui, path: &str, previous: Option<&str>, palette: &Palette) -> LayoutJob {
+    let (folder, name) = split_path(path);
     let mut head = name.to_owned();
-    if let Some(old) = &file.previous {
+    if let Some(old) = previous {
         let (old_folder, old_name) = split_path(old);
         let was = if old_folder == folder { old_name } else { old };
         head = format!("{head} (was {was})");
@@ -229,7 +218,13 @@ fn file_counts(ui: &mut Ui, file: &CommitFile, palette: &Palette) {
     }
 }
 
-fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palette, height: f32) {
+fn diff_pane(
+    ui: &mut Ui,
+    changes: &Changes,
+    diffs: &mut DiffCache,
+    palette: &Palette,
+    height: f32,
+) {
     ui.vertical(|ui| {
         ui.set_height(height);
         ui.set_width(ui.available_width());
@@ -242,166 +237,19 @@ fn diff_pane(ui: &mut Ui, changes: &Changes, diffs: &DiffCache, palette: &Palett
             Some(old) => format!("{} (was {old})", file.path),
             None => file.path.clone(),
         };
-        ui.add(
-            Label::new(RichText::new(heading).strong().color(palette.text))
-                .truncate()
-                .selectable(false),
-        );
-        ui.add_space(6.0);
-        match diffs.cached(&(changes.oid.clone(), file.diff_path().to_owned())) {
-            // Each file has its own scroll position, so one does not open at
-            // the line where another was left.
-            Some(Cached::Ready(diff)) => {
-                ui.push_id(file.diff_path(), |ui| paint_diff(ui, diff, palette));
-            }
-            Some(Cached::Failed(message)) => {
-                ui.label(RichText::new(message).color(palette.error));
-            }
-            None => {
-                ui.label(RichText::new("Loading…").color(palette.text_muted));
-            }
-        }
+        let path = file.diff_path();
+        let change = diffs.cached_mut(&(changes.oid.clone(), path.to_owned()));
+        diff_view::pane(ui, &heading, path, change, palette);
     });
-}
-
-fn paint_diff(ui: &mut Ui, diff: &FileDiff, palette: &Palette) {
-    // Only the line cap's notice comes with lines, which follow it.
-    if let Some(notice) = &diff.notice {
-        ui.label(RichText::new(notice).color(palette.text_muted));
-        if diff.lines.is_empty() {
-            return;
-        }
-    } else if diff.lines.is_empty() {
-        ui.label(RichText::new("No line changes.").color(palette.text_muted));
-        return;
-    }
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let row_height = ui.text_style_height(&TextStyle::Monospace);
-    let digits = gutter_digits(diff);
-    let font = TextStyle::Monospace.resolve(ui.style());
-    let advance = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0')).max(1.0);
-    let columns = digits * 2 + 4 + diff.columns;
-    let width = (columns as f32 * advance + 16.0).max(ui.available_width());
-    ScrollArea::both()
-        .id_salt("commit-diff-lines")
-        .auto_shrink([false, false])
-        .animated(false)
-        .show_rows(ui, row_height, diff.lines.len(), |ui, range| {
-            ui.set_min_width(width);
-            for index in range {
-                let line = &diff.lines[index];
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
-                // Painted text is invisible to accesskit unless the widget
-                // carries it.
-                response.widget_info(|| {
-                    WidgetInfo::labeled(egui::Role::Label, true, line.text.as_str())
-                });
-                let fill = match line.kind {
-                    DiffKind::Added => palette.diff_added_fill,
-                    DiffKind::Removed => palette.diff_removed_fill,
-                    DiffKind::Context | DiffKind::Hunk | DiffKind::Meta => Color32::TRANSPARENT,
-                };
-                if fill != Color32::TRANSPARENT {
-                    ui.painter().rect_filled(rect, 0.0, fill);
-                }
-                let job = line_job(line, palette, font.clone(), digits);
-                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                ui.painter().galley(rect.left_top(), galley, palette.text);
-            }
-        });
-}
-
-fn gutter_digits(diff: &FileDiff) -> usize {
-    let mut max_no = 1u32;
-    for line in &diff.lines {
-        if let Some(number) = line.old {
-            max_no = max_no.max(number);
-        }
-        if let Some(number) = line.new {
-            max_no = max_no.max(number);
-        }
-    }
-    max_no.to_string().len()
-}
-
-fn line_job(line: &DiffLine, palette: &Palette, font: FontId, digits: usize) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let muted = text_format(palette.text_muted, font.clone());
-    let body = text_format(palette.text, font.clone());
-    let sign_color = match line.kind {
-        DiffKind::Added => palette.diff_added,
-        DiffKind::Removed => palette.diff_removed,
-        DiffKind::Context | DiffKind::Hunk | DiffKind::Meta => palette.text_muted,
-    };
-    let old = match line.old {
-        Some(number) => format!("{number:>digits$}"),
-        None => " ".repeat(digits),
-    };
-    let new = match line.new {
-        Some(number) => format!("{number:>digits$}"),
-        None => " ".repeat(digits),
-    };
-    job.append(&old, 8.0, muted.clone());
-    job.append(" ", 0.0, muted.clone());
-    job.append(&new, 0.0, muted.clone());
-    job.append(" ", 0.0, muted);
-    let sign = match line.kind {
-        DiffKind::Added => "+",
-        DiffKind::Removed => "-",
-        DiffKind::Context | DiffKind::Hunk | DiffKind::Meta => " ",
-    };
-    job.append(sign, 0.0, text_format(sign_color, font.clone()));
-    let text_format = match line.kind {
-        DiffKind::Hunk | DiffKind::Meta => text_format(palette.text_muted, font),
-        DiffKind::Context | DiffKind::Added | DiffKind::Removed => body,
-    };
-    job.append(&line.text, 0.0, text_format);
-    job
-}
-
-fn text_format(color: Color32, font_id: FontId) -> TextFormat {
-    TextFormat {
-        font_id,
-        color,
-        ..Default::default()
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use cthulhu_git::git::{DiffKind, DiffLine, FileDiff};
     use egui_kittest::kittest::Queryable;
 
     use super::*;
     use crate::ui::hover::State;
-
-    #[test]
-    fn a_cut_patch_shows_the_notice_and_its_lines() {
-        let line = |text: &str| DiffLine {
-            kind: DiffKind::Added,
-            old: None,
-            new: Some(1),
-            text: text.to_owned(),
-        };
-        let diff = FileDiff {
-            notice: Some("Showing the first 50,000 lines.".to_owned()),
-            columns: 11,
-            lines: vec![line("first line"), line("second line")],
-        };
-        let palette = crate::ui::theme::DEFAULT_THEME.palette;
-        let harness =
-            egui_kittest::Harness::builder().build_ui(|ui| paint_diff(ui, &diff, &palette));
-        for text in [
-            "Showing the first 50,000 lines.",
-            "first line",
-            "second line",
-        ] {
-            assert!(
-                harness.query_by_label(text).is_some(),
-                "{text:?} is not on screen"
-            );
-        }
-    }
 
     /// 520×400 is the app's minimum window. The name comes before the folder,
     /// so a deep path cut at its end still says which file it is.
@@ -457,7 +305,7 @@ mod tests {
                 Changes::new(oid.clone(), rows.iter().map(|row| row.0.clone()).collect());
             let mut diffs = DiffCache::default();
             let key = (oid.clone(), rows[0].0.path.clone());
-            diffs.insert(key, State::Ready(Box::new(diff.clone())));
+            diffs.insert(key, State::Ready(Box::new(DiffView::Patch(diff.clone()))));
             let mut harness = egui_kittest::Harness::builder()
                 .with_size(size)
                 .build_ui(|ui| {
@@ -552,7 +400,10 @@ mod tests {
                 columns: 14,
                 lines,
             };
-            diffs.insert((oid.clone(), path.to_owned()), State::Ready(Box::new(diff)));
+            diffs.insert(
+                (oid.clone(), path.to_owned()),
+                State::Ready(Box::new(DiffView::Patch(diff))),
+            );
             files.push(CommitFile {
                 path: path.to_owned(),
                 previous: None,
@@ -589,94 +440,5 @@ mod tests {
             harness.query_by_label("b.txt line 1").is_some(),
             "the second file opens where the first one was left"
         );
-    }
-
-    /// A row is as wide as the gutter and the longest line together, so the
-    /// pane scrolls to the end of a long line instead of cutting it.
-    #[test]
-    fn a_long_line_scrolls_to_its_end() {
-        let text = "W".repeat(300);
-        let diff = FileDiff {
-            notice: None,
-            columns: text.chars().count(),
-            lines: vec![DiffLine {
-                kind: DiffKind::Added,
-                old: None,
-                new: Some(1000),
-                text: text.clone(),
-            }],
-        };
-        let palette = crate::ui::theme::DEFAULT_THEME.palette;
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(Vec2::new(520.0, 400.0))
-            .build_ui(|ui| paint_diff(ui, &diff, &palette));
-        let shapes = &harness.output().shapes;
-        let row = shapes.iter().find_map(|clipped| match &clipped.shape {
-            egui::Shape::Rect(rect) if rect.fill == palette.diff_added_fill => Some(rect.rect),
-            _ => None,
-        });
-        let line = shapes.iter().find_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(shape) if shape.galley.text().ends_with(&text) => {
-                Some(shape.galley.rect)
-            }
-            _ => None,
-        });
-        let (Some(row), Some(line)) = (row, line) else {
-            panic!("the line or its row is not painted: {row:?} {line:?}");
-        };
-        assert!(
-            line.width() <= row.width(),
-            "the line is {} wide, its row {}",
-            line.width(),
-            row.width()
-        );
-        harness.hover_at(egui::pos2(260.0, 8.0));
-        harness.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            source: egui::MouseWheelSource::Unknown,
-            delta: Vec2::new(-10_000.0, 0.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: egui::Modifiers::default(),
-        });
-        // The scroll is smoothed over a few frames.
-        harness.run_steps(10);
-        // The painted line is the text after its gutter.
-        let end_shows = harness.output().shapes.iter().any(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Text(shape)
-                if shape.galley.text().len() > text.len()
-                    && shape.galley.text().ends_with(&text)
-                    && shape.pos.x + shape.galley.rect.right() <= clipped.clip_rect.right())
-        });
-        assert!(end_shows, "the wheel does not reach the end of the line");
-    }
-
-    /// The gutter is as wide as the largest line number, old or new. A side
-    /// without a number stays blank, so the signs line up.
-    #[test]
-    fn the_gutter_fits_the_largest_line_number() {
-        let line = |kind, old, new| DiffLine {
-            kind,
-            old,
-            new,
-            text: "x".to_owned(),
-        };
-        // (case, line, digits)
-        for (case, numbered, digits) in [
-            ("added 99", line(DiffKind::Added, None, Some(99)), 2),
-            ("added 100", line(DiffKind::Added, None, Some(100)), 3),
-            ("removed 100", line(DiffKind::Removed, Some(100), None), 3),
-            ("a hunk", line(DiffKind::Hunk, None, None), 1),
-        ] {
-            let diff = FileDiff {
-                notice: None,
-                columns: 1,
-                lines: vec![numbered, line(DiffKind::Context, Some(1), Some(1))],
-            };
-            assert_eq!(gutter_digits(&diff), digits, "{case}");
-        }
-        let palette = crate::ui::theme::DEFAULT_THEME.palette;
-        let added = line(DiffKind::Added, None, Some(7));
-        let job = line_job(&added, &palette, FontId::monospace(12.0), 3);
-        assert_eq!(job.text, "      7 +x");
     }
 }

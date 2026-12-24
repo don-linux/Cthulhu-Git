@@ -12,6 +12,7 @@
 mod app_tests;
 mod avatars;
 mod changes;
+mod diff_view;
 mod folder_picker;
 mod fonts;
 mod github_auth;

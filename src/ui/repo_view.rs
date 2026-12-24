@@ -268,13 +268,8 @@ fn detail_column(
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
     }
     let y = splitter.rect.center().y;
-    // Called every frame, including idle, so the hover highlight can fade.
-    let stroke = ui.resize_line_stroke(
-        splitter.id,
-        egui::HighlightState::from(&splitter),
-        Stroke::new(1.0, palette.border),
-    );
-    ui.painter().hline(splitter.rect.x_range(), y, stroke);
+    ui.painter()
+        .hline(splitter.rect.x_range(), y, Stroke::new(1.0, palette.border));
     if splitter.dragged() {
         terminal::drag_split(ui, repo.view_id, available, splitter.drag_delta().y);
     }

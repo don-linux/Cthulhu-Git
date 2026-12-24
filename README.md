@@ -85,4 +85,5 @@ Downloads for every platform are on the
 
 ## License
 
-[MIT](LICENSE) © 2026 Fernando Diaz / don-linux
+[GPL-3.0-or-later](LICENSE) © 2026 Fernando Diaz / don-linux. Releases up to
+0.0.10 were published under the MIT license.

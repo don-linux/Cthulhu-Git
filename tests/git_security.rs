@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use cthulhu_git::git::{
-    DiscoverInputs, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo, branch_graph, branches,
+    DiscoverInputs, FileView, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo, branch_graph, branches,
     commit_hover, count_commits, discover_with, fetch, file_diff, glance, head_commit_oid, inspect,
     pull_ff_only, switch_branch,
 };
@@ -1257,9 +1257,12 @@ fn hover_and_file_diff_never_run_a_repo_textconv() {
 
     assert!(!marker.exists(), "textconv ran while reading the commit");
     assert_eq!(hover.oid, oid);
-    assert!(
-        diff.lines.iter().any(|line| line.text == "hello"),
-        "file diff did not contain the committed line: {diff:?}"
+    assert_eq!(
+        diff,
+        FileView::Texts {
+            old: String::new(),
+            new: "hello\n".to_owned(),
+        }
     );
     // Control: git's own `show` runs the repository's textconv, so the
     // missing marker above is the client's doing.

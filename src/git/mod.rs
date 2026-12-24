@@ -7,6 +7,7 @@
 //! How git is found, run and read: `docs/GIT.md`.
 
 mod branches;
+mod diff;
 mod discover;
 mod exec;
 mod glance;
@@ -26,6 +27,7 @@ mod proptest_tests;
 pub(crate) mod test_executable;
 
 pub use branches::{Branch, Upstream, branches, count_commits};
+pub use diff::{DiffKind, DiffLine, FileDiff, FileView};
 pub(crate) use discover::is_executable;
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
 pub(crate) use exec::has_exited;
@@ -36,8 +38,8 @@ pub use graph::{
     LANE_COLORS, MAX_TIPS, branch_graph, graph_tips, head_commit_oid, layout_graph,
 };
 pub use log::{
-    CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, Person,
-    SHORT_OID_LEN, commit_hover, email_key, file_diff, latest_commit, parse_co_authors, short_oid,
+    CommitDetail, CommitFile, CommitHover, CommitStats, Person, SHORT_OID_LEN, commit_hover,
+    email_key, file_diff, latest_commit, parse_co_authors, short_oid,
 };
 #[cfg(target_os = "linux")]
 pub use reap::proc_pids;

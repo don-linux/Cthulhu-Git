@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use super::diff::{FileView, read_view};
 use super::exec::{Git, GitError};
 use super::repo::Head;
 
@@ -590,42 +591,6 @@ fn stats_from_files(files: &[CommitFile]) -> Option<CommitStats> {
     })
 }
 
-/// One line of a unified diff.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiffKind {
-    Context,
-    Added,
-    Removed,
-    /// A `@@` hunk header. `text` is the whole line.
-    Hunk,
-    /// `\ No newline at end of file`, without the marker prefix.
-    Meta,
-}
-
-/// One line of a [`FileDiff`]. `old` and `new` are its line numbers on
-/// each side, `None` on a side it is not on, a hunk header or a meta line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffLine {
-    pub kind: DiffKind,
-    pub old: Option<u32>,
-    pub new: Option<u32>,
-    pub text: String,
-}
-
-/// The unified diff of one file, or a sentence when there are no lines to paint.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileDiff {
-    /// Why there are no lines to paint (binary, submodule, mode change, not
-    /// UTF-8, no line changes), or that only the first 50,000 lines are
-    /// kept.
-    pub notice: Option<String>,
-    pub lines: Vec<DiffLine>,
-    /// Widest `text` in columns of the monospace face: a tab is four, and any
-    /// character outside ASCII two, the most an ideograph takes. The gutter is
-    /// extra.
-    pub columns: usize,
-}
-
 /// The longest message, subject or diff line kept. A commit can carry
 /// megabytes, and the window lays out a message or a line whole.
 pub(crate) const MAX_MESSAGE_BYTES: usize = 16 * 1024;
@@ -640,23 +605,8 @@ pub(crate) fn cut_message(mut message: String) -> String {
     message
 }
 
-const NOTICE_BINARY: &str = "Binary file.";
-const NOTICE_CUT: &str =
-    "Showing the first 50,000 lines. Open the repository in a terminal to see the rest.";
-/// The most lines a diff keeps, so a generated file does not hold hundreds of
-/// MiB in the diff cache.
-const MAX_DIFF_LINES: usize = 50_000;
-const NOTICE_SUBMODULE: &str = "Submodule update.";
-const NOTICE_MODE: &str = "File mode changed.";
-const NOTICE_EMPTY: &str = "No line changes.";
-const NOTICE_NOT_UTF8: &str =
-    "File name is not valid UTF-8. Open the repository in a terminal to see its changes.";
-
-/// The patch of one path. `path` is the post-image path, or the removed path
-/// for a deletion. `:(literal)` keeps a path that starts with `:` from being
-/// read as pathspec magic. A pathspec also matches the files under a folder
-/// of that name, which a commit that turns a file into a folder has; the
-/// `exclude` spec keeps them out.
+/// The change of one path in a commit. `path` is the post-image path, or the
+/// removed path for a deletion.
 ///
 /// `--no-textconv` and `--no-ext-diff` are required here: `git show -p`
 /// otherwise runs the repository's textconv and external diff commands.
@@ -670,7 +620,7 @@ pub fn file_diff(
     oid: &str,
     path: &str,
     previous: Option<&str>,
-) -> Result<FileDiff, GitError> {
+) -> Result<FileView, GitError> {
     if !is_oid(oid) {
         return Err(super::exec::rejected(
             "git show",
@@ -686,219 +636,29 @@ pub fn file_diff(
             "the previous path is empty",
         ));
     }
-    // A rename across the boundary (`util` to `util/util`) keeps the folder
-    // open: excluding it would drop the rename's other side. A file added in
-    // that folder by the same commit then shows too.
     let sides: Vec<&str> = std::iter::once(path).chain(previous).collect();
-    let specs: Vec<String> = sides
-        .iter()
-        .flat_map(|side| {
-            let folder = format!("{side}/");
-            let other_inside = sides.iter().any(|other| other.starts_with(&folder));
-            std::iter::once(format!(":(literal){side}"))
-                .chain((!other_inside).then(|| format!(":(exclude,literal){folder}")))
-        })
-        .collect();
-    let mut args = vec![
-        "show",
-        UTF8_OUTPUT,
-        "--no-color",
-        "--no-textconv",
-        "--no-ext-diff",
-        "--ignore-submodules=none",
-        "--submodule=short",
-        "--format=",
-        "-M",
-        "-m",
-        "--first-parent",
-        "--root",
-        "-p",
-        oid,
-        "--",
-    ];
-    args.extend(specs.iter().map(String::as_str));
-    let mut output = git.require_ok(root, &args)?;
-    // Excluding what is under a submodule's path also hides the submodule.
-    if output.stdout.is_empty() {
-        args.retain(|arg| !arg.starts_with(":(exclude"));
-        output = git.require_ok(root, &args)?;
-    }
-    // Git listed the name lossy. That name matches no file, so `git show`
-    // prints nothing and the view would say there are no line changes.
-    if output.stdout.is_empty() && path.contains(char::REPLACEMENT_CHARACTER) {
-        return Ok(FileDiff {
-            notice: Some(NOTICE_NOT_UTF8.to_owned()),
-            lines: Vec::new(),
-            columns: 0,
-        });
-    }
-    Ok(parse_file_diff(&String::from_utf8_lossy(&output.stdout)))
-}
-
-/// Turns one `git show -p` into lines. The `diff --git` preamble is dropped.
-/// A binary file, a submodule, or a mode-only change becomes `notice` and no lines.
-pub(crate) fn parse_file_diff(text: &str) -> FileDiff {
-    let header: Vec<&str> = header_lines(text).collect();
-    if header
-        .iter()
-        .any(|line| line.starts_with("Binary files ") || line.starts_with("GIT binary patch"))
-    {
-        return noticed(NOTICE_BINARY);
-    }
-    if header.iter().copied().any(is_gitlink_header) {
-        return noticed(NOTICE_SUBMODULE);
-    }
-    let saw_mode = header
-        .iter()
-        .any(|line| line.starts_with("old mode ") || line.starts_with("new mode "));
-
-    let mut lines = Vec::new();
-    let mut old_no = 0u32;
-    let mut new_no = 0u32;
-    let mut in_hunk = false;
-    let mut cut = false;
-    let kept = |text: &str| cut_message(text.to_owned());
-    for line in text.lines() {
-        if lines.len() == MAX_DIFF_LINES {
-            cut = true;
-            break;
-        }
-        if line.starts_with("diff --git ") {
-            in_hunk = false;
-            continue;
-        }
-        if let Some((old, new)) = hunk_starts(line) {
-            in_hunk = true;
-            old_no = old;
-            new_no = new;
-            lines.push(DiffLine {
-                kind: DiffKind::Hunk,
-                old: None,
-                new: None,
-                text: line.to_owned(),
-            });
-            continue;
-        }
-        if !in_hunk {
-            continue;
-        }
-        match line.chars().next() {
-            Some('+') => {
-                lines.push(DiffLine {
-                    kind: DiffKind::Added,
-                    old: None,
-                    new: Some(new_no),
-                    text: kept(&line[1..]),
-                });
-                new_no = new_no.saturating_add(1);
-            }
-            Some('-') => {
-                lines.push(DiffLine {
-                    kind: DiffKind::Removed,
-                    old: Some(old_no),
-                    new: None,
-                    text: kept(&line[1..]),
-                });
-                old_no = old_no.saturating_add(1);
-            }
-            // `diff.suppressBlankEmpty` prints a blank context line with no
-            // leading space. `git apply` reads that line as context.
-            Some(' ') | None => {
-                lines.push(DiffLine {
-                    kind: DiffKind::Context,
-                    old: Some(old_no),
-                    new: Some(new_no),
-                    text: kept(line.get(1..).unwrap_or_default()),
-                });
-                old_no = old_no.saturating_add(1);
-                new_no = new_no.saturating_add(1);
-            }
-            Some('\\') => lines.push(DiffLine {
-                kind: DiffKind::Meta,
-                old: None,
-                new: None,
-                text: "No newline at end of file".to_owned(),
-            }),
-            _ => {}
-        }
-    }
-
-    if lines.is_empty() {
-        return noticed(if saw_mode { NOTICE_MODE } else { NOTICE_EMPTY });
-    }
-    let columns = lines
-        .iter()
-        .map(|line| {
-            line.text
-                .chars()
-                .map(|ch| match ch {
-                    '\t' => 4,
-                    ch if ch.is_ascii() => 1,
-                    _ => 2,
-                })
-                .sum()
-        })
-        .max()
-        .unwrap_or(0);
-    FileDiff {
-        notice: cut.then(|| NOTICE_CUT.to_owned()),
-        lines,
-        columns,
-    }
-}
-
-/// The header of every `diff --git` section: its lines before the first hunk.
-/// `git show` prints a type change as two sections. Hunk lines are file
-/// content and can contain anything, so they are left out.
-fn header_lines(text: &str) -> impl Iterator<Item = &str> {
-    let mut in_hunk = false;
-    text.lines().filter(move |line| {
-        if line.starts_with("diff --git ") {
-            in_hunk = false;
-        } else if hunk_starts(line).is_some() {
-            in_hunk = true;
-        }
-        !in_hunk
+    read_view(&sides, |context, specs| {
+        let mut args = vec![
+            "show",
+            UTF8_OUTPUT,
+            "--no-color",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "--submodule=short",
+            "--format=",
+            "-M",
+            "-m",
+            "--first-parent",
+            "--root",
+            "-p",
+            context,
+            oid,
+            "--",
+        ];
+        args.extend(specs.iter().map(String::as_str));
+        git.require_ok(root, &args).map(|output| output.stdout)
     })
-}
-
-/// `index a..b 160000`, `new file mode 160000`, and the other mode lines of a
-/// submodule (gitlink) entry.
-fn is_gitlink_header(line: &str) -> bool {
-    [
-        "index ",
-        "new file mode ",
-        "deleted file mode ",
-        "old mode ",
-        "new mode ",
-    ]
-    .iter()
-    .any(|prefix| line.starts_with(prefix))
-        && line.ends_with(" 160000")
-}
-
-fn noticed(notice: &str) -> FileDiff {
-    FileDiff {
-        notice: Some(notice.to_owned()),
-        lines: Vec::new(),
-        columns: 0,
-    }
-}
-
-/// `@@ -old[,count] +new[,count] @@`, the first line number of each side.
-fn hunk_starts(line: &str) -> Option<(u32, u32)> {
-    let rest = line.strip_prefix("@@ -")?;
-    let (old_spec, rest) = rest.split_once(' ')?;
-    let rest = rest.strip_prefix('+')?;
-    let new_spec = rest.split(" @@").next()?;
-    Some((spec_start(old_spec)?, spec_start(new_spec)?))
-}
-
-fn spec_start(spec: &str) -> Option<u32> {
-    spec.split_once(',')
-        .map_or(spec, |(start, _)| start)
-        .parse()
-        .ok()
 }
 
 /// The first [`SHORT_OID_LEN`] characters of a hash, as the window shows it.
@@ -914,7 +674,7 @@ mod tests {
     const OID_A: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
     #[test]
-    fn a_long_message_is_cut_on_a_character_and_a_long_diff_says_so() {
+    fn a_long_message_is_cut_on_a_character() {
         let kept = "b".repeat(MAX_MESSAGE_BYTES - 1);
         let full = "b".repeat(MAX_MESSAGE_BYTES);
         let cuts = [
@@ -929,16 +689,6 @@ mod tests {
         for (case, message, shown) in cuts {
             assert_eq!(cut_message(message), shown, "{case:?}");
         }
-
-        let mut text = String::from("diff --git a/f b/f\n");
-        text.push_str("@@ -1,1 +1,1 @@\n");
-        for _ in 0..MAX_DIFF_LINES {
-            text.push_str("+line\n");
-        }
-        text.push_str("+past the cap\n");
-        let diff = parse_file_diff(&text);
-        assert_eq!(diff.lines.len(), MAX_DIFF_LINES);
-        assert_eq!(diff.notice.as_deref(), Some(NOTICE_CUT));
     }
 
     /// What `%(trailers:only)` prints for these test messages: their
@@ -1200,147 +950,6 @@ mod tests {
         );
         assert_eq!(parse_tag_names(b""), Vec::<String>::new());
         assert_eq!(parse_tag_names(b"\n"), Vec::<String>::new());
-    }
-
-    #[test]
-    fn unified_diff_numbers_lines_and_keeps_the_no_newline_marker() {
-        // `~stray` has no prefix a patch line has: it is no line of the file,
-        // so it is dropped and the numbers after it do not move.
-        let diff = parse_file_diff(
-            "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n@@ -7,3 +9,3 @@\n kept\n~stray\n\n-old line\n+new line\n\\ No newline at end of file\n",
-        );
-        assert_eq!(diff.notice, None);
-        assert_eq!(
-            diff.lines,
-            [
-                DiffLine {
-                    kind: DiffKind::Hunk,
-                    old: None,
-                    new: None,
-                    text: "@@ -7,3 +9,3 @@".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Context,
-                    old: Some(7),
-                    new: Some(9),
-                    text: "kept".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Context,
-                    old: Some(8),
-                    new: Some(10),
-                    text: String::new(),
-                },
-                DiffLine {
-                    kind: DiffKind::Removed,
-                    old: Some(9),
-                    new: None,
-                    text: "old line".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Added,
-                    old: None,
-                    new: Some(11),
-                    text: "new line".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Meta,
-                    old: None,
-                    new: None,
-                    text: "No newline at end of file".to_owned(),
-                },
-            ]
-        );
-
-        // The view scrolls this far. egui draws a tab four spaces wide, and an
-        // ideograph is wider than a letter.
-        for (added, columns) in [("\t\t\t\tx", 17), ("海の底から来たものたち", 22)] {
-            let diff = parse_file_diff(&format!(
-                "diff --git a/t b/t\n--- a/t\n+++ b/t\n@@ -0,0 +1 @@\n+{added}\n"
-            ));
-            assert_eq!(diff.columns, columns, "{added:?}");
-        }
-    }
-
-    /// A minified file is one line of megabytes, and the view lays out a whole
-    /// line to show any of it.
-    #[test]
-    fn a_long_diff_line_is_cut() {
-        let long = "x".repeat(MAX_MESSAGE_BYTES + 1);
-        for sign in ['+', '-', ' '] {
-            let diff = parse_file_diff(&format!("diff --git a/f b/f\n@@ -1 +1 @@\n{sign}{long}\n"));
-            let shown = format!("{}…", &long[1..]);
-            assert_eq!(diff.lines[1].text, shown, "{sign:?}");
-        }
-    }
-
-    #[test]
-    fn unified_diff_notices_replace_lines_that_are_not_a_text_hunk() {
-        for (diff, notice) in [
-            (
-                "Binary files a/bin.dat and b/bin.dat differ\n",
-                "Binary file.",
-            ),
-            ("GIT binary patch\ndelta 1\n", "Binary file."),
-            (
-                "index abc..def 160000\n@@ -1 +1 @@\n-Subproject commit abc\n+Subproject commit def\n",
-                "Submodule update.",
-            ),
-            ("old mode 100644\nnew mode 100755\n", "File mode changed."),
-            ("diff --git a/x b/x\n", "No line changes."),
-            (
-                "new file mode 160000\nindex 0000000..abc\n@@ -0,0 +1 @@\n+Subproject commit abc\n",
-                "Submodule update.",
-            ),
-            // A type change is two sections, and the second header counts too.
-            (
-                concat!(
-                    "diff --git a/x b/x\ndeleted file mode 120000\nindex 1de5659..0000000\n",
-                    "--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-target\n\\ No newline at end of file\n",
-                    "diff --git a/x b/x\nnew file mode 100644\nindex 0000000..8352675\n",
-                    "Binary files /dev/null and b/x differ\n",
-                ),
-                "Binary file.",
-            ),
-            (
-                concat!(
-                    "diff --git a/x b/x\ndeleted file mode 100644\nindex 1de5659..0000000\n",
-                    "--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-text\n",
-                    "diff --git a/x b/x\nnew file mode 160000\nindex 0000000..abc\n",
-                    "--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+Subproject commit abc\n",
-                ),
-                "Submodule update.",
-            ),
-        ] {
-            assert_eq!(
-                parse_file_diff(diff).notice.as_deref(),
-                Some(notice),
-                "{diff:?}"
-            );
-        }
-        // The markers inside a text file's hunks are content, not a header.
-        let text = parse_file_diff(
-            "diff --git a/price.txt b/price.txt\nindex abc..def 100644\n@@ -1,2 +1,2 @@\n-price 150000\n+price 160000\n Subproject commit is just text here\n",
-        );
-        assert_eq!(text.notice, None);
-        assert_eq!(text.lines.len(), 4, "hunk header and three lines: {text:?}");
-        // The second section's `---`/`+++` header is not a hunk line.
-        let type_change = parse_file_diff(concat!(
-            "diff --git a/x b/x\ndeleted file mode 120000\n--- a/x\n+++ /dev/null\n",
-            "@@ -1 +0,0 @@\n-target\n",
-            "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n",
-            "@@ -0,0 +1 @@\n+hello\n",
-        ));
-        let texts: Vec<&str> = type_change
-            .lines
-            .iter()
-            .map(|line| line.text.as_str())
-            .collect();
-        assert_eq!(
-            texts,
-            ["@@ -1 +0,0 @@", "target", "@@ -0,0 +1 @@", "hello"],
-            "{type_change:?}"
-        );
     }
 
     #[test]

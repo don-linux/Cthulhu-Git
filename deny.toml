@@ -18,6 +18,15 @@ allow = [
     "Ubuntu-font-1.0",
 ]
 confidence-threshold = 0.93
+# The diff viewer, which is why the app itself is GPL-3.0-or-later. Named one
+# by one, so another GPL crate still needs a decision.
+exceptions = [
+    { crate = "rustext-core", allow = ["GPL-3.0-or-later"] },
+    { crate = "rustext-diff", allow = ["GPL-3.0-or-later"] },
+    { crate = "rustext-egui", allow = ["GPL-3.0-or-later"] },
+    { crate = "rustext-syntax", allow = ["GPL-3.0-or-later"] },
+    { crate = "rustext-workspace", allow = ["GPL-3.0-or-later"] },
+]
 
 [licenses.private]
 ignore = true

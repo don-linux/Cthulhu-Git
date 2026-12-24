@@ -31,7 +31,7 @@ use super::task::Task;
 use super::terminal::{begin_test_shell, end_test_shell};
 use super::test_support::{
     PIXELS_PER_POINT, WINDOW_SIZE, assert_text, button_dump, button_label, buttons_labeled,
-    click_labeled, count_text, harness, hover_tooltip, label_rect, temp_dir, visible_text,
+    click_labeled, count_text, harness, hover_tooltip, label_rect, painted, temp_dir, visible_text,
 };
 use super::{CthulhuApp, Screen};
 
@@ -863,20 +863,31 @@ fn view_changes_reads_the_patch_with_git() {
     harness.set_size(eframe::egui::vec2(1280.0, 900.0));
     step_until_text(&mut harness, "View changes");
     click_labeled(&harness, "View changes");
-    step_until_text(&mut harness, "vault door opens");
-    assert_text(&harness, "vault door shuts");
+    step_until(&mut harness, "the change", |harness| {
+        !painted(harness, "vault door opens").is_empty()
+    });
+    assert_ne!(painted(&harness, "vault door shuts"), []);
 }
 
 /// Steps until `needle` is on screen, while a git child reads in the background.
 fn step_until_text(harness: &mut Harness<'_, CthulhuApp>, needle: &str) {
+    step_until(harness, needle, |harness| count_text(harness, needle) > 0);
+}
+
+/// Steps until `shown`, while a git child reads in the background.
+fn step_until(
+    harness: &mut Harness<'_, CthulhuApp>,
+    what: &str,
+    shown: impl Fn(&Harness<'_, CthulhuApp>) -> bool,
+) {
     for _ in 0..OPEN_ATTEMPTS {
         harness.step();
-        if count_text(harness, needle) > 0 {
+        if shown(harness) {
             return;
         }
         thread::sleep(Duration::from_millis(100));
     }
-    panic!("{needle:?} never showed\n{}", visible_text(harness));
+    panic!("{what:?} never showed\n{}", visible_text(harness));
 }
 
 /// Steps until the sync job has been applied.

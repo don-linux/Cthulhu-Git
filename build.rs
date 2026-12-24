@@ -187,7 +187,7 @@ BEGIN
       VALUE "FileDescription", "Cthulhu Git"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "cthulhu-git"
-      VALUE "LegalCopyright", "Copyright (C) 2026 Fernando Diaz / don-linux. MIT License."
+      VALUE "LegalCopyright", "Copyright (C) 2026 Fernando Diaz / don-linux. GPL-3.0-or-later."
       VALUE "OriginalFilename", "cthulhu-git.exe"
       VALUE "ProductName", "Cthulhu Git"
       VALUE "ProductVersion", "{version}"

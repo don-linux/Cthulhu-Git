@@ -65,7 +65,7 @@ found.
 
 Clicking a hash or a message makes that commit the one the right sidebar
 shows; clicking an Author cell goes back to the latest. **View changes** opens
-the commit's files with a unified diff for each. Clicking a branch's label in
+the commit's files with the diff of each. Clicking a branch's label in
 the Branch column lights that branch's lane.
 
 Hashes show 12 hex digits, the Linux kernel convention: short, yet unique
@@ -164,6 +164,40 @@ may land.
 Changing which branches are checked asks for a new graph the same way.
 Leaving the terminal or ending its shell reads the repository again
 (`Action::Reload`), so what was typed there shows up.
+
+### Why egui stays at 0.37
+
+The diff viewer is [`rustext-egui`](https://crates.io/crates/rustext-egui), and
+its `DiffEditor` takes egui 0.37. egui's types of two minor versions do not
+mix, so the whole window stays on the one the viewer uses. Its author closed
+the change to 0.38 without merging it (December 2026) and follows a fork of
+egui rather than crates.io, so do not expect the next version by a date.
+
+**When to raise it.** When a published `rustext-egui` asks for a newer egui.
+`cargo info rustext-egui` names the latest version, and its page on crates.io
+the egui it depends on.
+
+**How.** Raise `eframe`, `egui_kittest` and the four `rustext-*` crates in the
+same commit, then bring back what 0.38 needs. Commit `53e2dac` made that
+change once:
+
+| File | For egui 0.38 |
+| --- | --- |
+| `src/ui/theme/mod.rs` | `code_bg_color` becomes `code.bg_color`, with a stroke and a radius of its own. Tables are striped by default: set `grid` and `table` from the palette, unstriped, and assert it in `apply_sets_visuals_and_current` |
+| `src/ui/repo_view.rs` | The terminal's splitter takes its line from `Ui::resize_line_stroke`, called every frame, so its highlight fades |
+| `src/ui/network_tests.rs` | `ColorImage` hides its fields: `resolution()`, `width()`, `height()` and `image[(x, y)]` |
+| `docs/THEMES.md` | Grids and tables are part of what `visuals` maps |
+
+Then run the checks in `AGENTS.md` and look at both diff modes in the window.
+
+**What waits meanwhile.** Fixes in egui 0.38 that this app would notice: on
+Wayland the window repaints without pause while a text field has the keyboard
+(the commit message is one), flicking a touchpad stutters on Windows, and the
+window repaints while it is moved.
+
+**If the crate is abandoned.** Copy it into `vendor/` and patch it for the new
+egui, as `vendor/alacritty_terminal` is, or paint every diff with
+`patch_view` (`src/ui/diff_view.rs`), which needs nothing but egui.
 
 ### Where to read next
 
