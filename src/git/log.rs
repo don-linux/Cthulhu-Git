@@ -29,7 +29,7 @@ pub(crate) fn split_fields(record: &[u8], count: usize) -> Option<Vec<&[u8]>> {
 /// that newline. A CR or LF anywhere else stays in the record.
 pub(crate) fn trim_record_end(stdout: &[u8]) -> &[u8] {
     match stdout.strip_suffix(b"\n") {
-        Some(record) => record.strip_suffix(b"\r").unwrap_or(record),
+        Some(record) => record.trim_suffix(b"\r"),
         None => stdout,
     }
 }
@@ -37,8 +37,7 @@ pub(crate) fn trim_record_end(stdout: &[u8]) -> &[u8] {
 /// The one value a plumbing command prints, without a trailing LF and then
 /// without a trailing CR. `None` when the value is not UTF-8.
 pub(crate) fn single_value(stdout: &[u8]) -> Option<&str> {
-    let value = stdout.strip_suffix(b"\n").unwrap_or(stdout);
-    std::str::from_utf8(value.strip_suffix(b"\r").unwrap_or(value)).ok()
+    std::str::from_utf8(stdout.trim_suffix(b"\n").trim_suffix(b"\r")).ok()
 }
 
 /// Digits only. `str::parse` accepts `+5`, which is not a count git prints.
@@ -64,7 +63,7 @@ pub(crate) fn is_oid(text: impl AsRef<[u8]>) -> bool {
     reason = "no usable time, a time, and a record that must be rejected are three answers"
 )]
 pub(crate) fn unix_time(bytes: &[u8]) -> Option<Option<i64>> {
-    let digits = bytes.strip_prefix(b"-").unwrap_or(bytes);
+    let digits = bytes.trim_prefix(b"-");
     if !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
@@ -467,8 +466,9 @@ pub(crate) fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
     stdout
         .split(|byte| matches!(byte, 0 | b'\n'))
         .map(|name| {
-            let name = name.strip_suffix(b"\r").unwrap_or(name);
-            String::from_utf8_lossy(name).trim().to_owned()
+            String::from_utf8_lossy(name.trim_suffix(b"\r"))
+                .trim()
+                .to_owned()
         })
         .filter(|name| !name.is_empty())
         .collect()

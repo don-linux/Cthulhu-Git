@@ -217,7 +217,7 @@ impl Settings {
             Err(error) => return Err(SettingsError::Read(path.to_path_buf(), error)),
         };
         // Notepad on Windows writes a UTF-8 BOM in front of otherwise valid JSON.
-        let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        let json = bytes.trim_prefix(b"\xEF\xBB\xBF");
         let mut settings: Self = serde_json::from_slice(json)
             .map_err(|error| SettingsError::Parse(path.to_path_buf(), error))?;
         settings.normalize_recent();

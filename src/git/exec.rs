@@ -345,10 +345,9 @@ fn lazy_fetch_allowed(value: Option<&OsStr>) -> bool {
         return true;
     }
     let number = value.trim_start_matches([' ', '\t', '\n', '\x0B', '\x0C', '\r']);
-    let number = number.strip_prefix(['+', '-']).unwrap_or(number);
     let number = number
-        .strip_suffix(['k', 'K', 'm', 'M', 'g', 'G'])
-        .unwrap_or(number);
+        .trim_prefix(['+', '-'])
+        .trim_suffix(['k', 'K', 'm', 'M', 'g', 'G']);
     let digits = number
         .strip_prefix("0x")
         .or_else(|| number.strip_prefix("0X"))
