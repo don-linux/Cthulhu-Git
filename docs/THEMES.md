@@ -28,7 +28,7 @@ the exceptions.
 | `src/ui/theme/mod.rs` | `DEFAULT_THEME` | Used when settings have no theme or an unknown id |
 | `src/ui/theme/mod.rs` | `by_id`, `resolve` | Id lookup, with fallback to the default |
 | `src/ui/theme/mod.rs` | `apply` | Activates a theme; pins egui to the theme's dark/light base (ignores the OS preference) |
-| `src/ui/theme/mod.rs` | `visuals` | The palette-to-egui mapping (widgets, panels, selection, strokes) |
+| `src/ui/theme/mod.rs` | `visuals` | The palette-to-egui mapping (widgets, panels, selection, strokes, code, grids and tables) |
 | `src/ui/theme/mod.rs` | `current` | The active theme, for views |
 | `src/ui/theme/dark.rs` | `THEME` | The dark theme (the only one today) |
 | `src/ui/mod.rs` | `CthulhuApp::new` | Applies the saved theme at startup |
@@ -81,5 +81,6 @@ Some(theme.id.to_owned())` (see `docs/SETTINGS.md`).
 
 - No theme colors as `Color32` literals outside `src/ui/theme/` (the
   exceptions are listed above).
-- Only `apply` / `visuals` modify `egui::Visuals`.
+- Only `apply` / `visuals` modify `egui::Visuals`. Grids and tables stay
+  unstriped: the history table paints its own rows.
 - A published theme `id` is never renamed: it is stored in users' settings.
