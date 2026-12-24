@@ -21,7 +21,7 @@ use super::test_support::temp_dir;
 use super::test_support::{
     ActionLog, FixtureCommit, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text,
     bar_buttons, button_covering, button_dump, button_label, buttons_labeled, changes_modal,
-    click_labeled, commit, describe_action, describe_actions, hover_tooltip, label_rect,
+    click_labeled, commit, describe_action, describe_actions, hover_tooltip, in_menu, label_rect,
     listed_branch, opened, repo_at, seed_latest_hover, settings_at_rest, show_repo,
     top_bar_buttons, ui_harness, visible_text,
 };
@@ -90,9 +90,11 @@ fn drive_repo(drive: RepoDrive) -> (Harness<'static, ()>, Rc<RefCell<RepoDrive>>
 
 fn bottom_row_nodes<'a, State>(harness: &'a Harness<'_, State>) -> Vec<egui_kittest::Node<'a>> {
     let window = harness.ctx.content_rect();
+    // A scrolled menu keeps layout rects for rows the clip hides. One of those
+    // centers can still sit inside the window, below the bottom bar.
     let nodes: Vec<_> = harness
         .query_all_by_role(Role::Button)
-        .filter(|node| window.contains(node.rect().center()))
+        .filter(|node| !in_menu(node) && window.contains(node.rect().center()))
         .collect();
     let bottom_y = nodes
         .iter()
@@ -183,15 +185,6 @@ fn menu_rows<'a, State>(
         .into_iter()
         .filter(in_menu)
         .collect()
-}
-
-/// Whether `node` sits inside a menu.
-fn in_menu(node: &egui_kittest::Node<'_>) -> bool {
-    std::iter::successors(
-        node.accesskit_node().parent(),
-        kittest::AccessKitNode::parent,
-    )
-    .any(|parent| parent.role() == Role::Menu)
 }
 
 /// The opening frame is a sizing pass: rows sit at the origin and are disabled.

@@ -157,7 +157,7 @@ fn visuals(theme: &Theme) -> Visuals {
     visuals.faint_bg_color = palette.surface;
     visuals.extreme_bg_color = palette.input_background;
     visuals.text_edit_bg_color = Some(palette.input_background);
-    visuals.code_bg_color = palette.surface;
+    visuals.code.bg_color = palette.surface;
     visuals.warn_fg_color = palette.warning;
     visuals.error_fg_color = palette.error;
 

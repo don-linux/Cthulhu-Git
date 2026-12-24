@@ -17,7 +17,7 @@ use cthulhu_git::github::ApiStatus;
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::{self, NodeT, Queryable};
 use tempfile::TempDir;
 
 use super::avatars::AvatarService;
@@ -118,12 +118,14 @@ pub(super) fn visible_text<State>(harness: &Harness<'_, State>) -> String {
         .join("\n")
 }
 
-/// Buttons outside the window are left out: a scrolled menu keeps its
-/// clipped rows below the bottom bar.
+/// Buttons outside the window, and buttons inside a menu, are left out: a
+/// scrolled menu keeps layout rects for rows the clip hides, and one of
+/// those centers can still sit inside the window below the bottom bar.
 pub(super) fn bar_buttons<State>(harness: &Harness<'_, State>, top: bool) -> Vec<egui::Rect> {
     let window = harness.ctx.content_rect();
     let buttons: Vec<_> = harness
         .query_all_by_role(Role::Button)
+        .filter(|button| !in_menu(button))
         .map(|button| button.rect())
         .filter(|rect| window.contains(rect.center()))
         .collect();
@@ -409,10 +411,19 @@ pub(super) fn hover_tooltip<State>(harness: &mut Harness<'_, State>, rect: egui:
     tips.remove(0)
 }
 
+/// Whether `node` sits inside a menu.
+pub(super) fn in_menu(node: &egui_kittest::Node<'_>) -> bool {
+    std::iter::successors(
+        node.accesskit_node().parent(),
+        kittest::AccessKitNode::parent,
+    )
+    .any(|parent| parent.role() == Role::Menu)
+}
+
 /// The popup label for `button_id`, not a label painted inside that button
 /// and not the first new label anywhere in the window.
 ///
-/// egui 0.37 parents the popup under the button in the accesskit tree, so
+/// egui 0.38 parents the popup under the button in the accesskit tree, so
 /// ancestry alone cannot tell the tip from the button's own name. A label
 /// whose center sits inside the button is the control; one outside is the tip.
 fn tooltip_for_button<State>(
