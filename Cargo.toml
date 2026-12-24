@@ -1,6 +1,6 @@
 [package]
 name = "cthulhu-git"
-version = "0.0.9"
+version = "0.0.10"
 edition = "2024"
 rust-version = "1.100"
 description = "Desktop Git client: opens a repository, shows its history and branches, fetches, pulls, switches branches, and has a terminal."

@@ -10,10 +10,6 @@ name: Build
 on:
   workflow_call:
     inputs:
-      label:
-        description: Goes into every file name, e.g. v0.0.1 or pr-12
-        required: true
-        type: string
       retention-days:
         description: How long the packages stay downloadable from the run
         required: false
@@ -26,8 +22,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RESVG_VERSION: "0.50.0"
-  # File names only. Kept out of the script text so a label cannot break the shell.
-  LABEL: ${{ inputs.label }}
 
 jobs:
   linux:
@@ -103,7 +97,7 @@ jobs:
       - name: Archive
         run: |
           set -Eeuo pipefail
-          name="cthulhu-git-${LABEL}-$TARGET"
+          name="cthulhu-git-linux"
           mkdir -p "dist/$name/share/applications" "dist/$name/share/icons"
           cp "target/$TARGET/release/cthulhu-git" README.md LICENSE "dist/$name/"
           cp packaging/linux/cthulhu-git.desktop "dist/$name/share/applications/"
@@ -118,13 +112,13 @@ jobs:
         run: |
           set -Eeuo pipefail
           cargo deb --no-build --target "$TARGET" \
-            --output "dist/cthulhu-git-${LABEL}-x86_64.deb"
+            --output "dist/cthulhu-git-linux.deb"
 
       - name: RPM package
         run: |
           set -Eeuo pipefail
           cargo generate-rpm --target "$TARGET" \
-            --output "dist/cthulhu-git-${LABEL}-x86_64.rpm"
+            --output "dist/cthulhu-git-linux.rpm"
 
       # No system libraries inside: the app loads the windowing and graphics
       # libraries of the machine it runs on, as the AppImage excludelist advises.
@@ -147,14 +141,14 @@ jobs:
           ln -sfn usr/bin/cthulhu-git "$appdir/AppRun"
           # The runner has no FUSE; extract-and-run avoids needing it.
           APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 appimagetool --no-appstream \
-            "$appdir" "dist/cthulhu-git-${LABEL}-x86_64.AppImage"
+            "$appdir" "dist/cthulhu-git-linux.AppImage"
 
       - name: Check the packages
         run: |
           set -Eeuo pipefail
-          deb="dist/cthulhu-git-${LABEL}-x86_64.deb"
-          rpm="dist/cthulhu-git-${LABEL}-x86_64.rpm"
-          appimage="dist/cthulhu-git-${LABEL}-x86_64.AppImage"
+          deb="dist/cthulhu-git-linux.deb"
+          rpm="dist/cthulhu-git-linux.rpm"
+          appimage="dist/cthulhu-git-linux.AppImage"
 
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"

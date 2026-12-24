@@ -4,7 +4,8 @@ A release is published by pushing a Git tag, and only by that. Commits and
 merges to `main` never build or publish anything. When a `v*` tag reaches
 GitHub, [`release.yml`](../.github/workflows/release.yml) checks it, builds
 every platform and creates the GitHub release, with your handwritten notes as
-its description and the packages as its downloads.
+its description and the packages as its downloads. The same tag then updates
+the signed APT and RPM indexes and the Homebrew Cask from those packages.
 
 ## Versions and tags
 
@@ -75,13 +76,13 @@ Copy this into `docs/release-notes/vX.Y.Z.md` and replace every `X.Y.Z` and
 ````markdown
 Cthulhu Git X.Y.Z <one or two sentences: what this release is about>.
 
-**Download Cthulhu Git:** [Mac (Apple Silicon and Intel)](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-vX.Y.Z-macos-universal.dmg) · [Windows](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-vX.Y.Z-x86_64-pc-windows-msvc.zip) · Linux: [AppImage](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-vX.Y.Z-x86_64.AppImage), [.deb](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-vX.Y.Z-x86_64.deb), [.rpm](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-vX.Y.Z-x86_64.rpm), [.tar.gz](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz)
+**Download Cthulhu Git:** [Mac (Apple Silicon and Intel)](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-macos.dmg) · [Windows installer](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-windows-setup.exe) · [Windows portable](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-windows-portable.zip) · Linux: [AppImage](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-linux.AppImage), [.deb](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-linux.deb), [.rpm](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-linux.rpm), [.tar.gz](https://github.com/don-linux/Cthulhu-Git/releases/download/vX.Y.Z/cthulhu-git-linux.tar.gz)
 
 The Linux packages need glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40 or later.
 
-- **AppImage**, to try it without installing: `chmod +x cthulhu-git-vX.Y.Z-x86_64.AppImage`, then run it.
-- **Debian and Ubuntu:** `sudo apt install ./cthulhu-git-vX.Y.Z-x86_64.deb`
-- **Fedora:** `sudo dnf install ./cthulhu-git-vX.Y.Z-x86_64.rpm` (openSUSE Tumbleweed: `sudo zypper install` with the same file)
+- **AppImage**, to try it without installing: `chmod +x cthulhu-git-linux.AppImage`, then run it.
+- **Debian and Ubuntu:** `sudo apt install ./cthulhu-git-linux.deb`
+- **Fedora:** `sudo dnf install ./cthulhu-git-linux.rpm` (openSUSE Tumbleweed: `sudo zypper install` with the same file)
 
 The Mac app is not signed by Apple yet. The first time, open it from Finder, then go to **System Settings → Privacy & Security** and click **Open Anyway**. From a terminal, `xattr -dr com.apple.quarantine "/Applications/Cthulhu Git.app"` does the same.
 
@@ -161,10 +162,10 @@ patch version.
 | `cthulhu-git-macos.dmg` | built for macOS 11+, tested on macOS 26 |
 | `cthulhu-git-windows-setup.exe` | Windows x86-64, per-user installer |
 | `cthulhu-git-windows-portable.zip` | Windows x86-64, portable `.exe` |
-| `cthulhu-git-vX.Y.Z-x86_64.AppImage` | Linux x86-64, runs without installing |
-| `cthulhu-git-vX.Y.Z-x86_64.deb` | Debian, Ubuntu and derivatives; pulls in Git and the window libraries. Font notices also sit in `/usr/share/cthulhu-git/`, so a dpkg that drops `/usr/share/doc` still keeps them |
-| `cthulhu-git-vX.Y.Z-x86_64.rpm` | Fedora, openSUSE Tumbleweed; pulls in Git and the window libraries |
-| `cthulhu-git-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | Linux x86-64, binary plus `.desktop` file and icons |
+| `cthulhu-git-linux.AppImage` | Linux x86-64, runs without installing |
+| `cthulhu-git-linux.deb` | Debian, Ubuntu and derivatives; pulls in Git and the window libraries. Font notices also sit in `/usr/share/cthulhu-git/`, so a dpkg that drops `/usr/share/doc` still keeps them |
+| `cthulhu-git-linux.rpm` | Fedora, openSUSE Tumbleweed; pulls in Git and the window libraries |
+| `cthulhu-git-linux.tar.gz` | Linux x86-64, binary plus `.desktop` file and icons |
 | `checksums.txt` | SHA-256 of every file above |
 
 Every Linux file is built on Ubuntu 24.04 and needs glibc 2.39 or newer
