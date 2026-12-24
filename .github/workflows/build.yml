@@ -21,7 +21,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RESVG_VERSION: "0.50.0"
+  RESVG_VERSION: "0.51.0"
 
 jobs:
   linux:
@@ -361,7 +361,7 @@ jobs:
           cd "$RUNNER_TEMP/tools"
           curl -fsSL -o resvg.zip \
             "https://github.com/linebender/resvg/releases/download/v$RESVG_VERSION/resvg-macos-aarch64.zip"
-          echo "8155b569f2b93723ba3645b53536eead3b591c8faf62bdaafd3033ba37838837  resvg.zip" | shasum -a 256 -c
+          echo "6720c6c1cea5ea65297571a49f765183c3074977a9e84554cdc036296c5c7b57  resvg.zip" | shasum -a 256 -c
           unzip -q resvg.zip
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
 

@@ -4,7 +4,7 @@
 
 mod dark;
 
-use eframe::egui::{self, Color32, Context, Id, Stroke, Visuals};
+use eframe::egui::{self, Color32, Context, CornerRadius, Id, Margin, Stroke, Visuals};
 
 /// How many distinct lane colors a theme provides. Extra lanes cycle through them.
 /// This is the git layer's count, so the palette and the assignment cannot diverge.
@@ -157,9 +157,23 @@ fn visuals(theme: &Theme) -> Visuals {
     visuals.faint_bg_color = palette.surface;
     visuals.extreme_bg_color = palette.input_background;
     visuals.text_edit_bg_color = Some(palette.input_background);
-    visuals.code_bg_color = palette.surface;
+    visuals.code.bg_color = palette.surface;
+    visuals.code.stroke = Stroke::new(1.0, palette.border);
+    visuals.code.corner_radius = CornerRadius::same(2);
     visuals.warn_fg_color = palette.warning;
     visuals.error_fg_color = palette.error;
+
+    // The history table paints its own rows. egui 0.38 stripes tables by
+    // default, so both stay off and keep the palette fills if a grid appears.
+    visuals.grid.striped = false;
+    visuals.grid.stripe_fill = Some(palette.surface);
+    visuals.table.striped = false;
+    visuals.table.stripe_fill = Some(palette.surface);
+    visuals.table.header_fill = palette.surface;
+    visuals.table.hovered_row_fill = Some(palette.surface_hover);
+    visuals.table.selected_row_fill = Some(palette.selection);
+    visuals.table.cell_margin = Margin::symmetric(4, 2);
+    visuals.table.resize_stroke = Some(Stroke::new(1.0, palette.border));
 
     visuals.panel_fill = palette.background;
     visuals.window_fill = palette.surface;
@@ -219,5 +233,13 @@ mod tests {
         assert_eq!(style.visuals.dark_mode, theme.dark);
         assert_eq!(style.visuals.panel_fill, theme.palette.background);
         assert_eq!(style.visuals.error_fg_color, theme.palette.error);
+        assert_eq!(style.visuals.code.bg_color, theme.palette.surface);
+        assert_eq!(
+            style.visuals.code.stroke,
+            Stroke::new(1.0, theme.palette.border)
+        );
+        assert!(!style.visuals.grid.striped);
+        assert!(!style.visuals.table.striped);
+        assert_eq!(style.visuals.table.header_fill, theme.palette.surface);
     }
 }

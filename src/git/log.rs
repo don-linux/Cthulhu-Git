@@ -79,9 +79,9 @@ pub(crate) fn split_idents(record: &[u8]) -> Option<([&[u8]; 4], &[u8])> {
     let mut rest = record;
     let mut idents = [&rest[..0]; 4];
     for (ident, end) in idents.iter_mut().zip(*b"<><>") {
-        let at = rest.iter().position(|byte| *byte == end)?;
-        *ident = &rest[..at];
-        rest = &rest[at + 1..];
+        let (before, after) = rest.split_once(|byte| *byte == end)?;
+        *ident = before;
+        rest = after;
     }
     Some((idents, rest.strip_prefix(&[FIELD_SEPARATOR])?))
 }
@@ -224,11 +224,8 @@ const TRAILERS_END: u8 = 0x1e;
 
 /// `trailers <0x1e> rest`, split at the first record separator.
 fn split_trailers(bytes: &[u8]) -> Option<(String, &[u8])> {
-    let end = bytes.iter().position(|byte| *byte == TRAILERS_END)?;
-    Some((
-        String::from_utf8_lossy(&bytes[..end]).into_owned(),
-        &bytes[end + 1..],
-    ))
+    let (trailers, rest) = bytes.split_once(|byte| *byte == TRAILERS_END)?;
+    Some((String::from_utf8_lossy(trailers).into_owned(), rest))
 }
 
 /// The newest commit, with the fields the detail sidebar shows.
@@ -573,8 +570,7 @@ fn take_count(bytes: &[u8]) -> Option<(Option<u64>, &[u8])> {
 }
 
 fn split_nul(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
-    let end = bytes.iter().position(|byte| *byte == 0)?;
-    Some((&bytes[..end], &bytes[end + 1..]))
+    bytes.split_once(|byte| *byte == 0)
 }
 
 fn stats_from_files(files: &[CommitFile]) -> Option<CommitStats> {

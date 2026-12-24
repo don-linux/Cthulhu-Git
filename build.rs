@@ -81,7 +81,7 @@ fn main() {
 }
 
 fn load_svg(path: &str, data: &[u8]) -> usvg::Tree {
-    usvg::Tree::from_data(data, &usvg::Options::default())
+    usvg::Tree::from_data(data, &usvg::Options::default(), &usvg::Resolvers::default())
         .unwrap_or_else(|error| panic!("parse {path}: {error}"))
 }
 

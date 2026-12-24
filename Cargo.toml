@@ -2,19 +2,25 @@
 name = "cthulhu-git"
 version = "0.0.10"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 description = "Desktop Git client: opens a repository, shows its history and branches, fetches, pulls, switches branches, and has a terminal."
 license = "MIT"
 repository = "https://github.com/don-linux/Cthulhu-Git"
 publish = false
 
+# Release binaries leave out the absolute paths of this checkout and of CI.
+# Cargo 1.101 takes a scope here (`none`, `object` or `all`), not a boolean.
+# `object` sanitizes the paths embedded in the executable.
+[profile.release]
+trim-paths = "object"
+
 [dependencies]
 alacritty_terminal = "0.26.0"
 directories = "6.0.0"
 dunce = "1.0.5"
-# persistence is not a default feature in eframe 0.37. It remembers the
+# persistence is not a default feature in eframe 0.38. It remembers the
 # window position, restored size, and whether it was maximized.
-eframe = { version = "0.37.0", features = ["persistence"] }
+eframe = { version = "0.38.1", features = ["persistence"] }
 # Author avatars. Already in the tree through eframe; only these decoders.
 # No GIF: its decoder allocates up to 50 MB before image's limits apply.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
@@ -22,12 +28,12 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 keyring = "4.2.0"
 pollster = "1.0.3"
 rfd = "0.18.0"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2"
-serde_json = "1.0.154"
-sha2 = "0.11.2"
-# HTTPS for avatars and the GitHub API: rustls with ring, no OpenSSL.
-ureq = "3.5.2"
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+# HTTPS for avatars and the GitHub API: rustls with aws-lc-rs, no OpenSSL.
+ureq = "3.6.0"
 zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
@@ -37,7 +43,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 win32job = "2.1.0"
 
 [dev-dependencies]
-egui_kittest = { version = "0.37.0", features = ["eframe"] }
+egui_kittest = { version = "0.38.1", features = ["eframe"] }
 proptest = "1.12.0"
 tempfile = "3.27.0"
 
@@ -45,7 +51,7 @@ tempfile = "3.27.0"
 [build-dependencies]
 embed-resource = "3.0.12"
 ico = "0.6.0"
-resvg = { version = "0.50.0", default-features = false }
+resvg = { version = "0.51.0", default-features = false }
 
 # Linux packages, built by .github/workflows/build.yml. The icons under
 # target/icons/ are rendered from assets/icon.svg by that workflow first.

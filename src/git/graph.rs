@@ -358,8 +358,7 @@ fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
     let oid = parts[0];
     let parents = parts[1];
     let (identity, rest) = super::log::split_idents(parts[2])?;
-    let split = rest.iter().rposition(|byte| *byte == TRAILERS_START)?;
-    let (summary, trailers) = (&rest[..split], &rest[split + 1..]);
+    let (summary, trailers) = rest.rsplit_once(|byte| *byte == TRAILERS_START)?;
     if !is_oid(oid) {
         return None;
     }
