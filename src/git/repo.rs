@@ -190,8 +190,7 @@ fn read_head(git: &Git, root: &Path) -> Result<Head, GitError> {
 }
 
 fn branch_name(stdout: &[u8]) -> String {
-    let full = stdout_text(stdout);
-    full.strip_prefix("refs/heads/").unwrap_or(&full).to_owned()
+    stdout_text(stdout).trim_prefix("refs/heads/").to_owned()
 }
 
 fn detached_head(git: &Git, root: &Path) -> Result<Head, GitError> {
@@ -219,12 +218,8 @@ fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
 }
 
 #[cfg(not(unix))]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the Unix twin consumes these bytes as an OsString"
-)]
 fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    PathBuf::from(String::from_utf8_lossy_owned(bytes))
 }
 
 #[cfg(test)]
