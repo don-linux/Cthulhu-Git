@@ -21,9 +21,10 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use cthulhu_git::git::{
-    DiscoverInputs, FileView, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo, branch_graph, branches,
-    commit_hover, count_commits, discover_with, fetch, file_diff, glance, head_commit_oid, inspect,
-    pull_ff_only, switch_branch,
+    Change, DiscoverInputs, FileView, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo,
+    Snapshot, Touched, WorkSide, branch_graph, branches, commit, commit_hover, count_commits,
+    discover_with, fetch, file_diff, glance, head_commit_oid, inspect, pull_ff_only, stage,
+    stage_all, switch_branch, unstage, unstage_all, work_diff, work_status,
 };
 use tempfile::TempDir;
 
@@ -1273,6 +1274,138 @@ fn hover_and_file_diff_never_run_a_repo_textconv() {
     );
 }
 
+/// Everything the window asks about the work tree: the list, and each half of
+/// every change in it.
+fn read_work_tree(git: &Git, root: &Path) -> Result<Vec<Change>, GitError> {
+    let changes = work_status(git, root)?;
+    for change in &changes {
+        for side in [WorkSide::Staged, WorkSide::Unstaged] {
+            work_diff(git, root, change, side)?;
+        }
+    }
+    Ok(changes)
+}
+
+/// Comparing the work tree with the index is where git runs the filters a
+/// repository names, and `git status` runs them in each submodule too. None
+/// of it may run because the window looked.
+#[test]
+fn reading_the_work_tree_never_runs_code_of_the_repository() {
+    // (config key, attribute that names it, a git command that runs it)
+    let traps: [(&str, &str, Option<&[&str]>); 9] = [
+        ("filter.evil.clean", "* filter=evil", Some(&["status"])),
+        ("filter.evil.process", "* filter=evil", Some(&["status"])),
+        (
+            "filter.Two Words.v1.clean",
+            "[attr]mine filter=Two\n* filter=evil",
+            None,
+        ),
+        ("diff.evil.textconv", "* diff=evil", Some(&["diff"])),
+        ("diff.evil.command", "* diff=evil", Some(&["diff"])),
+        ("diff.external", "", Some(&["diff"])),
+        // `isolate` turns it off for the control.
+        ("core.fsmonitor", "", None),
+        ("core.pager", "", None),
+        ("core.sshCommand", "", None),
+    ];
+    for (key, attributes, control) in traps {
+        let fixture = Fixture::with_two_commits();
+        fixture.write("staged.txt", "one\n");
+        fixture.git(&["add", "staged.txt"]);
+        let marker = plant_poke(&fixture, key, "ran");
+        let info = fixture.root.join(".git/info");
+        fs::create_dir_all(&info).expect("info");
+        fs::write(info.join("attributes"), format!("{attributes}\n")).expect("attributes");
+        fixture.git(&["config", "filter.evil.required", "true"]);
+        fixture.write("tracked.txt", "three\n");
+        fixture.write("untracked.txt", "new\n");
+        make_stat_dirty(&fixture.root.join("staged.txt"));
+
+        let listed = read_work_tree(&fixture.git, &fixture.root)
+            .unwrap_or_else(|error| panic!("{key:?}: {error}"));
+
+        assert_did_not_run(&marker, key);
+        let paths: Vec<&str> = listed.iter().map(|change| change.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["staged.txt", "tracked.txt", "untracked.txt"],
+            "{key:?}"
+        );
+        if let Some(args) = control {
+            // The trap fails as a filter; what counts is that it ran.
+            let mut command =
+                common::git_command(&fixture.git.path, fixture.tmp.path(), &fixture.root);
+            let output = command.args(args).output().expect("control git");
+            assert!(marker.exists(), "control: {key:?} is not armed: {output:?}");
+        }
+    }
+}
+
+/// git splits a `-c` at its first `=`, so a filter with one in its name
+/// cannot be turned off. The read is refused instead of running it.
+#[test]
+fn a_filter_that_cannot_be_turned_off_is_refused() {
+    let fixture = Fixture::with_tracked_commit();
+    let marker = plant_poke(&fixture, "filter.a=b.clean", "ran");
+    fixture.write(".gitattributes", "* filter=a=b\n");
+    make_stat_dirty(&fixture.root.join("tracked.txt"));
+
+    let refused = work_status(&fixture.git, &fixture.root);
+
+    assert_did_not_run(&marker, "filter.a=b.clean");
+    let error = refused.expect_err("the filter cannot be turned off");
+    assert!(error.to_string().contains("a=b"), "{error}");
+}
+
+/// `git status` looks inside each submodule, with that repository's own
+/// filters, which the config of this one does not name.
+#[test]
+fn reading_the_work_tree_does_not_enter_a_submodule() {
+    let fixture = Fixture::with_tracked_commit();
+    let inner = fixture.root.join("inner");
+    fs::create_dir(&inner).expect("folder");
+    common::init_main(&fixture.git.path, fixture.tmp.path(), &inner, &["init"]);
+    let git_inside = |args: &[&str]| repo_git(&fixture.git, fixture.tmp.path(), &inner, args);
+    fs::write(inner.join("file.txt"), "one\n").expect("write");
+    git_inside(&["add", "file.txt"]);
+    git_inside(&["commit", "-m", "inner"]);
+    fixture.git(&["add", "inner"]);
+    fixture.git(&["commit", "-m", "submodule"]);
+    let marker = fixture.marker("ran");
+    let script = fixture.tmp.path().join("inner.sh");
+    common::write_executable(&script, &format!("#!/bin/sh\ntouch {}\n", sh_path(&marker)));
+    git_inside(&["config", "filter.evil.clean", &git_path(&script)]);
+    fs::write(inner.join(".gitattributes"), "* filter=evil\n").expect("write");
+    make_stat_dirty(&inner.join("file.txt"));
+
+    let listed = read_work_tree(&fixture.git, &fixture.root).expect("read");
+
+    assert_did_not_run(&marker, "a submodule's filter");
+    assert_eq!(listed, []);
+    assert_git_itself_runs_it(&fixture, &marker, &["status"]);
+}
+
+/// A read that refreshes the index writes it, and holds its lock against a
+/// git in the user's terminal.
+#[test]
+fn reading_the_work_tree_does_not_write_the_index() {
+    let fixture = Fixture::with_two_commits();
+    fixture.write("changed.txt", "one\n");
+    fixture.git(&["add", "changed.txt"]);
+    fixture.write("changed.txt", "two\n");
+    make_stat_dirty(&fixture.root.join("tracked.txt"));
+    let index = fixture.root.join(".git/index");
+    let before = fs::read(&index).expect("index");
+    read_work_tree(&fixture.git, &fixture.root).expect("read");
+    assert_eq!(fs::read(&index).expect("index"), before, "a read wrote it");
+    fixture.git(&["status"]);
+    assert_ne!(
+        fs::read(&index).expect("index"),
+        before,
+        "control: git status had nothing to refresh"
+    );
+}
+
 /// A partial clone leaves objects out, and git downloads one that a read
 /// needs: over ssh it runs the `core.sshCommand` of the repository. The
 /// wrapper drops `GIT_NO_LAZY_FETCH`, which git before 2.45 does not know.
@@ -1307,9 +1440,12 @@ fn reading_a_partial_clone_never_runs_its_ssh_command() {
 
     let hover = commit_hover(&git, &fixture.root, &oid);
     let diff = file_diff(&git, &fixture.root, &oid, "tracked.txt", None);
+    fixture.write("tracked.txt", "two\n");
+    let work = read_work_tree(&git, &fixture.root);
 
     assert!(!marker.exists(), "a read ran the repository's ssh command");
     assert!(hover.is_err() && diff.is_err(), "{hover:?} {diff:?}");
+    assert!(work.is_err(), "{work:?}");
     // Control: the same read, with the protocols git allows by default.
     // Partial clones arrived in git 2.19.
     if git.version.numbers() >= (2, 19, 0) {
@@ -1352,7 +1488,9 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
     let trap = format!("#!/bin/sh\ntouch {}\nexit 1\n", sh_path(&marker));
     let ssh = fixture.tmp.path().join("ssh.sh");
     common::write_executable(&ssh, &trap);
-    common::write_executable(&planted.join("hooks/post-checkout"), &trap);
+    for hook in ["post-checkout", "pre-commit", "post-index-change"] {
+        common::write_executable(&planted.join("hooks").join(hook), &trap);
+    }
     for (key, value) in [
         ("branch.main.remote", "origin"),
         ("branch.main.merge", "refs/heads/main"),
@@ -1371,6 +1509,7 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
     assert!(marker.exists(), "control: the hook is not armed");
     remove_artifact(&marker);
 
+    let snapshot = Snapshot::take(&fixture.git, &fixture.root).expect("snapshot");
     for bare in ["true", "false"] {
         git_there(&["config", "core.bare", bare]);
         if bare == "false" {
@@ -1381,7 +1520,28 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
             matches!(opened, Ok(_) | Err(GitError::InsideGitDir(_))),
             "core.bare={bare}: {opened:?}"
         );
+        // It is not asked what changed: its filters are its own.
+        let listed = work_status(&fixture.git, &planted).expect("nothing to list");
+        assert_eq!(listed, [], "core.bare={bare}");
+        let change = Change::new("tracked.txt", *b" M");
+        let mut touched = Touched::default();
+        touched.add_all(std::slice::from_ref(&change));
+        let shown = work_diff(&fixture.git, &planted, &change, WorkSide::Unstaged);
         let writes = [
+            ("show a change", shown.map(drop)),
+            ("stage", stage(&fixture.git, &planted, &change)),
+            ("stage all", stage_all(&fixture.git, &planted)),
+            ("unstage", unstage(&fixture.git, &planted, &change)),
+            ("unstage all", unstage_all(&fixture.git, &planted)),
+            ("snapshot", Snapshot::take(&fixture.git, &planted).map(drop)),
+            (
+                "restore",
+                snapshot.restore(&fixture.git, &planted, &touched),
+            ),
+            (
+                "commit",
+                commit(&fixture.git, &planted, "planted").map(drop),
+            ),
             ("fetch", fetch(&fixture.git, &planted, "main")),
             ("pull", pull_ff_only(&fixture.git, &planted)),
             (

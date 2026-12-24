@@ -55,7 +55,11 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Bound for a write. Fetch and pull wait for a network, and a switch killed
 /// halfway leaves the work tree half written, so it is longer than a read's.
-const WRITE_TIMEOUT: Duration = Duration::from_mins(3);
+pub(super) const WRITE_TIMEOUT: Duration = Duration::from_mins(3);
+
+/// Bound for a commit. Its hooks may build or test the project first, and it
+/// writes nothing until they end.
+pub(super) const COMMIT_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// The logs, `for-each-ref` and `show` output this app reads stay far below
 /// this; only the patch of a huge file can pass it. A larger stdout is
@@ -249,7 +253,32 @@ impl Git {
         args: &[&str],
         timeout: Duration,
     ) -> Result<GitOutput, GitError> {
+        self.read(cwd, &[], args, timeout, &command_line(args))
+    }
+
+    /// A read with `settings` given to git as `-c`, which no error repeats:
+    /// one names only the subcommand.
+    pub(super) fn run_with(
+        &self,
+        cwd: &Path,
+        settings: &[String],
+        args: &[&str],
+    ) -> Result<GitOutput, GitError> {
+        self.read(cwd, settings, args, COMMAND_TIMEOUT, &subcommand(args))
+    }
+
+    fn read(
+        &self,
+        cwd: &Path,
+        settings: &[String],
+        args: &[&str],
+        timeout: Duration,
+        shown: &str,
+    ) -> Result<GitOutput, GitError> {
         let mut command = command(&self.path);
+        for setting in settings {
+            command.args(["-c", setting]);
+        }
         // Reading an object that a partial clone left out would connect, with
         // the repository's own `core.sshCommand`. Git before 2.45 does not
         // know this name, so no protocol is allowed either.
@@ -260,7 +289,7 @@ impl Git {
         if lazy.is_none() {
             command.env("GIT_NO_LAZY_FETCH", "1");
         }
-        capture_in(command, cwd, args, timeout)
+        capture_in(command, cwd, args, timeout, shown)
     }
 
     /// Like [`Git::run`], but a non-zero exit becomes a typed [`GitError`].
@@ -277,27 +306,74 @@ impl Git {
     /// too, with `safe.bareRepository`. Reads stay without the check, so
     /// opening a bare repository still works.
     pub fn require_ok_online(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        if cwd.join(".git").symlink_metadata().is_err() {
+        let output = self.write(cwd, args, WRITE_TIMEOUT, &command_line(args))?;
+        succeeded(cwd, args, output)
+    }
+
+    /// A write to the index or the history, with the refusal of
+    /// [`Git::require_ok_online`]. An error names only the subcommand: the
+    /// rest may be hundreds of paths, or the user's message.
+    pub(super) fn require_ok_staging(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<GitOutput, GitError> {
+        let output = self.write(cwd, args, timeout, &subcommand(args))?;
+        if output.status.success() {
+            return Ok(output);
+        }
+        // `git commit` says on stdout that there is nothing to commit.
+        let said = if output.stderr.is_empty() {
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        } else {
+            output.stderr
+        };
+        Err(classify_failure(cwd, &args[..1], output.status, &said))
+    }
+
+    fn write(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+        shown: &str,
+    ) -> Result<GitOutput, GitError> {
+        if !has_git_folder(cwd) {
             return Err(rejected(
-                &format!("git {}", args.first().copied().unwrap_or_default()),
+                &subcommand(args),
                 "a repository without a .git folder is only read: a clone can carry one with its own hooks",
             ));
         }
         let mut command = command(&self.path);
         command.args(["-c", "safe.bareRepository=explicit"]);
-        let output = capture_in(command, cwd, args, WRITE_TIMEOUT)?;
-        succeeded(cwd, args, output)
+        capture_in(command, cwd, args, timeout, shown)
     }
 }
 
-/// Runs `command` with the hardened prefix and `args` in `cwd`.
+/// Whether `root` holds a `.git`, folder or file. A clone can carry a
+/// repository as plain files, but git never checks out a path of that name.
+pub(super) fn has_git_folder(root: &Path) -> bool {
+    root.join(".git").symlink_metadata().is_ok()
+}
+
+fn command_line(args: &[&str]) -> String {
+    format!("git {}", args.join(" "))
+}
+
+fn subcommand(args: &[&str]) -> String {
+    command_line(&args[..args.len().min(1)])
+}
+
+/// Runs `command` with the hardened prefix and `args` in `cwd`. `shown` is
+/// how an error names it.
 fn capture_in(
     mut command: Command,
     cwd: &Path,
     args: &[&str],
     timeout: Duration,
+    shown: &str,
 ) -> Result<GitOutput, GitError> {
-    let command_line = format!("git {}", args.join(" "));
     capture(
         command
             .current_dir(cwd)
@@ -314,7 +390,7 @@ fn capture_in(
             .args(["-c", "log.diffMerges=separate"])
             .args(args),
         timeout,
-        &command_line,
+        shown,
         Some(cwd),
     )
 }

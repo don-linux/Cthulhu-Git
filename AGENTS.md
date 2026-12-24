@@ -92,8 +92,10 @@ change, not in the test.
   `git --version` gets the hardened prefix (`--no-optional-locks`,
   `--no-pager`, `--no-replace-objects`, `core.fsmonitor` off,
   `log.showSignature` off, `log.diffMerges` separate), and reads that print a
-  patch pass `--no-textconv` and `--no-ext-diff`. Fetch, pull and a switch
-  refuse a repository without a `.git`: a clone can carry one. A read is
+  patch pass `--no-textconv` and `--no-ext-diff`. A read of the work tree
+  turns off every `filter.*` the config names, is refused when one cannot be
+  turned off, and stays out of submodules. Staging, a commit, fetch, pull and
+  a switch refuse a repository without a `.git`: a clone can carry one. A read is
   allowed no protocol (`GIT_ALLOW_PROTOCOL` empty), so a partial clone cannot
   make it run `core.sshCommand`; only a `GIT_NO_LAZY_FETCH` from the user
   that git reads as false, such as `0`, allows it. An empty one does not.
