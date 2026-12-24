@@ -171,24 +171,28 @@ jobs:
           work="$(mktemp -d)"
           packages="$work/packages"
           tap="$work/tap"
-          git_auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: bearer ${PACKAGES_PUSH_TOKEN}")
+          # GitHub's git HTTPS endpoint wants HTTP Basic (x-access-token as the
+          # user). Bearer is for the REST API and is rejected here, after which
+          # git asks for a username and the job has no terminal to answer.
+          # The header stays on the clone and push invocations: it is not
+          # written into either clone's config.
+          export GIT_TERMINAL_PROMPT=0
+          basic="$(printf 'x-access-token:%s' "$PACKAGES_PUSH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${basic}"
+          git_auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}")
+          unset basic
 
-          clone_or_init() {
+          clone_channel_repo() {
             repo="$1"
             dest="$2"
-            if git "${git_auth[@]}" clone --depth 1 "https://github.com/don-linux/${repo}.git" "$dest"; then
-              if ! git -C "$dest" rev-parse --verify HEAD >/dev/null 2>&1; then
-                git -C "$dest" checkout -b main
-              fi
-              return 0
+            git "${git_auth[@]}" clone --depth 1 "https://github.com/don-linux/${repo}.git" "$dest"
+            if ! git -C "$dest" rev-parse --verify HEAD >/dev/null 2>&1; then
+              git -C "$dest" checkout -b main
             fi
-            mkdir -p "$dest"
-            git -C "$dest" init -b main
-            git -C "$dest" remote add origin "https://github.com/don-linux/${repo}.git"
           }
 
-          clone_or_init cthulhu-git-packages "$packages"
-          clone_or_init homebrew-tap "$tap"
+          clone_channel_repo cthulhu-git-packages "$packages"
+          clone_channel_repo homebrew-tap "$tap"
 
           mkdir -p "$packages/pool"
           find "$packages/pool" -type f -name '*.deb' -delete
