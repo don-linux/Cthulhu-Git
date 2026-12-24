@@ -66,9 +66,10 @@ file when a limit changes.
 - The Windows installer and the portable zip are not signed. The Mac app is
   not signed or notarized by Apple.
 - Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak
-  yet. The Ubuntu 24.04.5 virtual machine that ran 0.0.9 used X11; Wayland
-  was not tried. The `.rpm` was built and listed, and was not installed on
-  Fedora.
+  yet. The Ubuntu 24.04.5 virtual machine that ran this tree used X11;
+  Wayland was not tried. The `.rpm` was installed from a signed local DNF
+  repository on a Fedora 41 container (`--version` printed `0.0.10`); a
+  Fedora desktop session was not tried.
 - On Linux the GitHub token is stored in the Secret Service. Saving needs a
   default collection (GNOME Keyring, KWallet). A session with no Secret
   Service daemon, or a daemon that has only a session collection, keeps the

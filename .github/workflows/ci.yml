@@ -178,5 +178,3 @@ jobs:
 
   build:
     uses: ./.github/workflows/build.yml
-    with:
-      label: pr-${{ github.event.pull_request.number }}
