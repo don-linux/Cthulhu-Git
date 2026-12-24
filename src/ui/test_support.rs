@@ -192,6 +192,7 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
         hover: HoverCache::default(),
         diffs: super::changes::DiffCache::default(),
         changes: None,
+        work: super::commit::WorkTree::default(),
     }
 }
 
@@ -478,6 +479,7 @@ pub(super) fn describe_action(action: &Action) -> String {
         Action::Fetch(branch) => format!("Fetch({branch})"),
         Action::Pull => "Pull".to_owned(),
         Action::Checkout(name) => format!("Checkout({name})"),
+        Action::Commit(message) => format!("Commit({message})"),
         Action::Reload => "Reload".to_owned(),
         Action::SetHistoryColumns(columns) => format!("SetHistoryColumns({columns:?})"),
         Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),

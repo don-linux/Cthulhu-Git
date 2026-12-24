@@ -9,8 +9,9 @@ It uses the Git installed on the machine. Open a repository with the system
 folder dialog or from the recent list to see its current branch, latest
 commit and commit history.
 
-Fetch, fast-forward pull and switching the current local branch are available.
-There is no commit, push or stage yet.
+When something changed, **Commit** in the bottom bar shows each file and its
+diff, stages the ones you check and commits them. Fetch, fast-forward pull and
+switching the current local branch are there too. There is no push yet.
 
 ## Requirements
 

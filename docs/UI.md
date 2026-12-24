@@ -28,8 +28,36 @@ remembered.
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
 | Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
-| Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only) | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
+| Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only). **Commit** follows them while there is something to commit | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
 | Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
+
+### Commit
+
+The bottom bar has a **Commit** button while a file is modified, new, deleted
+or staged. It opens a window over the repository: the files on the left, the
+change of the one selected on the right, and the message and the **Commit**
+button at the top.
+
+- A checked box is `git add` of that file, run at once, and the box above the
+  list is `git add .`. A dash is a file staged and changed again since; its
+  change has a **Staged** and a **Not staged** half.
+- Commit needs a checked file and a message, and says which one is missing.
+  Enter in the message commits too.
+- Leaving without a commit (Escape, a click outside, or closing the app) puts
+  back what was staged before, a file staged in part included. The message
+  stays for the next time.
+- When git refuses the commit, a hook for example, the reason shows in the
+  window, which stays open as it was.
+
+### Diffs
+
+**View changes** and the commit window show a file with the same viewer
+(`diff_view.rs`): both versions side by side, or in one column with the
+**Inline** button, a narrow window, or a file that is only on one side. The
+words that changed are marked, unchanged stretches fold, and the code has the
+colors of its language. Ctrl+F searches the side that has the keyboard; Escape
+closes that search first, and the window after it. Links do not open: they come
+from the repository.
 
 ### Terminal
 
@@ -110,7 +138,7 @@ A screen never changes the app or the settings by itself.
 | Screen | Files |
 | ------ | ----- |
 | Home | `home.rs` |
-| Repository | `repo_view.rs`; the table in `history.rs`, the author card and detail reads in `hover.rs`, **View changes** in `changes.rs`, the shell in `terminal.rs` |
+| Repository | `repo_view.rs`; the table in `history.rs`, the author card and detail reads in `hover.rs`, **View changes** in `changes.rs`, the commit window in `commit.rs`, the diff both show in `diff_view.rs`, the shell in `terminal.rs` |
 | Settings | `settings.rs`; the GitHub Auth page's state in `github_auth.rs` |
 | Shared | `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
 
@@ -127,11 +155,12 @@ that repaint even when its worker panics.
 | Open a repository: discover git, read root, head, branches, latest commit, remotes | `open` → `load` | `poll_opening` → `finish_open` |
 | The history graph of the checked branches | `sync_graph` | `poll_graph` |
 | The number of commits of the current branch and of each checked one, one branch at a time | `sync_counts` | `sync_counts`, on the next frame |
-| Fetch, pull, a branch switch, or a reload after the terminal | `start_sync` | `poll_sync` |
+| Fetch, pull, a branch switch, a commit, or a reload after the terminal | `start_sync` | `poll_sync` |
+| What changed in the work tree; each box of the commit window, one at a time; and putting back what was staged | `WorkTree::poll` (`commit.rs`) | `WorkTree::poll`, on a later frame |
 | Branch and latest commit of each Home card | `start_glance` → `scan_glances` | `poll_glances` |
 | `git --version` for the About page | `ensure_git_version` | `poll_git_version` |
 | The folder dialog | `FolderPicker::open` (`folder_picker.rs`) | `poll_picker` |
-| A commit's details and a file's patch | `HoverCache::poll` (`hover.rs`) and `DiffCache::poll` (`changes.rs`) | their caches, on the next frame that asks |
+| A commit's details, and a file's change, compared and colored | `Reads` (`hover.rs`), one for the cards, one for **View changes** and one for the commit window | that cache, on the next frame that asks |
 | Avatars: a few download threads and a disk cache | `AvatarService` (`avatars.rs`) | `AvatarService::poll` |
 | Keychain, `gh auth token`, `GET /user` | `GitHubAuth` (`github_auth.rs`) | `poll_github` |
 | The shell | `terminal.rs`, on a PTY from `alacritty_terminal` | `terminal::service` |

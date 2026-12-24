@@ -15,8 +15,9 @@ A theme is only data: a `Palette` of named color roles. `apply` is the only
 code that touches `egui::Visuals`. Views do not pick theme colors with
 `Color32` literals; `Color32::PLACEHOLDER`, `Color32::TRANSPARENT`, the white
 tint of an avatar texture, the white the lit lane's spark mixes in, the
-backdrop behind the **View changes** modal and the terminal's ANSI colors are
-the exceptions.
+backdrop behind **View changes** and the commit window, and the terminal's
+ANSI colors are the exceptions. The code in a diff has the colors of a scheme
+that comes with `rustext-syntax`, dark or light as the theme's `dark` says.
 
 ## Where things are
 
@@ -33,7 +34,7 @@ the exceptions.
 | `src/ui/theme/dark.rs` | `THEME` | The dark theme (the only one today) |
 | `src/ui/mod.rs` | `CthulhuApp::new` | Applies the saved theme at startup |
 | `src/ui/widgets.rs`, `home.rs`, `repo_view.rs`, `settings.rs`, `terminal.rs` | `theme::current(..).palette` | Where views read colors |
-| `src/ui/history.rs`, `hover.rs`, `avatars.rs`, `changes.rs`, `terminal.rs` | `&Palette` | Read the palette their callers pass |
+| `src/ui/history.rs`, `hover.rs`, `avatars.rs`, `changes.rs`, `commit.rs`, `diff_view.rs`, `terminal.rs` | `&Palette` | Read the palette their callers pass |
 
 ## Palette roles
 
@@ -52,12 +53,12 @@ the exceptions.
 | `selection` | Selected text background, the selected history row |
 | `hash` | Commit hashes |
 | `graph` | Commit-graph lanes. Index 0 is the principal branch (`#3794FF` in the dark theme); the rest cycle when there are more lanes than colors. The same hues, faded over `background`, fill the branch-name labels, so a label reads the same on a selected row, and a translucent stroke of the same hue joins a label to its commit. Author initials (when there is no avatar) use one of these hues, chosen from the address |
-| `warning` | Detached HEAD, a rejected GitHub token, the rate-limit pause on GitHub Auth, and tag chips on a commit |
+| `warning` | Detached HEAD, a rejected GitHub token, the rate-limit pause on GitHub Auth, tag chips on a commit, and conflicts in the commit window |
 | `error` | Error banners, and the error line on a Home card, in the sidebar, the commit card, the changes window and GitHub Auth |
-| `diff_added` | Insertions in the commit hover's short stat, the `+` on an added diff line, and the "Connected as …" line on GitHub Auth |
-| `diff_removed` | Deletions in the commit hover's short stat, and the `-` on a removed diff line |
-| `diff_added_fill` | Background of an added line in the commit diff |
-| `diff_removed_fill` | Background of a removed line in the commit diff |
+| `diff_added` | Insertions in the commit hover's short stat, the `+` on an added diff line, the changed words of one, the "new" beside a file in the commit window, and the "Connected as …" line on GitHub Auth |
+| `diff_removed` | Deletions in the commit hover's short stat, the `-` on a removed diff line, the changed words of one, and the "deleted" beside a file in the commit window |
+| `diff_added_fill` | Background of an added line in a diff |
+| `diff_removed_fill` | Background of a removed line in a diff |
 
 ## Add a theme
 

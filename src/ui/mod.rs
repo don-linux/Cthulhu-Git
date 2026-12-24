@@ -12,6 +12,7 @@
 mod app_tests;
 mod avatars;
 mod changes;
+mod commit;
 mod diff_view;
 mod folder_picker;
 mod fonts;
@@ -67,6 +68,9 @@ const HISTORY_LIMIT: usize = 1000;
 /// launch that failed: it shows Home opening the folder instead.
 const STARTUP_OPEN_WAIT: Duration = Duration::from_secs(1);
 
+/// How long the window waits for git when it closes.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+
 pub struct OpenedRepo {
     pub info: RepoInfo,
     pub graph: HistoryGraph,
@@ -102,6 +106,8 @@ pub struct OpenedRepo {
     pub diffs: changes::DiffCache,
     /// The file list and diff, when View changes is open.
     pub changes: Option<changes::Changes>,
+    /// What is not committed yet, and the modal that commits it.
+    pub work: commit::WorkTree,
 }
 
 /// A local branch and whether it is drawn in the history graph.
@@ -132,6 +138,8 @@ pub enum Action {
     Pull,
     /// Local branch to check out. The name is the short ref, unchanged.
     Checkout(String),
+    /// Commit what is staged, with this message.
+    Commit(String),
     /// Read the repository again without running a command: the user left the
     /// terminal, where a command may have changed it.
     Reload,
@@ -142,12 +150,15 @@ pub enum Action {
 /// Why the folder button is disabled while a dialog or an open is running.
 const FOLDER_BUSY: &str = "A folder is already being opened.";
 
-/// A fetch, pull, or branch switch running against the open repository.
+/// What is running against the open repository.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SyncKind {
     Fetch,
     Pull,
     Checkout,
+    Commit,
+    /// Putting back what was staged before a commit that was not made.
+    Restore,
 }
 
 impl SyncKind {
@@ -157,6 +168,8 @@ impl SyncKind {
             Self::Fetch => "Wait for the fetch to finish.",
             Self::Pull => "Wait for the pull to finish.",
             Self::Checkout => "Wait for the branch switch to finish.",
+            Self::Commit => "Wait for the commit to finish.",
+            Self::Restore => "Wait for the staged files to be put back.",
         }
     }
 }
@@ -523,6 +536,7 @@ impl CthulhuApp {
                     hover: hover::HoverCache::default(),
                     diffs: changes::DiffCache::default(),
                     changes: None,
+                    work: commit::WorkTree::default(),
                 }));
                 self.clear_error();
             }
@@ -696,6 +710,7 @@ fn loaded_settings(loaded: Option<Result<Settings, SettingsError>>) -> (Settings
 
 impl eframe::App for CthulhuApp {
     fn on_exit(&mut self) {
+        self.leave_commit();
         let repo = match &mut self.screen {
             Screen::Repo(repo) => repo.terminal.take(),
             Screen::Home => None,
@@ -708,6 +723,7 @@ impl eframe::App for CthulhuApp {
         self.poll_opening(ui.ctx(), Duration::ZERO);
         self.poll_graph();
         self.poll_sync(ui.ctx());
+        self.poll_work(ui.ctx());
         self.poll_picker(ui.ctx());
         self.poll_github(ui.ctx());
         self.avatars.poll(ui.ctx());
@@ -850,6 +866,9 @@ impl eframe::App for CthulhuApp {
                 Action::Checkout(name) => {
                     self.start_sync(ui.ctx(), SyncCommand::Checkout(name));
                 }
+                Action::Commit(message) => {
+                    self.start_sync(ui.ctx(), SyncCommand::Commit(message));
+                }
                 Action::Reload => {
                     self.start_sync(ui.ctx(), SyncCommand::Reload);
                 }
@@ -945,6 +964,7 @@ enum SyncCommand {
     Fetch(String),
     Pull,
     Checkout(String),
+    Commit(String),
     Reload,
 }
 
@@ -955,6 +975,7 @@ impl SyncCommand {
             Self::Fetch(_) => Some(SyncKind::Fetch),
             Self::Pull => Some(SyncKind::Pull),
             Self::Checkout(_) => Some(SyncKind::Checkout),
+            Self::Commit(_) => Some(SyncKind::Commit),
             Self::Reload => None,
         }
     }
@@ -999,6 +1020,7 @@ fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
         SyncCommand::Checkout(name) => {
             git::switch_branch(&git, root, name).map(|stderr| left_behind(&stderr))
         }
+        SyncCommand::Commit(message) => git::commit(&git, root, message),
         SyncCommand::Reload => Ok(None),
     };
     SyncOutcome {
@@ -1081,6 +1103,7 @@ impl CthulhuApp {
         self.sync_job
             .as_ref()
             .and_then(|job| (job.view_id == repo.view_id).then_some(job.kind)?)
+            .or_else(|| repo.work.is_restoring().then_some(SyncKind::Restore))
     }
 
     fn start_sync(&mut self, ctx: &egui::Context, command: SyncCommand) {
@@ -1173,9 +1196,12 @@ impl CthulhuApp {
                 repo.graph_requested.clear();
             }
         }
-        let said = match outcome.command {
-            Err(error) => Some(error.to_string()),
-            Ok(warning) => warning,
+        let command = outcome.command.map_err(|error| error.to_string());
+        repo.work.reread();
+        let said = if job.kind == Some(SyncKind::Commit) {
+            repo.work.commit_ended(command)
+        } else {
+            command.unwrap_or_else(Some)
         };
         // A reload is nothing but the read. A command that never got to read
         // the repository again leaves what the last read said.
@@ -1190,6 +1216,40 @@ impl CthulhuApp {
         if job.reread {
             self.start_sync(ctx, SyncCommand::Reload);
         }
+    }
+
+    /// Reads what is not committed yet again when the user comes back to the
+    /// window: they may have edited a file meanwhile.
+    fn poll_work(&mut self, ctx: &egui::Context) {
+        let Screen::Repo(repo) = &mut self.screen else {
+            return;
+        };
+        let returned = ctx.input(|input| {
+            let back = |event: &egui::Event| matches!(event, egui::Event::WindowFocused(true));
+            input.events.iter().any(back)
+        });
+        if returned {
+            repo.work.reread();
+        }
+        if let Some(error) = repo.work.poll(ctx, &repo.info.root) {
+            self.note_error(&error);
+        }
+    }
+
+    /// The window closes: what Commit staged goes back, unless it was
+    /// committed. A commit that outlasts the wait keeps running without the
+    /// window, and takes what is staged.
+    fn leave_commit(&mut self) {
+        let Screen::Repo(repo) = &mut self.screen else {
+            return;
+        };
+        if let Some(job) = &self.sync_job
+            && job.kind == Some(SyncKind::Commit)
+            && job.task.wait(EXIT_WAIT).is_none()
+        {
+            return;
+        }
+        repo.work.leave_now(&repo.info.root, EXIT_WAIT);
     }
 
     fn poll_graph(&mut self) {

@@ -903,4 +903,5 @@ fn settle_sync(harness: &mut Harness<'_, CthulhuApp>) {
     panic!("the sync did not finish; error={:?}", harness.state().error);
 }
 
+mod commit;
 mod workers;

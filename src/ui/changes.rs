@@ -129,6 +129,11 @@ fn text_height(ui: &Ui) -> f32 {
         .max(ui.spacing().interact_size.y)
 }
 
+/// The height of a [`path_row`], to center what sits beside it.
+pub fn row_height(ui: &Ui) -> f32 {
+    text_height(ui) + ROW_MARGIN.sum().y
+}
+
 /// The row of one file: its path, the one it had before a rename, and `badge`
 /// at its right end.
 pub fn path_row(
