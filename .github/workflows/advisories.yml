@@ -29,3 +29,18 @@ jobs:
           tool: cargo-deny@0.22.1
       - run: rustup toolchain install
       - run: cargo deny --locked check advisories
+      # cargo-deny looks up advisories only for crates that come from a
+      # registry, so the check above skips the ones [patch.crates-io] takes
+      # from vendor/. This one looks up the release each copy was made from.
+      - name: cargo deny advisories for vendor/
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          probe="$RUNNER_TEMP/vendored"
+          cargo init --vcs none --name vendored "$probe"
+          for manifest in vendor/*/Cargo.toml; do
+            name="$(basename "$(dirname "$manifest")")"
+            version="$(sed -n '0,/^version = "\(.*\)"$/s//\1/p' "$manifest")"
+            cargo add --manifest-path "$probe/Cargo.toml" "$name@=$version"
+          done
+          cargo deny --manifest-path "$probe/Cargo.toml" --config deny.toml check advisories
