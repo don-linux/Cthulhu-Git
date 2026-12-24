@@ -787,7 +787,7 @@ fn capture(
 
     Ok(GitOutput {
         stdout: stdout.bytes,
-        stderr: String::from_utf8_lossy(&stderr.bytes).trim().to_owned(),
+        stderr: said_by_git(&String::from_utf8_lossy(&stderr.bytes)),
         status,
     })
 }
@@ -825,6 +825,17 @@ fn read_on_a_thread(
         let _ = tx.send(read_capped(reader, MAX_GIT_OUTPUT, &exceeded));
     });
     rx
+}
+
+/// What git said on stderr, without the warning that the empty
+/// `GIT_GRAFT_FILE` of [`command`] gets out of it on Windows, where opening a
+/// file with no name is more than a missing file.
+fn said_by_git(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|line| !line.starts_with("warning: unable to access '': "))
+        .collect();
+    lines.join("\n").trim().to_owned()
 }
 
 /// Both reads, once git has exited. stderr is `None` when something outside

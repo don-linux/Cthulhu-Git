@@ -638,6 +638,9 @@ fn a_refused_commit_says_why_and_commits_nothing() {
         let said = error.to_string();
         assert!(said.contains(says), "{case:?}: {said}");
         assert!(!said.contains(MESSAGE), "{case:?}: {said}");
+        // Git's warning about the client's own empty GIT_GRAFT_FILE, which
+        // only Windows gives, is no reason for anything.
+        assert!(!said.contains("unable to access"), "{case:?}: {said}");
         assert_eq!(
             (repo.git(&["rev-parse", "HEAD"]), repo.index()),
             before,
