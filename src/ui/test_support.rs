@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, CommitFile, CommitHover, FileDiff, GraphCommit, GraphTip, Head, Person,
+    Branch, CommitDetail, CommitFile, CommitHover, FileView, GraphCommit, GraphTip, Head, Person,
     RepoInfo, Upstream, layout_graph,
 };
 use cthulhu_git::github::ApiStatus;
@@ -596,10 +596,13 @@ pub(super) fn store_hover(repo: &mut OpenedRepo, hover: CommitHover) {
     repo.hover.insert(hover.oid, read);
 }
 
-/// A finished patch of one file, so the diff draws without `git show`.
-pub(super) fn store_diff(repo: &mut OpenedRepo, oid: &str, path: &str, diff: FileDiff) {
-    let read = State::Ready(Box::new(DiffView::Patch(diff)));
-    repo.diffs.insert((oid.to_owned(), path.to_owned()), read);
+/// A finished read of one file's change, so it draws without running git.
+pub(super) fn read_diff(path: &str, old: &str, new: &str) -> State<DiffView> {
+    let texts = FileView::Texts {
+        old: old.to_owned(),
+        new: new.to_owned(),
+    };
+    State::Ready(Box::new(DiffView::new(texts, path, theme::DEFAULT_THEME)))
 }
 
 /// The detail sidebar asks `git show` for the latest commit. A seeded hover

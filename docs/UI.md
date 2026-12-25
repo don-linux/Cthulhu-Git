@@ -225,8 +225,8 @@ Wayland the window repaints without pause while a text field has the keyboard
 window repaints while it is moved.
 
 **If the crate is abandoned.** Copy it into `vendor/` and patch it for the new
-egui, as `vendor/alacritty_terminal` is, or paint every diff with
-`patch_view` (`src/ui/diff_view.rs`), which needs nothing but egui.
+egui, as `vendor/alacritty_terminal` is. `src/ui/diff_view.rs` is the only file
+that uses it.
 
 ### Where to read next
 

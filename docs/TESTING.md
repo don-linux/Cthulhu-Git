@@ -25,7 +25,7 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `src/ui/widgets.rs` | What the screens share: Tab on every screen and the focus outline, the "copied" notice, the centered column. |
 | `src/ui/hover.rs`, `src/ui/changes.rs` | The commit card: relative times, issue and mail links, and the cache of git reads. The changes window: its file list and the diff beside it. |
 | `src/ui/commit.rs` | The commit window without git: what Commit waits for, what a box shows before git answers, what cannot be checked, how a commit ends, and that it all fits the smallest window. |
-| `src/ui/diff_view.rs` | The diff viewer: both modes, the folded lines, its keys and Escape, links that do not open, and the plain patch of a long file. |
+| `src/ui/diff_view.rs` | The diff viewer: both modes, the folded lines, its keys and Escape, links that do not open, and the excerpt of a long file. |
 | `src/ui/github_auth.rs` | The GitHub token's states: typed, taken from the environment, saved, verified, removed, and a keychain or a settings file that fails. |
 | `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
 

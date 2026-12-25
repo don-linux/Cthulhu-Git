@@ -102,7 +102,7 @@ pub struct OpenedRepo {
     pub github: Option<GitHubRepo>,
     /// Commit details read for the history hover.
     pub hover: hover::HoverCache,
-    /// Patches for the changes modal. Kept across opens of the same file.
+    /// The diffs of the changes modal. Kept across opens of the same file.
     pub diffs: changes::DiffCache,
     /// The file list and diff, when View changes is open.
     pub changes: Option<changes::Changes>,

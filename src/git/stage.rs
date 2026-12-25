@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::diff::{FileView, NOTICE_EMPTY, NOTICE_NOT_UTF8, literal, noticed, read_view};
+use super::diff::{FileView, NOTICE_EMPTY, NOTICE_NOT_UTF8, literal, read_view};
 use super::exec::{
     COMMIT_TIMEOUT, Git, GitError, WRITE_TIMEOUT, classify_failure, has_git_folder, rejected,
 };
@@ -248,13 +248,13 @@ pub fn work_diff(
         ));
     }
     if change.is_unnameable() {
-        return Ok(FileView::Patch(noticed(NOTICE_NOT_UTF8)));
+        return Ok(FileView::Notice(NOTICE_NOT_UTF8));
     }
     let conflict = change.state() == StageState::Conflict;
     let untracked = side == WorkSide::Unstaged && change.work_tree == b'?';
     if untracked {
         if change.path.ends_with('/') {
-            return Ok(FileView::Patch(noticed(NOTICE_REPOSITORY)));
+            return Ok(FileView::Notice(NOTICE_REPOSITORY));
         }
         // `--no-index` would follow a link to a folder.
         if let Ok(target) = std::fs::read_link(root.join(&change.path)) {
@@ -309,9 +309,7 @@ pub fn work_diff(
     })?;
     Ok(match view {
         // Git has no version of this branch, or nothing else, to compare.
-        FileView::Patch(patch) if conflict && patch.notice.as_deref() == Some(NOTICE_EMPTY) => {
-            FileView::Patch(noticed(NOTICE_ONE_SIDED))
-        }
+        FileView::Notice(NOTICE_EMPTY) if conflict => FileView::Notice(NOTICE_ONE_SIDED),
         view => view,
     })
 }

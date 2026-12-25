@@ -250,11 +250,19 @@ fn diff_pane(
 
 #[cfg(test)]
 mod tests {
-    use cthulhu_git::git::{DiffKind, DiffLine, FileDiff};
     use egui_kittest::kittest::Queryable;
 
     use super::*;
-    use crate::ui::hover::State;
+    use crate::ui::test_support::{painted, read_diff};
+
+    /// 200 lines, each closed by a dot so that no number is part of another.
+    fn numbered_lines(name: &str) -> String {
+        use std::fmt::Write as _;
+        (1..=200).fold(String::new(), |mut text, number| {
+            let _ = writeln!(text, "{name} {number}.");
+            text
+        })
+    }
 
     /// 520×400 is the app's minimum window. The name comes before the folder,
     /// so a deep path cut at its end still says which file it is.
@@ -291,26 +299,14 @@ mod tests {
             (counted("removed.txt", 0, 2), "removed.txt"),
         ];
         let oid = "c".repeat(40);
-        let lines = (1..=200)
-            .map(|number| DiffLine {
-                kind: DiffKind::Added,
-                old: None,
-                new: Some(number),
-                text: format!("line {number}"),
-            })
-            .collect();
-        let diff = FileDiff {
-            notice: None,
-            columns: 8,
-            lines,
-        };
+        let text = numbered_lines("line");
         let palette = crate::ui::theme::DEFAULT_THEME.palette;
         for size in [Vec2::new(520.0, 400.0), Vec2::new(1280.0, 800.0)] {
             let mut changes =
                 Changes::new(oid.clone(), rows.iter().map(|row| row.0.clone()).collect());
             let mut diffs = DiffCache::default();
             let key = (oid.clone(), rows[0].0.path.clone());
-            diffs.insert(key, State::Ready(Box::new(DiffView::Patch(diff.clone()))));
+            diffs.insert(key, read_diff(&rows[0].0.path, "", &text));
             let mut harness = egui_kittest::Harness::builder()
                 .with_size(size)
                 .build_ui(|ui| {
@@ -324,18 +320,17 @@ mod tests {
                 });
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
             let title = format!("Changes · {}", git::short_oid(&oid));
-            for label in [title.as_str(), "line 1"]
-                .into_iter()
+            let labeled = std::iter::once(title.as_str())
                 .chain(rows.iter().map(|row| row.1))
-            {
-                let rect = harness.get_by_label(label).rect();
+                .map(|label| (label, harness.get_by_label(label).rect()));
+            for (label, rect) in labeled.chain([("line 1.", painted(&harness, "line 1.")[0])]) {
                 assert!(
                     window.contains_rect(rect),
                     "{size:?}: {label:?} at {rect:?} is outside the window"
                 );
             }
             assert!(
-                harness.query_by_label("line 200").is_none(),
+                painted(&harness, "line 200.").is_empty(),
                 "{size:?}: the diff grew to its last line instead of scrolling"
             );
             for (count, shown) in [("+3", true), ("-2", true), ("+0", false), ("-0", false)] {
@@ -392,23 +387,8 @@ mod tests {
         let mut diffs = DiffCache::default();
         let mut files = Vec::new();
         for path in ["a.txt", "b.txt"] {
-            let lines = (1..=200)
-                .map(|number| DiffLine {
-                    kind: DiffKind::Added,
-                    old: None,
-                    new: Some(number),
-                    text: format!("{path} line {number}"),
-                })
-                .collect();
-            let diff = FileDiff {
-                notice: None,
-                columns: 14,
-                lines,
-            };
-            diffs.insert(
-                (oid.clone(), path.to_owned()),
-                State::Ready(Box::new(DiffView::Patch(diff))),
-            );
+            let read = read_diff(path, "", &numbered_lines(&format!("{path} line")));
+            diffs.insert((oid.clone(), path.to_owned()), read);
             files.push(CommitFile {
                 path: path.to_owned(),
                 previous: None,
@@ -424,7 +404,7 @@ mod tests {
                 let root = Path::new("/no/such/cthulhu-repo");
                 let _ = show(ui.ctx(), &mut changes, &mut diffs, root, &palette);
             });
-        let line = harness.get_by_label("a.txt line 1").rect().left_center();
+        let line = painted(&harness, "a.txt line 1.")[0].left_center();
         harness.hover_at(line);
         harness.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -436,13 +416,13 @@ mod tests {
         // The scroll is smoothed over a few frames.
         harness.run_steps(20);
         assert!(
-            harness.query_by_label("a.txt line 1").is_none(),
+            painted(&harness, "a.txt line 1.").is_empty(),
             "the wheel did not scroll the first file"
         );
         harness.get_by_label("b.txt").click();
         harness.run();
         assert!(
-            harness.query_by_label("b.txt line 1").is_some(),
+            !painted(&harness, "b.txt line 1.").is_empty(),
             "the second file opens where the first one was left"
         );
     }

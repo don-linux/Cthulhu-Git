@@ -125,8 +125,9 @@ file around it (`--unified=1000000`): the context and the removed lines are the
 old text, the context and the added lines the new one. Git still settles line
 endings, links, binary files and submodules, and the client opens no file of
 the repository. A file past the limits (50,000 lines, 8 MiB of patch, 16 KiB in
-one line) is asked for again with three lines of context, and is shown as that
-patch.
+one line) is asked for again with three lines of context. Both sides are then an
+excerpt, put together the same way: the `@@` line over each stretch goes on both
+and says where in the file it is.
 
 ## What is not committed (`stage.rs`)
 

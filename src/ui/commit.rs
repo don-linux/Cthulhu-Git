@@ -735,14 +735,12 @@ impl WorkTree {
 mod tests {
     use std::sync::mpsc;
 
-    use cthulhu_git::git::{DiffKind, DiffLine, FileDiff};
     use eframe::egui;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::*;
-    use crate::ui::hover::State;
-    use crate::ui::test_support::{hover_tooltip, opened, painted, visible_text};
+    use crate::ui::test_support::{hover_tooltip, opened, painted, read_diff, visible_text};
 
     fn changes(rows: &[(&str, &[u8; 2])]) -> Vec<Change> {
         rows.iter()
@@ -762,19 +760,8 @@ mod tests {
         // The cache would drop the first ones to keep more.
         for change in repo.work.changes.iter().take(diff_view::KEPT / 2) {
             for left_out in [false, true] {
-                let line = |text: String| DiffLine {
-                    kind: DiffKind::Added,
-                    old: None,
-                    new: Some(1),
-                    text,
-                };
                 let half = if left_out { "left out" } else { "taken" };
-                let diff = FileDiff {
-                    notice: None,
-                    columns: 40,
-                    lines: vec![line(format!("{} {half}", change.path))],
-                };
-                let read = State::Ready(Box::new(DiffView::Patch(diff)));
+                let read = read_diff(&change.path, "", &format!("{} {half}", change.path));
                 repo.work
                     .diffs
                     .insert((change.path.clone(), left_out), read);

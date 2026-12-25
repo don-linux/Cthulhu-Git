@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cthulhu_git::git::{
-    Branch, CommitFile, CommitStats, DiffKind, Divergence, FileView, GitError, Head, HistoryGraph,
-    Person, Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover,
-    count_commits, fetch, file_diff, glance, head_commit_oid, inspect, latest_commit, pull_ff_only,
-    remotes, switch_branch,
+    Branch, CommitFile, CommitStats, Divergence, FileView, GitError, Head, HistoryGraph, Person,
+    Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover, count_commits,
+    fetch, file_diff, glance, head_commit_oid, inspect, latest_commit, pull_ff_only, remotes,
+    switch_branch,
 };
 
 type Fixture = common::TempRepo;
@@ -1143,7 +1143,7 @@ fn a_file_patch_holds_only_that_files_lines() {
 /// A file too long to compare whole still shows its change, with a few lines
 /// around it.
 #[test]
-fn a_file_too_long_to_compare_whole_comes_as_a_patch() {
+fn a_file_too_long_to_compare_whole_comes_as_an_excerpt() {
     let repo = Fixture::init();
     // (case, file before the change; the change adds a last line)
     let cases = [
@@ -1166,17 +1166,12 @@ fn a_file_too_long_to_compare_whole_comes_as_a_patch() {
         repo.commit("after");
         let oid = repo.git(&["rev-parse", "HEAD"]);
         let view = file_diff(&repo.git, &repo.root, &oid, "long.txt", None).expect(case);
-        let FileView::Patch(patch) = view else {
+        let FileView::Excerpt { old, new, .. } = view else {
             panic!("{case:?}: compared whole");
         };
-        assert_eq!(patch.notice, None, "{case:?}");
-        let last = patch.lines.last().expect(case);
-        assert_eq!(
-            (last.kind, last.text.as_str()),
-            (DiffKind::Added, "the change"),
-            "{case:?}"
-        );
-        assert!(patch.lines.len() < 10, "{case:?}: {}", patch.lines.len());
+        assert_eq!(new, format!("{old}the change\n"), "{case:?}");
+        assert!(old.starts_with("@@ -"), "{case:?}: it does not say where");
+        assert!(old.lines().count() < 10, "{case:?}: more than an excerpt");
     }
 }
 
@@ -1222,12 +1217,9 @@ fn a_submodule_change_is_named() {
                 hover.files
             );
             let diff = file_diff(&repo.git, &info.root, oid, "module", None).expect(case);
-            let FileView::Patch(patch) = diff else {
-                panic!("{case:?} with diff.submodule={format}: {diff:?}");
-            };
             assert_eq!(
-                patch.notice.as_deref(),
-                Some("Submodule update."),
+                diff,
+                FileView::Notice("Submodule update."),
                 "{case:?} with diff.submodule={format}"
             );
         }

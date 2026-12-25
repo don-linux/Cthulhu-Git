@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
-    CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, GraphBranch, GraphCommit,
-    GraphRow, GraphTip, HistoryGraph, Person, SHORT_OID_LEN, layout_graph,
+    CommitFile, CommitHover, CommitStats, GraphBranch, GraphCommit, GraphRow, GraphTip,
+    HistoryGraph, Person, SHORT_OID_LEN, layout_graph,
 };
 use cthulhu_git::github::{GitHubRepo, HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::HistoryColumns;
@@ -23,8 +23,8 @@ use super::avatars::AvatarService;
 use super::fonts::{FontService, UI_FACES};
 use super::repo_view::{self, ViewState};
 use super::test_support::{
-    FixtureCommit, bar_buttons, describe_action, describe_actions, opened, opened_graph,
-    store_diff, store_hover,
+    FixtureCommit, bar_buttons, describe_action, describe_actions, opened, opened_graph, painted,
+    read_diff, store_hover,
 };
 use super::theme;
 use super::{Action, OpenedRepo, changes};
@@ -2298,7 +2298,7 @@ fn a_reload_keeps_the_chosen_commit_and_its_changes_only_while_it_can_still_come
     }
 }
 
-/// Opens the changes of `oid`, with one file whose patch is already read, so
+/// Opens the changes of `oid`, with one file whose change is already read, so
 /// no git runs for it.
 fn open_planted_changes(repo: &mut OpenedRepo, oid: &str) {
     let file = CommitFile {
@@ -2307,21 +2307,8 @@ fn open_planted_changes(repo: &mut OpenedRepo, oid: &str) {
         insertions: Some(1),
         deletions: Some(0),
     };
-    store_diff(
-        repo,
-        oid,
-        &file.path,
-        FileDiff {
-            notice: None,
-            columns: "high tide".len(),
-            lines: vec![DiffLine {
-                kind: DiffKind::Added,
-                old: None,
-                new: Some(1),
-                text: "high tide".to_owned(),
-            }],
-        },
-    );
+    let read = read_diff(&file.path, "", "high tide\n");
+    repo.diffs.insert((oid.to_owned(), file.path.clone()), read);
     repo.changes = Some(changes::Changes::new(oid.to_owned(), vec![file]));
 }
 
@@ -2686,7 +2673,7 @@ fn clicking_the_author_card_hash_copies_it() {
 }
 
 /// One commit with a co-author, a tag, an issue reference and one renamed
-/// file whose patch is ready.
+/// file whose diff is ready.
 fn estuary_commit() -> OpenedRepo {
     let mut repo = one_commit("field notes from the estuary");
     let oid = repo.latest.as_ref().expect("commit").oid.clone();
@@ -2713,29 +2700,9 @@ fn estuary_commit() -> OpenedRepo {
             tags: vec!["v1,0".to_owned()],
         },
     );
-    store_diff(
-        &mut repo,
-        &oid,
-        "notes/seal.txt",
-        FileDiff {
-            notice: None,
-            columns: "vault door opens".chars().count(),
-            lines: vec![
-                DiffLine {
-                    kind: DiffKind::Removed,
-                    old: Some(1),
-                    new: None,
-                    text: "vault door shuts".to_owned(),
-                },
-                DiffLine {
-                    kind: DiffKind::Added,
-                    old: None,
-                    new: Some(1),
-                    text: "vault door opens".to_owned(),
-                },
-            ],
-        },
-    );
+    let path = "notes/seal.txt".to_owned();
+    let read = read_diff(&path, "vault door shuts\n", "vault door opens\n");
+    repo.diffs.insert((oid, path), read);
     repo
 }
 
@@ -2824,8 +2791,8 @@ fn view_changes_shows_tags_and_a_colored_diff() {
         "the file list did not open\n{}",
         labels(&harness)
     );
-    let added = harness.get_by_label("vault door opens").rect();
-    let removed = harness.get_by_label("vault door shuts").rect();
+    let added = painted(&harness, "vault door opens")[0];
+    let removed = painted(&harness, "vault door shuts")[0];
     let palette = theme::DEFAULT_THEME.palette;
     assert!(
         rects_filled(&harness, palette.diff_added_fill)
@@ -2843,7 +2810,7 @@ fn view_changes_shows_tags_and_a_colored_diff() {
 
 /// kittest panics on a glyph no loaded face has. Each interface face draws
 /// the history, the branches, the commit sidebar, the author card and a
-/// renamed file's patch.
+/// renamed file's change.
 #[test]
 fn every_interface_face_draws_the_repository() {
     for face in UI_FACES {
