@@ -1159,11 +1159,12 @@ fn only_a_name_git_lists_lossy_is_said_to_be_not_utf8() {
     for case @ (_, name, notice) in cases {
         let listed = String::from_utf8_lossy(name);
         let diff = file_diff(&repo.git, &repo.root, &oid, &listed, None).expect("diff");
-        match diff {
-            FileView::Patch(patch) => assert_eq!(patch.notice.as_deref(), notice, "{case:?}"),
+        match &diff {
+            &FileView::Notice(said) => assert_eq!(Some(said), notice, "{case:?}"),
             FileView::Texts { new, .. } => {
                 assert_eq!((notice, new.as_str()), (None, "hola\n"), "{case:?}");
             }
+            FileView::Excerpt { .. } => panic!("{case:?}: {diff:?}"),
         }
     }
 }

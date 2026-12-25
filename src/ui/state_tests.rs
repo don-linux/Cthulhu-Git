@@ -14,9 +14,11 @@ use eframe::egui;
 use tempfile::TempDir;
 
 use super::avatars::AvatarService;
+use super::github_auth::GitHubAuth;
+use super::github_auth::tests::{keychain_that_answers, offline};
 use super::home::Glance;
 use super::task::Task;
-use super::test_support::{commit, listed_branch, opened};
+use super::test_support::{Offline, commit, listed_branch, opened};
 use super::{
     CthulhuApp, FolderPicker, GraphLoad, JobError, OpenedRepo, Opening, Refreshed, Screen,
     SyncCommand, SyncJob, SyncKind, SyncOutcome, apply_refresh, loaded_settings, selected_tips,
@@ -33,7 +35,7 @@ fn app_for_save(
         settings_unread,
         super::fonts::FontService::default(),
         AvatarService::disabled(),
-        super::github_auth::tests::offline(),
+        offline(),
     )
 }
 
@@ -192,6 +194,45 @@ impl Transport for Asked {
     fn get_once(&self, url: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
         let _ = self.0.lock().unwrap().send(url.to_owned());
         Err(HttpError::NotAllowed)
+    }
+}
+
+/// The settings say at launch whether pictures are downloaded, and only a
+/// user who saved a token has the keychain read, which can ask for a password.
+#[test]
+fn a_launch_reaches_only_what_the_settings_allow() {
+    let ada = Person::new("Ada", "ada@miskatonic.test");
+    // (avatars on, a token was saved)
+    for case @ (author_avatars, saved_token) in [(true, false), (false, true)] {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("settings.json");
+        Settings {
+            author_avatars,
+            github_token_in_keyring: saved_token,
+            ..Settings::default()
+        }
+        .save_to(&path)
+        .expect("seed");
+        let (sender, asked) = mpsc::channel();
+        let transport = Arc::new(Asked(Mutex::new(sender)));
+        let keychain = keychain_that_answers(Ok(Some("ghp_abcdefghijklmnopqrstuvwxyz")), Ok(()));
+        let ctx = egui::Context::default();
+        let mut app = CthulhuApp::new(
+            &ctx,
+            None,
+            Some(path),
+            AvatarService::with_transport(transport, None, !author_avatars),
+            GitHubAuth::new(Arc::new(Offline), |_| None, keychain),
+        );
+
+        assert_eq!(app.github.busy(), saved_token, "{case:?}: the keychain");
+        app.avatars.texture(&ctx, &ada, None, None);
+        let wait = Duration::from_millis(if author_avatars { 10_000 } else { 500 });
+        assert_eq!(
+            asked.recv_timeout(wait).is_ok(),
+            author_avatars,
+            "{case:?}: a picture asked for"
+        );
     }
 }
 

@@ -124,9 +124,11 @@ through the lib (`cthulhu_git::git`, `cthulhu_git::github`,
 
 ### One owner, screens that return actions
 
-`main.rs` handles `--version`, picks the startup folder and starts eframe.
-`CthulhuApp::new` (`src/ui/mod.rs`) loads the settings, applies the theme and
-the fonts, and starts opening the startup repository.
+`main.rs` handles `--version`, picks the startup folder, builds what reaches
+the network and the keychain (`AvatarService` and `GitHubAuth`) and starts
+eframe. `CthulhuApp::new` (`src/ui/mod.rs`) loads the settings, applies the
+theme and the fonts, and starts opening the startup repository. It turns
+avatars on, and reads the keychain, only when the settings say so.
 
 `CthulhuApp` owns all state. `Screen` is `Home` or `Repo(OpenedRepo)`, and
 Settings covers either one (`settings_open`) while the repository, terminal
@@ -225,8 +227,8 @@ Wayland the window repaints without pause while a text field has the keyboard
 window repaints while it is moved.
 
 **If the crate is abandoned.** Copy it into `vendor/` and patch it for the new
-egui, as `vendor/alacritty_terminal` is, or paint every diff with
-`patch_view` (`src/ui/diff_view.rs`), which needs nothing but egui.
+egui, as `vendor/alacritty_terminal` is. `src/ui/diff_view.rs` is the only file
+that uses it.
 
 ### Where to read next
 

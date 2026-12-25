@@ -41,9 +41,9 @@ file when a limit changes.
   tips (checked branches on one commit count once) and says so, and a commit
   message is cut at 16 KiB.
 - A file is compared whole up to 50,000 lines, 8 MiB of patch and 16 KiB in one
-  line. Past that, the diff has one column, no syntax colors and three lines
-  around each change, shows its first 50,000 lines, cuts each at 16 KiB, and
-  shows an error when even that is over 8 MiB. Coloring one side of a file
+  line. Past that, the diff has three lines around each change and no line
+  numbers, shows its first 50,000 lines, cuts each at 16 KiB, and shows an
+  error when even that is over 8 MiB. Coloring one side of a file
   stops after half a second, and the lines after that stay plain.
 - A co-author is not looked up on the GitHub API by a commit of their own
   (the API names commit authors only). They still get a picture from a

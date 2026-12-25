@@ -28,7 +28,7 @@ mod proptest_tests;
 pub(crate) mod test_executable;
 
 pub use branches::{Branch, Upstream, branches, count_commits};
-pub use diff::{DiffKind, DiffLine, FileDiff, FileView};
+pub use diff::FileView;
 pub(crate) use discover::is_executable;
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
 pub(crate) use exec::has_exited;

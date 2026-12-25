@@ -48,9 +48,9 @@ enable later.
 
 ## Where things are (`src/github/`)
 
-No GUI code: every request goes through a `Transport`. Tests pass a fake one,
-and under `cfg!(test)` the window uses `AvatarService::disabled()`, so
-`cargo test` does not touch the network.
+No GUI code: every request goes through a `Transport`. `main.rs` hands the
+window the real one and the system keychain. Tests pass fake ones, so
+`cargo test` touches neither.
 
 | File | What it does |
 | ---- | ------------ |

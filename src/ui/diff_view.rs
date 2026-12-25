@@ -1,7 +1,6 @@
 //! Paints one file's change: both versions side by side or in one column,
 //! with the changed words marked, syntax colors and the unchanged stretches
-//! folded. The viewer is `rustext-egui`'s diff editor, read-only here. A file
-//! too long to compare whole is painted from its patch ([`patch_view`]).
+//! folded. The viewer is `rustext-egui`'s diff editor, read-only here.
 //!
 //! A [`DiffView`] is built on the worker that read the change: comparing the
 //! texts and coloring them can take most of a second.
@@ -9,16 +8,14 @@
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use cthulhu_git::git::{DiffKind, DiffLine, FileDiff, FileView};
+use cthulhu_git::git::FileView;
 use eframe::egui::{
-    self, Align, Color32, EventFilter, FontId, Id, Key, Label, Layout, Modifiers, RichText,
-    ScrollArea, Sense, TextStyle, Ui, Vec2, WidgetInfo,
-    text::{LayoutJob, TextFormat},
+    self, Align, EventFilter, Id, Key, Label, Layout, Modifiers, RichText, TextStyle, Ui,
 };
 use rustext_core::style::{LineStyler, StyledSpan};
 use rustext_core::{Command, Text};
 use rustext_diff::{CollapseOptions, DiffOptions, diff_lines};
-use rustext_egui::code_editor::CurrentLineHighlight;
+use rustext_egui::code_editor::{CurrentLineHighlight, LineNumbers};
 use rustext_egui::{
     Action, DiffDocument, DiffEditor, DiffViewConfig, DiffViewMode, EditorTheme, Keymap, ViewConfig,
 };
@@ -47,13 +44,15 @@ static KEYS: LazyLock<Keymap> = LazyLock::new(reading_keys);
 /// and what they unfolded.
 pub enum DiffView {
     Texts(Box<Compared>),
-    Patch(FileDiff),
+    Notice(&'static str),
 }
 
 pub struct Compared {
     document: DiffDocument,
     old: Colors,
     new: Colors,
+    /// What is missing, when the texts are an excerpt of the file.
+    excerpt: Option<&'static str>,
 }
 
 /// Two answers with the same content are the same change, wherever the reader
@@ -64,8 +63,9 @@ impl PartialEq for DiffView {
             (Self::Texts(one), Self::Texts(two)) => {
                 one.document.old.text() == two.document.old.text()
                     && one.document.new.text() == two.document.new.text()
+                    && one.excerpt == two.excerpt
             }
-            (Self::Patch(one), Self::Patch(two)) => one == two,
+            (Self::Notice(one), Self::Notice(two)) => one == two,
             _ => false,
         }
     }
@@ -74,9 +74,10 @@ impl PartialEq for DiffView {
 impl DiffView {
     /// Compares and colors the two texts of `view`. `path` names the language.
     pub fn new(view: FileView, path: &str, theme: &Theme) -> Self {
-        let (old, new) = match view {
-            FileView::Texts { old, new } => (old, new),
-            FileView::Patch(patch) => return Self::Patch(patch),
+        let (old, new, excerpt) = match view {
+            FileView::Texts { old, new } => (old, new, None),
+            FileView::Excerpt { old, new, notice } => (old, new, Some(notice)),
+            FileView::Notice(notice) => return Self::Notice(notice),
         };
         let options = DiffOptions {
             // The viewer says once that the line endings changed, instead of
@@ -92,6 +93,7 @@ impl DiffView {
             document,
             old: Colors::new(&old_text, path, theme),
             new: Colors::new(&new_text, path, theme),
+            excerpt,
         }))
     }
 
@@ -101,7 +103,7 @@ impl DiffView {
             Self::Texts(compared) => {
                 !compared.document.old.text().is_empty() && !compared.document.new.text().is_empty()
             }
-            Self::Patch(_) => false,
+            Self::Notice(_) => false,
         }
     }
 }
@@ -243,9 +245,14 @@ pub fn pane(
                     } else {
                         DiffViewMode::Inline
                     };
+                    if let Some(notice) = compared.excerpt {
+                        ui.label(RichText::new(notice).color(palette.text_muted));
+                    }
                     compared_view(ui, compared, layout);
                 }
-                DiffView::Patch(patch) => patch_view(ui, patch, palette),
+                DiffView::Notice(notice) => {
+                    ui.label(RichText::new(*notice).color(palette.text_muted));
+                }
             });
         }
         Some(Cached::Failed(message)) => {
@@ -258,7 +265,12 @@ pub fn pane(
 }
 
 fn compared_view(ui: &mut Ui, compared: &mut Compared, mode: DiffViewMode) {
-    let Compared { document, old, new } = compared;
+    let Compared {
+        document,
+        old,
+        new,
+        excerpt,
+    } = compared;
     close_on_escape(ui, document);
     let config = DiffViewConfig {
         mode,
@@ -273,9 +285,18 @@ fn compared_view(ui: &mut Ui, compared: &mut Compared, mode: DiffViewMode) {
         cursor_blinking: false,
         scroll_beyond_last_line: false,
         mouse_wheel_zoom: false,
+        // The rows of an excerpt are not the lines of the file.
+        line_numbers: if excerpt.is_some() {
+            LineNumbers::Off
+        } else {
+            LineNumbers::On
+        },
         folding: false,
         bracket_pair_colorization: false,
         lightbulb: false,
+        // The cursor starts on the first word, which nobody chose: every `use`
+        // of the file would open shaded. Selecting a word still marks it.
+        occurrences_highlight: false,
         // Ctrl+click would open an address taken from the repository.
         links: false,
         sticky_scroll: false,
@@ -315,117 +336,14 @@ fn close_on_escape(ui: &Ui, document: &mut DiffDocument) {
     }
 }
 
-/// Paints the lines of a patch, only the ones in view.
-fn patch_view(ui: &mut Ui, diff: &FileDiff, palette: &Palette) {
-    // Only the line cap's notice comes with lines, which follow it.
-    if let Some(notice) = &diff.notice {
-        ui.label(RichText::new(notice).color(palette.text_muted));
-        if diff.lines.is_empty() {
-            return;
-        }
-    } else if diff.lines.is_empty() {
-        ui.label(RichText::new("No line changes.").color(palette.text_muted));
-        return;
-    }
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let row_height = ui.text_style_height(&TextStyle::Monospace);
-    let digits = gutter_digits(diff);
-    let font = TextStyle::Monospace.resolve(ui.style());
-    let advance = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0')).max(1.0);
-    let columns = digits * 2 + 4 + diff.columns;
-    let width = (columns as f32 * advance + 16.0).max(ui.available_width());
-    ScrollArea::both()
-        .id_salt("commit-diff-lines")
-        .auto_shrink([false, false])
-        .animated(false)
-        .show_rows(ui, row_height, diff.lines.len(), |ui, range| {
-            ui.set_min_width(width);
-            for index in range {
-                let line = &diff.lines[index];
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
-                // Painted text is invisible to accesskit unless the widget
-                // carries it.
-                response.widget_info(|| {
-                    WidgetInfo::labeled(egui::Role::Label, true, line.text.as_str())
-                });
-                let fill = match line.kind {
-                    DiffKind::Added => palette.diff_added_fill,
-                    DiffKind::Removed => palette.diff_removed_fill,
-                    DiffKind::Context | DiffKind::Hunk | DiffKind::Meta => Color32::TRANSPARENT,
-                };
-                if fill != Color32::TRANSPARENT {
-                    ui.painter().rect_filled(rect, 0.0, fill);
-                }
-                let job = line_job(line, palette, font.clone(), digits);
-                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                ui.painter().galley(rect.left_top(), galley, palette.text);
-            }
-        });
-}
-
-fn gutter_digits(diff: &FileDiff) -> usize {
-    let mut max_no = 1u32;
-    for line in &diff.lines {
-        if let Some(number) = line.old {
-            max_no = max_no.max(number);
-        }
-        if let Some(number) = line.new {
-            max_no = max_no.max(number);
-        }
-    }
-    max_no.to_string().len()
-}
-
-fn line_job(line: &DiffLine, palette: &Palette, font: FontId, digits: usize) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let muted = text_format(palette.text_muted, font.clone());
-    let body = text_format(palette.text, font.clone());
-    let sign_color = match line.kind {
-        DiffKind::Added => palette.diff_added,
-        DiffKind::Removed => palette.diff_removed,
-        DiffKind::Context | DiffKind::Hunk | DiffKind::Meta => palette.text_muted,
-    };
-    let old = match line.old {
-        Some(number) => format!("{number:>digits$}"),
-        None => " ".repeat(digits),
-    };
-    let new = match line.new {
-        Some(number) => format!("{number:>digits$}"),
-        None => " ".repeat(digits),
-    };
-    job.append(&old, 8.0, muted.clone());
-    job.append(" ", 0.0, muted.clone());
-    job.append(&new, 0.0, muted.clone());
-    job.append(" ", 0.0, muted);
-    let sign = match line.kind {
-        DiffKind::Added => "+",
-        DiffKind::Removed => "-",
-        DiffKind::Context | DiffKind::Hunk | DiffKind::Meta => " ",
-    };
-    job.append(sign, 0.0, text_format(sign_color, font.clone()));
-    let text_format = match line.kind {
-        DiffKind::Hunk | DiffKind::Meta => text_format(palette.text_muted, font),
-        DiffKind::Context | DiffKind::Added | DiffKind::Removed => body,
-    };
-    job.append(&line.text, 0.0, text_format);
-    job
-}
-
-fn text_format(color: Color32, font_id: FontId) -> TextFormat {
-    TextFormat {
-        font_id,
-        color,
-        ..Default::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
 
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+
+    use eframe::egui::Vec2;
 
     use super::*;
     use crate::ui::hover::Reads;
@@ -438,14 +356,17 @@ mod tests {
         closed: bool,
     }
 
-    fn reader(old: &str, new: &str, width: f32) -> Harness<'static, Reader> {
-        let texts = FileView::Texts {
+    fn texts(old: &str, new: &str) -> FileView {
+        FileView::Texts {
             old: old.to_owned(),
             new: new.to_owned(),
-        };
+        }
+    }
+
+    fn reader(view: FileView, width: f32) -> Harness<'static, Reader> {
         let theme = theme::DEFAULT_THEME;
         let reader = Reader {
-            view: DiffView::new(texts, "notes.rs", theme),
+            view: DiffView::new(view, "notes.rs", theme),
             closed: false,
         };
         let mut harness = Harness::builder()
@@ -469,8 +390,15 @@ mod tests {
     fn document<'a>(harness: &'a Harness<'_, Reader>) -> &'a DiffDocument {
         match &harness.state().view {
             DiffView::Texts(compared) => &compared.document,
-            DiffView::Patch(patch) => panic!("not compared whole: {patch:?}"),
+            DiffView::Notice(notice) => panic!("no lines: {notice}"),
         }
+    }
+
+    fn shown_sides(harness: &Harness<'_, Reader>) -> usize {
+        ["Original", "Modified"]
+            .into_iter()
+            .filter(|side| harness.query_by_label(side).is_some())
+            .count()
     }
 
     fn press(harness: &mut Harness<'_, Reader>, modifiers: Modifiers, key: Key) {
@@ -509,14 +437,8 @@ mod tests {
             ("a new file", "", "let a = 2;\n", 1000.0, 1, false),
             ("a deleted file", "let a = 1;\n", "", 1000.0, 1, false),
         ] {
-            let mut harness = reader(old, new, width);
-            let shown = |harness: &Harness<'_, Reader>| {
-                ["Original", "Modified"]
-                    .into_iter()
-                    .filter(|side| harness.query_by_label(side).is_some())
-                    .count()
-            };
-            assert_eq!(shown(&harness), sides, "{case:?}");
+            let mut harness = reader(texts(old, new), width);
+            assert_eq!(shown_sides(&harness), sides, "{case:?}");
             for text in [old, new] {
                 let line = text.trim_end();
                 assert!(
@@ -532,7 +454,7 @@ mod tests {
             if switch {
                 harness.get_by_label("Inline").click();
                 harness.run_steps(3);
-                assert_eq!(shown(&harness), 1, "{case:?}: still two columns");
+                assert_eq!(shown_sides(&harness), 1, "{case:?}: still two columns");
             }
         }
     }
@@ -545,7 +467,7 @@ mod tests {
             let _ = writeln!(old, "line {number};");
         }
         let new = old.replace("line 300;", "line three hundred;");
-        let harness = reader(&old, &new, 1000.0);
+        let harness = reader(texts(&old, &new), 1000.0);
         for (line, shown) in [
             ("line three hundred;", true),
             ("line 299;", true),
@@ -553,6 +475,18 @@ mod tests {
         ] {
             assert_eq!(!painted(&harness, line).is_empty(), shown, "{line:?}");
         }
+    }
+
+    /// The cursor starts on the first word, and nobody put it there.
+    #[test]
+    fn a_file_opens_with_no_word_shaded() {
+        let harness = reader(texts("", "use sea;\nuse gate;\n"), 1000.0);
+        let shade = editor_theme(theme::DEFAULT_THEME).occurrence_background;
+        let shaded =
+            harness.output().shapes.iter().any(
+                |clipped| matches!(&clipped.shape, egui::Shape::Rect(rect) if rect.fill == shade),
+            );
+        assert!(!shaded, "a word is marked before anyone chose it");
     }
 
     /// In Commit, closing the modal takes back what was staged.
@@ -565,7 +499,7 @@ mod tests {
             ("go to line", command_g),
             ("the accessible viewer", (Modifiers::ALT, Key::F2)),
         ] {
-            let mut harness = reader("let a = 1;\n", "let a = 2;\n", 1000.0);
+            let mut harness = reader(texts("let a = 1;\n", "let a = 2;\n"), 1000.0);
             focus_new_side(&mut harness);
             press(&mut harness, modifiers, key);
             press(&mut harness, Modifiers::NONE, Key::Escape);
@@ -577,7 +511,7 @@ mod tests {
 
     #[test]
     fn the_keyboard_can_leave_the_viewer_and_cannot_edit_it() {
-        let mut harness = reader("let a = 1;\n", "let a = 2;\n", 1000.0);
+        let mut harness = reader(texts("let a = 1;\n", "let a = 2;\n"), 1000.0);
         focus_new_side(&mut harness);
         harness.event(egui::Event::Text("typed".to_owned()));
         harness.event(egui::Event::Paste("pasted".to_owned()));
@@ -601,15 +535,7 @@ mod tests {
     /// same answer must not send the reader back to the top.
     #[test]
     fn reading_the_same_change_again_keeps_the_place() {
-        let view = |new: &str| {
-            let old = String::new();
-            let new = new.to_owned();
-            DiffView::new(
-                FileView::Texts { old, new },
-                "notes.rs",
-                theme::DEFAULT_THEME,
-            )
-        };
+        let view = |new: &str| DiffView::new(texts("", new), "notes.rs", theme::DEFAULT_THEME);
         // (case, second answer, whether the first one stays)
         for (case, again, stays) in [("the same", "one\n", true), ("changed", "two\n", false)] {
             let mut reads: Reads<u8, DiffView, ()> = Reads::default();
@@ -643,7 +569,7 @@ mod tests {
     #[test]
     fn a_link_in_a_file_does_not_open() {
         let line = "// https://host.invalid/page";
-        let mut harness = reader("", line, 500.0);
+        let mut harness = reader(texts("", line), 500.0);
         let at = painted(&harness, "host.invalid")[0].center();
         let press = egui::Event::PointerButton {
             pos: at,
@@ -669,120 +595,56 @@ mod tests {
         }
     }
 
+    /// A file too long to compare whole uses the same viewer. Its rows are not
+    /// numbered as the file is: each stretch says where it starts.
     #[test]
-    fn a_cut_patch_shows_the_notice_and_its_lines() {
-        let line = |text: &str| DiffLine {
-            kind: DiffKind::Added,
-            old: None,
-            new: Some(1),
-            text: text.to_owned(),
+    fn an_excerpt_is_a_diff_with_its_notice_and_no_line_numbers() {
+        const NOTICE: &str = "Only a part of it.";
+        const HEADER: &str = "@@ -70,2 +70,2 @@";
+        let excerpt = |old: &str, new: &str| FileView::Excerpt {
+            old: old.to_owned(),
+            new: new.to_owned(),
+            notice: NOTICE,
         };
-        let diff = FileDiff {
-            notice: Some("Showing the first 50,000 lines.".to_owned()),
-            columns: 11,
-            lines: vec![line("first line"), line("second line")],
-        };
-        let palette = crate::ui::theme::DEFAULT_THEME.palette;
-        let harness =
-            egui_kittest::Harness::builder().build_ui(|ui| patch_view(ui, &diff, &palette));
-        for text in [
-            "Showing the first 50,000 lines.",
-            "first line",
-            "second line",
-        ] {
-            assert!(
-                harness.query_by_label(text).is_some(),
-                "{text:?} is not on screen"
-            );
-        }
-    }
-
-    /// A row is as wide as the gutter and the longest line together, so the
-    /// pane scrolls to the end of a long line instead of cutting it.
-    #[test]
-    fn a_long_line_scrolls_to_its_end() {
-        let text = "W".repeat(300);
-        let diff = FileDiff {
-            notice: None,
-            columns: text.chars().count(),
-            lines: vec![DiffLine {
-                kind: DiffKind::Added,
-                old: None,
-                new: Some(1000),
-                text: text.clone(),
-            }],
-        };
-        let palette = crate::ui::theme::DEFAULT_THEME.palette;
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(Vec2::new(520.0, 400.0))
-            .build_ui(|ui| patch_view(ui, &diff, &palette));
-        let shapes = &harness.output().shapes;
-        let row = shapes.iter().find_map(|clipped| match &clipped.shape {
-            egui::Shape::Rect(rect) if rect.fill == palette.diff_added_fill => Some(rect.rect),
-            _ => None,
-        });
-        let line = shapes.iter().find_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(shape) if shape.galley.text().ends_with(&text) => {
-                Some(shape.galley.rect)
-            }
-            _ => None,
-        });
-        let (Some(row), Some(line)) = (row, line) else {
-            panic!("the line or its row is not painted: {row:?} {line:?}");
-        };
-        assert!(
-            line.width() <= row.width(),
-            "the line is {} wide, its row {}",
-            line.width(),
-            row.width()
+        let changed = excerpt(
+            &format!("{HEADER}\nkept\nlet a = 1;\n"),
+            &format!("{HEADER}\nkept\nlet a = 2;\n"),
         );
-        harness.hover_at(egui::pos2(260.0, 8.0));
-        harness.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            source: egui::MouseWheelSource::Unknown,
-            delta: Vec2::new(-10_000.0, 0.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: egui::Modifiers::default(),
-        });
-        // The scroll is smoothed over a few frames.
-        harness.run_steps(10);
-        // The painted line is the text after its gutter.
-        let end_shows = harness.output().shapes.iter().any(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Text(shape)
-                if shape.galley.text().len() > text.len()
-                    && shape.galley.text().ends_with(&text)
-                    && shape.pos.x + shape.galley.rect.right() <= clipped.clip_rect.right())
-        });
-        assert!(end_shows, "the wheel does not reach the end of the line");
+        // (case, view, lines on screen, sides)
+        for (case, view, lines, sides) in [
+            (
+                "changed",
+                changed,
+                &[HEADER, "kept", "let a = 1;", "let a = 2;"][..],
+                2,
+            ),
+            (
+                "a new file",
+                excerpt("", "let a = 2;\n"),
+                &["let a = 2;"],
+                1,
+            ),
+        ] {
+            let harness = reader(view, 1000.0);
+            harness.get_by_label(NOTICE);
+            for line in lines {
+                assert!(
+                    !painted(&harness, line).is_empty(),
+                    "{case:?}: {line:?} is not painted"
+                );
+            }
+            assert_eq!(shown_sides(&harness), sides, "{case:?}");
+            let numbered = harness.output().shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "1")
+            });
+            assert!(!numbered, "{case:?}: numbered from its first row");
+        }
     }
 
-    /// The gutter is as wide as the largest line number, old or new. A side
-    /// without a number stays blank, so the signs line up.
     #[test]
-    fn the_gutter_fits_the_largest_line_number() {
-        let line = |kind, old, new| DiffLine {
-            kind,
-            old,
-            new,
-            text: "x".to_owned(),
-        };
-        // (case, line, digits)
-        for (case, numbered, digits) in [
-            ("added 99", line(DiffKind::Added, None, Some(99)), 2),
-            ("added 100", line(DiffKind::Added, None, Some(100)), 3),
-            ("removed 100", line(DiffKind::Removed, Some(100), None), 3),
-            ("a hunk", line(DiffKind::Hunk, None, None), 1),
-        ] {
-            let diff = FileDiff {
-                notice: None,
-                columns: 1,
-                lines: vec![numbered, line(DiffKind::Context, Some(1), Some(1))],
-            };
-            assert_eq!(gutter_digits(&diff), digits, "{case}");
-        }
-        let palette = crate::ui::theme::DEFAULT_THEME.palette;
-        let added = line(DiffKind::Added, None, Some(7));
-        let job = line_job(&added, &palette, FontId::monospace(12.0), 3);
-        assert_eq!(job.text, "      7 +x");
+    fn a_change_without_lines_says_why() {
+        let harness = reader(FileView::Notice("Binary file."), 1000.0);
+        harness.get_by_label("Binary file.");
+        assert_eq!(shown_sides(&harness), 0);
     }
 }

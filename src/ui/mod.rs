@@ -40,7 +40,6 @@ mod widgets;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -53,9 +52,9 @@ use cthulhu_git::github::{self as gh, GitHubRepo};
 use cthulhu_git::settings::{HistoryColumns, Settings, SettingsError};
 use eframe::egui;
 
-use avatars::AvatarService;
+pub use avatars::AvatarService;
 use folder_picker::FolderPicker;
-use github_auth::GitHubAuth;
+pub use github_auth::GitHubAuth;
 use task::{Stopped, Task};
 
 /// Newest commits read for the branch graph; the view says when there are more.
@@ -102,7 +101,7 @@ pub struct OpenedRepo {
     pub github: Option<GitHubRepo>,
     /// Commit details read for the history hover.
     pub hover: hover::HoverCache,
-    /// Patches for the changes modal. Kept across opens of the same file.
+    /// The diffs of the changes modal. Kept across opens of the same file.
     pub diffs: changes::DiffCache,
     /// The file list and diff, when View changes is open.
     pub changes: Option<changes::Changes>,
@@ -248,12 +247,6 @@ pub struct CthulhuApp {
     was_home: bool,
 }
 
-/// Downloaded avatars, beside the settings in the per-user cache folder.
-fn avatar_cache_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("io.github", "don-linux", "cthulhu-git")
-        .map(|dirs| dirs.cache_dir().join("avatars"))
-}
-
 /// Seconds since the Unix epoch, or 0 on a clock set before it.
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -264,10 +257,15 @@ fn now_unix() -> u64 {
 impl CthulhuApp {
     /// `settings_path` is `Settings::default_path()` in the app. `None` (no
     /// home folder) runs on the defaults and never saves.
+    ///
+    /// `avatars` and `github` are how the window reaches GitHub, Gravatar and
+    /// the keychain. The settings decide here whether a launch uses them.
     pub fn new(
         ctx: &egui::Context,
         command_line: Option<PathBuf>,
         settings_path: Option<PathBuf>,
+        mut avatars: AvatarService,
+        mut github: GitHubAuth,
     ) -> Self {
         let (settings, settings_unread) =
             loaded_settings(settings_path.as_deref().map(Settings::load_from));
@@ -285,17 +283,7 @@ impl CthulhuApp {
             Some(path) => Some((path, false)),
             None => settings.last_repository.clone().map(|root| (root, true)),
         };
-        // Tests never reach the network.
-        let avatars = if cfg!(test) {
-            AvatarService::disabled()
-        } else {
-            AvatarService::new(avatar_cache_dir(), settings.author_avatars)
-        };
-        let mut github = GitHubAuth::new(
-            Arc::new(gh::UreqTransport::default()),
-            |name| std::env::var_os(name),
-            gh::Keychain::new(gh::SystemKeychain),
-        );
+        avatars.set_enabled(settings.author_avatars);
         // Only a user who saved a token ever reaches the keychain.
         if settings.github_token_in_keyring {
             github.load(ctx);

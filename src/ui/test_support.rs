@@ -10,10 +10,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, CommitFile, CommitHover, FileDiff, GraphCommit, GraphTip, Head, Person,
+    Branch, CommitDetail, CommitFile, CommitHover, FileView, GraphCommit, GraphTip, Head, Person,
     RepoInfo, Upstream, layout_graph,
 };
-use cthulhu_git::github::ApiStatus;
+use cthulhu_git::github::{ApiStatus, HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::Harness;
@@ -40,6 +40,15 @@ pub(super) mod spawn;
 pub(super) const WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
 
 pub(super) const PIXELS_PER_POINT: f32 = 2.0;
+
+/// Refuses every request.
+pub(super) struct Offline;
+
+impl Transport for Offline {
+    fn get_once(&self, _: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::NotAllowed)
+    }
+}
 
 pub(super) fn quota_temp_root() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
@@ -596,10 +605,13 @@ pub(super) fn store_hover(repo: &mut OpenedRepo, hover: CommitHover) {
     repo.hover.insert(hover.oid, read);
 }
 
-/// A finished patch of one file, so the diff draws without `git show`.
-pub(super) fn store_diff(repo: &mut OpenedRepo, oid: &str, path: &str, diff: FileDiff) {
-    let read = State::Ready(Box::new(DiffView::Patch(diff)));
-    repo.diffs.insert((oid.to_owned(), path.to_owned()), read);
+/// A finished read of one file's change, so it draws without running git.
+pub(super) fn read_diff(path: &str, old: &str, new: &str) -> State<DiffView> {
+    let texts = FileView::Texts {
+        old: old.to_owned(),
+        new: new.to_owned(),
+    };
+    State::Ready(Box::new(DiffView::new(texts, path, theme::DEFAULT_THEME)))
 }
 
 /// The detail sidebar asks `git show` for the latest commit. A seeded hover

@@ -30,7 +30,7 @@ use super::hover::{self, Segment};
 use super::settings::{self, AboutInfo, SettingsView};
 use super::terminal::Terminal;
 use super::test_support::{
-    assert_exact, buttons_labeled, describe_actions, opened_graph, show_repo,
+    Offline, assert_exact, buttons_labeled, describe_actions, opened_graph, show_repo,
 };
 use super::theme;
 use super::{Action, OpenedRepo};
@@ -770,7 +770,7 @@ fn a_keychain_that_fails_leaves_the_token_to_be_removed() {
     ];
     for (case, read, status) in cases {
         let keychain = super::github_auth::tests::keychain_that_answers(read, Err(locked()));
-        let mut auth = GitHubAuth::new(std::sync::Arc::new(avatars::Offline), |_| None, keychain);
+        let mut auth = GitHubAuth::new(std::sync::Arc::new(Offline), |_| None, keychain);
         auth.load(&egui::Context::default());
         let (mut harness, github, _actions) = open_settings_with(
             AboutInfo::current("2.43.0"),
@@ -830,7 +830,7 @@ fn the_github_buttons_follow_the_field_the_token_and_the_running_task() {
     );
     let path = bin.path().as_os_str().to_owned();
     let auth = GitHubAuth::new(
-        std::sync::Arc::new(avatars::Offline),
+        std::sync::Arc::new(Offline),
         move |name| match name {
             "PATH" => Some(path.clone()),
             "GH_TOKEN" => Some(FROM_ENV.into()),

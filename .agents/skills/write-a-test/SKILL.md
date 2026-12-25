@@ -48,12 +48,13 @@ where discovery searches.
 
 - **Settings**: each case gets a settings file in a temporary folder of its
   own.
-- **Network**: a fake `Transport`. Under `cfg!(test)` the window uses
-  `AvatarService::disabled()`.
-- **Keychain**: `CthulhuApp::new` builds the system keychain. A test of the
-  whole window never sets `github_token_in_keyring`, never presses Save with
-  readable settings, and never presses Remove. `GitHubAuth` tests pass
-  `memory_keychain()` (`src/ui/github_auth.rs`).
+- **Network**: a fake `Transport`. `Offline` (`src/ui/test_support.rs`)
+  refuses every request.
+- **Keychain**: `memory_keychain()` or `keychain_that_answers()`
+  (`src/ui/github_auth.rs`).
+- **The whole window**: `CthulhuApp::new` takes both from its caller. Pass
+  `AvatarService::disabled()` and `github_auth::tests::offline()`, as
+  `AppSettings::harness` (`src/ui/app_tests.rs`) does.
 - **`gh`**: the import still tries the fixed install paths. Put the fake `gh`
   first in the `PATH` the test injects, so the real one never runs.
 - **Shell**: never type into the login shell of whoever runs the tests. Its

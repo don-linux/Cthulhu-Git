@@ -8,8 +8,8 @@ mod common;
 use std::fs;
 
 use cthulhu_git::git::{
-    Change, ChangeKind, DiffKind, FileView, GitError, Snapshot, StageState, Touched, WorkSide,
-    commit, stage, stage_all, unstage, unstage_all, work_diff, work_status,
+    Change, ChangeKind, FileView, GitError, Snapshot, StageState, Touched, WorkSide, commit, stage,
+    stage_all, unstage, unstage_all, work_diff, work_status,
 };
 
 type Repo = common::TempRepo;
@@ -122,9 +122,9 @@ fn texts(old: &str, new: &str) -> FileView {
 }
 
 #[track_caller]
-fn notice(view: FileView) -> String {
+fn notice(view: FileView) -> &'static str {
     match view {
-        FileView::Patch(patch) if patch.lines.is_empty() => patch.notice.expect("a notice"),
+        FileView::Notice(notice) => notice,
         other => panic!("not a notice: {other:?}"),
     }
 }
@@ -668,20 +668,15 @@ fn a_git_killed_after_the_commit_still_committed() {
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Open the gate");
 }
 
-/// A file with too many lines to compare whole still shows what changed.
 #[test]
-fn a_long_file_shows_its_patch() {
+fn a_long_file_shows_what_changed() {
     let before = "short\n".repeat(50_001);
     let repo = Repo::with_files(&[("long.txt", &before)]);
     repo.write("long.txt", &format!("{before}the change\n"));
-    let FileView::Patch(patch) = repo.diff("long.txt", WorkSide::Unstaged) else {
+    let FileView::Excerpt { old, new, .. } = repo.diff("long.txt", WorkSide::Unstaged) else {
         panic!("compared whole");
     };
-    let last = patch.lines.last().expect("lines");
-    assert_eq!(
-        (last.kind, last.text.as_str()),
-        (DiffKind::Added, "the change")
-    );
+    assert_eq!(new, format!("{old}the change\n"));
 }
 
 /// The error of a file that cannot be read reaches the user.

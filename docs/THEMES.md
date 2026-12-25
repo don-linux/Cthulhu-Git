@@ -55,8 +55,8 @@ that comes with `rustext-syntax`, dark or light as the theme's `dark` says.
 | `graph` | Commit-graph lanes. Index 0 is the principal branch (`#3794FF` in the dark theme); the rest cycle when there are more lanes than colors. The same hues, faded over `background`, fill the branch-name labels, so a label reads the same on a selected row, and a translucent stroke of the same hue joins a label to its commit. Author initials (when there is no avatar) use one of these hues, chosen from the address |
 | `warning` | Detached HEAD, a rejected GitHub token, the rate-limit pause on GitHub Auth, tag chips on a commit, and conflicts in the commit window |
 | `error` | Error banners, and the error line on a Home card, in the sidebar, the commit card, the changes window and GitHub Auth |
-| `diff_added` | Insertions in the commit hover's short stat, the `+` on an added diff line, the changed words of one, the "new" beside a file in the commit window, and the "Connected as …" line on GitHub Auth |
-| `diff_removed` | Deletions in the commit hover's short stat, the `-` on a removed diff line, the changed words of one, and the "deleted" beside a file in the commit window |
+| `diff_added` | Insertions in the commit hover's short stat, the changed words of an added line in a diff, the "new" beside a file in the commit window, and the "Connected as …" line on GitHub Auth |
+| `diff_removed` | Deletions in the commit hover's short stat, the changed words of a removed line in a diff, and the "deleted" beside a file in the commit window |
 | `diff_added_fill` | Background of an added line in a diff |
 | `diff_removed_fill` | Background of a removed line in a diff |
 

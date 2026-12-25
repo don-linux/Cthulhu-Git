@@ -16,8 +16,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cthulhu_git::git::Person;
 use cthulhu_git::github::{
-    ApiStatus, AvatarQuery, AvatarResolver, FetchError, GitHubRepo, HttpError, HttpResponse,
-    MAX_BODY, RepoContext, Token, Transport, UreqTransport, fetch_image, sha256_hex,
+    ApiStatus, AvatarQuery, AvatarResolver, FetchError, GitHubRepo, MAX_BODY, RepoContext, Token,
+    Transport, UreqTransport, fetch_image, sha256_hex,
 };
 use cthulhu_git::settings::write_atomically;
 use eframe::egui::epaint::RectShape;
@@ -116,15 +116,17 @@ struct Shared {
 }
 
 impl AvatarService {
-    /// `cache_dir` is the per-user cache folder; `None` keeps avatars in memory only.
-    pub fn new(cache_dir: Option<PathBuf>, enabled: bool) -> Self {
-        Self::with_transport(Arc::new(UreqTransport::default()), cache_dir, enabled)
+    /// `cache_dir` is the per-user cache folder; `None` keeps avatars in memory
+    /// only. Off until [`Self::set_enabled`]: the settings say whether avatars
+    /// are wanted.
+    pub fn new(cache_dir: Option<PathBuf>) -> Self {
+        Self::with_transport(Arc::new(UreqTransport::default()), cache_dir, false)
     }
 
-    /// Never fetches and draws initials only. For tests: with avatars off, the
-    /// app still builds [`Self::new`] and turns it on with [`Self::set_enabled`].
-    pub fn disabled() -> Self {
-        Self::with_transport(Arc::new(Offline), None, false)
+    /// Off, and once turned on it still refuses every request.
+    #[cfg(test)]
+    pub(crate) fn disabled() -> Self {
+        Self::with_transport(Arc::new(super::test_support::Offline), None, false)
     }
 
     /// [`Self::new`] with the transport given.
@@ -522,15 +524,6 @@ fn fresh(path: &std::path::Path, ttl: Duration) -> bool {
         .is_some_and(|age| age < ttl)
 }
 
-/// Refuses every request.
-pub(crate) struct Offline;
-
-impl Transport for Offline {
-    fn get_once(&self, _: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
-        Err(HttpError::NotAllowed)
-    }
-}
-
 /// Up to two letters: the first of the first and last words of the name, or
 /// the first letter of the address.
 pub fn initials(person: &Person) -> String {
@@ -609,7 +602,10 @@ pub fn paint_avatar(
 
 #[cfg(test)]
 mod tests {
+    use cthulhu_git::github::{HttpError, HttpResponse};
+
     use super::*;
+    use crate::ui::test_support::Offline;
 
     fn person(name: &str, email: &str) -> Person {
         Person::new(name, email)
