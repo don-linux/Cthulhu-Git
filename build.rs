@@ -35,11 +35,12 @@ const WINDOWS_ICON_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 const UI_ICONS_DIR: &str = "assets/icons";
 
 /// Interface icons, by file name without `.svg`. Must match `src/ui/icons.rs`.
-const UI_ICONS: [&str; 16] = [
+const UI_ICONS: [&str; 17] = [
     "panel-left",
     "panel-right",
     "house",
     "git-branch",
+    "git-commit-horizontal",
     "terminal",
     "type",
     "settings",
@@ -187,7 +188,7 @@ BEGIN
       VALUE "FileDescription", "Cthulhu Git"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "cthulhu-git"
-      VALUE "LegalCopyright", "Copyright (C) 2026 Fernando Diaz / don-linux. MIT License."
+      VALUE "LegalCopyright", "Copyright (C) 2026 Fernando Diaz / don-linux. GPL-3.0-or-later."
       VALUE "OriginalFilename", "cthulhu-git.exe"
       VALUE "ProductName", "Cthulhu Git"
       VALUE "ProductVersion", "{version}"

@@ -99,7 +99,7 @@ jobs:
           set -Eeuo pipefail
           name="cthulhu-git-linux"
           mkdir -p "dist/$name/share/applications" "dist/$name/share/icons"
-          cp "target/$TARGET/release/cthulhu-git" README.md LICENSE "dist/$name/"
+          cp "target/$TARGET/release/cthulhu-git" README.md LICENSE assets/syntaxes/SYNTAX-LICENSES.md "dist/$name/"
           cp packaging/linux/cthulhu-git.desktop "dist/$name/share/applications/"
           cp -R target/icons/hicolor "dist/$name/share/icons/"
           mkdir -p "dist/$name/share/doc/cthulhu-git/fonts"
@@ -131,7 +131,7 @@ jobs:
           cp packaging/linux/cthulhu-git.desktop "$appdir/"
           cp packaging/linux/cthulhu-git.desktop "$appdir/usr/share/applications/"
           mkdir -p "$appdir/usr/share/doc/cthulhu-git"
-          cp LICENSE "$appdir/usr/share/doc/cthulhu-git/"
+          cp LICENSE assets/syntaxes/SYNTAX-LICENSES.md "$appdir/usr/share/doc/cthulhu-git/"
           cp -R target/icons/hicolor "$appdir/usr/share/icons/"
           mkdir -p "$appdir/usr/share/doc/cthulhu-git/fonts"
           tar -C assets/fonts --exclude="*.[ot]tf" -cf - . | tar -C "$appdir/usr/share/doc/cthulhu-git/fonts" -xf -
@@ -163,11 +163,13 @@ jobs:
           # The installed copies live outside doc: dpkg path-exclude=/usr/share/doc/*
           # keeps only copyright, and some Ubuntu images set that.
           test -f /usr/share/cthulhu-git/LICENSE
+          test -f /usr/share/cthulhu-git/SYNTAX-LICENSES.md
           test -f /usr/share/cthulhu-git/fonts/FONTS.md
 
           rpm -qpi "$rpm"
           rpm -qpR "$rpm"
           rpm -qpl "$rpm" | grep -qx /usr/share/applications/cthulhu-git.desktop
+          rpm -qpl "$rpm" | grep -qx /usr/share/cthulhu-git/SYNTAX-LICENSES.md
           rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/FONTS.md
           rpm -qpl "$rpm" | grep -qx /usr/share/cthulhu-git/fonts/FONTS.md
 
@@ -190,6 +192,7 @@ jobs:
           test -f squashfs-root/cthulhu-git.desktop
           test -f squashfs-root/.DirIcon
           test -f squashfs-root/usr/share/doc/cthulhu-git/LICENSE
+          test -f squashfs-root/usr/share/doc/cthulhu-git/SYNTAX-LICENSES.md
           test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/FONTS.md
           test -f squashfs-root/usr/share/doc/cthulhu-git/fonts/ubuntu/LICENCE.txt
 
@@ -290,7 +293,7 @@ jobs:
           set -Eeuo pipefail
           name="cthulhu-git-windows-portable"
           mkdir -p "dist/$name"
-          cp "target/$TARGET/release/cthulhu-git.exe" README.md LICENSE "dist/$name/"
+          cp "target/$TARGET/release/cthulhu-git.exe" README.md LICENSE assets/syntaxes/SYNTAX-LICENSES.md "dist/$name/"
           mkdir -p "dist/$name/fonts"
           tar -C assets/fonts --exclude="*.[ot]tf" -cf - . | tar -C "dist/$name/fonts" -xf -
           cp docs/FONTS.md "dist/$name/fonts"
@@ -298,7 +301,7 @@ jobs:
           7z a "$name.zip" "$name"
           # 7z on Windows lists fonts\FONTS.md; the required names use /.
           listing=$(7z l "$name.zip" | tr '\134' '/')
-          for required in cthulhu-git.exe README.md LICENSE fonts/FONTS.md; do
+          for required in cthulhu-git.exe README.md LICENSE SYNTAX-LICENSES.md fonts/FONTS.md; do
             printf '%s\n' "$listing" | grep -F -q "$required" || {
               echo "portable zip is missing $required" >&2
               exit 1
@@ -477,7 +480,7 @@ jobs:
           mkdir -p "$staging"
           cp -R "dist/Cthulhu Git.app" "$staging/"
           ln -sfn /Applications "$staging/Applications"
-          cp README.md LICENSE "$staging/"
+          cp README.md LICENSE assets/syntaxes/SYNTAX-LICENSES.md "$staging/"
           mkdir -p "$staging/fonts"
           tar -C assets/fonts --exclude="*.[ot]tf" -cf - . | tar -C "$staging/fonts" -xf -
           cp docs/FONTS.md "$staging/fonts"

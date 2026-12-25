@@ -67,8 +67,8 @@ Every invocation goes through one helper:
   cannot redirect it to another repository, choose `core.sshCommand`, or run a
   planted `git-remote-*`;
 - stdout or stderr over 8 MiB is an error, never a cut answer. `git --version`
-  is killed after 1 s, reads after 60 s, and fetch, pull or a switch after
-  3 minutes. On Linux and macOS the limit signals the whole process group, and
+  is killed after 1 s, reads after 60 s, staging, fetch, pull or a switch
+  after 3 minutes, and a commit after 10, because its hooks may build or test. On Linux and macOS the limit signals the whole process group, and
   on Windows a Job Object assigned at spawn ends git and every helper still
   in that job, including one whose parent already exited, so a helper git
   spawned does not keep the pipe open. `taskkill` is the fallback when the
@@ -92,9 +92,9 @@ which also removes Windows `\\?\` prefixes and converts `C:/...` paths). Only
 the newline Git itself added is stripped, so a directory whose name ends in
 CR or LF keeps that byte. A bare repository uses `--absolute-git-dir`
 instead. The branch, detached HEAD or unborn branch comes from
-`git symbolic-ref` and `git rev-parse`, not from `git status`: status
-refreshes the index and would run clean and process filters planted in the
-repository.
+`git symbolic-ref` and `git rev-parse`, not from `git status`, which compares
+every file and takes the care described
+[below](#what-is-not-committed-stagers).
 
 One `git for-each-ref` lists the branches with their upstreams. How many
 commits a branch has takes a `git rev-list --count` of its own, so the window
@@ -117,3 +117,40 @@ The hover asks
 and then one `git for-each-ref --points-at=<oid>` for the tags on that
 commit, the first time a commit's card opens or the right sidebar shows it.
 An unborn branch skips the calls.
+
+## Reading one file's change (`diff.rs`)
+
+The viewer compares two whole texts. Both come from one patch with the whole
+file around it (`--unified=1000000`): the context and the removed lines are the
+old text, the context and the added lines the new one. Git still settles line
+endings, links, binary files and submodules, and the client opens no file of
+the repository. A file past the limits (50,000 lines, 8 MiB of patch, 16 KiB in
+one line) is asked for again with three lines of context, and is shown as that
+patch.
+
+## What is not committed (`stage.rs`)
+
+`git status` and `git diff` compare the work tree with the index, and there git
+runs the `clean` and `process` commands of the filters a repository names. A
+read must not, so each of these reads first lists the `filter.*` keys and turns
+every driver off with
+`-c filter.<name>.clean= -c filter.<name>.process= -c filter.<name>.required=false`:
+git runs nothing for an empty value. A driver that `-c` cannot name (git splits
+it at the first `=`) refuses the read. `--ignore-submodules=dirty` keeps git
+from running inside a submodule, with that one's config.
+
+| What | Git |
+| --- | --- |
+| The changes | `status --porcelain -z --untracked-files=all --ignore-submodules=dirty`, with `status.renames` off: one row for each path |
+| What a commit takes of a file | `diff --cached` |
+| What it leaves out | `diff`, with `diff.autoRefreshIndex` off, which would write the index. `diff --ours` for a conflict, and `diff --no-index /dev/null ./<path>` for a file git does not track |
+| Stage a file | `add -- <path>`, or `rm --cached -f -q -- <path>` when it is gone: `add` would also take a folder that has its name now |
+| Stage every file | `add --all` |
+| Unstage | `reset -q -- <path>`, or `-- .` for all. Never without a path: that would end a merge under way |
+| Remember what is staged | `write-tree`, with the commit `HEAD` is on |
+| Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` for the files that had it. Nothing, when `HEAD` has moved |
+| Commit | `commit --cleanup=whitespace --message=<message>`, which keeps a line that starts with `#` |
+
+Every path is a `:(literal)` pathspec. The commands that write run the
+repository's filters and hooks, as in a terminal, and an error names only the
+subcommand, never the message or the paths.

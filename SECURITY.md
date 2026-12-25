@@ -20,11 +20,11 @@ one from the [releases page](https://github.com/don-linux/Cthulhu-Git/releases).
 ## What the client promises
 
 - **A repository is untrusted.** Opening it and reading its history, a
-  commit or a patch runs none of its hooks, filters, textconv or diff
+  commit, a patch or its uncommitted changes runs none of its hooks, filters, textconv or diff
   drivers, fsmonitor or ssh command, and does not connect to download a
-  missing object unless you start the app with `GIT_NO_LAZY_FETCH=0`. Fetch,
-  pull and a branch switch refuse a repository without a `.git`, such as a
-  bare one a clone carries with hooks of its own.
+  missing object unless you start the app with `GIT_NO_LAZY_FETCH=0`.
+  Staging, committing, fetch, pull and a branch switch refuse a repository
+  without a `.git`, such as a bare one a clone carries with hooks of its own.
 - **The GitHub token goes only to `api.github.com`**, over HTTPS, on a
   request that started there and never left it. It is never written to a
   log, an error message or `settings.json`: it is kept in the system
@@ -41,8 +41,8 @@ sent over the network, and to whom: [`docs/NETWORK.md`](docs/NETWORK.md).
 
 ## Out of scope
 
-Fetch, pull and a branch switch run what the repository's config names (its
-ssh command, credential helper, hooks, filters and `gpg.program`), as `git`
+Staging, committing, fetch, pull and a branch switch run what the
+repository's config names (its ssh command, credential helper, hooks, filters and `gpg.program`), as `git`
 does in a terminal: open a folder you did not create only if you would run
 `git` in it. That and the other known limits are in
 [`docs/LIMITS.md`](docs/LIMITS.md).

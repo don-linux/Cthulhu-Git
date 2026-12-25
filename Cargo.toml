@@ -3,8 +3,8 @@ name = "cthulhu-git"
 version = "0.0.10"
 edition = "2024"
 rust-version = "1.101"
-description = "Desktop Git client: opens a repository, shows its history and branches, fetches, pulls, switches branches, and has a terminal."
-license = "MIT"
+description = "Desktop Git client: opens a repository, shows its history and branches, commits, fetches, pulls, switches branches, and has a terminal."
+license = "GPL-3.0-or-later"
 repository = "https://github.com/don-linux/Cthulhu-Git"
 publish = false
 
@@ -18,9 +18,10 @@ trim-paths = "object"
 alacritty_terminal = "0.26.0"
 directories = "6.0.0"
 dunce = "1.0.5"
-# persistence is not a default feature in eframe 0.38. It remembers the
+# persistence is not a default feature in eframe 0.37. It remembers the
 # window position, restored size, and whether it was maximized.
-eframe = { version = "0.38.1", features = ["persistence"] }
+# 0.37 on purpose: docs/UI.md, "Why egui stays at 0.37".
+eframe = { version = "0.37.0", features = ["persistence"] }
 # Author avatars. Already in the tree through eframe; only these decoders.
 # No GIF: its decoder allocates up to 50 MB before image's limits apply.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
@@ -28,6 +29,13 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 keyring = "4.2.0"
 pollster = "1.0.3"
 rfd = "0.18.0"
+# The diff viewer. GPL-3.0-or-later, and so is the whole app because of it.
+# Without the tree-sitter grammars: the bundled TextMate ones cover more
+# languages and need no C compiler for each.
+rustext-core = "0.4.4"
+rustext-diff = "0.4.4"
+rustext-egui = "0.4.4"
+rustext-syntax = { version = "0.4.4", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2"
 serde_json = "1.0.157"
@@ -43,7 +51,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 win32job = "2.1.0"
 
 [dev-dependencies]
-egui_kittest = { version = "0.38.1", features = ["eframe"] }
+egui_kittest = { version = "0.37.0", features = ["eframe"] }
 proptest = "1.12.0"
 tempfile = "3.27.0"
 
@@ -75,12 +83,15 @@ assets = [
     ["target/release/cthulhu-git", "usr/bin/", "755"],
     ["packaging/linux/cthulhu-git.desktop", "usr/share/applications/", "644"],
     ["README.md", "usr/share/doc/cthulhu-git/", "644"],
-    # cargo-deb's generated copyright file names MIT without the license text.
+    # cargo-deb's generated copyright file names the license without its text.
     ["LICENSE", "usr/share/doc/cthulhu-git/", "644"],
     # dpkg path-exclude=/usr/share/doc/* is set on some Ubuntu images, and
-    # keeps only copyright. The MIT text and the font notices have to remain
-    # after that install, so they are also placed outside doc.
+    # keeps only copyright. The license text and the notices of the fonts and
+    # of the syntax definitions have to remain after that install, so they are
+    # also placed outside doc.
     ["LICENSE", "usr/share/cthulhu-git/", "644"],
+    ["assets/syntaxes/SYNTAX-LICENSES.md", "usr/share/doc/cthulhu-git/", "644"],
+    ["assets/syntaxes/SYNTAX-LICENSES.md", "usr/share/cthulhu-git/", "644"],
     ["target/icons/hicolor/16x16/apps/cthulhu-git.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
     ["target/icons/hicolor/22x22/apps/cthulhu-git.png", "usr/share/icons/hicolor/22x22/apps/", "644"],
     ["target/icons/hicolor/24x24/apps/cthulhu-git.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
@@ -125,6 +136,8 @@ assets = [
     { source = "README.md", dest = "/usr/share/doc/cthulhu-git/README.md", mode = "644", doc = true },
     { source = "LICENSE", dest = "/usr/share/licenses/cthulhu-git/LICENSE", mode = "644" },
     { source = "LICENSE", dest = "/usr/share/cthulhu-git/LICENSE", mode = "644" },
+    { source = "assets/syntaxes/SYNTAX-LICENSES.md", dest = "/usr/share/licenses/cthulhu-git/SYNTAX-LICENSES.md", mode = "644" },
+    { source = "assets/syntaxes/SYNTAX-LICENSES.md", dest = "/usr/share/cthulhu-git/SYNTAX-LICENSES.md", mode = "644" },
     { source = "target/icons/hicolor/16x16/apps/cthulhu-git.png", dest = "/usr/share/icons/hicolor/16x16/apps/cthulhu-git.png", mode = "644" },
     { source = "target/icons/hicolor/22x22/apps/cthulhu-git.png", dest = "/usr/share/icons/hicolor/22x22/apps/cthulhu-git.png", mode = "644" },
     { source = "target/icons/hicolor/24x24/apps/cthulhu-git.png", dest = "/usr/share/icons/hicolor/24x24/apps/cthulhu-git.png", mode = "644" },

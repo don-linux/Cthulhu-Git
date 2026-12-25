@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align2, Button, Color32, Context, CursorIcon, Frame, Id, Margin, Order, Response,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    self, Align2, Button, Color32, Context, CursorIcon, Frame, Id, Margin, Modal, ModalResponse,
+    Order, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 
 use super::icons::{self, Icon};
@@ -185,6 +185,42 @@ pub fn selectable_row(
         )
     });
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Behind a modal, over the rest of the window.
+const MODAL_BACKDROP_ALPHA: u8 = 160;
+
+/// A modal nearly as large as the window, for a list of files and what
+/// changed in one.
+pub fn file_modal(
+    ctx: &Context,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    palette: &Palette,
+    add: impl FnOnce(&mut Ui),
+) -> ModalResponse<()> {
+    // egui moves a modal that is larger than the window but never shrinks it,
+    // so the floors stay below the app's 520×400 minimum window.
+    let available = ctx.content_rect();
+    let size = Vec2::new(
+        (available.width() - 80.0).clamp(280.0, 1200.0),
+        (available.height() - 80.0).clamp(200.0, 800.0),
+    );
+    Modal::new(Id::unique(id))
+        .frame(Frame::NONE)
+        .backdrop_color(Color32::from_black_alpha(MODAL_BACKDROP_ALPHA))
+        .show(ctx, |ui| {
+            Frame::popup(ui.style())
+                .fill(palette.surface)
+                .stroke(Stroke::new(1.0, palette.border))
+                .corner_radius(CORNER_RADIUS)
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_min_size(size);
+                    ui.set_max_size(size);
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    add(ui);
+                });
+        })
 }
 
 /// The chrome of the bars along the repository and the settings page.

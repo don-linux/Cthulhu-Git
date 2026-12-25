@@ -3,8 +3,9 @@
 What the client does not do yet, and where it stops on purpose. Update this
 file when a limit changes.
 
-- No commit, push or stage. Fetch, fast-forward pull, and switching the
-  current local branch are the writes. Switching uses `git switch --no-guess`
+- No push, no amend, and a file is staged whole, never some of its lines. A
+  commit message is one line. Staging, committing, fetch, fast-forward pull,
+  and switching the current local branch are the writes. Switching uses `git switch --no-guess`
   on Git 2.23 and newer, so HEAD stays attached to that branch and a remote of
   the same name is not turned into a new local branch. Git 2.15 through 2.22
   use `git checkout` after the local ref is confirmed, and a branch name that
@@ -13,17 +14,37 @@ file when a limit changes.
   file that would be overwritten, or a branch checked out in another worktree,
   leaves the repository unchanged. The switch updates the work tree, so smudge
   filters and the `post-checkout` hook run.
-- Fetch and pull, like the switch, run what the repository's config names (its
-  ssh command, credential helper, hooks, filters and `gpg.program`), as they
-  do in a terminal: open a folder you did not create only if you would run
-  `git` in it. Fetch, pull and the switch refuse a repository without a
-  `.git`, such as a bare one, because a clone can carry one with its own
-  hooks.
+- Every write runs what the repository's config names (its ssh command,
+  credential helper, hooks, filters and `gpg.program`), as it does in a
+  terminal: open a folder you did not create only if you would run `git` in
+  it. A repository without a `.git`, such as a bare one, refuses all of them,
+  because a clone can carry one with its own hooks.
+- Conflicts are resolved in a terminal. While a file has one, no box can be
+  checked and nothing can be committed from the window.
+- Nothing watches the files. What changed is read when a repository opens,
+  after each command, when the commit window opens, and when the app gets the
+  focus back.
+- What changed is read with the repository's `clean` and `process` filters
+  off, so a file behind one, such as a Git LFS file, can show as modified when
+  only its date is new, and its diff compares what the filter would have
+  changed. Staging it runs the filter. When a filter cannot be turned off,
+  because its name has a `=` or is not valid Unicode, the changes are not read
+  and the Commit button says why.
+- The commit window lists the first 5,000 files that changed; the box above
+  the list takes all of them. A file whose name is not valid Unicode has no
+  box of its own.
+- Leaving the commit window puts back what was staged before it opened. Closing
+  the app does the same and waits up to 5 seconds for it; if the app is killed,
+  what was checked stays staged.
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column. The graph follows at most 300 branch
-  tips (checked branches on one commit count once) and says so, a diff
-  shows its first 50,000 lines (a patch over 8 MiB shows an error instead),
-  and a commit message or one line of a diff is cut at 16 KiB.
+  tips (checked branches on one commit count once) and says so, and a commit
+  message is cut at 16 KiB.
+- A file is compared whole up to 50,000 lines, 8 MiB of patch and 16 KiB in one
+  line. Past that, the diff has one column, no syntax colors and three lines
+  around each change, shows its first 50,000 lines, cuts each at 16 KiB, and
+  shows an error when even that is over 8 MiB. Coloring one side of a file
+  stops after half a second, and the lines after that stay plain.
 - A co-author is not looked up on the GitHub API by a commit of their own
   (the API names commit authors only). They still get a picture from a
   no-reply address, the Cursor Agent account, Gravatar, or an address the
@@ -32,8 +53,9 @@ file when a limit changes.
   that is remembered for a day.
 - A merge commit's hover and **View changes** show what landed against its
   first parent, not a combined diff.
-- Partial clones are not fully covered. The hover card and **View changes** of
-  a blobless clone show Git's error for a file that was never downloaded. A
+- Partial clones are not fully covered. The hover card, **View changes** and the
+  commit window of a blobless clone show Git's error for a file that was never
+  downloaded. A
   read never connects to get it, because that would run the repository's
   `core.sshCommand`. Starting the app with `GIT_NO_LAZY_FETCH=0` allows those
   downloads.
@@ -43,7 +65,8 @@ file when a limit changes.
   program: egui does not offer the system's primary selection.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
-  after 1 second). Fetch, pull and a switch are killed after 3 minutes. The
+  after 1 second). Fetch, pull, a switch and staging are killed after 3
+  minutes, and a commit after 10, because its hooks may build or test. The
   window stays responsive, but that command still fails.
 - A deleted repository stays in the recent list until the × on its card takes
   it off: a disk that is not mounted is not a deleted repository. Opening it

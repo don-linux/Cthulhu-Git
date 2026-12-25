@@ -28,7 +28,8 @@ To change the icon, edit `assets/icon.svg` and rebuild.
 
 ## Interface icons
 
-The interface icons (`panel-left`, `house`, `folder`, `git-branch`, `github`,
+The interface icons (`panel-left`, `house`, `folder`, `git-branch`,
+`git-commit-horizontal`, `github`,
 `info`, `key-round`, …) are unmodified [Lucide](https://lucide.dev) SVGs in
 [`assets/icons/`](../assets/icons), under the license in
 [`assets/icons/LICENSE`](../assets/icons/LICENSE). `build.rs` renders them

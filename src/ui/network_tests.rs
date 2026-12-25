@@ -113,17 +113,17 @@ fn banded(width: u32, height: u32, format: ImageFormat, vertical: bool) -> Vec<u
 
 fn assert_square(bytes: &[u8], side: usize, what: &str) {
     let image = avatars::decode(bytes).unwrap_or_else(|| panic!("{what} was refused"));
-    assert_eq!(image.resolution(), [side, side], "{what}");
+    assert_eq!(image.size, [side, side], "{what}");
     assert!(side <= 96, "{what}");
 }
 
 fn rgba_at(image: &ColorImage, x: usize, y: usize) -> [u8; 4] {
-    image[(x, y)].to_array()
+    image.pixels[y * image.size[0] + x].to_array()
 }
 
 /// Center-crop keeps the middle band. A stretch would paint the ends red and blue.
 fn assert_middle_band(image: &ColorImage, vertical: bool, what: &str) {
-    let (width, height) = (image.width(), image.height());
+    let (width, height) = (image.size[0], image.size[1]);
     let samples = if vertical {
         [
             (width / 2, height / 4),

@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cthulhu_git::git::{
-    Branch, CommitFile, CommitStats, DiffKind, Divergence, GitError, Head, HistoryGraph, Person,
-    Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover, count_commits,
-    fetch, file_diff, glance, head_commit_oid, inspect, latest_commit, pull_ff_only, remotes,
-    switch_branch,
+    Branch, CommitFile, CommitStats, DiffKind, Divergence, FileView, GitError, Head, HistoryGraph,
+    Person, Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover,
+    count_commits, fetch, file_diff, glance, head_commit_oid, inspect, latest_commit, pull_ff_only,
+    remotes, switch_branch,
 };
 
 type Fixture = common::TempRepo;
@@ -103,6 +103,14 @@ impl Fixture {
     fn history(&self, limit: usize) -> HistoryGraph {
         let info = self.inspect();
         common::opened_history(&self.git, &info.root, &info.head, limit).expect("history")
+    }
+}
+
+/// Both sides of a change, whole.
+fn texts(old: &str, new: &str) -> FileView {
+    FileView::Texts {
+        old: old.to_owned(),
+        new: new.to_owned(),
     }
 }
 
@@ -600,12 +608,7 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
         }]
     );
     let diff = file_diff(&fixture.git, &info.root, &root, "README.md", None).expect("patch");
-    assert!(
-        diff.lines
-            .iter()
-            .any(|line| line.kind == DiffKind::Added && line.text.contains("Ph'nglui")),
-        "{diff:?}"
-    );
+    assert_eq!(diff, texts("", "Ph'nglui mglw'nafh\n"));
 
     fixture.git(&["checkout", "-b", "topic"]);
     fixture.write("topic.txt", "from the topic\n");
@@ -629,10 +632,7 @@ fn commit_hover_reads_a_root_commit_a_merge_and_an_annotated_tag() {
         );
         assert_eq!(merged.tags, [] as [std::string::String; 0], "{shown:?}");
         let diff = file_diff(&fixture.git, &info.root, &merge, "topic.txt", None).expect("patch");
-        assert!(
-            diff.lines.iter().any(|line| line.kind == DiffKind::Added),
-            "{shown:?}: {diff:?}"
-        );
+        assert_eq!(diff, texts("", "from the topic\n"), "{shown:?}");
     }
 }
 
@@ -1063,6 +1063,11 @@ fn a_file_patch_holds_only_that_files_lines() {
         "the hover lists a rename whatever diff.renames says"
     );
 
+    let (last_changed, middle_changed) = (
+        forty.replace("\n40\n", "\nforty\n"),
+        forty.replace("\n20\n", "\ntwenty\n"),
+    );
+    // (case, diff.renames, commit, path, previous, old text, new text)
     let cases = [
         (
             "the new path alone is a brand new file",
@@ -1070,8 +1075,8 @@ fn a_file_patch_holds_only_that_files_lines() {
             &renamed,
             "new.txt",
             None,
-            (DiffKind::Added, "three"),
-            (DiffKind::Removed, "two"),
+            "",
+            "one\nthree\n",
         ),
         (
             "a rename includes the old path",
@@ -1079,8 +1084,8 @@ fn a_file_patch_holds_only_that_files_lines() {
             &renamed,
             "new.txt",
             Some("old.txt"),
-            (DiffKind::Removed, "two"),
-            (DiffKind::Added, "two"),
+            "one\ntwo\n",
+            "one\nthree\n",
         ),
         (
             "a file a folder replaced",
@@ -1088,8 +1093,8 @@ fn a_file_patch_holds_only_that_files_lines() {
             &foldered,
             "fx",
             None,
-            (DiffKind::Removed, "a"),
-            (DiffKind::Added, "y1"),
+            "a\nb\n",
+            "",
         ),
         (
             "a file in the folder that replaced a file",
@@ -1097,8 +1102,8 @@ fn a_file_patch_holds_only_that_files_lines() {
             &foldered,
             "fx/y",
             None,
-            (DiffKind::Added, "y1"),
-            (DiffKind::Removed, "a"),
+            "",
+            "y1\ny2\n",
         ),
         (
             "a copy, with the previous path the hover listed",
@@ -1106,8 +1111,8 @@ fn a_file_patch_holds_only_that_files_lines() {
             &copied,
             "clone",
             clone_previous.as_deref(),
-            (DiffKind::Added, "40"),
-            (DiffKind::Added, "extra"),
+            "",
+            &forty,
         ),
         (
             "a file renamed into a folder of its own name",
@@ -1115,8 +1120,8 @@ fn a_file_patch_holds_only_that_files_lines() {
             &moved_in,
             "mv/mv",
             Some("mv"),
-            (DiffKind::Added, "forty"),
-            (DiffKind::Removed, "1"),
+            &forty,
+            &last_changed,
         ),
         (
             "a rename the hover listed, with renames off in the config",
@@ -1124,20 +1129,54 @@ fn a_file_patch_holds_only_that_files_lines() {
             &renamed_big,
             "moved",
             moved_previous.as_deref(),
-            (DiffKind::Added, "twenty"),
-            (DiffKind::Removed, "1"),
+            &forty,
+            &middle_changed,
         ),
     ];
-    for (case, renames, oid, path, previous, shown, hidden) in cases {
+    for (case, renames, oid, path, previous, old, new) in cases {
         repo.git(&["config", "diff.renames", renames]);
-        let diff = file_diff(&repo.git, &info.root, oid, path, previous).expect(case);
-        let has = |(kind, text): (DiffKind, &str)| {
-            diff.lines
-                .iter()
-                .any(|line| line.kind == kind && line.text == text)
+        let view = file_diff(&repo.git, &info.root, oid, path, previous).expect(case);
+        assert_eq!(view, texts(old, new), "{case:?}");
+    }
+}
+
+/// A file too long to compare whole still shows its change, with a few lines
+/// around it.
+#[test]
+fn a_file_too_long_to_compare_whole_comes_as_a_patch() {
+    let repo = Fixture::init();
+    // (case, file before the change; the change adds a last line)
+    let cases = [
+        ("too many lines", "short\n".repeat(50_001)),
+        (
+            "too many bytes",
+            format!("{}\n", "x".repeat(99)).repeat(90_000),
+        ),
+        (
+            "a line too long to lay out",
+            format!("{}\n", "y".repeat(20_000)),
+        ),
+    ];
+    for (case, before) in cases {
+        repo.write("long.txt", &before);
+        repo.git(&["add", "long.txt"]);
+        repo.commit("before");
+        repo.write("long.txt", &format!("{before}the change\n"));
+        repo.git(&["add", "long.txt"]);
+        repo.commit("after");
+        let oid = repo.git(&["rev-parse", "HEAD"]);
+        let view = file_diff(&repo.git, &repo.root, &oid, "long.txt", None).expect(case);
+        let FileView::Patch(patch) = view else {
+            panic!("{case:?}: compared whole");
         };
-        assert!(has(shown), "{case:?}: {shown:?} is missing from {diff:?}");
-        assert!(!has(hidden), "{case:?}: {hidden:?} is in {diff:?}");
+        assert_eq!(patch.notice, None, "{case:?}");
+        let last = patch.lines.last().expect(case);
+        assert_eq!(
+            (last.kind, last.text.as_str()),
+            (DiffKind::Added, "the change"),
+            "{case:?}"
+        );
+        assert!(patch.lines.len() < 10, "{case:?}: {}", patch.lines.len());
     }
 }
 
@@ -1183,8 +1222,11 @@ fn a_submodule_change_is_named() {
                 hover.files
             );
             let diff = file_diff(&repo.git, &info.root, oid, "module", None).expect(case);
+            let FileView::Patch(patch) = diff else {
+                panic!("{case:?} with diff.submodule={format}: {diff:?}");
+            };
             assert_eq!(
-                diff.notice.as_deref(),
+                patch.notice.as_deref(),
                 Some("Submodule update."),
                 "{case:?} with diff.submodule={format}"
             );

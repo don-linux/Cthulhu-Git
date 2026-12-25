@@ -26,6 +26,7 @@ pub enum Icon {
     PanelRight,
     House,
     GitBranch,
+    GitCommit,
     Terminal,
     Type,
     Settings,
@@ -48,6 +49,7 @@ impl Icon {
             Self::PanelRight => "panel-right",
             Self::House => "house",
             Self::GitBranch => "git-branch",
+            Self::GitCommit => "git-commit-horizontal",
             Self::Terminal => "terminal",
             Self::Type => "type",
             Self::Settings => "settings",
@@ -69,6 +71,12 @@ impl Icon {
             Self::PanelRight => include_bytes!(concat!(env!("OUT_DIR"), "/icons/panel-right.rgba")),
             Self::House => include_bytes!(concat!(env!("OUT_DIR"), "/icons/house.rgba")),
             Self::GitBranch => include_bytes!(concat!(env!("OUT_DIR"), "/icons/git-branch.rgba")),
+            Self::GitCommit => {
+                include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/icons/git-commit-horizontal.rgba"
+                ))
+            }
             Self::Terminal => include_bytes!(concat!(env!("OUT_DIR"), "/icons/terminal.rgba")),
             Self::Type => include_bytes!(concat!(env!("OUT_DIR"), "/icons/type.rgba")),
             Self::Settings => include_bytes!(concat!(env!("OUT_DIR"), "/icons/settings.rgba")),

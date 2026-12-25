@@ -1,12 +1,13 @@
 //! Access to repositories through the system `git` executable.
 //!
 //! Reads do not write. Fetch updates the remote-tracking ref of the current
-//! branch, pull fast-forwards that branch, and switch checks out another local
-//! branch. No libgit2 or gitoxide: the app uses whatever git the user already
+//! branch, pull fast-forwards that branch, switch checks out another local
+//! branch, and `stage` prepares and records a commit. No libgit2 or gitoxide: the app uses whatever git the user already
 //! has, so behavior (config, credentials, hooks) matches their terminal.
 //! How git is found, run and read: `docs/GIT.md`.
 
 mod branches;
+mod diff;
 mod discover;
 mod exec;
 mod glance;
@@ -15,6 +16,7 @@ mod log;
 mod reap;
 mod remotes;
 mod repo;
+mod stage;
 mod sync;
 
 #[cfg(test)]
@@ -26,6 +28,7 @@ mod proptest_tests;
 pub(crate) mod test_executable;
 
 pub use branches::{Branch, Upstream, branches, count_commits};
+pub use diff::{DiffKind, DiffLine, FileDiff, FileView};
 pub(crate) use discover::is_executable;
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
 pub(crate) use exec::has_exited;
@@ -36,12 +39,16 @@ pub use graph::{
     LANE_COLORS, MAX_TIPS, branch_graph, graph_tips, head_commit_oid, layout_graph,
 };
 pub use log::{
-    CommitDetail, CommitFile, CommitHover, CommitStats, DiffKind, DiffLine, FileDiff, Person,
-    SHORT_OID_LEN, commit_hover, email_key, file_diff, latest_commit, parse_co_authors, short_oid,
+    CommitDetail, CommitFile, CommitHover, CommitStats, Person, SHORT_OID_LEN, commit_hover,
+    email_key, file_diff, latest_commit, parse_co_authors, short_oid,
 };
 #[cfg(target_os = "linux")]
 pub use reap::proc_pids;
 pub use reap::reap_process_tree;
 pub use remotes::{Remote, remotes};
 pub use repo::{Head, RepoInfo, inspect, inspect_root, still_holds_a_repository};
+pub use stage::{
+    Change, ChangeKind, Snapshot, StageState, Touched, WorkSide, commit, stage, stage_all, unstage,
+    unstage_all, work_diff, work_status,
+};
 pub use sync::{fetch, pull_ff_only, switch_branch};

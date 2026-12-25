@@ -21,6 +21,7 @@ use egui_kittest::kittest::{self, NodeT, Queryable};
 use tempfile::TempDir;
 
 use super::avatars::AvatarService;
+use super::diff_view::DiffView;
 use super::hover::{HoverCache, State};
 use super::repo_view;
 use super::settings::{self, AboutInfo, SettingsView};
@@ -191,6 +192,7 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
         hover: HoverCache::default(),
         diffs: super::changes::DiffCache::default(),
         changes: None,
+        work: super::commit::WorkTree::default(),
     }
 }
 
@@ -272,7 +274,7 @@ fn about_info() -> AboutInfo {
         version: "0.0.0-test".to_owned(),
         version_date: "2026-01-01".to_owned(),
         commit: "test".to_owned(),
-        license: "MIT".to_owned(),
+        license: "GPL-3.0-or-later".to_owned(),
         description: "Settings test harness".to_owned(),
         repository: "https://example.invalid/cthulhu-git".to_owned(),
         git_version: "git version 2.43.0".to_owned(),
@@ -423,7 +425,7 @@ pub(super) fn in_menu(node: &egui_kittest::Node<'_>) -> bool {
 /// The popup label for `button_id`, not a label painted inside that button
 /// and not the first new label anywhere in the window.
 ///
-/// egui 0.38 parents the popup under the button in the accesskit tree, so
+/// egui parents the popup under the button in the accesskit tree, so
 /// ancestry alone cannot tell the tip from the button's own name. A label
 /// whose center sits inside the button is the control; one outside is the tip.
 fn tooltip_for_button<State>(
@@ -477,6 +479,7 @@ pub(super) fn describe_action(action: &Action) -> String {
         Action::Fetch(branch) => format!("Fetch({branch})"),
         Action::Pull => "Pull".to_owned(),
         Action::Checkout(name) => format!("Checkout({name})"),
+        Action::Commit(message) => format!("Commit({message})"),
         Action::Reload => "Reload".to_owned(),
         Action::SetHistoryColumns(columns) => format!("SetHistoryColumns({columns:?})"),
         Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
@@ -556,6 +559,29 @@ pub(super) fn click_labeled<State>(harness: &Harness<'_, State>, label: &str) {
     buttons[0].click();
 }
 
+/// Where text that contains `needle` was painted, labeled or not. The lines
+/// of a file have no label of their own: the viewer is one text field.
+pub(super) fn painted<State>(harness: &Harness<'_, State>, needle: &str) -> Vec<egui::Rect> {
+    fn collect(shape: &egui::Shape, needle: &str, found: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, needle, found);
+                }
+            }
+            egui::Shape::Text(text) if text.galley.text().contains(needle) => {
+                found.push(text.visual_bounding_rect());
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &harness.output().shapes {
+        collect(&clipped.shape, needle, &mut found);
+    }
+    found
+}
+
 pub(super) fn label_rect<State>(harness: &Harness<'_, State>, exact: &str) -> egui::Rect {
     harness
         .query_all_by_role(Role::Label)
@@ -572,7 +598,7 @@ pub(super) fn store_hover(repo: &mut OpenedRepo, hover: CommitHover) {
 
 /// A finished patch of one file, so the diff draws without `git show`.
 pub(super) fn store_diff(repo: &mut OpenedRepo, oid: &str, path: &str, diff: FileDiff) {
-    let read = State::Ready(Box::new(diff));
+    let read = State::Ready(Box::new(DiffView::Patch(diff)));
     repo.diffs.insert((oid.to_owned(), path.to_owned()), read);
 }
 

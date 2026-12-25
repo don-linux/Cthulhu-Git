@@ -1139,15 +1139,15 @@ fn a_commit_with_an_unusable_date_still_opens() {
 fn only_a_name_git_lists_lossy_is_said_to_be_not_utf8() {
     use std::os::unix::ffi::OsStrExt;
 
-    use cthulhu_git::git::file_diff;
+    use cthulhu_git::git::{FileView, file_diff};
 
     const NOT_UTF8: &str =
         "File name is not valid UTF-8. Open the repository in a terminal to see its changes.";
-    // (case, name on disk, notice, lines). The Latin-1 name is listed as
+    // (case, name on disk, notice). The Latin-1 name is listed as
     // `caf\u{FFFD}.txt`, which no file on disk holds.
-    let cases: [(&str, &[u8], Option<&str>, usize); 2] = [
-        ("latin-1", b"caf\xe9.txt", Some(NOT_UTF8), 0),
-        ("a real U+FFFD", "fffd-\u{FFFD}.txt".as_bytes(), None, 2),
+    let cases: [(&str, &[u8], Option<&str>); 2] = [
+        ("latin-1", b"caf\xe9.txt", Some(NOT_UTF8)),
+        ("a real U+FFFD", "fffd-\u{FFFD}.txt".as_bytes(), None),
     ];
     let repo = Repo::init_named("names");
     for (_, name, ..) in cases {
@@ -1156,10 +1156,14 @@ fn only_a_name_git_lists_lossy_is_said_to_be_not_utf8() {
     repo.git(&["add", "-A"]);
     repo.commit("names");
     let oid = repo.git(&["rev-parse", "HEAD"]);
-    for case @ (_, name, notice, lines) in cases {
+    for case @ (_, name, notice) in cases {
         let listed = String::from_utf8_lossy(name);
         let diff = file_diff(&repo.git, &repo.root, &oid, &listed, None).expect("diff");
-        assert_eq!(diff.notice.as_deref(), notice, "{case:?}");
-        assert_eq!(diff.lines.len(), lines, "{case:?}");
+        match diff {
+            FileView::Patch(patch) => assert_eq!(patch.notice.as_deref(), notice, "{case:?}"),
+            FileView::Texts { new, .. } => {
+                assert_eq!((notice, new.as_str()), (None, "hola\n"), "{case:?}");
+            }
+        }
     }
 }

@@ -3,8 +3,8 @@
 //! middle ([`super::history`]), the chosen commit on the right (the latest,
 //! until a hash or message is clicked) with the terminal beneath it, and a
 //! bottom bar with Home, a folder shortcut and Settings, the current branch
-//! (a menu that checks out another local branch), fetch and pull, and the
-//! terminal toggle at the right end.
+//! (a menu that checks out another local branch), fetch, pull and, when
+//! something changed, commit, and the terminal toggle at the right end.
 
 use cthulhu_git::git::{
     CommitDetail, CommitFile, CommitStats, Divergence, GraphBranch, Head, Person, Upstream,
@@ -18,6 +18,7 @@ use eframe::egui::{
 
 use super::avatars::{self, AvatarService};
 use super::changes;
+use super::commit;
 use super::history;
 use super::home;
 use super::hover::{self, CachedCommit};
@@ -89,11 +90,13 @@ pub fn show(
                 ui.separator();
                 let (branch_label, branch_color) = branch_text(&repo.info.head, &palette);
                 let offer = sync_offer(&repo.info.head, &repo.branches);
-                // Why the branch menu, fetch and pull all wait.
+                // Why the branch menu, fetch, pull and commit all wait.
                 let blocked = match syncing {
                     Some(SyncKind::Fetch) => Some("Fetching…"),
                     Some(SyncKind::Pull) => Some("Pulling…"),
                     Some(SyncKind::Checkout) => Some("Switching…"),
+                    Some(SyncKind::Commit) => Some("Committing…"),
+                    Some(SyncKind::Restore) => Some("Putting back the staged files…"),
                     // The folder being opened replaces this repository when
                     // it lands, and a command started now would run on.
                     None => state.busy.then_some(FOLDER_BUSY),
@@ -113,9 +116,16 @@ pub fn show(
                         let toggle =
                             icons::icon_button(ui, Icon::Terminal, terminal_tint, terminal_hover);
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let reserve = icons::icon_text_button_width(ui, "Fetch")
-                                + icons::icon_text_button_width(ui, "Pull")
-                                + ui.spacing().item_spacing.x;
+                            let commit = commit_offer(&repo.work);
+                            let buttons = ["Fetch", "Pull"]
+                                .into_iter()
+                                .chain(commit.is_some().then_some("Commit"));
+                            let gap = ui.spacing().item_spacing.x;
+                            // One gap follows the name's own.
+                            let reserve = buttons
+                                .map(|name| icons::icon_text_button_width(ui, name) + gap)
+                                .sum::<f32>()
+                                - gap;
                             let max_name = (ui.available_width() - reserve).max(0.0);
                             ui.scope(|ui| {
                                 ui.set_max_width(max_name);
@@ -145,6 +155,18 @@ pub fn show(
                                 blocked.unwrap_or(offer.pull_hover),
                             ) {
                                 actions.push(Action::Pull);
+                            }
+                            if let Some((enabled, hover)) = &commit
+                                && sync_labeled(
+                                    ui,
+                                    &palette,
+                                    Icon::GitCommit,
+                                    "Commit",
+                                    blocked.is_none() && *enabled,
+                                    blocked.unwrap_or(hover),
+                                )
+                            {
+                                repo.work.open();
                             }
                         });
                         toggle
@@ -224,6 +246,8 @@ pub fn show(
         }
     }
 
+    actions.extend(commit::show(ui.ctx(), repo, syncing, &palette));
+
     if terminal_open != terminal_was_open {
         actions.push(Action::ToggleTerminal);
     }
@@ -238,6 +262,16 @@ pub fn show(
     }
     widgets::show_clipboard_toast(ui.ctx());
     actions
+}
+
+/// Whether the Commit button can be clicked, and its hover text. `None` when
+/// nothing changed: there is no button.
+fn commit_offer(work: &commit::WorkTree) -> Option<(bool, String)> {
+    work.offer().map(|offer| match offer {
+        Ok(1) => (true, "1 changed file".to_owned()),
+        Ok(files) => (true, format!("{files} changed files")),
+        Err(failure) => (false, failure.to_owned()),
+    })
 }
 
 /// True on the frame the terminal beneath the detail loses the keyboard.
@@ -268,13 +302,8 @@ fn detail_column(
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
     }
     let y = splitter.rect.center().y;
-    // Called every frame, including idle, so the hover highlight can fade.
-    let stroke = ui.resize_line_stroke(
-        splitter.id,
-        egui::HighlightState::from(&splitter),
-        Stroke::new(1.0, palette.border),
-    );
-    ui.painter().hline(splitter.rect.x_range(), y, stroke);
+    ui.painter()
+        .hline(splitter.rect.x_range(), y, Stroke::new(1.0, palette.border));
     if splitter.dragged() {
         terminal::drag_split(ui, repo.view_id, available, splitter.drag_delta().y);
     }

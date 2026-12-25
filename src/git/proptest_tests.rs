@@ -10,6 +10,7 @@ use proptest::test_runner::FileFailurePersistence;
 
 use super::exec::tests::status_raw;
 use super::exec::{GitError, GitVersion, classify_failure};
+use super::stage::parse_status;
 
 fn proptest_config() -> ProptestConfig {
     ProptestConfig {
@@ -80,6 +81,32 @@ proptest! {
         prop_assert_eq!(parsed.numbers(), numbers, "{:?}", line);
         let prerelease = suffix.starts_with('-');
         prop_assert_eq!(parsed.is_supported(), numbers >= (2, 15, 0) && !prerelease, "{:?}", line);
+    }
+
+    #[test]
+    fn a_status_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
+        let _ = parse_status(&bytes);
+    }
+
+    /// Whatever the names hold, no change is lost and none is listed twice.
+    #[test]
+    fn a_status_lists_each_path_once(
+        rows in prop::collection::btree_map(
+            "[^\\x00]{1,12}",
+            (prop::sample::select(&b" MTADU?"[..]), prop::sample::select(&b" MTADU?"[..])),
+            0..32,
+        ),
+    ) {
+        let mut stdout = Vec::new();
+        for (path, (index, work_tree)) in &rows {
+            stdout.extend([*index, *work_tree, b' ']);
+            stdout.extend(path.bytes());
+            stdout.push(0);
+        }
+        let listed = parse_status(&stdout).expect("well formed");
+        let paths: Vec<&str> = listed.iter().map(|change| change.path.as_str()).collect();
+        let expected: Vec<&str> = rows.keys().map(String::as_str).collect();
+        prop_assert_eq!(paths, expected);
     }
 
     #[test]

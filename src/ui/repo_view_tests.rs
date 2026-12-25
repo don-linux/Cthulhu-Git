@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use cthulhu_git::git::{Head, Upstream};
+use cthulhu_git::git::{Change, Head, Upstream};
 use cthulhu_git::github::GitHubRepo;
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{self, CursorIcon, accesskit::Role};
@@ -12,6 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{self, NodeT, Queryable};
 
 use super::avatars::AvatarService;
+use super::commit::WorkTree;
 use super::repo_view;
 use super::terminal::Terminal;
 #[cfg(unix)]
@@ -26,6 +27,11 @@ use super::test_support::{
     top_bar_buttons, ui_harness, visible_text,
 };
 use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind, theme};
+
+/// Something to commit, so the bar has its Commit button.
+fn one_change() -> WorkTree {
+    WorkTree::planted(vec![Change::new("new.txt", *b"??")])
+}
 
 fn bottom_bar_buttons<State>(harness: &Harness<'_, State>) -> Vec<egui::Rect> {
     bar_buttons(harness, false)
@@ -430,7 +436,17 @@ fn every_control_has_an_accessible_name() {
             deletions: None,
         },
     ]);
-    let cases: [(&str, Harness<'_, ()>, Names); 8] = [
+    let mut repo = opened("commit", &[commit("one")], false);
+    repo.work = WorkTree::planted(vec![
+        Change::new("guide/setup.md", *b"M "),
+        Change::new("README.md", *b"??"),
+    ]);
+    repo.work.open();
+    let commit_window = ui_harness(move |ui| {
+        let palette = theme::DEFAULT_THEME.palette;
+        let _ = super::commit::show(ui.ctx(), &mut repo, None, &palette);
+    });
+    let cases: [(&str, Harness<'_, ()>, Names); 9] = [
         (
             "the repository at the smallest window",
             full_repository(WINDOW_SIZE),
@@ -481,6 +497,18 @@ fn every_control_has_an_accessible_name() {
             modal,
             &[
                 ("setup.md (was docs/install.md)  guide/", Some(true)),
+                ("README.md", Some(false)),
+            ],
+        ),
+        (
+            "the commit window",
+            commit_window,
+            &[
+                ("Commit", None),
+                ("Commit message", None),
+                ("Stage guide/setup.md", Some(true)),
+                ("Stage README.md", Some(false)),
+                ("setup.md  guide/", Some(true)),
                 ("README.md", Some(false)),
             ],
         ),
@@ -587,6 +615,7 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
 
     let long = "b".repeat(240);
     let mut repo = opened("beside-long", &[commit("one")], false);
+    repo.work = one_change();
     seed_latest_hover(&mut repo);
     repo.info.head = Head::Branch(long.clone());
     repo.branches[0].branch.name = long.clone();
@@ -602,24 +631,24 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
     let row = bottom_bar_buttons(&harness);
     assert_eq!(
         row.len(),
-        7,
+        8,
         "long branch bottom row\n{}",
         button_dump(&harness)
     );
     assert!(
-        row[5].right() <= row[6].left() + 1.0,
-        "pull is pushed past the terminal ({:?} then {:?})",
-        row[5],
-        row[6]
+        row[6].right() <= row[7].left() + 1.0,
+        "commit is pushed past the terminal ({:?} then {:?})",
+        row[6],
+        row[7]
     );
     assert!(
-        row[6].right() <= WINDOW_SIZE.x + 1.0,
+        row[7].right() <= WINDOW_SIZE.x + 1.0,
         "terminal right {:.2} leaves the window",
-        row[6].right()
+        row[7].right()
     );
     // The long name takes the spare width: what is left before the terminal
     // would not hold one more control.
-    let spare = row[6].left() - row[5].right();
+    let spare = row[7].left() - row[6].right();
     assert!(
         spare < row[5].width(),
         "the long name leaves {spare:.2} before the terminal, more than Pull's {:.2}",
@@ -666,13 +695,14 @@ fn fetch_and_pull_sit_beside_the_branch_name() {
 /// git lists every file a pull or a switch would overwrite, so the error
 /// above the history can run to hundreds of lines.
 #[test]
-fn the_minimum_window_keeps_folder_branch_fetch_and_pull_reachable() {
+fn the_minimum_window_keeps_the_bottom_bar_reachable() {
     let long_error = (1..=300)
         .map(|line| format!("\tsrc/module_{line}/lib.rs"))
         .collect::<Vec<_>>()
         .join("\n");
     for (case, error) in [("no error", None), ("a 300-line error", Some(&*long_error))] {
         let mut repo = opened("minimum", &[commit("one")], false);
+        repo.work = one_change();
         let harness = ui_harness(|ui| {
             let _ = repo_view::show(
                 ui,
@@ -693,7 +723,7 @@ fn the_minimum_window_keeps_folder_branch_fetch_and_pull_reachable() {
         let row = bottom_bar_buttons(&harness);
         assert_eq!(
             row.len(),
-            7,
+            8,
             "{case}: bottom row\n{}",
             button_dump(&harness)
         );
@@ -716,6 +746,12 @@ fn the_minimum_window_keeps_folder_branch_fetch_and_pull_reachable() {
         assert_in_window(row[3], &format!("{case}: branch"));
         assert_in_window(row[4], &format!("{case}: fetch"));
         assert_in_window(row[5], &format!("{case}: pull"));
+        assert_eq!(
+            button_label(&bottom_row_nodes(&harness)[6]),
+            "Commit",
+            "{case}"
+        );
+        assert_in_window(row[6], &format!("{case}: commit"));
         let title = label_rect(&harness, "Commit history (1)");
         assert!(
             on_screen(title),
@@ -1095,12 +1131,15 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
     const FETCH_WAIT: &str = "Wait for the fetch to finish.";
     const PULL_WAIT: &str = "Wait for the pull to finish.";
     const SWITCH_WAIT: &str = "Wait for the branch switch to finish.";
-    // Controls: 0 Home, 1 folder, 3 branch menu, 4 Fetch, 5 Pull. Home and the
-    // folder would leave the repository; the others say what runs. Home stays
-    // while a folder opens: that open lands on Home as well.
+    const COMMIT_WAIT: &str = "Wait for the commit to finish.";
+    const RESTORE_WAIT: &str = "Wait for the staged files to be put back.";
+    const RESTORING: &str = "Putting back the staged files…";
+    // Controls: 0 Home, 1 folder, 3 branch menu, 4 Fetch, 5 Pull, 6 Commit.
+    // Home and the folder would leave the repository; the others say what
+    // runs. Home stays while a folder opens: that open lands on Home as well.
     /// The controls that wait, each with its tip.
     type Blocked = &'static [(usize, &'static str)];
-    let cases: [(&str, Option<SyncKind>, bool, Blocked); 4] = [
+    let cases: [(&str, Option<SyncKind>, bool, Blocked); 6] = [
         (
             "fetch",
             Some(SyncKind::Fetch),
@@ -1111,6 +1150,7 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
                 (3, "Fetching…"),
                 (4, "Fetching…"),
                 (5, "Fetching…"),
+                (6, "Fetching…"),
             ],
         ),
         (
@@ -1123,6 +1163,7 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
                 (3, "Pulling…"),
                 (4, "Pulling…"),
                 (5, "Pulling…"),
+                (6, "Pulling…"),
             ],
         ),
         (
@@ -1135,6 +1176,33 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
                 (3, "Switching…"),
                 (4, "Switching…"),
                 (5, "Switching…"),
+                (6, "Switching…"),
+            ],
+        ),
+        (
+            "commit",
+            Some(SyncKind::Commit),
+            false,
+            &[
+                (0, COMMIT_WAIT),
+                (1, COMMIT_WAIT),
+                (3, "Committing…"),
+                (4, "Committing…"),
+                (5, "Committing…"),
+                (6, "Committing…"),
+            ],
+        ),
+        (
+            "leaving without a commit",
+            Some(SyncKind::Restore),
+            false,
+            &[
+                (0, RESTORE_WAIT),
+                (1, RESTORE_WAIT),
+                (3, RESTORING),
+                (4, RESTORING),
+                (5, RESTORING),
+                (6, RESTORING),
             ],
         ),
         (
@@ -1146,6 +1214,7 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
                 (3, FOLDER_BUSY),
                 (4, FOLDER_BUSY),
                 (5, FOLDER_BUSY),
+                (6, FOLDER_BUSY),
             ],
         ),
     ];
@@ -1156,6 +1225,7 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
             vec![listed_branch("main", true), listed_branch("feature", false)],
         );
         let mut drive = closed_repo(repo);
+        drive.repo.work = one_change();
         drive.syncing = syncing;
         drive.busy = busy;
         let (mut harness, _drive, actions) = drive_repo(drive);
@@ -1167,7 +1237,7 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
         // The pointer rests on the empty bar between controls, so the tip of
         // one does not count as already on screen for the next.
         let row = bottom_bar_buttons(&harness);
-        let empty = egui::pos2(row[5].right().midpoint(row[6].left()), row[5].center().y);
+        let empty = egui::pos2(row[6].right().midpoint(row[7].left()), row[6].center().y);
         for &(index, tip) in blocked {
             harness.hover_at(empty);
             harness.step();
