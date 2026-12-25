@@ -294,6 +294,9 @@ fn compared_view(ui: &mut Ui, compared: &mut Compared, mode: DiffViewMode) {
         folding: false,
         bracket_pair_colorization: false,
         lightbulb: false,
+        // The cursor starts on the first word, which nobody chose: every `use`
+        // of the file would open shaded. Selecting a word still marks it.
+        occurrences_highlight: false,
         // Ctrl+click would open an address taken from the repository.
         links: false,
         sticky_scroll: false,
@@ -472,6 +475,18 @@ mod tests {
         ] {
             assert_eq!(!painted(&harness, line).is_empty(), shown, "{line:?}");
         }
+    }
+
+    /// The cursor starts on the first word, and nobody put it there.
+    #[test]
+    fn a_file_opens_with_no_word_shaded() {
+        let harness = reader(texts("", "use sea;\nuse gate;\n"), 1000.0);
+        let shade = editor_theme(theme::DEFAULT_THEME).occurrence_background;
+        let shaded =
+            harness.output().shapes.iter().any(
+                |clipped| matches!(&clipped.shape, egui::Shape::Rect(rect) if rect.fill == shade),
+            );
+        assert!(!shaded, "a word is marked before anyone chose it");
     }
 
     /// In Commit, closing the modal takes back what was staged.
