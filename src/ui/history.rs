@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cthulhu_git::git::{GraphBranch, GraphRow, MAX_TIPS, Person};
-use cthulhu_git::github::{GitHubRepo, RepoContext};
+use cthulhu_git::github::{GitHubRemote, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
@@ -20,7 +20,7 @@ use eframe::egui::{
 };
 
 use super::avatars::{self, AvatarService};
-use super::hover::{self, CardContext, HoverCache};
+use super::hover::{self, CardContext, HoverCache, PushedCache};
 use super::icons::{self, Icon};
 use super::theme::{Palette, with_alpha};
 use super::widgets;
@@ -258,9 +258,11 @@ pub fn show(
         empty_history(&repo.branches, repo.detached_oid.is_some())
     };
     repo.hover.poll(ui.ctx(), &repo.info.root);
+    repo.pushed.poll(ui.ctx(), &repo.info.root, &repo.github);
     let OpenedRepo {
         graph,
         hover,
+        pushed,
         github,
         view_id,
         ..
@@ -367,8 +369,8 @@ pub fn show(
         .max(ui.text_style_height(&TextStyle::Body))
         * TEXT_SCALE;
     let row_height = (line + ROW_PAD).max(ROW_MIN);
-    let context = github.as_ref().map(|repo| RepoContext {
-        repo: repo.clone(),
+    let context = github.first().map(|remote| RepoContext {
+        repo: remote.repo.clone(),
         head: rows[0].oid.clone(),
     });
     let lit = lit_branch(ui, *view_id, rows);
@@ -387,7 +389,8 @@ pub fn show(
                 palette,
                 avatars,
                 hover,
-                github: github.as_ref(),
+                pushed,
+                remotes: github,
                 repo: context.as_ref(),
                 text_font,
                 mono_font,
@@ -582,7 +585,8 @@ struct RowContext<'a> {
     palette: &'a Palette,
     avatars: &'a mut AvatarService,
     hover: &'a mut HoverCache,
-    github: Option<&'a GitHubRepo>,
+    pushed: &'a mut PushedCache,
+    remotes: &'a [GitHubRemote],
     repo: Option<&'a RepoContext>,
     text_font: FontId,
     mono_font: FontId,
@@ -732,10 +736,11 @@ fn history_row(
         &author,
         row,
         cx.hover,
+        cx.pushed,
         cx.avatars,
         &CardContext {
             palette: cx.palette,
-            github: cx.github,
+            remotes: cx.remotes,
             repo: cx.repo,
         },
     );

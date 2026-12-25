@@ -5,13 +5,13 @@
 //! copying the hash, and every interface face.
 
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
     CommitFile, CommitHover, CommitStats, GraphBranch, GraphCommit, GraphRow, GraphTip,
     HistoryGraph, Person, SHORT_OID_LEN, layout_graph,
 };
-use cthulhu_git::github::{GitHubRepo, HttpError, HttpResponse, Transport};
+use cthulhu_git::github::{GitHubRemote, GitHubRepo, HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::output::OutputCommand;
@@ -21,10 +21,11 @@ use egui_kittest::{Harness, HarnessBuilder};
 
 use super::avatars::AvatarService;
 use super::fonts::{FontService, UI_FACES};
+use super::hover::State;
 use super::repo_view::{self, ViewState};
 use super::test_support::{
     FixtureCommit, bar_buttons, describe_action, describe_actions, opened, opened_graph, painted,
-    read_diff, store_hover,
+    push_to_github, read_diff, store_hover,
 };
 use super::theme;
 use super::{Action, OpenedRepo, changes};
@@ -2062,6 +2063,21 @@ fn detail_toggles(actions: &[Action]) -> usize {
         .count()
 }
 
+/// Pages the frame that just ran asked to open, and whether in a new tab. A
+/// later `step` replaces them.
+fn opened_pages(harness: &Harness<'_, Screen>) -> Vec<(String, bool)> {
+    harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            OutputCommand::OpenUrl(open) => Some((open.url.clone(), open.new_tab)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Clipboard writes from the frame that just ran. A later `step` replaces them.
 fn copied_texts(harness: &Harness<'_, Screen>) -> Vec<String> {
     harness
@@ -2378,7 +2394,7 @@ impl Transport for AdasCommit {
 #[test]
 fn a_co_author_is_not_given_the_authors_picture() {
     let mut repo = one_commit("field notes from the estuary");
-    repo.github = Some(ada_notes());
+    push_to_github(&mut repo, &ada_notes());
     repo.graph.rows[0].co_authors = vec![person("Grace Hopper", "grace@example.invalid")];
     let (sender, asked) = mpsc::channel();
     let transport = AdasCommit {
@@ -2412,7 +2428,7 @@ fn a_co_author_is_not_given_the_authors_picture() {
 #[test]
 fn selected_commit_shows_the_hover_details() {
     let mut repo = two_commits();
-    repo.github = Some(ada_notes());
+    push_to_github(&mut repo, &ada_notes());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -2518,7 +2534,7 @@ fn double_clicking_the_message_does_not_copy_the_hash() {
 #[test]
 fn the_sidebar_hash_copies_and_its_github_mark_opens_the_commit() {
     let mut repo = two_commits();
-    repo.github = Some(ada_notes());
+    push_to_github(&mut repo, &ada_notes());
     let mut harness = history_window(repo, true);
     select_newer(&mut harness);
     assert!(
@@ -2540,23 +2556,81 @@ fn the_sidebar_hash_copies_and_its_github_mark_opens_the_commit() {
         .rect()
         .center();
     click_at(&mut harness, mark);
-    let opened: Vec<_> = harness
-        .output()
-        .platform_output
-        .commands
-        .iter()
-        .filter_map(|command| match command {
-            OutputCommand::OpenUrl(open) => Some((open.url.clone(), open.new_tab)),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        opened,
+        opened_pages(&harness),
         [(
             format!("https://github.com/ada/notes/commit/{NEWER}"),
             false
         )]
     );
+}
+
+/// A commit that was not pushed has no page on GitHub, so nothing offers to
+/// open one. A pushed one opens in the repository it went to, which with a
+/// fork is not always the preferred remote.
+#[test]
+fn a_commit_links_to_the_github_repository_it_was_pushed_to() {
+    let team = GitHubRepo {
+        owner: "team".to_owned(),
+        name: "notes".to_owned(),
+    };
+    for (place, detail_open, oid) in [("the sidebar", true, NEWER), ("the card", false, OLDER)] {
+        let cases = [
+            (
+                "pushed to upstream",
+                State::Ready(Box::new(Some(team.clone()))),
+                Some("team"),
+            ),
+            (
+                "pushed only to the fork",
+                State::Ready(Box::new(Some(ada_notes()))),
+                Some("ada"),
+            ),
+            ("not pushed", State::Ready(Box::new(None)), None),
+            (
+                "git could not tell",
+                State::Failed("git failed".to_owned(), Instant::now()),
+                None,
+            ),
+        ];
+        for (case, answer, owner) in cases {
+            let mut repo = two_commits();
+            repo.github = [("upstream", team.clone()), ("origin", ada_notes())]
+                .map(|(name, repo)| GitHubRemote {
+                    name: name.to_owned(),
+                    repo,
+                })
+                .into();
+            repo.pushed.insert(oid.to_owned(), answer);
+            let mut harness = history_window(repo, detail_open);
+            if !detail_open {
+                let row = harness.get_by_label("older estuary note").rect();
+                let author = header_title(&harness, "Author");
+                let at = content_rect(&harness, "Ada Lovelace", author, Some(row.center().y));
+                hover_until(&mut harness, at.center(), oid);
+            }
+            harness.get_by_label(oid);
+            let links = ["GitHub", "Open on GitHub"].map(|label| {
+                harness
+                    .query_by_role_and_label(Role::Link, label)
+                    .map(|link| link.rect().center())
+            });
+            let Some(owner) = owner else {
+                assert_eq!(links, [None, None], "{place}, {case:?}");
+                continue;
+            };
+            let link = links[1].unwrap_or_else(|| panic!("{place}, {case:?}: no link"));
+            click_at(&mut harness, link);
+            assert_eq!(
+                opened_pages(&harness),
+                [(
+                    format!("https://github.com/{owner}/notes/commit/{oid}"),
+                    false
+                )],
+                "{place}, {case:?}"
+            );
+        }
+    }
 }
 
 /// Rest on `at` until `label` is shown, then one more frame so a card with a
@@ -2607,7 +2681,7 @@ fn clicking_the_author_card_hash_copies_it() {
     ];
     for (case, message, co_authors, tags, last_line) in cases {
         let mut repo = two_commits();
-        repo.github = Some(ada_notes());
+        push_to_github(&mut repo, &ada_notes());
         if let Some(message) = message {
             store_hover(
                 &mut repo,
@@ -2815,7 +2889,7 @@ fn view_changes_shows_tags_and_a_colored_diff() {
 fn every_interface_face_draws_the_repository() {
     for face in UI_FACES {
         let mut repo = estuary_commit();
-        repo.github = Some(ada_notes());
+        push_to_github(&mut repo, &ada_notes());
         let mut screen = screen(repo, HistoryColumns::default(), true, true);
         screen.face = Some(face.id);
         let mut harness = harness(egui::vec2(1800.0, HEIGHT), screen);

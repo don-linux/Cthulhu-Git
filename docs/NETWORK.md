@@ -54,7 +54,7 @@ window the real one and the system keychain. Tests pass fake ones, so
 
 | File | What it does |
 | ---- | ------------ |
-| `remote.rs` | Picks the GitHub remote |
+| `remote.rs` | Lists the GitHub remotes, the preferred one first |
 | `avatar_url.rs` | Derives the avatar URLs that need no API call |
 | `http.rs` | Sends the requests and checks every redirect against the allowed hosts; the token goes only to `api.github.com`, and a body is capped at 2 MiB |
 | `client.rs` | Reads the REST API |

@@ -1,12 +1,14 @@
 //! The card shown while the pointer rests on a commit's author, modeled on
 //! VS Code's Source Control Graph hover: author, date, co-authors, the full
-//! message, branches, tags, the short stat, the hash and a link to GitHub.
+//! message, branches, tags, the short stat, the hash and, once the commit was
+//! pushed, a link to GitHub.
 //!
 //! The details come from one `git show` per commit, run on a worker thread
 //! the first time the card or the detail sidebar asks for that commit.
 //! [`Reads`] keeps the newest answers and asks again for one that failed,
-//! after [`RETRY_FAILED`] or a sync that worked. The changes of a file, in
-//! View changes and in Commit, use the same cache.
+//! after [`RETRY_FAILED`] or a sync that worked. Where a commit was pushed,
+//! and the changes of a file in View changes and in Commit, use the same
+//! cache.
 
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
@@ -19,7 +21,7 @@ use super::task::{Stopped, Task};
 use cthulhu_git::git::{
     self, CommitHover, CommitStats, Git, GitError, GraphBranch, GraphRow, Person,
 };
-use cthulhu_git::github::{GitHubRepo, RepoContext};
+use cthulhu_git::github::{GitHubRemote, GitHubRepo, RepoContext};
 use eframe::egui::{
     self, Context, CursorIcon, FontSelection, Label, RichText, Sense, Ui, Vec2, WidgetText,
 };
@@ -215,10 +217,52 @@ impl HoverCache {
     }
 }
 
+/// The GitHub repository each commit was pushed to. `None` when no
+/// remote-tracking branch reaches it: a link would open a page that is not
+/// there.
+///
+/// Apart from [`HoverCache`], because `git show` fails in a partial clone for
+/// a file that was never downloaded, and that commit is on GitHub.
+pub type PushedCache = Reads<String, Option<GitHubRepo>, ()>;
+
+impl PushedCache {
+    /// `remotes` in the order they are asked: the first that has the commit
+    /// is the one linked.
+    pub fn poll(&mut self, ctx: &Context, root: &Path, remotes: &[GitHubRemote]) {
+        self.advance("The remote lookup stopped unexpectedly.", |oid, ()| {
+            let root: PathBuf = root.to_path_buf();
+            let oid = oid.clone();
+            let remotes = remotes.to_vec();
+            Task::spawn(ctx, move || {
+                let git = Git::discover()?;
+                for remote in remotes {
+                    if git::is_on_remote(&git, &root, &oid, &remote.name)? {
+                        return Ok(Some(remote.repo));
+                    }
+                }
+                Ok(None)
+            })
+        });
+    }
+
+    /// The commit's page on GitHub. `None` while git has not said that it was
+    /// pushed, which also covers a read that failed.
+    pub(super) fn commit_url(&mut self, oid: &str, remotes: &[GitHubRemote]) -> Option<String> {
+        if remotes.is_empty() {
+            return None;
+        }
+        self.want(oid.to_owned(), ());
+        match self.cached(oid)? {
+            Cached::Ready(pushed) => pushed.as_ref().map(|repo| repo.commit_url(oid)),
+            Cached::Failed(_) => None,
+        }
+    }
+}
+
 /// What the card needs besides the row.
 pub struct CardContext<'a> {
     pub palette: &'a Palette,
-    pub github: Option<&'a GitHubRepo>,
+    pub remotes: &'a [GitHubRemote],
     pub repo: Option<&'a RepoContext>,
 }
 
@@ -233,6 +277,7 @@ pub fn show_card(
     response: &egui::Response,
     row: &GraphRow,
     cache: &mut HoverCache,
+    pushed: &mut PushedCache,
     avatars: &mut AvatarService,
     context: &CardContext<'_>,
 ) {
@@ -268,7 +313,7 @@ pub fn show_card(
         .interactable(true)
         .show(|ui| {
             ui.style_mut().interaction.selectable_labels = false;
-            card(ui, row, cache, avatars, context);
+            card(ui, row, cache, pushed, avatars, context);
         });
     if let Some(shown) = shown {
         ctx.data_mut(|data| data.insert_temp(rect_id, shown.response.rect));
@@ -279,11 +324,13 @@ fn card(
     ui: &mut Ui,
     row: &GraphRow,
     cache: &mut HoverCache,
+    pushed: &mut PushedCache,
     avatars: &mut AvatarService,
     context: &CardContext<'_>,
 ) {
     cache.request(&row.oid);
     let palette = context.palette;
+    let github = context.remotes.first().map(|remote| &remote.repo);
     ui.set_max_width(CARD_WIDTH);
     ui.spacing_mut().item_spacing.y = 6.0;
     let (detail, failed) = match cache.cached(&row.oid) {
@@ -337,7 +384,7 @@ fn card(
 
             ui.separator();
             let message = detail.map_or(row.summary.as_str(), |hover| hover.message.as_str());
-            message_with_links(ui, message, context.github, palette);
+            message_with_links(ui, message, github, palette);
 
             if !row.branches.is_empty() {
                 ui.separator();
@@ -378,8 +425,8 @@ fn card(
         if hash.clicked() {
             widgets::copy_commit_hash(ui.ctx(), &row.oid);
         }
-        if let Some(github) = context.github {
-            ui.hyperlink_to("Open on GitHub", github.commit_url(&row.oid));
+        if let Some(url) = pushed.commit_url(&row.oid, context.remotes) {
+            ui.hyperlink_to("Open on GitHub", url);
         }
     });
 }
@@ -883,16 +930,17 @@ mod tests {
             };
             let mut cache = HoverCache::default();
             let mut avatars = AvatarService::disabled();
+            let mut pushed = PushedCache::default();
             let context = CardContext {
                 palette: &palette,
-                github: None,
+                remotes: &[],
                 repo: None,
             };
             let window =
                 egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(CARD_WIDTH + 16.0, 300.0));
             let harness = egui_kittest::Harness::builder()
                 .with_size(window.size())
-                .build_ui(|ui| card(ui, &row, &mut cache, &mut avatars, &context));
+                .build_ui(|ui| card(ui, &row, &mut cache, &mut pushed, &mut avatars, &context));
             for label in [name.as_str(), "<grace@example.invalid>", "Co-author"] {
                 let rect = harness.get_by_label(label).rect();
                 assert!(

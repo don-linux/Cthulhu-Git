@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use super::exec::{Git, GitError, classify_failure};
+use super::exec::{Git, GitError, classify_failure, rejected};
+use super::log::{is_oid, single_value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
@@ -32,6 +33,31 @@ pub fn remotes(git: &Git, root: &Path) -> Result<Vec<Remote>, GitError> {
         r"^remote\..*\.url$",
     ];
     Ok(parse_remote_config(&config_read(git, root, &args)?))
+}
+
+/// Whether a remote-tracking branch of `remote` reaches the commit `oid`: it
+/// was there at the last push or fetch. This connects to nothing, so a commit
+/// the remote has on no branch this repository tracks counts as missing.
+pub fn is_on_remote(git: &Git, root: &Path, oid: &str, remote: &str) -> Result<bool, GitError> {
+    if !is_oid(oid) {
+        return Err(rejected(
+            "git rev-list",
+            format!("{oid} is not a commit hash"),
+        ));
+    }
+    // One walk, however many branches the remote has: `for-each-ref
+    // --contains` walks once for each.
+    let tracking = format!("--remotes={remote}");
+    let args = ["rev-list", "--max-count=1", oid, "--not", &tracking, "--"];
+    let output = git.require_ok(root, &args)?;
+    match single_value(&output.stdout) {
+        Some("") => Ok(true),
+        Some(missing) if is_oid(missing) => Ok(false),
+        _ => Err(rejected(
+            &format!("git {}", args.join(" ")),
+            "unrecognized rev-list output",
+        )),
+    }
 }
 
 /// What a `git config` read printed. Git exits 1 when the key or pattern

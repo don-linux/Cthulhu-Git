@@ -491,7 +491,7 @@ fn refreshed(name: &str, branches: &[(&str, bool)]) -> Refreshed {
             .collect(),
         latest: None,
         detached_oid: None,
-        github: None,
+        github: Vec::new(),
     }
 }
 

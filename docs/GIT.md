@@ -118,6 +118,14 @@ and then one `git for-each-ref --points-at=<oid>` for the tags on that
 commit, the first time a commit's card opens or the right sidebar shows it.
 An unborn branch skips the calls.
 
+The link to GitHub is a read of its own, because `git show` fails in a partial
+clone for a file that was never downloaded, and that commit is on GitHub. For
+each GitHub remote, until one has the commit:
+`git rev-list --max-count=1 <oid> --not --remotes=<remote> --` prints nothing
+when a remote-tracking branch of that remote reaches it, and a hash when none
+does. A push and a fetch move those branches, so nothing is asked of the
+network.
+
 ## Reading one file's change (`diff.rs`)
 
 The viewer compares two whole texts. Both come from one patch with the whole

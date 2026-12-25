@@ -532,6 +532,7 @@ fn detail_panel(
         return;
     };
     repo.hover.request(oid);
+    let commit_url = repo.pushed.commit_url(oid, &repo.github);
 
     // Each commit scrolls on its own, so another one starts at its top.
     let open_changes = ScrollArea::vertical()
@@ -539,7 +540,8 @@ fn detail_panel(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let open = commit_body(repo, selected.as_deref()).is_some_and(|body| {
-                paint_commit(ui, repo.github.as_ref(), palette, avatars, &body)
+                let github = repo.github.first().map(|remote| &remote.repo);
+                paint_commit(ui, github, commit_url.as_deref(), palette, avatars, &body)
             });
             widgets::reveal_focus(ui);
             open
@@ -659,10 +661,12 @@ enum DetailDate<'a> {
     Failed(&'a str),
 }
 
-/// `true` when View changes was clicked.
+/// `true` when View changes was clicked. `commit_url` is `None` for a commit
+/// that was not pushed to GitHub.
 fn paint_commit(
     ui: &mut Ui,
     github: Option<&GitHubRepo>,
+    commit_url: Option<&str>,
     palette: &Palette,
     avatars: &mut AvatarService,
     body: &CommitBody<'_>,
@@ -671,7 +675,7 @@ fn paint_commit(
         repo: github.clone(),
         head: body.oid.to_owned(),
     });
-    hash_block(ui, palette, body.oid, github);
+    hash_block(ui, palette, body.oid, commit_url);
     if let Some(author) = body.author {
         ui.label(RichText::new("Author").small().color(palette.text_muted));
         ui.add_space(2.0);
@@ -754,7 +758,7 @@ fn view_changes_button(ui: &mut Ui, palette: &Palette) -> egui::Response {
     ui.add(button).on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, github: Option<&GitHubRepo>) {
+fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, commit_url: Option<&str>) {
     ui.label(RichText::new("Hash").small().color(palette.text_muted));
     ui.add_space(2.0);
     let hash = place_sidebar_text(ui, RichText::new(oid).monospace().color(palette.hash), true)
@@ -763,9 +767,9 @@ fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, github: Option<&GitHubR
     if hash.clicked() {
         widgets::copy_commit_hash(ui.ctx(), oid);
     }
-    if let Some(github) = github {
+    if let Some(url) = commit_url {
         ui.add_space(4.0);
-        open_on_github(ui, palette, &github.commit_url(oid));
+        open_on_github(ui, palette, url);
     }
     ui.add_space(10.0);
 }

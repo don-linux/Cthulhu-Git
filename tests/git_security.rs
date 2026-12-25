@@ -23,8 +23,8 @@ use std::time::{Duration, SystemTime};
 use cthulhu_git::git::{
     Change, DiscoverInputs, FileView, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo,
     Snapshot, Touched, WorkSide, branch_graph, branches, commit, commit_hover, count_commits,
-    discover_with, fetch, file_diff, glance, head_commit_oid, inspect, pull_ff_only, stage,
-    stage_all, switch_branch, unstage, unstage_all, work_diff, work_status,
+    discover_with, fetch, file_diff, glance, head_commit_oid, inspect, is_on_remote, pull_ff_only,
+    stage, stage_all, switch_branch, unstage, unstage_all, work_diff, work_status,
 };
 use tempfile::TempDir;
 
@@ -744,6 +744,14 @@ fn unrecognized_output_of_each_read_is_refused() {
             printed: GARBAGE,
             call: |git, root, oid| count_commits(git, root, oid).map(drop),
             named: "git rev-list --count",
+        },
+        Garbled {
+            case: "whether a commit was pushed",
+            detached: false,
+            read: "rev-list --max-count=1",
+            printed: GARBAGE,
+            call: |git, root, oid| is_on_remote(git, root, oid, "origin").map(drop),
+            named: "git rev-list --max-count=1",
         },
         Garbled {
             case: "Home's ahead and behind",

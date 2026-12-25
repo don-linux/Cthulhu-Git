@@ -1,10 +1,11 @@
 //! Commit from the bottom bar, in the whole window and with the system git:
-//! when the button is there, what a box stages, and what is left when the
-//! modal closes with and without a commit.
+//! when the button is there, what a box stages, what is left when the modal
+//! closes with and without a commit, and when the commit made links to GitHub.
 
 use eframe::egui::{Event, Key};
 
 use super::*;
+use crate::ui::SyncCommand;
 
 /// A repository with an identity of its own: the window's git reads the
 /// `~/.gitconfig` of whoever runs the tests.
@@ -257,4 +258,72 @@ fn a_refused_commit_stays_in_the_modal() {
     harness.step();
     settle_work(&mut harness);
     assert_eq!(index(&repo), before);
+}
+
+/// A new commit has no page on GitHub until it is pushed. The push happens in
+/// a terminal: in the window's own, which reads the repository again when it
+/// is left, or in another one, which gives the window the focus back. The
+/// branch stops being ahead by the same read.
+#[test]
+fn a_new_commit_links_to_github_once_it_is_pushed() {
+    type Return<'a> = (&'a str, &'a dyn Fn(&mut Harness<'_, CthulhuApp>));
+    // What a push leaves behind; nothing here may reach github.com.
+    const PUSHED: [&str; 3] = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    let reload = |harness: &mut Harness<'_, CthulhuApp>| {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().start_sync(&ctx, SyncCommand::Reload);
+    };
+    let returns: [Return<'_>; 2] = [("the focus", &come_back), ("a reload", &reload)];
+    let has_link = |harness: &Harness<'_, CthulhuApp>| count_text(harness, "Open on GitHub") > 0;
+    for (case, return_after_push) in returns {
+        let config = AppSettings::new();
+        let repo = repo_with("pushed", &[("kept.txt", "1\n")]);
+        let url = "https://github.com/ada/pushed.git";
+        run_git(&repo.root, &["remote", "add", "origin", url]);
+        run_git(&repo.root, &PUSHED);
+        for (key, value) in [("remote", "origin"), ("merge", "refs/heads/main")] {
+            run_git(
+                &repo.root,
+                &["config", &format!("branch.main.{key}"), value],
+            );
+        }
+        fs::write(repo.root.join("new.txt"), "1\n").expect("write");
+        let mut harness = window(&config, &repo);
+        step_until(&mut harness, "the pushed commit's link", has_link);
+
+        open_modal(&mut harness);
+        click_box(&mut harness, "Stage new.txt");
+        settle_work(&mut harness);
+        write_message(&mut harness, "Open the gate");
+        harness.key_press(Key::Enter);
+        harness.step();
+        settle_work(&mut harness);
+        let made = ask_git(&repo, &["rev-parse", "HEAD"]);
+        step_until(&mut harness, "git's answer on the new commit", |harness| {
+            assert!(
+                !has_link(harness),
+                "{case:?}: a commit not pushed has a link"
+            );
+            let Screen::Repo(opened) = &harness.state().screen else {
+                panic!("left the repository screen");
+            };
+            matches!(
+                opened.pushed.cached(&made),
+                Some(crate::ui::hover::Cached::Ready(None))
+            )
+        });
+        harness.step();
+        assert!(
+            !has_link(&harness),
+            "{case:?}: a commit not pushed has a link"
+        );
+
+        assert_text(&harness, "origin/main · 1 ahead");
+
+        run_git(&repo.root, &PUSHED);
+        return_after_push(&mut harness);
+        step_until(&mut harness, case, |harness| {
+            has_link(harness) && count_text(harness, "origin/main · in sync") > 0
+        });
+    }
 }

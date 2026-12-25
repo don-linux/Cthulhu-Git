@@ -45,7 +45,7 @@ pub use log::{
 #[cfg(target_os = "linux")]
 pub use reap::proc_pids;
 pub use reap::reap_process_tree;
-pub use remotes::{Remote, remotes};
+pub use remotes::{Remote, is_on_remote, remotes};
 pub use repo::{Head, RepoInfo, inspect, inspect_root, still_holds_a_repository};
 pub use stage::{
     Change, ChangeKind, Snapshot, StageState, Touched, WorkSide, commit, stage, stage_all, unstage,

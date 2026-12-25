@@ -111,7 +111,10 @@ Drop the screenshot line when there is no image. The first release has no
 1. **Open a pull request to `main`** containing:
    - `version = "X.Y.Z"` in `Cargo.toml` (run `cargo build` so `Cargo.lock`
      follows);
-   - `docs/release-notes/vX.Y.Z.md`.
+   - `docs/release-notes/vX.Y.Z.md`;
+   - the graphify graph (`graphify-out/`), rebuilt once, after everything else
+     in the pull request is final. Only a release rebuilds it: between two
+     releases it describes the last one.
 2. **Wait for CI.** [`ci.yml`](../.github/workflows/ci.yml) runs formatting,
    Clippy and tests, and builds the three platforms with the same steps as a
    release. The packages are downloadable from the run's **Artifacts** for 7

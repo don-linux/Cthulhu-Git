@@ -26,7 +26,7 @@ remembered.
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
 | Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. The current branch and the checked ones say how many commits they have | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
-| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
+| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
 | Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only). **Commit** follows them while there is something to commit | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
 | Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
@@ -69,7 +69,8 @@ terminal. The shell does not see the app's
 `GH_TOKEN` or `GITHUB_TOKEN`, nor, on Linux and macOS, the `GIT_*` variables
 the app inherited. Leaving the terminal, for another control or another
 window, reads the repository again, and so does ending its shell: a branch
-switch or a commit typed there shows up.
+switch or a commit typed there shows up. Coming back to the window reads it
+again too, for what another program did meanwhile.
 
 ### History table
 
@@ -88,8 +89,13 @@ its row away): avatar, author with a mail link when the address is a plain
 `local@domain`, relative and exact date, co-authors, the full message (`#123`,
 `GH-123` and `owner/repo#123` linked when the repository is on GitHub), the
 branches and tags on that commit, files changed with insertions and deletions,
-the full hash (click it to copy), and Open on GitHub when a GitHub remote was
-found.
+the full hash (click it to copy), and Open on GitHub once the commit was pushed
+to a GitHub remote.
+
+Open on GitHub, here and in the right sidebar, opens the commit in the first
+GitHub remote that has it: `upstream`, then `origin`, then the others. After a
+push it shows up the next time the repository is read, like the branch's count
+of commits ahead.
 
 Clicking a hash or a message makes that commit the one the right sidebar
 shows; clicking an Author cell goes back to the latest. **View changes** opens
@@ -194,7 +200,8 @@ may land.
 
 Changing which branches are checked asks for a new graph the same way.
 Leaving the terminal or ending its shell reads the repository again
-(`Action::Reload`), so what was typed there shows up.
+(`Action::Reload`), so what was typed there shows up. `poll_work` starts the
+same read when the window gets the focus back.
 
 ### Why egui stays at 0.37
 
