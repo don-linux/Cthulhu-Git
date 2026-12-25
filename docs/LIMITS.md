@@ -21,9 +21,9 @@ file when a limit changes.
   because a clone can carry one with its own hooks.
 - Conflicts are resolved in a terminal. While a file has one, no box can be
   checked and nothing can be committed from the window.
-- Nothing watches the files. What changed is read when a repository opens,
-  after each command, when the commit window opens, and when the app gets the
-  focus back.
+- Nothing watches the repository. It is read when it opens, after each command,
+  on leaving the terminal, and when the app gets the focus back. What changed
+  in the files is read then too, and when the commit window opens.
 - What changed is read with the repository's `clean` and `process` filters
   off, so a file behind one, such as a Git LFS file, can show as modified when
   only its date is new, and its diff compares what the filter would have
@@ -45,6 +45,11 @@ file when a limit changes.
   numbers, shows its first 50,000 lines, cuts each at 16 KiB, and shows an
   error when even that is over 8 MiB. Coloring one side of a file
   stops after half a second, and the lines after that stay plain.
+- Open on GitHub goes by the remote-tracking branches, as the last push or
+  fetch left them, and asks GitHub nothing. A commit that is there but on none
+  of them has no link: one of a branch deleted on GitHub and pruned here, one
+  pushed only with a tag, one of a pull request from a fork, and any in a
+  `--bare` clone, which has no such branches.
 - A co-author is not looked up on the GitHub API by a commit of their own
   (the API names commit authors only). They still get a picture from a
   no-reply address, the Cursor Agent account, Gravatar, or an address the

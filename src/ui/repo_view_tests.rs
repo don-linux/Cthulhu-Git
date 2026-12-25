@@ -23,7 +23,7 @@ use super::test_support::{
     ActionLog, FixtureCommit, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text,
     bar_buttons, button_covering, button_dump, button_label, buttons_labeled, changes_modal,
     click_labeled, commit, describe_action, describe_actions, hover_tooltip, in_menu, label_rect,
-    listed_branch, opened, repo_at, seed_latest_hover, settings_at_rest, show_repo,
+    listed_branch, opened, push_to_github, repo_at, seed_latest_hover, settings_at_rest, show_repo,
     top_bar_buttons, ui_harness, visible_text,
 };
 use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind, theme};
@@ -354,10 +354,11 @@ fn full_repository(size: egui::Vec2) -> Harness<'static, ()> {
         Head::Branch("main".to_owned()),
         vec![listed_branch("main", true), listed_branch("feature", false)],
     );
-    repo.github = Some(GitHubRepo {
+    let github = GitHubRepo {
         owner: "ada".to_owned(),
         name: "names".to_owned(),
-    });
+    };
+    push_to_github(&mut repo, &github);
     seed_latest_hover(&mut repo);
     // The repository's folder does not exist, so the terminal shows its
     // exit notice without starting a shell. Its divider is drawn all the same.

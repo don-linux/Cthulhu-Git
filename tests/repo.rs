@@ -1,6 +1,6 @@
-//! `inspect`, history, branches, remotes, the glance, the hover and the
-//! patch, fetch, pull and switch against real temporary repositories and the
-//! system git.
+//! `inspect`, history, branches, remotes and what was pushed to them, the
+//! glance, the hover and the patch, fetch, pull and switch against real
+//! temporary repositories and the system git.
 
 #[path = "common/mod.rs"]
 mod common;
@@ -12,8 +12,8 @@ use std::process::Command;
 use cthulhu_git::git::{
     Branch, CommitFile, CommitStats, Divergence, FileView, GitError, Head, HistoryGraph, Person,
     Remote, RepoInfo, SHORT_OID_LEN, Upstream, branch_graph, branches, commit_hover, count_commits,
-    fetch, file_diff, glance, head_commit_oid, inspect, latest_commit, pull_ff_only, remotes,
-    switch_branch,
+    fetch, file_diff, glance, head_commit_oid, inspect, is_on_remote, latest_commit, pull_ff_only,
+    remotes, switch_branch,
 };
 
 type Fixture = common::TempRepo;
@@ -679,6 +679,44 @@ fn remotes_are_listed_in_config_order() {
     fs::write(&config, text).expect("broken config");
     let error = remotes(&fixture.git, &info.root).expect_err("a broken config");
     assert!(matches!(error, GitError::Command { .. }), "{error:?}");
+}
+
+/// What the window goes by to link a commit to GitHub.
+#[test]
+fn a_commit_is_on_a_remote_once_one_of_its_branches_reaches_it() {
+    let origin = Fixture::with_commit();
+    let cloned = origin.git(&["rev-parse", "HEAD"]);
+    let local = origin.clone_local();
+    // Nothing was pushed to this one, whatever its name starts with.
+    let url = origin.root.to_str().expect("utf8 origin");
+    local.git(&["remote", "add", "origin-too", url]);
+    local.commit("not pushed");
+    let new = local.git(&["rev-parse", "HEAD"]);
+    let on = |oid: &str, remote: &str| {
+        is_on_remote(&local.git, &local.root, oid, remote).expect("is_on_remote")
+    };
+    for case @ (oid, remote, expected) in [
+        (&cloned, "origin", true),
+        (&new, "origin", false),
+        (&cloned, "origin-too", false),
+    ] {
+        assert_eq!(on(oid, remote), expected, "{case:?}");
+    }
+
+    // On a branch that is not the upstream of `main`, and no longer its tip.
+    local.commit("pushed after it");
+    local.git(&["push", "origin", "main:topic"]);
+    for case @ (remote, expected) in [("origin", true), ("origin-too", false)] {
+        assert_eq!(on(&new, remote), expected, "after the push: {case:?}");
+    }
+
+    for refused in ["--all", "main", ""] {
+        let answer = is_on_remote(&local.git, &local.root, refused, "origin");
+        assert!(
+            matches!(answer, Err(GitError::Rejected { .. })),
+            "{refused:?}: {answer:?}"
+        );
+    }
 }
 
 #[test]

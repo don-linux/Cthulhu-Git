@@ -13,7 +13,9 @@ use cthulhu_git::git::{
     Branch, CommitDetail, CommitFile, CommitHover, FileView, GraphCommit, GraphTip, Head, Person,
     RepoInfo, Upstream, layout_graph,
 };
-use cthulhu_git::github::{ApiStatus, HttpError, HttpResponse, Transport};
+use cthulhu_git::github::{
+    ApiStatus, GitHubRemote, GitHubRepo, HttpError, HttpResponse, Transport,
+};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::Harness;
@@ -22,7 +24,7 @@ use tempfile::TempDir;
 
 use super::avatars::AvatarService;
 use super::diff_view::DiffView;
-use super::hover::{HoverCache, State};
+use super::hover::{HoverCache, PushedCache, State};
 use super::repo_view;
 use super::settings::{self, AboutInfo, SettingsView};
 use super::terminal::Terminal;
@@ -197,8 +199,9 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
         latest,
         view_id: egui::Id::unique(("fixture-repo", name, truncated)),
         terminal: None,
-        github: None,
+        github: Vec::new(),
         hover: HoverCache::default(),
+        pushed: PushedCache::default(),
         diffs: super::changes::DiffCache::default(),
         changes: None,
         work: super::commit::WorkTree::default(),
@@ -603,6 +606,26 @@ pub(super) fn label_rect<State>(harness: &Harness<'_, State>, exact: &str) -> eg
 pub(super) fn store_hover(repo: &mut OpenedRepo, hover: CommitHover) {
     let read = State::Ready(Box::new(hover.clone()));
     repo.hover.insert(hover.oid, read);
+}
+
+/// `repo` with `github` as its `origin`, and every commit it shows pushed
+/// there.
+pub(super) fn push_to_github(repo: &mut OpenedRepo, github: &GitHubRepo) {
+    repo.github = vec![GitHubRemote {
+        name: "origin".to_owned(),
+        repo: github.clone(),
+    }];
+    let shown: Vec<String> = repo
+        .graph
+        .rows
+        .iter()
+        .map(|row| row.oid.clone())
+        .chain(repo.latest.as_ref().map(|latest| latest.oid.clone()))
+        .collect();
+    for oid in shown {
+        let read = State::Ready(Box::new(Some(github.clone())));
+        repo.pushed.insert(oid, read);
+    }
 }
 
 /// A finished read of one file's change, so it draws without running git.

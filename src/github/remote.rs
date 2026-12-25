@@ -1,5 +1,5 @@
-//! Which remote is a GitHub repository, picked the way VS Code's GitHub
-//! extension does: `upstream`, then `origin`, then the first one on GitHub.
+//! Which remotes are GitHub repositories, in the order VS Code's GitHub
+//! extension prefers them: `upstream`, then `origin`, then the others.
 
 use crate::git::Remote;
 
@@ -34,19 +34,32 @@ impl GitHubRepo {
     }
 }
 
-/// The GitHub repository of the remote named `upstream`, else `origin`,
-/// else the first remote on GitHub. `None` when no remote is on GitHub.
-pub fn github_repo(remotes: &[Remote]) -> Option<GitHubRepo> {
-    let on_github: Vec<(&str, GitHubRepo)> = remotes
+/// A remote of the local repository that is on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubRemote {
+    /// Its name in the config, which its remote-tracking branches start with.
+    pub name: String,
+    pub repo: GitHubRepo,
+}
+
+/// The remotes on GitHub: `upstream`, then `origin`, then the others in
+/// config order.
+pub fn github_remotes(remotes: &[Remote]) -> Vec<GitHubRemote> {
+    let mut on_github: Vec<GitHubRemote> = remotes
         .iter()
-        .filter_map(|remote| parse_github_url(&remote.url).map(|repo| (remote.name.as_str(), repo)))
+        .filter_map(|remote| {
+            Some(GitHubRemote {
+                name: remote.name.clone(),
+                repo: parse_github_url(&remote.url)?,
+            })
+        })
         .collect();
-    for wanted in ["upstream", "origin"] {
-        if let Some((_, repo)) = on_github.iter().find(|(name, _)| *name == wanted) {
-            return Some(repo.clone());
-        }
-    }
-    on_github.into_iter().next().map(|(_, repo)| repo)
+    on_github.sort_by_key(|remote| match remote.name.as_str() {
+        "upstream" => 0,
+        "origin" => 1,
+        _ => 2,
+    });
+    on_github
 }
 
 /// `https://github.com/o/r(.git)`, `git@github.com:o/r(.git)` and
@@ -180,26 +193,51 @@ mod tests {
     }
 
     #[test]
-    fn picks_upstream_then_origin_then_the_first_github_remote() {
+    fn lists_upstream_then_origin_then_the_other_github_remotes() {
+        /// The case, the config's remotes, and the name, owner and repository
+        /// of each one listed.
+        type Case<'a> = (&'a str, &'a [&'a Remote], &'a [(&'a str, &'a str, &'a str)]);
         let fork = Remote::new("fork", "https://github.com/me/fork.git");
+        let mirror = Remote::new("mirror", "https://github.com/me/mirror.git");
         let origin = Remote::new("origin", "git@github.com:me/project.git");
         let upstream = Remote::new("upstream", "https://github.com/team/project.git");
         let elsewhere = Remote::new("upstream", "https://gitlab.com/team/project.git");
-
-        assert_eq!(
-            github_repo(&[fork.clone(), origin.clone(), upstream.clone()]),
-            Some(repo("team", "project"))
-        );
-        assert_eq!(
-            github_repo(&[fork.clone(), elsewhere.clone(), origin.clone()]),
-            Some(repo("me", "project"))
-        );
-        assert_eq!(
-            github_repo(&[elsewhere.clone(), fork]),
-            Some(repo("me", "fork"))
-        );
-        assert_eq!(github_repo(&[elsewhere]), None);
-        assert_eq!(github_repo(&[]), None);
+        let cases: [Case<'_>; 5] = [
+            (
+                "all of them, the preferred ones last in the config",
+                &[&mirror, &fork, &origin, &upstream],
+                &[
+                    ("upstream", "team", "project"),
+                    ("origin", "me", "project"),
+                    ("mirror", "me", "mirror"),
+                    ("fork", "me", "fork"),
+                ],
+            ),
+            (
+                "an upstream that is not on GitHub",
+                &[&fork, &elsewhere, &origin],
+                &[("origin", "me", "project"), ("fork", "me", "fork")],
+            ),
+            (
+                "neither upstream nor origin on GitHub",
+                &[&elsewhere, &fork],
+                &[("fork", "me", "fork")],
+            ),
+            ("none on GitHub", &[&elsewhere], &[]),
+            ("no remotes", &[], &[]),
+        ];
+        for (case, remotes, expected) in cases {
+            let remotes: Vec<Remote> = remotes.iter().copied().cloned().collect();
+            let listed: Vec<_> = github_remotes(&remotes)
+                .into_iter()
+                .map(|remote| (remote.name, remote.repo))
+                .collect();
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|(remote, owner, name)| ((*remote).to_owned(), repo(owner, name)))
+                .collect();
+            assert_eq!(listed, expected, "{case:?}");
+        }
     }
 
     #[test]

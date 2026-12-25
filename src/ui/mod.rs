@@ -48,7 +48,7 @@ use cthulhu_git::git::{
     self, Branch, CommitDetail, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph,
     RepoInfo,
 };
-use cthulhu_git::github::{self as gh, GitHubRepo};
+use cthulhu_git::github::{self as gh, GitHubRemote};
 use cthulhu_git::settings::{HistoryColumns, Settings, SettingsError};
 use eframe::egui;
 
@@ -96,11 +96,13 @@ pub struct OpenedRepo {
     pub view_id: egui::Id,
     /// Shell for this repository. `None` until the terminal strip is shown.
     pub terminal: Option<terminal::Terminal>,
-    /// The GitHub repository behind `upstream`, `origin` or the first GitHub
-    /// remote, for avatars and links.
-    pub github: Option<GitHubRepo>,
+    /// The remotes on GitHub, the preferred one first: that one answers for
+    /// avatars and issue links.
+    pub github: Vec<GitHubRemote>,
     /// Commit details read for the history hover.
     pub hover: hover::HoverCache,
+    /// Which of `github` each commit shown was pushed to, for its link.
+    pub pushed: hover::PushedCache,
     /// The diffs of the changes modal. Kept across opens of the same file.
     pub diffs: changes::DiffCache,
     /// The file list and diff, when View changes is open.
@@ -140,7 +142,8 @@ pub enum Action {
     /// Commit what is staged, with this message.
     Commit(String),
     /// Read the repository again without running a command: the user left the
-    /// terminal, where a command may have changed it.
+    /// terminal, where a command may have changed it. Coming back to the
+    /// window does the same, without an action.
     Reload,
     SetHistoryColumns(HistoryColumns),
     SetAuthorAvatars(bool),
@@ -522,6 +525,7 @@ impl CthulhuApp {
                     terminal: None,
                     github: refreshed.github,
                     hover: hover::HoverCache::default(),
+                    pushed: hover::PushedCache::default(),
                     diffs: changes::DiffCache::default(),
                     changes: None,
                     work: commit::WorkTree::default(),
@@ -882,7 +886,7 @@ struct Refreshed {
     branches: Vec<Branch>,
     latest: Option<CommitDetail>,
     detached_oid: Option<String>,
-    github: Option<GitHubRepo>,
+    github: Vec<GitHubRemote>,
 }
 
 /// One repository at a time. A dropped receiver stops the loop; the git
@@ -936,9 +940,8 @@ fn read_repo(git: &Git, info: git::RepoInfo) -> OpenResult {
         Head::Branch(_) | Head::Unborn(_) => None,
     };
     // Remotes only enable avatars and links, so an unreadable config is not an error.
-    let github = git::remotes(git, &info.root)
-        .ok()
-        .and_then(|remotes| gh::github_repo(&remotes));
+    let github =
+        git::remotes(git, &info.root).map_or_default(|remotes| gh::github_remotes(&remotes));
     Ok(Refreshed {
         info,
         branches,
@@ -1173,11 +1176,12 @@ impl CthulhuApp {
             Some(Err(error)) => Some(error.to_string()),
             None => None,
         };
-        // A commit may have a new tag, and what a hover, a diff, a count or the
-        // history failed on, such as an object not fetched yet, may be fixed now. A
-        // patch that was read does not change.
+        // A commit may have a new tag or be on GitHub now, and what a hover, a
+        // diff, a count or the history failed on, such as an object not fetched
+        // yet, may be fixed now. A patch that was read does not change.
         if outcome.command.is_ok() {
             repo.hover.refresh();
+            repo.pushed.refresh();
             repo.diffs.forget_failures();
             repo.counts.retain(|_, count| count.is_some());
             if repo.history_failure.is_some() {
@@ -1206,17 +1210,23 @@ impl CthulhuApp {
         }
     }
 
-    /// Reads what is not committed yet again when the user comes back to the
-    /// window: they may have edited a file meanwhile.
+    /// Reads the repository again when the user comes back to the window: they
+    /// may have edited a file, committed or pushed in another program meanwhile.
     fn poll_work(&mut self, ctx: &egui::Context) {
-        let Screen::Repo(repo) = &mut self.screen else {
-            return;
-        };
         let returned = ctx.input(|input| {
             let back = |event: &egui::Event| matches!(event, egui::Event::WindowFocused(true));
             input.events.iter().any(back)
         });
         if returned {
+            self.start_sync(ctx, SyncCommand::Reload);
+        }
+        let Screen::Repo(repo) = &mut self.screen else {
+            return;
+        };
+        if returned {
+            // The reload asks for this too, once it lands. In a long history
+            // comparing the branches takes seconds, and an edited file should
+            // not wait for that.
             repo.work.reread();
         }
         if let Some(error) = repo.work.poll(ctx, &repo.info.root) {
