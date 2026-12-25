@@ -370,7 +370,7 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::ui::avatars::Offline;
+    use crate::ui::test_support::Offline;
     use cthulhu_git::github::{HttpError, HttpResponse, SecretStore};
     use eframe::egui::Context;
     use zeroize::Zeroizing;

@@ -13,7 +13,7 @@ use cthulhu_git::git::{
     Branch, CommitDetail, CommitFile, CommitHover, FileView, GraphCommit, GraphTip, Head, Person,
     RepoInfo, Upstream, layout_graph,
 };
-use cthulhu_git::github::ApiStatus;
+use cthulhu_git::github::{ApiStatus, HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::Harness;
@@ -40,6 +40,15 @@ pub(super) mod spawn;
 pub(super) const WINDOW_SIZE: egui::Vec2 = egui::Vec2::new(520.0, 400.0);
 
 pub(super) const PIXELS_PER_POINT: f32 = 2.0;
+
+/// Refuses every request.
+pub(super) struct Offline;
+
+impl Transport for Offline {
+    fn get_once(&self, _: &str, _: &[(&str, String)]) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::NotAllowed)
+    }
+}
 
 pub(super) fn quota_temp_root() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(

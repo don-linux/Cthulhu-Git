@@ -5,7 +5,9 @@ mod ui;
 
 use std::env;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use cthulhu_git::github::{Keychain, SystemKeychain, UreqTransport};
 use cthulhu_git::settings::Settings;
 use eframe::egui;
 
@@ -43,9 +45,21 @@ fn main() -> eframe::Result {
                 &cc.egui_ctx,
                 command_line,
                 Settings::default_path(),
+                ui::AvatarService::new(avatar_cache_dir()),
+                ui::GitHubAuth::new(
+                    Arc::new(UreqTransport::default()),
+                    |name| env::var_os(name),
+                    Keychain::new(SystemKeychain),
+                ),
             )))
         }),
     )
+}
+
+/// Downloaded avatars, in the per-user cache folder.
+fn avatar_cache_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("io.github", "don-linux", "cthulhu-git")
+        .map(|dirs| dirs.cache_dir().join("avatars"))
 }
 
 fn version_flag(arg: Option<&std::ffi::OsStr>) -> bool {

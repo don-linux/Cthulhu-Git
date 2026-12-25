@@ -1,6 +1,6 @@
 //! The app as a whole: launch, opening, Home and the settings file. Each
 //! test gives the app a settings file in a folder of its own, so none reads
-//! or writes the user's.
+//! or writes the user's, and a network and a keychain that are not real.
 //!
 //! Opening a repository shows a spinner, which repaints forever.
 //! [`Harness::run`](egui_kittest::Harness::run) is not used; settle with
@@ -26,6 +26,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use tempfile::TempDir;
 
+use super::github_auth::tests::offline;
 use super::task::Task;
 #[cfg(unix)]
 use super::terminal::{begin_test_shell, end_test_shell};
@@ -33,7 +34,7 @@ use super::test_support::{
     PIXELS_PER_POINT, WINDOW_SIZE, assert_text, button_dump, button_label, buttons_labeled,
     click_labeled, count_text, harness, hover_tooltip, label_rect, painted, temp_dir, visible_text,
 };
-use super::{CthulhuApp, Screen};
+use super::{AvatarService, CthulhuApp, Screen};
 
 /// 200 × 100ms. Opening a repository on a slow runner can take longer than 8s.
 const OPEN_ATTEMPTS: usize = 200;
@@ -61,7 +62,15 @@ impl AppSettings {
         Harness::builder()
             .with_size(WINDOW_SIZE)
             .with_pixels_per_point(PIXELS_PER_POINT)
-            .build_eframe(|cc| CthulhuApp::new(&cc.egui_ctx, command_line, Some(path)))
+            .build_eframe(|cc| {
+                CthulhuApp::new(
+                    &cc.egui_ctx,
+                    command_line,
+                    Some(path),
+                    AvatarService::disabled(),
+                    offline(),
+                )
+            })
     }
 
     fn bytes(&self) -> Vec<u8> {
