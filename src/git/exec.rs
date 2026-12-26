@@ -45,8 +45,9 @@ pub fn env_names_match(left: &str, right: &str) -> bool {
 }
 
 /// `git --version` should be nearly instant. A candidate that does not answer
-/// is skipped so one hung executable cannot hide a later, working git. Every
-/// action asks again, so the limit leaves room for a loaded machine.
+/// is skipped so one hung executable cannot hide a later, working git. An
+/// action that finds no git asks again, so the limit leaves room for a loaded
+/// machine.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Bound for a read, so a stalled filesystem cannot pin the worker forever.

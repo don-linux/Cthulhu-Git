@@ -37,6 +37,11 @@ answer in time, or names the Git that failed. A pre-release such as
      `%LOCALAPPDATA%\Programs\Git\cmd\git.exe`, `%USERPROFILE%\scoop\shims\git.exe`,
      `%ProgramW6432%\Git\cmd\git.exe`, `%ProgramData%\chocolatey\bin\git.exe`
 
+The git found is kept while the date and the size of its file stay the same,
+so an upgrade is noticed without a restart. A search that finds none is not
+kept: the next action searches again. A git installed later in a folder that
+comes first in `PATH` is used after a restart.
+
 ## Running Git (`exec.rs`)
 
 Every invocation goes through one helper:

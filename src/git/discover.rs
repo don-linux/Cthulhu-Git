@@ -1,6 +1,8 @@
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use super::exec::{Git, GitError};
 
@@ -70,9 +72,50 @@ fn path_skips_from_env() -> Vec<PathBuf> {
 
 impl Git {
     /// Finds the system git: `CTHULHU_GIT`, then `PATH`, then well-known install locations.
+    /// The one found is kept until its file changes.
     pub fn discover() -> Result<Self, GitError> {
-        discover_with(&DiscoverInputs::from_env())
+        static KEPT: Kept = Kept::new();
+        KEPT.or_search(|| discover_with(&DiscoverInputs::from_env()))
     }
+}
+
+/// The last git found. Every action of the window asks for git, and asking
+/// the executable for its version costs as much as a short read.
+struct Kept(Mutex<Option<(Git, FileStamp)>>);
+
+impl Kept {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// The kept git while its file is the one that was found, or else what
+    /// `search` finds. An error is not kept: the next action searches again.
+    /// The lock is free during the search, so a git that does not answer
+    /// holds up only the action that asked.
+    fn or_search(&self, search: impl FnOnce() -> Result<Git, GitError>) -> Result<Git, GitError> {
+        let kept = self.slot().clone();
+        if let Some((git, stamp)) = kept
+            && file_stamp(&git.path) == Some(stamp)
+        {
+            return Ok(git);
+        }
+        let git = search()?;
+        *self.slot() = file_stamp(&git.path).map(|stamp| (git.clone(), stamp));
+        Ok(git)
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<(Git, FileStamp)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Date and size: Nix gives every file the same date.
+type FileStamp = (SystemTime, u64);
+
+/// `None` when the file is gone.
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = path.metadata().ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 /// The first candidate that runs and reports a supported version wins; a
@@ -293,6 +336,7 @@ mod test_inputs;
 mod tests {
     use super::test_inputs::inputs;
     use super::*;
+    use crate::git::exec::GitVersion;
     use crate::git::test_executable::write_executable;
     use tempfile::TempDir;
 
@@ -304,6 +348,70 @@ mod tests {
         assert!(
             matches!(error, GitError::BadOverride(path) if path == Path::new("/no/such/cthulhu-git"))
         );
+    }
+
+    /// An upgrade replaces the file, an uninstall removes it, and a git that
+    /// was missing may be installed while the window is open.
+    #[test]
+    fn a_git_is_searched_again_only_when_its_file_changed_or_none_was_found() {
+        enum Then {
+            Nothing,
+            Touched,
+            Resized,
+            Removed,
+        }
+        // (case, what the first search finds, what happens to its file,
+        // whether the second call searches)
+        let cases = [
+            ("the same file", true, Then::Nothing, false),
+            ("a newer date", true, Then::Touched, true),
+            ("the same date, another size", true, Then::Resized, true),
+            ("no file", true, Then::Removed, true),
+            ("no git the first time", false, Then::Nothing, true),
+        ];
+        for (case, found, then, searches) in cases {
+            let dir = TempDir::with_prefix("cthulhu-kept-git-").expect("temp dir");
+            let path = dir.path().join("git");
+            std::fs::write(&path, "old").expect("git file");
+            let git = |raw: &str| Git {
+                path: path.clone(),
+                version: GitVersion::parse(raw).expect("version"),
+            };
+            let kept = Kept::new();
+            let first = kept.or_search(|| {
+                found
+                    .then(|| git("git version 2.20.0"))
+                    .ok_or(GitError::NotFound { tried: Vec::new() })
+            });
+            assert_eq!(first.is_ok(), found, "{case:?}");
+
+            let date = file_stamp(&path).expect("stamp").0;
+            let set_date = |date| {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .and_then(|file| file.set_modified(date))
+                    .expect("set the date");
+            };
+            match then {
+                Then::Nothing => {}
+                Then::Touched => set_date(date + std::time::Duration::from_secs(60)),
+                Then::Resized => {
+                    std::fs::write(&path, "a longer file").expect("git file");
+                    set_date(date);
+                }
+                Then::Removed => std::fs::remove_file(&path).expect("remove git"),
+            }
+            let mut searched = false;
+            let second = kept
+                .or_search(|| {
+                    searched = true;
+                    Ok(git("git version 2.50.0"))
+                })
+                .expect("second call");
+            assert_eq!(searched, searches, "{case:?}");
+            assert_eq!(second.version.minor == 50, searches, "{case:?}");
+        }
     }
 
     #[test]
