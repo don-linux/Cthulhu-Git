@@ -5,7 +5,9 @@
 //! A [`DiffView`] is built on the worker that read the change: comparing the
 //! texts and coloring them can take most of a second.
 
+use std::panic::resume_unwind;
 use std::sync::LazyLock;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use cthulhu_git::git::FileView;
@@ -89,10 +91,16 @@ impl DiffView {
         let diff = diff_lines(&old_text, &new_text, &options);
         let mut document = DiffDocument::with_diff(&old, &new, diff);
         document.new.config.read_only = true;
+        // One side after the other could take twice COLORING_TIME.
+        let (old, new) = thread::scope(|scope| {
+            let old = scope.spawn(|| Colors::new(&old_text, path, theme));
+            let new = Colors::new(&new_text, path, theme);
+            (old.join().unwrap_or_else(|panic| resume_unwind(panic)), new)
+        });
         Self::Texts(Box::new(Compared {
             document,
-            old: Colors::new(&old_text, path, theme),
-            new: Colors::new(&new_text, path, theme),
+            old,
+            new,
             excerpt,
         }))
     }
