@@ -61,6 +61,14 @@ pub(super) const WRITE_TIMEOUT: Duration = Duration::from_mins(3);
 /// writes nothing until they end.
 pub(super) const COMMIT_TIMEOUT: Duration = Duration::from_mins(10);
 
+/// The first pause between two looks at whether git has ended. Most reads end
+/// within two milliseconds, and opening a repository waits for several in a
+/// row. Each pause doubles the one before, up to [`LONGEST_PAUSE`].
+const FIRST_PAUSE: Duration = Duration::from_micros(250);
+
+/// How late the end of a long command may be noticed.
+const LONGEST_PAUSE: Duration = Duration::from_millis(5);
+
 /// The logs, `for-each-ref` and `show` output this app reads stay far below
 /// this; only the patch of a huge file can pass it. A larger stdout is
 /// refused instead of being used as a path.
@@ -717,6 +725,7 @@ fn capture(
     let stderr = read_on_a_thread(stderr, &exceeded);
 
     let started = Instant::now();
+    let mut pause = FIRST_PAUSE;
     loop {
         if exceeded.load(Ordering::Relaxed) {
             stop_group(
@@ -740,7 +749,10 @@ fn capture(
                     command: command_name.to_owned(),
                 });
             }
-            Ok(false) => thread::sleep(Duration::from_millis(5)),
+            Ok(false) => {
+                thread::sleep(pause);
+                pause = (pause * 2).min(LONGEST_PAUSE);
+            }
             // The pid may no longer be git's. Do not signal it.
             Err(error) => return Err(GitError::Spawn(error)),
         }
