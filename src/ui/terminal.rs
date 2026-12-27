@@ -41,7 +41,8 @@ use alacritty_terminal::tty::{self, Pty};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, EventFilter, FocusDirection, FontId, Id, Key,
-    Modifiers, Painter, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+    Modifiers, OutputCommand, Painter, PointerButton, Pos2, Rect, RichText, Sense, Stroke, Ui,
+    Vec2,
 };
 
 use super::theme::Palette;
@@ -475,9 +476,6 @@ struct InputState {
     cell: Option<(usize, usize)>,
     /// The buttons whose press the program heard and whose release it has not.
     buttons: [bool; 3],
-    /// What the pointer selected last, for the middle button. It outlives the
-    /// selection, which typing clears.
-    last_selected: String,
 }
 
 pub struct ShellSession {
@@ -1550,11 +1548,15 @@ fn handle_pointer(
     rect: Rect,
     metrics: &Metrics,
 ) {
-    let (pressed, released, scroll_y, modifiers) = ui.input(|input| {
+    let (pressed, released, middle_paste, scroll_y, modifiers) = ui.input(|input| {
         let pointer = &input.pointer;
         (
             BUTTONS.map(|button| pointer.button_pressed(button)),
             BUTTONS.map(|button| pointer.button_released(button)),
+            input.events.iter().find_map(|event| match event {
+                Event::MiddleClickPaste { text, .. } => Some(text.clone()),
+                _ => None,
+            }),
             input.smooth_scroll_delta.y,
             input.modifiers,
         )
@@ -1597,16 +1599,20 @@ fn handle_pointer(
         if let Some(kind) = word_or_line {
             session.term.lock().selection = Some(Selection::new(kind, hit.point, hit.side));
         }
-        if cfg!(target_os = "linux") {
-            if released[0]
-                && let Some(text) = session.term.lock().selection_to_string()
-            {
-                session.input.last_selected = text;
-            }
-            if pressed[1] && response.hovered() && !session.input.last_selected.is_empty() {
-                let paste = paste_bytes(&session.input.last_selected, bracketed(session));
-                type_bytes(session, paste);
-            }
+        // Linux keeps the last text selected in any program, and the middle
+        // button pastes it. An empty selection must not take the place of
+        // another program's.
+        if released[0]
+            && let Some(text) = selected_text(session)
+        {
+            ui.send_cmd(OutputCommand::TextSelectionSettled(text));
+        }
+        // It comes with the press of the button, and only if the system has
+        // such a text: the press itself pastes nothing.
+        if response.hovered()
+            && let Some(text) = middle_paste
+        {
+            type_bytes(session, paste_bytes(&text, bracketed(session)));
         }
     } else if over {
         // As in alacritty: the move first, with the buttons held before it.
@@ -1895,12 +1901,16 @@ fn bracketed(session: &ShellSession) -> bool {
 /// Copies the selection, which stays, as in gnome-terminal after
 /// Ctrl+Shift+C. `false` when nothing is selected.
 fn copy_selection(ctx: &egui::Context, session: &ShellSession) -> bool {
-    let text = session.term.lock().selection_to_string();
-    let Some(text) = text.filter(|text| !text.is_empty()) else {
+    let Some(text) = selected_text(session) else {
         return false;
     };
     ctx.copy_text(text);
     true
+}
+
+fn selected_text(session: &ShellSession) -> Option<String> {
+    let text = session.term.lock().selection_to_string();
+    text.filter(|text| !text.is_empty())
 }
 
 enum Clipboard {

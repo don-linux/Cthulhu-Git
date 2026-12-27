@@ -1341,6 +1341,26 @@ fn click(harness: &mut Harness<'_, Strip>, pos: Pos2, button: egui::PointerButto
     harness.step();
 }
 
+/// Clicks `pos` with the middle button. `selection` is what the system has
+/// selected: egui-winit brings it in the frame of the press, after it.
+#[cfg(unix)]
+fn middle_click(harness: &mut Harness<'_, Strip>, pos: Pos2, selection: &str) {
+    harness.hover_at(pos);
+    let press_event = Event::PointerButton {
+        pos,
+        button: Middle,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    };
+    let text = selection.to_owned();
+    frame(
+        harness,
+        &[press_event, Event::MiddleClickPaste { pos, text }],
+    );
+    press(harness, pos, Middle, false);
+    harness.step();
+}
+
 /// Clicks `pos` with the primary button `times` in a row.
 #[cfg(unix)]
 fn click_in_a_row(harness: &mut Harness<'_, Strip>, pos: Pos2, times: usize) {
@@ -1495,6 +1515,16 @@ fn asked(harness: &Harness<'_, Strip>) -> bool {
     commands
         .iter()
         .any(|command| matches!(command, egui::ViewportCommand::RequestPaste))
+}
+
+/// What the last frame gave the system for the middle button.
+#[cfg(unix)]
+fn settled(harness: &Harness<'_, Strip>) -> Option<String> {
+    let commands = &harness.output().platform_output.commands;
+    commands.iter().find_map(|command| match command {
+        egui::OutputCommand::TextSelectionSettled(text) => Some(text.clone()),
+        _ => None,
+    })
 }
 
 /// What the last frame put on the clipboard.
@@ -1701,10 +1731,8 @@ fn the_mouse_reports_what_programs_ask_for() {
         assert_eq!(term.grid().display_offset(), 3, "the wheel in the history");
         term.scroll_display(Scroll::Bottom);
     };
-    // Only Linux terminals paste with the middle button.
-    let linux = cfg!(target_os = "linux");
     #[rustfmt::skip]
-    let rows: [Row<'_>; 20] = [
+    let rows: [Row<'_>; 22] = [
         ("a notch up", sgr, &|h| wheel(h, cell(h), 3.5), &up),
         ("a notch down", sgr, &|h| wheel(h, cell(h), -2.5), &down),
         ("a notch in the history", b"", &history, ""),
@@ -1713,7 +1741,7 @@ fn the_mouse_reports_what_programs_ask_for() {
         ("in application cursor mode", b"\x1b[?1049h\x1b[?1h", &|h| wheel(h, cell(h), -2.5), "^[OB^[OB"),
         ("without alternate scroll", b"\x1b[?1049h\x1b[?1007l", &|h| wheel(h, cell(h), 3.5), ""),
         ("click", sgr, &|h| click(h, cell(h), Primary), "^[[<0;4;3M^[[<0;4;3m"),
-        ("middle click", sgr, &|h| click(h, cell(h), Middle), "^[[<1;4;3M^[[<1;4;3m"),
+        ("middle click", sgr, &|h| middle_click(h, cell(h), "x"), "^[[<1;4;3M^[[<1;4;3m"),
         ("right click", sgr, &|h| click(h, cell(h), Secondary), "^[[<2;4;3M^[[<2;4;3m"),
         ("Ctrl+Alt click", sgr, &|h| {
             frame(h, &[Event::ModifiersChanged(Modifiers::CTRL | Modifiers::ALT)]);
@@ -1731,18 +1759,28 @@ fn the_mouse_reports_what_programs_ask_for() {
         ("a drag without ?1002", sgr, &across, "^[[<0;2;2M^[[<0;7;2m"),
         ("a release above the strip", drags, &|h| drag(h, &[(1.5, 1.5), (1.5, -1.0), (1.5, -1.0)]),
             "^[[<0;2;2M^[[<32;2;1M^[[<0;2;1m"),
-        // The word is over by the time it is pasted: typing cleared it.
-        ("the middle button pastes the last selection", b"git show\x1b[H", &|h| {
+        ("Shift+middle click", sgr, &|h| {
+            frame(h, &[Event::ModifiersChanged(Modifiers::SHIFT)]);
+            middle_click(h, cell(h), "x");
+            frame(h, &[Event::ModifiersChanged(Modifiers::NONE)]);
+        }, "x"),
+        // Another program selected its text after the terminal did.
+        ("the middle button pastes what the system has", b"git show\x1b[H", &|h| {
             let word = h.state().at(5.5, 0.5);
             click_in_a_row(h, word, 2);
-            frame(h, &[Event::Text("x ".to_owned())]);
-            click(h, cell(h), Middle);
-        }, if linux { "x show" } else { "x " }),
-        ("the middle button, nothing selected yet", b"\x1b[?2004h", &|h| click(h, cell(h), Middle), ""),
-        ("the middle button outside the strip", b"git show\x1b[H", &|h| {
-            let (word, above) = (h.state().at(5.5, 0.5), h.state().at(3.5, -1.0));
+            middle_click(h, cell(h), "their text");
+        }, "their text"),
+        ("a middle button that brings nothing", b"git show\x1b[H", &|h| {
+            let word = h.state().at(5.5, 0.5);
             click_in_a_row(h, word, 2);
-            click(h, above, Middle);
+            click(h, cell(h), Middle);
+        }, ""),
+        ("the middle button in bracketed paste", b"\x1b[?2004h", &|h| {
+            middle_click(h, cell(h), "\x1b[201~a\nb");
+        }, "^[[200~[201~a^Mb^[[201~"),
+        ("the middle button outside the strip", b"", &|h| {
+            let above = h.state().at(3.5, -1.0);
+            middle_click(h, above, "x");
         }, ""),
         // After a click, the button is no longer held.
         ("motion under ?1003", moves, &|h| {
@@ -1808,6 +1846,7 @@ fn a_drag_selects_from_the_side_it_starts_on() {
         press(&mut harness, to, Primary, false);
         let selected = harness.state().session().term.lock().selection_to_string();
         assert_eq!(selected.as_deref(), expected, "{case}");
+        assert_eq!(settled(&harness).as_deref(), expected, "{case}, elsewhere");
     }
 }
 
@@ -1828,9 +1867,17 @@ fn clicks_in_a_row_select_a_word_or_a_line() {
         (2, (1.5, -1.0), None),
     ] {
         let pos = harness.state().at(col, row);
-        click_in_a_row(&mut harness, pos, clicks);
+        click_in_a_row(&mut harness, pos, clicks - 1);
+        harness.hover_at(pos);
+        press(&mut harness, pos, Primary, true);
+        press(&mut harness, pos, Primary, false);
         let selected = harness.state().session().term.lock().selection_to_string();
         assert_eq!(selected.as_deref(), expected, "{case:?}");
+        assert_eq!(
+            settled(&harness).as_deref(),
+            expected,
+            "{case:?}, elsewhere"
+        );
     }
 }
 
