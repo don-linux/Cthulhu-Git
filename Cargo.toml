@@ -28,7 +28,7 @@ directories = "6.0.0"
 dunce = "1.0.5"
 # persistence is not a default feature in eframe 0.37. It remembers the
 # window position, restored size, and whether it was maximized.
-# 0.37 on purpose: docs/UI.md, "Why egui stays at 0.37".
+# 0.37 on purpose: docs/UPGRADES-LOCKED.md.
 eframe = { version = "0.37.0", features = ["persistence"] }
 # Author avatars. Already in the tree through eframe; only these decoders.
 # No GIF: its decoder allocates up to 50 MB before image's limits apply.
@@ -241,8 +241,12 @@ panic_in_result_fn = "warn"
 rc_buffer = "warn"
 string_add = "warn"
 
-# alacritty_terminal 0.26.0 waits for the shell before closing the PTY master.
-# On macOS that wait can hang when the shell is still writing and the reader
-# has already stopped. The vendored copy closes the master first.
+# Published crates with a small patch each. docs/UPGRADES-LOCKED.md says why
+# and when each copy goes.
 [patch.crates-io]
+# Closes the PTY master before it waits for the shell. On macOS that wait can
+# hang when the shell is still writing and the reader has already stopped.
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
+# Colors a diff with fancy-regex 0.21, three times faster than the 0.16 that
+# syntect 5.3.0 asks for.
+syntect = { path = "vendor/syntect" }

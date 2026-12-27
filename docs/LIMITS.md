@@ -1,7 +1,8 @@
 # Limits of this version
 
 What the client does not do yet, and where it stops on purpose. Update this
-file when a limit changes.
+file when a limit changes. What waits for a release of a dependency is in
+[`UPGRADES-LOCKED.md`](UPGRADES-LOCKED.md).
 
 - No push, no amend, and a file is staged whole, never some of its lines. A
   commit message is one line. Staging, committing, fetch, fast-forward pull,
@@ -67,7 +68,7 @@ file when a limit changes.
 - The terminal takes no text from an input method, such as Chinese or
   Japanese. Dead keys, such as `´` then `a`, are untested on macOS. The
   middle button pastes only what was selected in that terminal, not in another
-  program: egui does not offer the system's primary selection.
+  program.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 1 second). Fetch, pull, a switch and staging are killed after 3
