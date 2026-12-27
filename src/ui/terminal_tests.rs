@@ -2159,6 +2159,88 @@ fn mark(rect: Rect, cell: Vec2) -> Option<Mark> {
     }
 }
 
+/// With the view scrolled up, what a program goes on writing leaves the same
+/// text on screen. (case, the rows it scrolls). A region that starts on the
+/// first line sends its lines to the history, and one below it does not.
+#[test]
+fn output_does_not_move_a_view_that_is_scrolled_up() {
+    use alacritty_terminal::vte::ansi::Processor;
+
+    use crate::ui::terminal::{GridSize, term_config};
+
+    let palette = crate::ui::theme::DEFAULT_THEME.palette;
+    let metrics = grid_metrics(20, 10, 8.0, 16.0);
+    for (case, region) in [
+        ("the whole screen", "\x1b[r"),
+        ("a region from the first line", "\x1b[1;8r"),
+        ("a region below the first line", "\x1b[2;8r"),
+    ] {
+        let grid = GridSize {
+            columns: 20,
+            screen_lines: 10,
+        };
+        let listener = alacritty_terminal::event::VoidListener;
+        let mut term = Term::new(term_config(), &grid, listener);
+        let mut parser = <Processor>::new();
+        for line in 0..15 {
+            parser.advance(&mut term, format!("line {line}\r\n").as_bytes());
+        }
+        term.scroll_display(Scroll::Delta(1));
+        let top_row = |term: &Term<_>| {
+            let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                paint(ui.painter(), term, Pos2::ZERO, &metrics, &palette);
+            });
+            output.textures_delta.clear();
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.pos.y < metrics.cell_h => {
+                        Some(text.galley.text())
+                    }
+                    _ => None,
+                });
+            texts.collect::<String>()
+        };
+        assert_eq!(top_row(&term), "line5", "{case:?} before the output");
+
+        // Past the end of the screen, or of the region, on every line.
+        let output = format!("{region}\x1b[8;1H{}", "x\r\n".repeat(50));
+        parser.advance(&mut term, output.as_bytes());
+        assert_eq!(top_row(&term), "line5", "{case:?}");
+    }
+}
+
+/// Marks that combine with a character are kept in its cell. A program that
+/// never stops writing them must not take all the memory.
+#[test]
+fn a_cell_keeps_the_marks_of_its_character_up_to_a_limit() {
+    use alacritty_terminal::index::Line;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    use crate::ui::terminal::{GridSize, term_config};
+
+    let kept = |marks: usize| {
+        let grid = GridSize {
+            columns: 20,
+            screen_lines: 2,
+        };
+        let listener = alacritty_terminal::event::VoidListener;
+        let mut term = Term::new(term_config(), &grid, listener);
+        let bytes = format!("e{}", "\u{301}".repeat(marks));
+        <Processor>::new().advance(&mut term, bytes.as_bytes());
+        term.grid()[Line(0)][Column(0)]
+            .zerowidth()
+            .map_or(0, <[char]>::len)
+    };
+    assert_eq!(kept(3), 3, "a character lost its marks");
+    assert_eq!(
+        kept(1_000),
+        kept(10_000),
+        "the marks of a cell have no limit"
+    );
+}
+
 /// Cells that show the same character share one layout, so what differs
 /// between them must not come from the first: the color, the place and the
 /// combining marks.

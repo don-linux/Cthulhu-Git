@@ -9,6 +9,12 @@ use crate::grid::{self, GridCell};
 use crate::index::Column;
 use crate::vte::ansi::{Color, Hyperlink as VteHyperlink, NamedColor};
 
+/// Maximum number of zerowidth characters to retain per grid cell.
+///
+/// This enforces an upper bound on memory usage per cell, to ensure malicious
+/// applications cannot use this as a DoS vector.
+const MAX_ZEROWIDTH_CHARS: usize = 9;
+
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -163,7 +169,9 @@ impl Cell {
     #[inline]
     pub fn push_zerowidth(&mut self, character: char) {
         let extra = self.extra.get_or_insert(Default::default());
-        Arc::make_mut(extra).zerowidth.push(character);
+        if extra.zerowidth.len() < MAX_ZEROWIDTH_CHARS {
+            Arc::make_mut(extra).zerowidth.push(character);
+        }
     }
 
     /// Remove all wide char data from a cell.
