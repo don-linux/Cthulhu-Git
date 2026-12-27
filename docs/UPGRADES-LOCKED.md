@@ -61,8 +61,8 @@ uses it.
 
 [`syntect`](https://crates.io/crates/syntect) colors the diffs, through
 `rustext-syntax`. Its latest release, 5.3.0, asks for `fancy-regex` 0.16. With
-0.21 the same lines get the same colors in a third of the time, so a side of
-a large file gets many more of them before the half-second limit.
+0.21 the same lines get the same colors in a third of the time, so the end of
+a large file waits less for its own.
 
 The copy changes three lines: the version in `Cargo.toml`, a type the new
 version made generic (`src/parsing/regex.rs`), and a lifetime the compiler asks
