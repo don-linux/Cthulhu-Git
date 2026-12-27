@@ -2159,6 +2159,59 @@ fn mark(rect: Rect, cell: Vec2) -> Option<Mark> {
     }
 }
 
+/// Cells that show the same character share one layout, so what differs
+/// between them must not come from the first: the color, the place and the
+/// combining marks.
+#[test]
+fn a_repeated_character_keeps_the_color_place_and_marks_of_each_cell() {
+    use alacritty_terminal::vte::ansi::Processor;
+
+    use crate::ui::terminal::{GridSize, term_config};
+
+    let palette = crate::ui::theme::DEFAULT_THEME.palette;
+    let metrics = grid_metrics(20, 2, 8.0, 16.0);
+    let grid = GridSize {
+        columns: 20,
+        screen_lines: 2,
+    };
+    let listener = alacritty_terminal::event::VoidListener;
+    let mut term = Term::new(term_config(), &grid, listener);
+    let bytes = "\x1b[?25l\x1b[31me\x1b[32me\x1b[0me\u{301}e\x1b[2;1He";
+    <Processor>::new().advance(&mut term, bytes.as_bytes());
+    let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        paint(ui.painter(), &term, Pos2::ZERO, &metrics, &palette);
+    });
+    output.textures_delta.clear();
+
+    let painted: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => {
+                let own = text.galley.job.sections[0].format.color;
+                let color = if own == Color32::PLACEHOLDER {
+                    text.fallback_color
+                } else {
+                    own
+                };
+                Some((text.galley.text(), color, text.pos))
+            }
+            _ => None,
+        })
+        .collect();
+    let at = |column, line| cell_rect(Pos2::ZERO, &metrics, column, line, false).min;
+    assert_eq!(
+        painted,
+        [
+            ("e", ansi_color(1), at(0, 0)),
+            ("e", ansi_color(2), at(1, 0)),
+            ("e\u{301}", palette.text, at(2, 0)),
+            ("e", palette.text, at(3, 0)),
+            ("e", palette.text, at(0, 1)),
+        ]
+    );
+}
+
 /// (case, bytes, columns selected in the first row, painted texts, the
 /// marks in painting order, the fill of the cursor's cell). `\x1b[?25l`
 /// hides the cursor. Hidden text (SGR 8) paints nothing. Every underline
