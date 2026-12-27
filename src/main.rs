@@ -11,6 +11,10 @@ use cthulhu_git::github::{Keychain, SystemKeychain, UreqTransport};
 use cthulhu_git::settings::Settings;
 use eframe::egui;
 
+/// Drawing asks for memory thousands of times a frame: see Cargo.toml.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> eframe::Result {
     let first_argument = env::args_os().nth(1);
     // Finder passes `-psn_…`, and startup_folder treats every leading dash as

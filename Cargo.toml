@@ -13,6 +13,14 @@ publish = false
 # `object` sanitizes the paths embedded in the executable.
 [profile.release]
 trim-paths = "object"
+# Optimizing all crates as one makes the executable a third smaller, and
+# coloring a diff or drawing a frame about a tenth faster, than the defaults.
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+# No `panic = "abort"`: a worker that panics ends its own thread, and the
+# window says so and goes on (src/ui/task.rs). `cargo test` ignores that
+# setting, so no test would fail.
 
 [dependencies]
 alacritty_terminal = "0.26.0"
@@ -20,13 +28,18 @@ directories = "6.0.0"
 dunce = "1.0.5"
 # persistence is not a default feature in eframe 0.37. It remembers the
 # window position, restored size, and whether it was maximized.
-# 0.37 on purpose: docs/UI.md, "Why egui stays at 0.37".
+# 0.37 on purpose: docs/UPGRADES-LOCKED.md.
 eframe = { version = "0.37.0", features = ["persistence"] }
 # Author avatars. Already in the tree through eframe; only these decoders.
 # No GIF: its decoder allocates up to 50 MB before image's limits apply.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # The optional GitHub token, in Keychain, Credential Manager or Secret Service.
 keyring = "4.2.0"
+# The allocator. A frame of a full terminal takes a third less time than with
+# the system's, and the window 16 to 18 MB more. Without its `no_thp` feature,
+# which saves those: it turns huge pages off for the whole process, and what
+# runs in the terminal would inherit that.
+mimalloc = "3.7.3"
 pollster = "1.0.3"
 rfd = "0.18.0"
 # The diff viewer. GPL-3.0-or-later, and so is the whole app because of it.
@@ -228,8 +241,12 @@ panic_in_result_fn = "warn"
 rc_buffer = "warn"
 string_add = "warn"
 
-# alacritty_terminal 0.26.0 waits for the shell before closing the PTY master.
-# On macOS that wait can hang when the shell is still writing and the reader
-# has already stopped. The vendored copy closes the master first.
+# Published crates with a small patch each. docs/UPGRADES-LOCKED.md says why
+# and when each copy goes.
 [patch.crates-io]
+# Three bugs of 0.26.0: a hang on macOS when the terminal closes, a crash when
+# it is scrolled up, and a cell that grows without a limit.
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
+# Colors a diff with fancy-regex 0.21, three times faster than the 0.16 that
+# syntect 5.3.0 asks for.
+syntect = { path = "vendor/syntect" }

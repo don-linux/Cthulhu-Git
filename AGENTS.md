@@ -57,6 +57,7 @@ updates it in the same commit.
 | `docs/SETTINGS.md` | The settings file and how to add a setting |
 | `docs/THEMES.md`, `docs/FONTS.md`, `docs/ICONS.md` | Colors, bundled faces and their licenses, icons |
 | `docs/LIMITS.md` | What the client does not do, and where it stops on purpose |
+| `docs/UPGRADES-LOCKED.md` | What waits for a release of a dependency: held versions, the copies in `vendor/`, and how to unlock each |
 | `docs/TESTING.md` | What each test suite covers |
 | `docs/HOW-TO-CHANGELOG.md` | Release notes and cutting a release |
 | `SECURITY.md` | How to report a vulnerability; the promises in short |

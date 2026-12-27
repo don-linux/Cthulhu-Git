@@ -12,7 +12,7 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `tests/repo.rs` | `inspect`, history, whether a commit was pushed, fetch, pull and switch against real temporary repositories. |
 | `tests/repo_states.rs` | Unusual repository states: worktrees, submodules, bare, shallow, SHA-256, broken `HEAD` or gitfile, odd names and subjects; and switching: a dirty file, an edit carried over, a branch open in another worktree, a name that starts with a dash, git older than 2.23. |
 | `tests/commit.rs` | What is not committed yet: listing it, the two halves of each change, staging one path or all, leaving without a commit, and the commit itself, with odd names, a merge under way, a branch with no commits and a hook that refuses. |
-| `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer; and a git whose stderr a process outside its group still holds: its output is used if it succeeded. The Windows search (`git.exe` and the Git for Windows fallbacks) is also simulated on Linux. On Windows the fake is a native `git.exe` that answers `--version`; the cases that leave a `setsid` grandchild stay on Unix. |
+| `tests/discover.rs`, `src/git/discover.rs` | Finding git: `CTHULHU_GIT`, `PATH`, the per-platform fallbacks, a git that is too old or does not answer, and when it is searched again; and a git whose stderr a process outside its group still holds: its output is used if it succeeded. The Windows search (`git.exe` and the Git for Windows fallbacks) is also simulated on Linux. On Windows the fake is a native `git.exe` that answers `--version`; the cases that leave a `setsid` grandchild stay on Unix. |
 | `tests/git_child.rs` | The environment of a git child, the error when it cannot start, the kill when it does not end, and the background job that outlives it when it does. Its argv is checked in `tests/git_security.rs`. |
 | `tests/settings_files.rs`, `src/settings.rs` | Loading and saving settings: hostile contents, symlinks, read-only folders, concurrent saves. |
 | `src/git/proptest_tests.rs`, `src/git/author_tests.rs` | Parsers that never panic: git versions, failure classification, the graph log and its co-author trailers, and what `git status` prints. |
@@ -27,7 +27,7 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `src/ui/commit.rs` | The commit window without git: what Commit waits for, what a box shows before git answers, what cannot be checked, how a commit ends, and that it all fits the smallest window. |
 | `src/ui/diff_view.rs` | The diff viewer: both modes, the folded lines, its keys and Escape, links that do not open, and the excerpt of a long file. |
 | `src/ui/github_auth.rs` | The GitHub token's states: typed, taken from the environment, saved, verified, removed, and a keychain or a settings file that fails. |
-| `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
+| `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the view scrolled up, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
 
 ## What only a person can check
 

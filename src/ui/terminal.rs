@@ -1337,6 +1337,12 @@ fn paint<T: EventListener>(
     let cursor = content.cursor;
     let selection = content.selection;
     let colors = content.colors;
+    // Asking for a layout allocates and hashes its text, even one egui has
+    // cached, and a screen shows the same few characters many times. Each
+    // cell gives the color when it is painted.
+    let layout =
+        |text: String| painter.layout_no_wrap(text, metrics.font.clone(), Color32::PLACEHOLDER);
+    let mut galleys = HashMap::new();
     // The grid has the strip's size, and the painter clips to the strip.
     for (point, indexed) in screen_cells(content.display_iter, offset) {
         let selected = selection
@@ -1366,12 +1372,15 @@ fn paint<T: EventListener>(
         }
         if !indexed.flags.contains(Flags::HIDDEN) {
             if indexed.c != ' ' {
-                let mut text = String::new();
-                text.push(indexed.c);
-                if let Some(extra) = indexed.zerowidth() {
-                    text.extend(extra);
-                }
-                painter.text(cell.min, Align2::LEFT_TOP, text, metrics.font.clone(), fg);
+                let galley = match indexed.zerowidth() {
+                    Some(marks) => layout([&[indexed.c], marks].concat().iter().collect()),
+                    None => Arc::clone(
+                        galleys
+                            .entry(indexed.c)
+                            .or_insert_with(|| layout(indexed.c.to_string())),
+                    ),
+                };
+                painter.galley(cell.min, galley, fg);
             }
             for line in text_lines(indexed.flags, cell) {
                 painter.rect_filled(line, 0.0, fg);

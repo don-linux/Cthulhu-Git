@@ -279,7 +279,15 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
     // the terminal reads the repository again, without disabling the bar.
     run_git(&repo.root, &["checkout", "other"]);
     run_git(&repo.root, &["tag", "typed"]);
-    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    // Only the press, so that each step is one frame. The harness draws the
+    // release in the same step, and the reload can land before it returns.
+    harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::CTRL,
+    });
     for _ in 0..3 {
         harness.step();
         if kind(&harness).is_some() {
