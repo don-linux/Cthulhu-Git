@@ -35,6 +35,11 @@ eframe = { version = "0.37.0", features = ["persistence"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # The optional GitHub token, in Keychain, Credential Manager or Secret Service.
 keyring = "4.2.0"
+# The allocator. A frame of a full terminal takes a third less time than with
+# the system's, and the window 16 to 18 MB more. Without its `no_thp` feature,
+# which saves those: it turns huge pages off for the whole process, and what
+# runs in the terminal would inherit that.
+mimalloc = "3.7.3"
 pollster = "1.0.3"
 rfd = "0.18.0"
 # The diff viewer. GPL-3.0-or-later, and so is the whole app because of it.

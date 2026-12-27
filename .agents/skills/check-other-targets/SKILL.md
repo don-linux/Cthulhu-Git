@@ -24,9 +24,9 @@ cargo check --locked --target x86_64-apple-darwin --all-targets
 
 ## 3. The C compilers they need
 
-`aws-lc-sys` (TLS for the HTTPS requests, through `ureq` and `rustls`) builds C
-code in its build script, so each target needs a C compiler of its own; the
-host's gcc cannot stand in.
+`aws-lc-sys` (TLS for the HTTPS requests, through `ureq` and `rustls`) and
+`libmimalloc-sys` (the allocator) build C code in their build scripts, so each
+target needs a C compiler of its own; the host's gcc cannot stand in.
 
 - Windows: `x86_64-w64-mingw32-gcc` on `PATH` (MinGW-w64; on Debian, the
   `gcc-mingw-w64-x86-64` package).
