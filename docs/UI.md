@@ -78,6 +78,10 @@ What another program does to `.git` shows without coming back to the window.
 Coming back reads the repository again too, for the files edited meanwhile,
 which are not watched.
 
+Switching to another branch, here or in another program, leaves only that one
+checked, as when the repository opens. A rebase, which leaves the branch and
+comes back to it, and a commit checked out by itself keep what was checked.
+
 ### History table
 
 Every column title starts exactly where that column's content starts. Each

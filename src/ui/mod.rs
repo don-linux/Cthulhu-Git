@@ -87,6 +87,8 @@ pub struct OpenedRepo {
     pub read_failure: Option<String>,
     /// Full hash when HEAD is detached. That commit stays in the graph.
     pub detached_oid: Option<String>,
+    /// The branch HEAD was last on. A detached HEAD does not change it.
+    pub last_branch: Option<String>,
     pub branches: Vec<ListedBranch>,
     /// Commits reachable from each tip counted so far, by hash. `None` when
     /// git could not walk them.
@@ -501,6 +503,7 @@ impl CthulhuApp {
                 self.update_settings(move |settings| settings.remember_repository(&root));
                 self.opened_count += 1;
                 self.screen = Screen::Repo(Box::new(OpenedRepo {
+                    last_branch: refreshed.info.head.branch().map(str::to_owned),
                     info: refreshed.info,
                     // Empty until the history worker reports. Filling
                     // `graph_selection` would make `sync_graph` treat this
@@ -1038,9 +1041,19 @@ fn left_behind(stderr: &str) -> Option<String> {
         .then(|| stderr.trim_end().to_owned())
 }
 
-/// Keeps the sidebar checkboxes. A branch that was not in the list yet stays
-/// unchecked, so a fetch does not pull it into the graph.
+/// Keeps the sidebar checkboxes while HEAD stays on its branch. One that was
+/// not in the list yet stays unchecked, so a fetch does not pull it into the
+/// graph. A switch, here or in another program, leaves only the branch it
+/// landed on, as when the repository opens: otherwise each one would add a
+/// branch and none would ever go.
 fn apply_refresh(repo: &mut OpenedRepo, refreshed: Refreshed) {
+    // A rebase detaches HEAD and comes back to the branch it left. That is no
+    // switch.
+    let landed = refreshed.info.head.branch();
+    let switched = landed.is_some() && landed != repo.last_branch.as_deref();
+    if switched {
+        repo.last_branch = landed.map(str::to_owned);
+    }
     let previous = std::mem::take(&mut repo.branches);
     repo.info = refreshed.info;
     repo.latest = refreshed.latest;
@@ -1050,10 +1063,14 @@ fn apply_refresh(repo: &mut OpenedRepo, refreshed: Refreshed) {
         .branches
         .into_iter()
         .map(|branch| {
-            let checked = previous
-                .iter()
-                .find(|listed| listed.branch.name == branch.name)
-                .is_some_and(|listed| listed.checked);
+            let checked = if switched {
+                branch.current
+            } else {
+                previous
+                    .iter()
+                    .find(|listed| listed.branch.name == branch.name)
+                    .is_some_and(|listed| listed.checked)
+            };
             ListedBranch { branch, checked }
         })
         .collect();
@@ -1169,17 +1186,7 @@ impl CthulhuApp {
         let read_again = outcome.refreshed.is_some();
         let read_error = match outcome.refreshed {
             Some(Ok(refreshed)) => {
-                let head_before = repo.info.head.clone();
                 apply_refresh(repo, refreshed);
-                // A switch that moved HEAD, here or in the terminal, shows the
-                // branch it landed on, whatever the command itself reported.
-                if repo.info.head != head_before {
-                    for listed in &mut repo.branches {
-                        if listed.branch.current {
-                            listed.checked = true;
-                        }
-                    }
-                }
                 None
             }
             Some(Err(error)) => Some(error.to_string()),

@@ -304,12 +304,10 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
         panic!("the reload left the repository screen");
     };
     assert_eq!(opened.info.head, Head::Branch("other".to_owned()));
-    assert!(
-        opened
-            .branches
-            .iter()
-            .any(|listed| listed.branch.name == "other" && listed.checked),
-        "the branch the terminal switched to is not in the graph"
+    assert_eq!(
+        checked(&harness),
+        ["other"],
+        "the graph has to show the branch the terminal switched to, and only that"
     );
     assert_eq!(
         harness.state().error.as_deref(),

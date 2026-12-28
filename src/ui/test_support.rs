@@ -180,6 +180,7 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
         history_failure: None,
         read_failure: None,
         detached_oid: None,
+        last_branch: Some("main".to_owned()),
         branches: vec![ListedBranch {
             branch: Branch {
                 name: "main".to_owned(),
