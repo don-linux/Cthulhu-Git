@@ -147,10 +147,3 @@ it out.
 **Unlocks when** `embed-resource` and the compiler it runs take the manifest in
 the Windows release job. Then add it to `resource_script` in `build.rs` and
 correct `LIMITS.md`.
-
-## Unlocked, and not used yet
-
-- **Middle-click paste from other programs, on Linux.** egui offers the
-  system's primary selection since 0.37: `Event::MiddleClickPaste` brings its
-  text and `OutputCommand::TextSelectionSettled` fills it. The terminal still
-  pastes only what was selected in it.

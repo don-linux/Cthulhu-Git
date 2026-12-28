@@ -67,8 +67,8 @@ file when a limit changes. What waits for a release of a dependency is in
   downloads.
 - The terminal takes no text from an input method, such as Chinese or
   Japanese. Dead keys, such as `´` then `a`, are untested on macOS. The
-  middle button pastes only what was selected in that terminal, not in another
-  program.
+  middle button pastes nothing on a Wayland desktop that keeps no primary
+  selection, not even what was selected in the terminal.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 1 second). Fetch, pull, a switch and staging are killed after 3
