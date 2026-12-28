@@ -26,7 +26,7 @@ remembered.
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
 | Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. The current branch and the checked ones say how many commits they have | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
-| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
+| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
 | Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only). **Commit** follows them while there is something to commit | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
 | Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
@@ -105,7 +105,9 @@ to a GitHub remote.
 Open on GitHub, here and in the right sidebar, opens the commit in the first
 GitHub remote that has it: `upstream`, then `origin`, then the others. After a
 push it shows up the next time the repository is read, like the branch's count
-of commits ahead.
+of commits ahead. Until then the right sidebar has the Git mark and In local Git
+in its place, with nothing to open. A repository with no GitHub remote shows
+neither, and neither shows while git has not answered.
 
 Clicking a hash or a message makes that commit the one the right sidebar
 shows; clicking an Author cell goes back to the latest. **View changes** opens

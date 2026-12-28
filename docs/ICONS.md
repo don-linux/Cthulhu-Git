@@ -28,13 +28,23 @@ To change the icon, edit `assets/icon.svg` and rebuild.
 
 ## Interface icons
 
-The interface icons (`panel-left`, `house`, `folder`, `git-branch`,
-`git-commit-horizontal`, `github`,
-`info`, `key-round`, …) are unmodified [Lucide](https://lucide.dev) SVGs in
-[`assets/icons/`](../assets/icons), under the license in
-[`assets/icons/LICENSE`](../assets/icons/LICENSE). `build.rs` renders them
-white at 64 px and the app tints them with the theme's colors
-(`src/ui/icons.rs`).
+The interface icons (`panel-left`, `house`, `folder`, `git-branch`, `info`, …)
+are SVGs in [`assets/icons/`](../assets/icons), from the `normal` style of
+[Rune Icons](https://github.com/Runeicons/runeicons). `git` and `github` are
+the real marks, which Rune Icons distributes with its brand logos. Every file
+is unmodified except `panel-right`: Rune Icons only has it with an arrow, and
+the app's has none.
+
+`build.rs` keeps the shape of each one, in white at 64 px, and the app tints it
+with the theme's colors (`src/ui/icons.rs`). The two marks are the exception:
+they are white on a dark theme and black on a light one, because GitHub does
+not allow its mark in other colors (`Icon::color`).
+
+[`ICON-LICENSES.md`](../assets/icons/ICON-LICENSES.md) says where the icons come
+from and under which licenses. The binary embeds them, so every package carries
+that file.
 
 To add one, put the SVG in `assets/icons/`, then list it in `UI_ICONS` in
-`build.rs` and in `Icon` in `src/ui/icons.rs`.
+`build.rs` and in `Icon` in `src/ui/icons.rs`. One with several tones comes out
+flat, since only its shape is kept. A brand mark also goes in `Icon::color` and
+in `ICON-LICENSES.md`, with its own license.

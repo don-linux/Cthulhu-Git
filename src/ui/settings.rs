@@ -64,10 +64,10 @@ enum Page {
 }
 
 const PAGES: [(Page, &str, Icon); 5] = [
-    (Page::Appearance, "Appearance", Icon::Type),
+    (Page::Appearance, "Appearance", Icon::Sliders),
     (Page::Terminal, "Terminal", Icon::Terminal),
-    (Page::History, "History", Icon::CircleUserRound),
-    (Page::GitHubAuth, "GitHub Auth", Icon::KeyRound),
+    (Page::History, "History", Icon::CircleUser),
+    (Page::GitHubAuth, "GitHub Auth", Icon::GitHub),
     (Page::About, "About", Icon::Info),
 ];
 
@@ -456,7 +456,17 @@ fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
         about_row(ui, palette, "Version date", &about.version_date, false);
         about_row(ui, palette, "Commit", &about.commit, true);
         about_row(ui, palette, "License", &about.license, false);
-        about_row(ui, palette, "Git", &about.git_version, false);
+        ui.vertical(|ui| {
+            about_label(ui, palette, "Git");
+            ui.horizontal(|ui| {
+                icons::icon(ui, Icon::Git, palette.text);
+                let version = RichText::new(&about.git_version)
+                    .size(BODY_SIZE)
+                    .color(palette.text);
+                // A row does not wrap on its own, and this can be git's error.
+                ui.add(egui::Label::new(version).wrap());
+            });
+        });
         ui.horizontal(|ui| {
             icons::icon(ui, Icon::GitHub, palette.text);
             link(ui, palette, &about.repository, &about.repository);
@@ -492,14 +502,19 @@ fn about_logo(ui: &mut Ui) {
     });
 }
 
+/// The name over an About value, which goes right under it.
+fn about_label(ui: &mut Ui, palette: &Palette, label: &str) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.label(
+        RichText::new(label)
+            .size(HELP_SIZE)
+            .color(palette.text_muted),
+    );
+}
+
 fn about_row(ui: &mut Ui, palette: &Palette, label: &str, value: &str, monospace: bool) {
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(
-            RichText::new(label)
-                .size(HELP_SIZE)
-                .color(palette.text_muted),
-        );
+        about_label(ui, palette, label);
         let mut text = RichText::new(value).size(BODY_SIZE).color(if monospace {
             palette.hash
         } else {

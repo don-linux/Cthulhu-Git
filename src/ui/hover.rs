@@ -217,6 +217,14 @@ impl HoverCache {
     }
 }
 
+/// Where git found a commit.
+pub(super) enum CommitPlace {
+    /// Pushed. Its page on GitHub.
+    GitHub(String),
+    /// On no remote-tracking branch of a GitHub remote.
+    Local,
+}
+
 /// The GitHub repository each commit was pushed to. `None` when no
 /// remote-tracking branch reaches it: a link would open a page that is not
 /// there.
@@ -245,15 +253,16 @@ impl PushedCache {
         });
     }
 
-    /// The commit's page on GitHub. `None` while git has not said that it was
-    /// pushed, which also covers a read that failed.
-    pub(super) fn commit_url(&mut self, oid: &str, remotes: &[GitHubRemote]) -> Option<String> {
+    /// `None` while git has not said, which also covers a read that failed and
+    /// a repository with no GitHub remote to look in.
+    pub(super) fn place(&mut self, oid: &str, remotes: &[GitHubRemote]) -> Option<CommitPlace> {
         if remotes.is_empty() {
             return None;
         }
         self.want(oid.to_owned(), ());
         match self.cached(oid)? {
-            Cached::Ready(pushed) => pushed.as_ref().map(|repo| repo.commit_url(oid)),
+            Cached::Ready(Some(repo)) => Some(CommitPlace::GitHub(repo.commit_url(oid))),
+            Cached::Ready(None) => Some(CommitPlace::Local),
             Cached::Failed(_) => None,
         }
     }
@@ -425,7 +434,7 @@ fn card(
         if hash.clicked() {
             widgets::copy_commit_hash(ui.ctx(), &row.oid);
         }
-        if let Some(url) = pushed.commit_url(&row.oid, context.remotes) {
+        if let Some(CommitPlace::GitHub(url)) = pushed.place(&row.oid, context.remotes) {
             ui.hyperlink_to("Open on GitHub", url);
         }
     });

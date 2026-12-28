@@ -2,8 +2,8 @@
 //!
 //! - Every target: `OUT_DIR/icon-256.png` from `assets/icon.svg`, the single
 //!   source of the application icon, embedded by `main.rs` as the window icon.
-//! - Every target: `OUT_DIR/icons/<name>.rgba` for each Lucide interface icon
-//!   in `assets/icons/`, embedded by `src/ui/icons.rs`.
+//! - Every target: `OUT_DIR/icons/<name>.rgba` for each interface icon in
+//!   `assets/icons/`, embedded by `src/ui/icons.rs`.
 //! - Windows targets: a multi-size `.ico` plus `VERSIONINFO`, compiled into the
 //!   executable so Explorer, the taskbar and Task Manager show the icon and name.
 
@@ -42,14 +42,14 @@ const UI_ICONS: [&str; 17] = [
     "git-branch",
     "git-commit-horizontal",
     "terminal",
-    "type",
+    "sliders-horizontal",
     "settings",
     "arrow-left",
     "cloud-download",
     "arrow-down-to-line",
-    "circle-user-round",
-    "key-round",
+    "circle-user",
     "folder",
+    "git",
     "github",
     "info",
     "x",
@@ -86,17 +86,20 @@ fn load_svg(path: &str, data: &[u8]) -> usvg::Tree {
         .unwrap_or_else(|error| panic!("parse {path}: {error}"))
 }
 
-/// Lucide strokes with `currentColor`, which resvg draws black. Rendered
-/// white instead, the app tints each icon with a palette color.
+/// Rune Icons draws in black, and each brand mark in its own color. Only the
+/// shape is kept, in white, so the app can tint it.
 fn render_ui_icons(out_dir: &Path) {
     let icons_dir = out_dir.join("icons");
     fs::create_dir_all(&icons_dir).expect("create OUT_DIR/icons");
     for name in UI_ICONS {
         let path = format!("{UI_ICONS_DIR}/{name}.svg");
-        let svg = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
-        let svg = svg.replace("currentColor", "#ffffff");
-        let tree = load_svg(&path, svg.as_bytes());
-        let rgba = straight_rgba(&render(&tree, UI_ICON_SIZE));
+        let svg = fs::read(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+        let tree = load_svg(&path, &svg);
+        let rgba: Vec<u8> = render(&tree, UI_ICON_SIZE)
+            .pixels()
+            .iter()
+            .flat_map(|pixel| [u8::MAX, u8::MAX, u8::MAX, pixel.alpha()])
+            .collect();
         fs::write(icons_dir.join(format!("{name}.rgba")), rgba)
             .unwrap_or_else(|error| panic!("write the {name} icon: {error}"));
     }

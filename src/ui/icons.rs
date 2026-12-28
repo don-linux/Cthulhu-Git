@@ -1,6 +1,6 @@
-//! Lucide interface icons (`assets/icons/`, ISC license). `build.rs` renders
-//! each SVG white; drawing tints it with a palette color, so the icons follow
-//! the theme.
+//! Interface icons (`assets/icons/`): Rune Icons, and the marks of Git and
+//! GitHub. `build.rs` renders each SVG white; drawing tints it with a palette
+//! color, so the icons follow the theme. The two marks stay white or black.
 //!
 //! [`app_logo`] is the application mark from the same build, in color. It is
 //! not one of the tinted interface icons. Adding an icon: `docs/ICONS.md`.
@@ -9,6 +9,8 @@ use eframe::egui::{
     Button, Color32, ColorImage, Context, CursorIcon, Frame, Id, Image, Painter, Pos2, Rect,
     Response, RichText, TextStyle, TextureHandle, TextureOptions, Tooltip, Ui, Vec2,
 };
+
+use super::theme;
 
 /// Side of the textures written by `build.rs` (`UI_ICON_SIZE`).
 const TEXTURE_SIZE: usize = 64;
@@ -28,14 +30,14 @@ pub enum Icon {
     GitBranch,
     GitCommit,
     Terminal,
-    Type,
+    Sliders,
     Settings,
     ArrowLeft,
     CloudDownload,
     ArrowDownToLine,
-    CircleUserRound,
-    KeyRound,
+    CircleUser,
     Folder,
+    Git,
     GitHub,
     Info,
     X,
@@ -51,14 +53,14 @@ impl Icon {
             Self::GitBranch => "git-branch",
             Self::GitCommit => "git-commit-horizontal",
             Self::Terminal => "terminal",
-            Self::Type => "type",
+            Self::Sliders => "sliders-horizontal",
             Self::Settings => "settings",
             Self::ArrowLeft => "arrow-left",
             Self::CloudDownload => "cloud-download",
             Self::ArrowDownToLine => "arrow-down-to-line",
-            Self::CircleUserRound => "circle-user-round",
-            Self::KeyRound => "key-round",
+            Self::CircleUser => "circle-user",
             Self::Folder => "folder",
+            Self::Git => "git",
             Self::GitHub => "github",
             Self::Info => "info",
             Self::X => "x",
@@ -78,7 +80,9 @@ impl Icon {
                 ))
             }
             Self::Terminal => include_bytes!(concat!(env!("OUT_DIR"), "/icons/terminal.rgba")),
-            Self::Type => include_bytes!(concat!(env!("OUT_DIR"), "/icons/type.rgba")),
+            Self::Sliders => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/icons/sliders-horizontal.rgba"))
+            }
             Self::Settings => include_bytes!(concat!(env!("OUT_DIR"), "/icons/settings.rgba")),
             Self::ArrowLeft => include_bytes!(concat!(env!("OUT_DIR"), "/icons/arrow-left.rgba")),
             Self::CloudDownload => {
@@ -87,11 +91,11 @@ impl Icon {
             Self::ArrowDownToLine => {
                 include_bytes!(concat!(env!("OUT_DIR"), "/icons/arrow-down-to-line.rgba"))
             }
-            Self::CircleUserRound => {
-                include_bytes!(concat!(env!("OUT_DIR"), "/icons/circle-user-round.rgba"))
+            Self::CircleUser => {
+                include_bytes!(concat!(env!("OUT_DIR"), "/icons/circle-user.rgba"))
             }
-            Self::KeyRound => include_bytes!(concat!(env!("OUT_DIR"), "/icons/key-round.rgba")),
             Self::Folder => include_bytes!(concat!(env!("OUT_DIR"), "/icons/folder.rgba")),
+            Self::Git => include_bytes!(concat!(env!("OUT_DIR"), "/icons/git.rgba")),
             Self::GitHub => include_bytes!(concat!(env!("OUT_DIR"), "/icons/github.rgba")),
             Self::Info => include_bytes!(concat!(env!("OUT_DIR"), "/icons/info.rgba")),
             Self::X => include_bytes!(concat!(env!("OUT_DIR"), "/icons/x.rgba")),
@@ -114,10 +118,21 @@ impl Icon {
         texture
     }
 
+    /// GitHub allows its mark in white or black, never in a theme's accent,
+    /// and Git publishes its own in those two. A mark takes the one that shows
+    /// on the theme, whatever `tint` its place gives the other icons.
+    fn color(self, ctx: &Context, tint: Color32) -> Color32 {
+        match self {
+            Self::Git | Self::GitHub if theme::current(ctx).dark => Color32::WHITE,
+            Self::Git | Self::GitHub => Color32::BLACK,
+            _ => tint,
+        }
+    }
+
     fn image(self, ctx: &Context, tint: Color32) -> Image<'static> {
         Image::new(&self.texture(ctx))
             .fit_to_exact_size(Vec2::splat(ICON_SIZE))
-            .tint(tint)
+            .tint(self.color(ctx, tint))
     }
 }
 
@@ -172,7 +187,7 @@ pub fn paint_icon(painter: &Painter, ctx: &Context, rect: Rect, icon: Icon, tint
         texture.id(),
         rect,
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-        tint,
+        icon.color(ctx, tint),
     );
 }
 

@@ -59,9 +59,9 @@ file when a limit changes. What waits for a release of a dependency is in
   text, from the first line down.
 - Open on GitHub goes by the remote-tracking branches, as the last push or
   fetch left them, and asks GitHub nothing. A commit that is there but on none
-  of them has no link: one of a branch deleted on GitHub and pruned here, one
-  pushed only with a tag, one of a pull request from a fork, and any in a
-  `--bare` clone, which has no such branches.
+  of them has no link, and the right sidebar says In local Git: one of a branch
+  deleted on GitHub and pruned here, one pushed only with a tag, one of a pull
+  request from a fork, and any in a `--bare` clone, which has no such branches.
 - A co-author is not looked up on the GitHub API by a commit of their own
   (the API names commit authors only). They still get a picture from a
   no-reply address, the Cursor Agent account, Gravatar, or an address the

@@ -14,10 +14,11 @@ settings.json "theme": "dark"
 A theme is only data: a `Palette` of named color roles. `apply` is the only
 code that touches `egui::Visuals`. Views do not pick theme colors with
 `Color32` literals; `Color32::PLACEHOLDER`, `Color32::TRANSPARENT`, the white
-tint of an avatar texture, the white the lit lane's spark mixes in, the
-backdrop behind **View changes** and the commit window, and the terminal's
-ANSI colors are the exceptions. The code in a diff has the colors of a scheme
-that comes with `rustext-syntax`, dark or light as the theme's `dark` says.
+tint of an avatar texture, the white or black of the Git and GitHub marks, the
+white the lit lane's spark mixes in, the backdrop behind **View changes** and
+the commit window, and the terminal's ANSI colors are the exceptions. The code
+in a diff has the colors of a scheme that comes with `rustext-syntax`, dark or
+light as the theme's `dark` says.
 
 ## Where things are
 
