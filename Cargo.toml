@@ -40,6 +40,9 @@ keyring = "4.2.0"
 # which saves those: it turns huge pages off for the whole process, and what
 # runs in the terminal would inherit that.
 mimalloc = "3.7.3"
+# Tells when another program moves HEAD, the index or a ref: inotify, FSEvents
+# or ReadDirectoryChangesW.
+notify = "9.0.1"
 pollster = "1.0.3"
 rfd = "0.18.0"
 # The diff viewer. GPL-3.0-or-later, and so is the whole app because of it.

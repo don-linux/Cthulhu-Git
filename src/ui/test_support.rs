@@ -205,6 +205,7 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
         diffs: super::changes::DiffCache::default(),
         changes: None,
         work: super::commit::WorkTree::default(),
+        watched: super::watch::Watched::default(),
     }
 }
 

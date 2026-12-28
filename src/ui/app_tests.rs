@@ -603,6 +603,7 @@ fn leaving_a_shell_under_settings_reads_the_repository_again() {
         repo.empty_commit("Awaken");
         let mut harness = config.harness(Some(repo.root.clone()));
         settle_open(&mut harness);
+        stop_watching(&mut harness);
         let Screen::Repo(opened) = &harness.state().screen else {
             panic!("{case}: the repository closed");
         };
@@ -887,7 +888,7 @@ fn step_until_text(harness: &mut Harness<'_, CthulhuApp>, needle: &str) {
 fn step_until(
     harness: &mut Harness<'_, CthulhuApp>,
     what: &str,
-    shown: impl Fn(&Harness<'_, CthulhuApp>) -> bool,
+    mut shown: impl FnMut(&Harness<'_, CthulhuApp>) -> bool,
 ) {
     for _ in 0..OPEN_ATTEMPTS {
         harness.step();
@@ -897,6 +898,15 @@ fn step_until(
         thread::sleep(Duration::from_millis(100));
     }
     panic!("{what:?} never showed\n{}", visible_text(harness));
+}
+
+/// As where the system cannot watch the folder: the repository is read again
+/// only for the reason the test is about.
+fn stop_watching(harness: &mut Harness<'_, CthulhuApp>) {
+    let Screen::Repo(opened) = &mut harness.state_mut().screen else {
+        panic!("no repository on screen");
+    };
+    opened.watched = super::watch::Watched::default();
 }
 
 /// Steps until the sync job has been applied.
@@ -913,4 +923,5 @@ fn settle_sync(harness: &mut Harness<'_, CthulhuApp>) {
 }
 
 mod commit;
+mod watch;
 mod workers;

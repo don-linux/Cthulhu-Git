@@ -18,6 +18,7 @@ mod remotes;
 mod repo;
 mod stage;
 mod sync;
+mod watch;
 
 #[cfg(test)]
 mod author_tests;
@@ -52,3 +53,4 @@ pub use stage::{
     unstage_all, work_diff, work_status,
 };
 pub use sync::{fetch, pull_ff_only, switch_branch};
+pub use watch::{Moved, Watch, WatchError};
