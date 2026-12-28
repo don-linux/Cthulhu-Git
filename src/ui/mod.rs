@@ -2,8 +2,9 @@
 //!
 //! On launch, a folder passed on the command line opens first, then the last
 //! repository from the settings, otherwise the home screen shows. Every open
-//! runs on a worker; at launch the window waits a moment for it, so a quick
-//! open is the first frame. The history graph follows on another worker.
+//! runs on a worker; at launch it runs behind the startup animation, which
+//! ends on the screen there is by then. The history graph follows on another
+//! worker.
 //! The screens, the workers and the open are described in `docs/UI.md`,
 //! settings in `docs/SETTINGS.md`, themes in `docs/THEMES.md`, bundled faces
 //! in `docs/FONTS.md`.
@@ -23,6 +24,7 @@ mod history_tests;
 mod home;
 mod hover;
 mod icons;
+mod intro;
 #[cfg(test)]
 mod network_tests;
 mod repo_view;
@@ -56,14 +58,16 @@ use eframe::egui;
 pub use avatars::AvatarService;
 use folder_picker::FolderPicker;
 pub use github_auth::GitHubAuth;
+use intro::Exit;
+pub use intro::Intro;
 use task::{Stopped, Task};
 use watch::{Due, Unread, Watched};
 
 /// Newest commits read for the branch graph; the view says when there are more.
 const HISTORY_LIMIT: usize = 1000;
 
-/// How long launch waits for the first open while eframe keeps the window
-/// hidden. A quick open is installed by then, so the first frame is the
+/// How long a launch without the animation waits for the first open while
+/// eframe keeps the window hidden. A quick open is installed by then, so the first frame is the
 /// repository, not Home. Comparing many branches with their upstreams in a
 /// long history takes seconds, and a window hidden that long looks like a
 /// launch that failed: it shows Home opening the folder instead.
@@ -152,6 +156,8 @@ pub enum Action {
     Reload,
     SetHistoryColumns(HistoryColumns),
     SetAuthorAvatars(bool),
+    /// For the next launch.
+    SetStartupAnimation(bool),
 }
 
 /// Why the folder button is disabled while a dialog or an open is running.
@@ -253,6 +259,8 @@ pub struct CthulhuApp {
     /// The previous frame showed Home. Returning to it, from a repository or
     /// from Settings, scans again.
     was_home: bool,
+    /// The startup animation, until it ends.
+    intro: Option<Intro>,
 }
 
 /// Seconds since the Unix epoch, or 0 on a clock set before it.
@@ -268,12 +276,16 @@ impl CthulhuApp {
     ///
     /// `avatars` and `github` are how the window reaches GitHub, Gravatar and
     /// the keychain. The settings decide here whether a launch uses them.
+    ///
+    /// `intro` is the animation the window opens with, unless the settings turn
+    /// it off. The startup repository opens behind it.
     pub fn new(
         ctx: &egui::Context,
         command_line: Option<PathBuf>,
         settings_path: Option<PathBuf>,
         mut avatars: AvatarService,
         mut github: GitHubAuth,
+        intro: Option<Intro>,
     ) -> Self {
         let (settings, settings_unread) =
             loaded_settings(settings_path.as_deref().map(Settings::load_from));
@@ -292,6 +304,7 @@ impl CthulhuApp {
             None => settings.last_repository.clone().map(|root| (root, true)),
         };
         avatars.set_enabled(settings.author_avatars);
+        let intro = intro.filter(|_| settings.startup_animation);
         // Only a user who saved a token ever reaches the keychain.
         if settings.github_token_in_keyring {
             github.load(ctx);
@@ -306,8 +319,11 @@ impl CthulhuApp {
         );
         if let Some((path, saved)) = startup {
             app.open(ctx, path, saved);
-            app.poll_opening(ctx, STARTUP_OPEN_WAIT);
+            if intro.is_none() {
+                app.poll_opening(ctx, STARTUP_OPEN_WAIT);
+            }
         }
+        app.intro = intro;
         app
     }
 
@@ -344,6 +360,7 @@ impl CthulhuApp {
             glance_scan: None,
             glance_git_error: None,
             was_home: false,
+            intro: None,
         }
     }
 
@@ -373,7 +390,10 @@ impl CthulhuApp {
     /// read one after another on one thread, and each result repaints.
     fn sync_glances(&mut self, ctx: &egui::Context) {
         self.poll_glances();
-        let on_home = matches!(self.screen, Screen::Home) && !self.settings_open;
+        // Behind the animation nobody reads the cards, and the repository that
+        // is opening may take the place of Home.
+        let hidden = self.intro.is_some() && self.opening.is_some();
+        let on_home = matches!(self.screen, Screen::Home) && !self.settings_open && !hidden;
         let entered = on_home && !self.was_home;
         self.was_home = on_home;
         if !on_home {
@@ -427,6 +447,21 @@ impl CthulhuApp {
                 }
                 Err(TryRecvError::Disconnected) => return,
             }
+        }
+    }
+
+    /// Moves the startup animation on, and draws it over a repository. Home
+    /// draws it itself, since the logo lands there.
+    fn advance_intro(&mut self, ctx: &egui::Context) {
+        let Some(intro) = &mut self.intro else {
+            return;
+        };
+        let in_repo = matches!(self.screen, Screen::Repo(_));
+        let exit = if in_repo { Exit::Fade } else { Exit::Land };
+        if !intro.advance(ctx, exit) {
+            self.intro = None;
+        } else if in_repo {
+            intro.paint(ctx, None);
         }
     }
 
@@ -721,6 +756,7 @@ impl eframe::App for CthulhuApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.poll_opening(ui.ctx(), Duration::ZERO);
+        self.advance_intro(ui.ctx());
         self.poll_graph();
         self.poll_sync(ui.ctx());
         self.poll_watch(ui.ctx());
@@ -764,6 +800,7 @@ impl eframe::App for CthulhuApp {
             };
             let view = settings::SettingsView {
                 author_avatars: self.settings.author_avatars,
+                startup_animation: self.settings.startup_animation,
                 api_status: self.avatars.api_status(),
                 busy: self.opening.is_some() || self.picker.is_some(),
                 syncing,
@@ -792,6 +829,7 @@ impl eframe::App for CthulhuApp {
                         error: self.error.as_deref(),
                         no_git: self.glance_git_error.as_deref(),
                         settings_unread: self.settings_unread.as_deref(),
+                        intro: self.intro.as_ref(),
                     },
                 )
                 .into_iter()
@@ -882,6 +920,9 @@ impl eframe::App for CthulhuApp {
                 Action::SetAuthorAvatars(on) => {
                     self.avatars.set_enabled(on);
                     self.update_settings(move |settings| settings.author_avatars = on);
+                }
+                Action::SetStartupAnimation(on) => {
+                    self.update_settings(move |settings| settings.startup_animation = on);
                 }
             }
         }

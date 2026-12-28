@@ -2566,8 +2566,9 @@ fn the_sidebar_hash_copies_and_its_github_mark_opens_the_commit() {
 }
 
 /// A commit that was not pushed has no page on GitHub, so nothing offers to
-/// open one. A pushed one opens in the repository it went to, which with a
-/// fork is not always the preferred remote.
+/// open one, and the sidebar says that it is in local Git. That is not said
+/// while git has not told. A pushed one opens in the repository it went to,
+/// which with a fork is not always the preferred remote.
 #[test]
 fn a_commit_links_to_the_github_repository_it_was_pushed_to() {
     let team = GitHubRepo {
@@ -2615,6 +2616,11 @@ fn a_commit_links_to_the_github_repository_it_was_pushed_to() {
                     .query_by_role_and_label(Role::Link, label)
                     .map(|link| link.rect().center())
             });
+            assert_eq!(
+                harness.query_by_label("In local Git").is_some(),
+                detail_open && case == "not pushed",
+                "{place}, {case:?}"
+            );
             let Some(owner) = owner else {
                 assert_eq!(links, [None, None], "{place}, {case:?}");
                 continue;

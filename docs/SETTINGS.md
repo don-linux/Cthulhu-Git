@@ -57,6 +57,7 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/ui/history.rs` | `show`, `header` | Dragging a column divider; releasing it or double-clicking it returns the new widths |
 | `src/ui/mod.rs` | `Action::SetHistoryColumns` | Stores `history_columns` (normalized) and saves, only when it changed |
 | `src/ui/mod.rs` | `Action::SetAuthorAvatars` | Stores `author_avatars`, switches the avatar service, saves |
+| `src/ui/mod.rs` | `Action::SetStartupAnimation` | Stores `startup_animation` and saves. `CthulhuApp::new` reads it on the next launch |
 | `src/ui/github_auth.rs` | `GitHubAuth`, `Change::InKeychain` | Reads, saves and removes the GitHub token in the system keychain on a worker thread; reports `InKeychain` so the app stores `github_token_in_keyring`. A failed save leaves the flag alone, so a token saved earlier is still read next launch |
 | `src/ui/mod.rs` | `CthulhuApp::poll_github` | Applies `InKeychain`, saving even when this window's copy already agrees, since another window may have changed the file, and hands the token to the avatar service |
 | `src/github/token.rs` | `Keychain::load`, `Keychain::save`, `Keychain::delete`, `SystemKeychain` | The keychain entry, on one worker thread. A stored value that is not a token is an error, not "nothing stored" |
@@ -99,6 +100,7 @@ closed resets the zoom and the layout, and leaves `settings.json` alone.
     "author": 200
   },
   "author_avatars": true,
+  "startup_animation": true,
   "github_token_in_keyring": false
 }
 ```
@@ -117,6 +119,7 @@ closed resets the zoom and the layout, and leaves `settings.json` alone.
 | `terminal_font` | Font drawn in the terminal. `null`, blank, or an unknown id keeps OpenMono Nerd. `builtin` keeps the monospace shipped with the app. Any other value is an id from the bundled catalog, not a file path. A name saved by an older version that scanned the system is unknown and falls back to OpenMono Nerd. A missing field keeps the default | `null` |
 | `history_columns` | Width of each commit history column (Branch, Graph, Commit Hash, Commit Message, Author), in thousandths of the history panel, so it follows the window and the open sidebars. Each column is independent: no width is derived from another and the sum need not be 1000. A column never gets narrower than its own content needs, and one dragged down to its minimum is stored as 20, so it keeps its minimum on a wider window; when the columns add up to more than the panel, the history scrolls sideways. Each field outside `20..=1000`, or not a number, falls back to its own default; a value that is not an object keeps every default | `{ "branch": 180, "graph": 140, "hash": 110, "message": 370, "author": 200 }` |
 | `author_avatars` | Download author pictures from GitHub and Gravatar (Settings → History). Off draws initials and sends nothing | `true` |
+| `startup_animation` | The logo draws itself when the app opens (Settings → Appearance). Off goes straight to the repository or the home screen | `true` |
 | `github_token_in_keyring` | A GitHub token was saved in the system keychain (Settings → GitHub Auth), so it is read at startup. The token itself is never written to this file. `false` means the keychain is never asked, so a user without a token never sees a keychain prompt | `false` |
 
 A font field that is not a string counts as `null`,

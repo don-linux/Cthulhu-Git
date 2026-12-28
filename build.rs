@@ -2,8 +2,11 @@
 //!
 //! - Every target: `OUT_DIR/icon-256.png` from `assets/icon.svg`, the single
 //!   source of the application icon, embedded by `main.rs` as the window icon.
-//! - Every target: `OUT_DIR/icons/<name>.rgba` for each Lucide interface icon
-//!   in `assets/icons/`, embedded by `src/ui/icons.rs`.
+//! - Every target: `OUT_DIR/icon-512.png` and `OUT_DIR/logo_shapes.rs`, the same
+//!   drawing larger and the shapes it is made of, for the startup animation
+//!   (`src/ui/intro.rs`).
+//! - Every target: `OUT_DIR/icons/<name>.rgba` for each interface icon in
+//!   `assets/icons/`, embedded by `src/ui/icons.rs`.
 //! - Windows targets: a multi-size `.ico` plus `VERSIONINFO`, compiled into the
 //!   executable so Explorer, the taskbar and Task Manager show the icon and name.
 
@@ -17,6 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use resvg::tiny_skia::PathSegment;
 use resvg::{tiny_skia, usvg};
 
 const ICON_SVG: &str = "assets/icon.svg";
@@ -42,14 +46,14 @@ const UI_ICONS: [&str; 17] = [
     "git-branch",
     "git-commit-horizontal",
     "terminal",
-    "type",
+    "sliders-horizontal",
     "settings",
     "arrow-left",
     "cloud-download",
     "arrow-down-to-line",
-    "circle-user-round",
-    "key-round",
+    "circle-user",
     "folder",
+    "git",
     "github",
     "info",
     "x",
@@ -58,6 +62,10 @@ const UI_ICONS: [&str; 17] = [
 /// Side of the rendered interface icons. Drawn at about 18 points, this stays
 /// sharp up to 3x display scaling.
 const UI_ICON_SIZE: u32 = 64;
+
+/// Straight segments for each curve of the icon's outlines. The curves are
+/// short, so a few are enough.
+const CURVE_STEPS: u8 = 4;
 
 fn main() {
     println!("cargo::rerun-if-changed={ICON_SVG}");
@@ -68,10 +76,13 @@ fn main() {
     let icon = fs::read(ICON_SVG).expect("read assets/icon.svg");
     let tree = load_svg(ICON_SVG, &icon);
 
-    let png = render(&tree, 256)
-        .encode_png()
-        .expect("encode the window icon as PNG");
-    fs::write(out_dir.join("icon-256.png"), png).expect("write icon-256.png");
+    for size in [256, 512] {
+        let png = render(&tree, size)
+            .encode_png()
+            .expect("encode the icon as PNG");
+        fs::write(out_dir.join(format!("icon-{size}.png")), png).expect("write the icon");
+    }
+    fs::write(out_dir.join("logo_shapes.rs"), logo_shapes(&tree)).expect("write logo_shapes.rs");
 
     render_ui_icons(&out_dir);
     embed_source_revision();
@@ -86,17 +97,300 @@ fn load_svg(path: &str, data: &[u8]) -> usvg::Tree {
         .unwrap_or_else(|error| panic!("parse {path}: {error}"))
 }
 
-/// Lucide strokes with `currentColor`, which resvg draws black. Rendered
-/// white instead, the app tints each icon with a palette color.
+/// What the startup animation draws, as the Rust constants `src/ui/intro/creature.rs`
+/// declares the types of, in the units of the icon's `viewBox`. The parts are
+/// found by the ids and paints of the drawing, so an edit that drops one fails
+/// the build instead of leaving a hole.
+fn logo_shapes(tree: &usvg::Tree) -> String {
+    let Some(usvg::Node::Group(mark)) = tree.node_by_id("cthulhu-git-mark") else {
+        panic!("{ICON_SVG} has no group #cthulhu-git-mark");
+    };
+    // What is under the beard: the head, and the dark between the tentacles.
+    let mut face = Vec::new();
+    for node in mark.children() {
+        match node {
+            usvg::Node::Group(group) if group.id() == "beard" => break,
+            usvg::Node::Group(group) => walk(group, &mut face),
+            usvg::Node::Path(path) => face.push(path),
+            _ => {}
+        }
+    }
+    let head = outlines(
+        face.first()
+            .expect("the mark starts with the head's outline"),
+    );
+
+    let mut tentacles = Vec::new();
+    let mut knot = 0;
+    for path in paths(tree, "beard") {
+        let gradient = path.fill().is_some_and(|fill| {
+            matches!(fill.paint(), usvg::Paint::LinearGradient(paint) if paint.id() == "limb")
+        });
+        if gradient {
+            tentacles.push((knot, sides(path), vec![layer(path)]));
+        } else if path.stroke().is_none()
+            && matches!(path.fill(), Some(fill) if matches!(fill.paint(), usvg::Paint::Color(_)))
+        {
+            // The ink around the tentacles that follow, which the animation
+            // draws around as much of each one as has grown.
+            knot += 1;
+        } else {
+            let (_, _, layers) = tentacles.last_mut().expect("a #limb path comes first");
+            layers.push(layer(path));
+        }
+    }
+    assert!(
+        !tentacles.is_empty(),
+        "#beard has no path painted with #limb"
+    );
+    let tentacles: Vec<String> = tentacles
+        .iter()
+        .map(|(knot, sides, layers)| {
+            format!(
+                "Tentacle {{ knot: {knot}, sides: &{sides:.1?}, layers: &[{}] }}",
+                layers.join(", ")
+            )
+        })
+        .collect();
+
+    let eyes = paths(tree, "eyes");
+    let eye_lines = eyes
+        .iter()
+        .find(|path| path.stroke().is_some())
+        .map(|path| outlines(path))
+        .expect("#eyes has an outlined path");
+
+    // The rings first, then the highlight of each one in the same order.
+    let (rings, shines): (Vec<_>, Vec<_>) = paths(tree, "commits")
+        .into_iter()
+        .partition(|path| path.stroke().is_some());
+    assert!(!rings.is_empty(), "#commits has no ring");
+    assert_eq!(rings.len(), shines.len(), "a commit without its highlight");
+    let commits: Vec<String> = rings
+        .iter()
+        .zip(&shines)
+        .map(|(ring, shine)| {
+            let bounds = ring.data().bounds();
+            format!(
+                "Commit {{ center: [{:.1}, {:.1}], radius: {:.1}, layers: &[{}, {}] }}",
+                f32::midpoint(bounds.left(), bounds.right()),
+                f32::midpoint(bounds.top(), bounds.bottom()),
+                bounds.width() / 2.0,
+                layer(ring),
+                layer(shine)
+            )
+        })
+        .collect();
+
+    let layers = |paths: &[&usvg::Path]| {
+        let layers: Vec<String> = paths.iter().map(|path| layer(path)).collect();
+        layers.join(", ")
+    };
+    format!(
+        "pub(super) const HEAD_LINE: &[[f32; 2]] = &{:.1?};\n\
+         pub(super) const EYE_LINES: &[&[[f32; 2]]] = &[{}];\n\
+         pub(super) const TENTACLES: &[Tentacle] = &[{}];\n\
+         pub(super) const COMMITS: &[Commit] = &[{}];\n\
+         const FACE: &[Layer] = &[{}];\n\
+         const EYES: &[Layer] = &[{}];\n\
+         const BROWS: &[Layer] = &[{}];\n",
+        head[0],
+        eye_lines
+            .iter()
+            .map(|line| format!("&{line:.1?}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        tentacles.join(", "),
+        commits.join(", "),
+        layers(&face),
+        layers(&eyes),
+        layers(&paths(tree, "brows")),
+    )
+}
+
+/// One path with its paints, as a `Layer`.
+fn layer(path: &usvg::Path) -> String {
+    let point = |point: tiny_skia::Point| format!("Point::new({:.1}, {:.1})", point.x, point.y);
+    let shape: Vec<String> = path
+        .data()
+        .segments()
+        .map(|segment| match segment {
+            PathSegment::MoveTo(end) => format!("PathEl::MoveTo({})", point(end)),
+            PathSegment::LineTo(end) => format!("PathEl::LineTo({})", point(end)),
+            PathSegment::QuadTo(control, end) => {
+                format!("PathEl::QuadTo({}, {})", point(control), point(end))
+            }
+            PathSegment::CubicTo(first, second, end) => format!(
+                "PathEl::CurveTo({}, {}, {})",
+                point(first),
+                point(second),
+                point(end)
+            ),
+            PathSegment::Close => "PathEl::ClosePath".to_owned(),
+        })
+        .collect();
+    let fill = path.fill().map_or_else(
+        || "None".to_owned(),
+        |fill| format!("Some({})", ink(fill.paint(), fill.opacity().get())),
+    );
+    let stroke = path.stroke().map_or_else(
+        || "None".to_owned(),
+        |stroke| {
+            format!(
+                "Some(({}, {:.1}))",
+                ink(stroke.paint(), stroke.opacity().get()),
+                stroke.width().get()
+            )
+        },
+    );
+    format!(
+        "Layer {{ shape: &[{}], fill: {fill}, stroke: {stroke} }}",
+        shape.join(", ")
+    )
+}
+
+fn ink(paint: &usvg::Paint, opacity: f32) -> String {
+    let color = |color: usvg::Color, opacity: f32| {
+        let alpha = (opacity * 255.0).round() as u8;
+        format!("[{}, {}, {}, {alpha}]", color.red, color.green, color.blue)
+    };
+    match paint {
+        usvg::Paint::Color(flat) => format!("Ink::Flat({})", color(*flat, opacity)),
+        usvg::Paint::LinearGradient(gradient) => {
+            let stops: Vec<String> = gradient
+                .stops()
+                .iter()
+                .map(|stop| {
+                    let alpha = stop.opacity().get() * opacity;
+                    format!(
+                        "({:.3}, {})",
+                        stop.offset().get(),
+                        color(stop.color(), alpha)
+                    )
+                })
+                .collect();
+            format!(
+                "Ink::Fade {{ from: ({:.1}, {:.1}), to: ({:.1}, {:.1}), stops: &[{}] }}",
+                gradient.x1(),
+                gradient.y1(),
+                gradient.x2(),
+                gradient.y2(),
+                stops.join(", ")
+            )
+        }
+        _ => panic!("the mark is painted with colors and linear gradients only"),
+    }
+}
+
+/// The two sides of a tentacle, as `[left x, left y, right x, right y]` from
+/// its root to its tip. Its outline goes down one side, comes back up the
+/// other with as many curves, and closes with one across the root.
+fn sides(path: &usvg::Path) -> Vec<[f32; 4]> {
+    let outline = outlines(path).swap_remove(0);
+    // Without the curve across the root, and the point that closes the path.
+    let there_and_back = &outline[..outline.len() - 1 - usize::from(CURVE_STEPS)];
+    let tip = there_and_back.len() / 2;
+    assert_eq!(
+        there_and_back.len() % (2 * usize::from(CURVE_STEPS)),
+        1,
+        "a tentacle of {ICON_SVG} has more curves on one side than on the other"
+    );
+    (0..=tip)
+        .map(|step| {
+            let (left, right) = (
+                there_and_back[step],
+                there_and_back[there_and_back.len() - 1 - step],
+            );
+            [left[0], left[1], right[0], right[1]]
+        })
+        .collect()
+}
+
+/// Every path under the group `id`, in the order it is drawn.
+fn paths<'a>(tree: &'a usvg::Tree, id: &str) -> Vec<&'a usvg::Path> {
+    let Some(usvg::Node::Group(group)) = tree.node_by_id(id) else {
+        panic!("{ICON_SVG} has no group #{id}");
+    };
+    let mut found = Vec::new();
+    walk(group, &mut found);
+    found
+}
+
+/// Leaves out what a filter draws, such as the glow of the eyes: only the
+/// finished bitmap has it.
+fn walk<'a>(group: &'a usvg::Group, found: &mut Vec<&'a usvg::Path>) {
+    for node in group.children() {
+        match node {
+            usvg::Node::Group(group) if group.filters().is_empty() => walk(group, found),
+            usvg::Node::Path(path) => found.push(path),
+            _ => {}
+        }
+    }
+}
+
+/// Each contour of `path` as straight segments.
+fn outlines(path: &usvg::Path) -> Vec<Vec<[f32; 2]>> {
+    let mut lines: Vec<Vec<[f32; 2]>> = Vec::new();
+    for segment in path.data().segments() {
+        if let PathSegment::MoveTo(start) = segment {
+            lines.push(vec![[start.x, start.y]]);
+            continue;
+        }
+        let line = lines.last_mut().expect("a path starts with a move");
+        let from = *line.last().expect("a line starts with a point");
+        // A line and a quadratic curve are cubic ones too.
+        let [first, second, end] = match segment {
+            PathSegment::CubicTo(first, second, end) => {
+                [[first.x, first.y], [second.x, second.y], [end.x, end.y]]
+            }
+            PathSegment::QuadTo(control, end) => {
+                let toward = |point: [f32; 2]| {
+                    [0, 1].map(|axis| {
+                        point[axis] + ([control.x, control.y][axis] - point[axis]) * 2.0 / 3.0
+                    })
+                };
+                let end = [end.x, end.y];
+                [toward(from), toward(end), end]
+            }
+            PathSegment::LineTo(end) => {
+                line.push([end.x, end.y]);
+                continue;
+            }
+            PathSegment::Close => {
+                let start = line[0];
+                line.push(start);
+                continue;
+            }
+            PathSegment::MoveTo(_) => continue,
+        };
+        line.extend((1..=CURVE_STEPS).map(|step| {
+            let t = f32::from(step) / f32::from(CURVE_STEPS);
+            let u = 1.0 - t;
+            [0, 1].map(|axis| {
+                u * u * u * from[axis]
+                    + 3.0 * u * u * t * first[axis]
+                    + 3.0 * u * t * t * second[axis]
+                    + t * t * t * end[axis]
+            })
+        }));
+    }
+    lines
+}
+
+/// Rune Icons draws in black, and each brand mark in its own color. Only the
+/// shape is kept, in white, so the app can tint it.
 fn render_ui_icons(out_dir: &Path) {
     let icons_dir = out_dir.join("icons");
     fs::create_dir_all(&icons_dir).expect("create OUT_DIR/icons");
     for name in UI_ICONS {
         let path = format!("{UI_ICONS_DIR}/{name}.svg");
-        let svg = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
-        let svg = svg.replace("currentColor", "#ffffff");
-        let tree = load_svg(&path, svg.as_bytes());
-        let rgba = straight_rgba(&render(&tree, UI_ICON_SIZE));
+        let svg = fs::read(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+        let tree = load_svg(&path, &svg);
+        let rgba: Vec<u8> = render(&tree, UI_ICON_SIZE)
+            .pixels()
+            .iter()
+            .flat_map(|pixel| [u8::MAX, u8::MAX, u8::MAX, pixel.alpha()])
+            .collect();
         fs::write(icons_dir.join(format!("{name}.rgba")), rgba)
             .unwrap_or_else(|error| panic!("write the {name} icon: {error}"));
     }

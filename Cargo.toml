@@ -1,6 +1,6 @@
 [package]
 name = "cthulhu-git"
-version = "0.0.11"
+version = "0.0.12"
 edition = "2024"
 rust-version = "1.101"
 description = "Desktop Git client: opens a repository, shows its history and branches, commits, fetches, pulls, switches branches, and has a terminal."
@@ -58,6 +58,9 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 # HTTPS for avatars and the GitHub API: rustls with aws-lc-rs, no OpenSSL.
 ureq = "3.6.0"
+# Draws the logo in color while the startup animation grows it. egui already
+# uses it for color glyphs: ask for the version egui does, or the app carries two.
+vello_cpu = { version = "0.2.0", default-features = false, features = ["std", "u8_pipeline"] }
 zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
@@ -102,12 +105,14 @@ assets = [
     # cargo-deb's generated copyright file names the license without its text.
     ["LICENSE", "usr/share/doc/cthulhu-git/", "644"],
     # dpkg path-exclude=/usr/share/doc/* is set on some Ubuntu images, and
-    # keeps only copyright. The license text and the notices of the fonts and
-    # of the syntax definitions have to remain after that install, so they are
-    # also placed outside doc.
+    # keeps only copyright. The license text and the notices of the fonts, of
+    # the syntax definitions and of the icons have to remain after that
+    # install, so they are also placed outside doc.
     ["LICENSE", "usr/share/cthulhu-git/", "644"],
     ["assets/syntaxes/SYNTAX-LICENSES.md", "usr/share/doc/cthulhu-git/", "644"],
     ["assets/syntaxes/SYNTAX-LICENSES.md", "usr/share/cthulhu-git/", "644"],
+    ["assets/icons/ICON-LICENSES.md", "usr/share/doc/cthulhu-git/", "644"],
+    ["assets/icons/ICON-LICENSES.md", "usr/share/cthulhu-git/", "644"],
     ["target/icons/hicolor/16x16/apps/cthulhu-git.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
     ["target/icons/hicolor/22x22/apps/cthulhu-git.png", "usr/share/icons/hicolor/22x22/apps/", "644"],
     ["target/icons/hicolor/24x24/apps/cthulhu-git.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
@@ -162,6 +167,8 @@ assets = [
     { source = "LICENSE", dest = "/usr/share/cthulhu-git/LICENSE", mode = "644" },
     { source = "assets/syntaxes/SYNTAX-LICENSES.md", dest = "/usr/share/licenses/cthulhu-git/SYNTAX-LICENSES.md", mode = "644" },
     { source = "assets/syntaxes/SYNTAX-LICENSES.md", dest = "/usr/share/cthulhu-git/SYNTAX-LICENSES.md", mode = "644" },
+    { source = "assets/icons/ICON-LICENSES.md", dest = "/usr/share/licenses/cthulhu-git/ICON-LICENSES.md", mode = "644" },
+    { source = "assets/icons/ICON-LICENSES.md", dest = "/usr/share/cthulhu-git/ICON-LICENSES.md", mode = "644" },
     { source = "target/icons/hicolor/16x16/apps/cthulhu-git.png", dest = "/usr/share/icons/hicolor/16x16/apps/cthulhu-git.png", mode = "644" },
     { source = "target/icons/hicolor/22x22/apps/cthulhu-git.png", dest = "/usr/share/icons/hicolor/22x22/apps/cthulhu-git.png", mode = "644" },
     { source = "target/icons/hicolor/24x24/apps/cthulhu-git.png", dest = "/usr/share/icons/hicolor/24x24/apps/cthulhu-git.png", mode = "644" },

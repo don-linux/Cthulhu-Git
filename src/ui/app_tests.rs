@@ -34,7 +34,7 @@ use super::test_support::{
     PIXELS_PER_POINT, WINDOW_SIZE, assert_text, button_dump, button_label, buttons_labeled,
     click_labeled, count_text, harness, hover_tooltip, label_rect, painted, temp_dir, visible_text,
 };
-use super::{AvatarService, CthulhuApp, Screen};
+use super::{AvatarService, CthulhuApp, Intro, Screen};
 
 /// 200 × 100ms. Opening a repository on a slow runner can take longer than 8s.
 const OPEN_ATTEMPTS: usize = 200;
@@ -57,7 +57,16 @@ impl AppSettings {
         Self { _tmp: tmp, path }
     }
 
+    /// The app without the startup animation.
     fn harness(&self, command_line: Option<PathBuf>) -> Harness<'static, CthulhuApp> {
+        self.launch(command_line, None)
+    }
+
+    fn launch(
+        &self,
+        command_line: Option<PathBuf>,
+        intro: Option<Intro>,
+    ) -> Harness<'static, CthulhuApp> {
         let path = self.path.clone();
         Harness::builder()
             .with_size(WINDOW_SIZE)
@@ -69,6 +78,7 @@ impl AppSettings {
                     Some(path),
                     AvatarService::disabled(),
                     offline(),
+                    intro,
                 )
             })
     }
@@ -227,6 +237,65 @@ fn assert_repo(harness: &Harness<'_, CthulhuApp>, name: &str) {
         0,
         "home title is showing on the repository screen"
     );
+}
+
+/// The startup animation gives way to the screen the launch leads to, and a
+/// click skips it without pressing what it still covers. Turned off in
+/// Settings, the next launch goes straight there.
+#[test]
+fn the_startup_animation_ends_on_the_first_screen() {
+    let repo = GitRepo::init("rlyeh-intro");
+    repo.empty_commit("Awaken");
+    // (turned off, opens a repository, clicks while the icon is drawn)
+    for case @ (off, opens, clicks) in [
+        (false, false, false),
+        (false, false, true),
+        (false, true, false),
+        (false, true, true),
+        (true, false, false),
+        (true, true, false),
+    ] {
+        let config = AppSettings::new();
+        let mut settings = Settings::default();
+        settings.remember_repository(&repo.root);
+        settings.forget_last_repository();
+        settings.save_to(&config.path).expect("seed");
+        if off {
+            let mut harness = config.harness(None);
+            harness.state_mut().settings_open = true;
+            harness.step();
+            harness
+                .get_by_role_and_label(Role::CheckBox, "Show the startup animation")
+                .click();
+            harness.step();
+        }
+        let mut harness = config.launch(opens.then(|| repo.root.clone()), Some(Intro::new()));
+        let ctx = harness.ctx.clone();
+        harness
+            .state_mut()
+            .poll_opening(&ctx, Duration::from_secs(20));
+        harness.step();
+        harness.step();
+        assert_eq!(harness.state().intro.is_none(), off, "{case:?}: at launch");
+
+        if clicks {
+            click_labeled(&harness, "Settings");
+            harness.step();
+            assert!(harness.state().intro.is_none(), "{case:?}: not skipped");
+            assert!(!harness.state().settings_open, "{case:?}: pressed");
+        }
+        // Twice as many frames as it takes: each one moves it 0.1 s at most.
+        for _ in 0..40 {
+            harness.step();
+        }
+        assert!(harness.state().intro.is_none(), "{case:?}: never ends");
+        if opens {
+            assert_repo(&harness, "rlyeh-intro");
+        } else {
+            settle_glances(&mut harness);
+            assert_home(&harness);
+        }
+    }
 }
 
 #[test]

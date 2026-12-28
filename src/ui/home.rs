@@ -15,6 +15,7 @@ use eframe::egui::{
 
 use super::hover;
 use super::icons::{self, Icon};
+use super::intro::Intro;
 use super::theme;
 use super::widgets;
 use super::{Action, FOLDER_BUSY};
@@ -32,6 +33,8 @@ const NARROW_COLUMN: f32 = 420.0;
 /// space the scroll area has left.
 const CARD_SIZE: Vec2 = Vec2::new(300.0, 168.0);
 const CARD_GAP: f32 = 12.0;
+/// How far left of its place a card starts when the startup animation ends.
+const CARD_SLIDE: f32 = 48.0;
 /// Interface icons are drawn at 18px. See `icons::ICON_SIZE`.
 const BRANCH_ICON: f32 = 18.0;
 const PENDING: &str = "…";
@@ -55,6 +58,16 @@ pub struct HomeState<'a> {
     pub no_git: Option<&'a str>,
     /// Why the settings were not read at startup, so nothing is saved.
     pub settings_unread: Option<&'a str>,
+    /// The startup animation, which draws the logo until it lands here.
+    pub intro: Option<&'a Intro>,
+}
+
+impl HomeState<'_> {
+    /// How much of a part of this screen has appeared, from 0 to 1. The parts
+    /// follow the logo in by `order`.
+    fn arrival(&self, order: usize) -> f32 {
+        self.intro.map_or(1.0, |intro| intro.arrival(order))
+    }
 }
 
 enum Facts<'a> {
@@ -168,18 +181,27 @@ fn brand_block(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>) 
     let palette = theme::current(ui.ctx()).palette;
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        icons::app_logo(ui, LOGO_SIDE);
+        if let Some(intro) = state.intro {
+            ui.set_opacity(0.0);
+            let place = icons::app_logo(ui, LOGO_SIDE).rect;
+            intro.paint(ui.ctx(), Some(place));
+        } else {
+            icons::app_logo(ui, LOGO_SIDE);
+        }
         ui.add_space(10.0);
+        ui.set_opacity(state.arrival(0));
         ui.label(
             RichText::new("Cthulhu Git")
                 .size(32.0)
                 .strong()
                 .color(palette.text),
         );
+        ui.set_opacity(state.arrival(1));
         ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(palette.text_muted));
         ui.add_space(2.0);
         ui.label(RichText::new("Open a Git repository to get started.").color(palette.text_muted));
         ui.add_space(18.0);
+        ui.set_opacity(state.arrival(2));
         if widgets::primary_button(ui, "Open repository…", !state.busy).clicked() {
             *action = Some(Action::Browse);
         }
@@ -190,6 +212,7 @@ fn brand_block(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>) 
         ui.add_space(6.0);
         status_line(ui, state);
     });
+    ui.set_opacity(state.arrival(2));
     // A repository that did not open because git cannot run says the same.
     let error = state.error.filter(|error| state.no_git != Some(*error));
     for message in [state.settings_unread, state.no_git, error]
@@ -203,6 +226,7 @@ fn brand_block(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>) 
 
 fn show_recents(ui: &mut Ui, state: &HomeState<'_>, action: &mut Option<Action>, scroll: bool) {
     let palette = theme::current(ui.ctx()).palette;
+    ui.set_opacity(state.arrival(1));
     ui.label(
         RichText::new("Recent repositories")
             .strong()
@@ -240,13 +264,15 @@ fn recent_cards(
         Layout::left_to_right(Align::Min).with_main_wrap(true),
         |ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(CARD_GAP);
-            for path in state.recent {
+            for (order, path) in state.recent.iter().enumerate() {
                 let facts = if state.no_git.is_some() {
                     Facts::Unknown
                 } else {
                     facts(state.glances, path)
                 };
-                if let Some(picked) = recent_card(ui, path, &facts, !state.busy) {
+                let arrival = state.arrival(order + 1);
+                ui.set_opacity(arrival);
+                if let Some(picked) = recent_card(ui, path, &facts, !state.busy, arrival) {
                     *action = Some(picked);
                 }
             }
@@ -263,19 +289,29 @@ fn facts<'a>(glances: &'a HashMap<PathBuf, Glance>, path: &Path) -> Facts<'a> {
 }
 
 /// Opening the card, or taking it off the recents with its corner button.
-fn recent_card(ui: &mut Ui, path: &Path, facts: &Facts<'_>, enabled: bool) -> Option<Action> {
+fn recent_card(
+    ui: &mut Ui,
+    path: &Path,
+    facts: &Facts<'_>,
+    enabled: bool,
+    arrival: f32,
+) -> Option<Action> {
     let path_text = path.display().to_string();
     let palette = theme::current(ui.ctx()).palette;
     // Reserve the card on the wrapping layout itself. A nested scope is placed
     // after the fact and never moves a card that does not fit down to the next row.
     let (_, rect) = ui.allocate_space(CARD_SIZE);
+    let rect = rect.translate(Vec2::new(CARD_SLIDE * (arrival - 1.0), 0.0));
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
     let mut response = ui.interact(rect, ui.scope_id().with(&path_text), sense);
-    response = response.on_hover_text(&path_text);
+    // Not on a card that is still coming in.
+    if arrival >= 1.0 {
+        response = response.on_hover_text(&path_text);
+    }
     if enabled && ui.rect_contains_pointer(rect) {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -551,6 +587,7 @@ pub(crate) mod tests {
                         error: None,
                         no_git: None,
                         settings_unread: None,
+                        intro: None,
                     },
                 );
                 *actions_ui.borrow_mut() = produced;
@@ -995,6 +1032,7 @@ pub(crate) mod tests {
                         error,
                         no_git,
                         settings_unread,
+                        intro: None,
                     },
                 );
             })
@@ -1021,6 +1059,7 @@ pub(crate) mod tests {
                         error: None,
                         no_git: None,
                         settings_unread: None,
+                        intro: None,
                     },
                 );
             })

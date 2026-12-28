@@ -998,7 +998,7 @@ dependencies = [
 
 [[package]]
 name = "cthulhu-git"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "alacritty_terminal",
  "directories",
@@ -1026,6 +1026,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "ureq",
+ "vello_cpu",
  "win32job",
  "zeroize",
 ]

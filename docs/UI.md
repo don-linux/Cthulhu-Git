@@ -26,7 +26,7 @@ remembered.
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
 | Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. The current branch and the checked ones say how many commits they have | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
-| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
+| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
 | Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only). **Commit** follows them while there is something to commit | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
 | Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
@@ -105,7 +105,9 @@ to a GitHub remote.
 Open on GitHub, here and in the right sidebar, opens the commit in the first
 GitHub remote that has it: `upstream`, then `origin`, then the others. After a
 push it shows up the next time the repository is read, like the branch's count
-of commits ahead.
+of commits ahead. Until then the right sidebar has the Git mark and In local Git
+in its place, with nothing to open. A repository with no GitHub remote shows
+neither, and neither shows while git has not answered.
 
 Clicking a hash or a message makes that commit the one the right sidebar
 shows; clicking an Author cell goes back to the latest. **View changes** opens
@@ -117,6 +119,12 @@ in practice even in very large histories. The history lists the latest 1000
 commits and says so when there are more.
 
 ### Which screen opens on launch
+
+Every launch starts with the logo drawing itself in the middle of the window,
+lines first and the color behind them, while the repository opens. It takes a
+second. Then the logo fades out over the repository, or flies to its place on
+the home screen. A click or a key skips it, and Settings → Appearance turns it
+off.
 
 1. A folder passed on the command line (the Linux desktop entry passes one
    with `%f`). An argument that starts with `-`, such as Finder's `-psn_…`,
@@ -158,6 +166,7 @@ A screen never changes the app or the settings by itself.
 | Home | `home.rs` |
 | Repository | `repo_view.rs`; the table in `history.rs`, the author card and detail reads in `hover.rs`, **View changes** in `changes.rs`, the commit window in `commit.rs`, the diff both show in `diff_view.rs`, the shell in `terminal.rs` |
 | Settings | `settings.rs`; the GitHub Auth page's state in `github_auth.rs` |
+| Startup animation | `intro.rs`, over either screen; the figure in color in `intro/creature.rs`; `home.rs` says where the logo lands and brings its parts in |
 | Shared | `watch.rs`, `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
 
 ### Workers
@@ -199,9 +208,12 @@ may land.
    (`git::inspect`, or `inspect_root` for a root saved earlier), then reads
    branches, the latest commit, the detached `HEAD` and the GitHub remote
    (`read_repo`).
-3. At launch, `CthulhuApp::new` waits up to a second for that answer while
-   eframe keeps the window hidden, so a quick open is the first frame instead
-   of Home.
+3. At launch the startup animation (`Intro`, `intro.rs`) covers the window
+   meanwhile. A repository that is open when the logo is finished shows as the
+   logo fades out; otherwise the logo lands on Home, which says what is being
+   opened or why it failed. The Home cards are not read while an open runs
+   behind the animation. Without one, `CthulhuApp::new` waits up to a second
+   for the answer while eframe keeps the window hidden.
 4. `finish_open` installs `Screen::Repo` with only the current branch
    checked, and remembers the root in the settings. A failure stays on the
    screen it started from, and the last repository is forgotten only when the

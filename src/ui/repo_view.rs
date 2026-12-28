@@ -21,7 +21,7 @@ use super::changes;
 use super::commit;
 use super::history;
 use super::home;
-use super::hover::{self, CachedCommit};
+use super::hover::{self, CachedCommit, CommitPlace};
 use super::icons::{self, Icon};
 use super::terminal;
 use super::theme::{self, Palette};
@@ -532,7 +532,7 @@ fn detail_panel(
         return;
     };
     repo.hover.request(oid);
-    let commit_url = repo.pushed.commit_url(oid, &repo.github);
+    let place = repo.pushed.place(oid, &repo.github);
 
     // Each commit scrolls on its own, so another one starts at its top.
     let open_changes = ScrollArea::vertical()
@@ -541,7 +541,7 @@ fn detail_panel(
         .show(ui, |ui| {
             let open = commit_body(repo, selected.as_deref()).is_some_and(|body| {
                 let github = repo.github.first().map(|remote| &remote.repo);
-                paint_commit(ui, github, commit_url.as_deref(), palette, avatars, &body)
+                paint_commit(ui, github, place.as_ref(), palette, avatars, &body)
             });
             widgets::reveal_focus(ui);
             open
@@ -661,12 +661,12 @@ enum DetailDate<'a> {
     Failed(&'a str),
 }
 
-/// `true` when View changes was clicked. `commit_url` is `None` for a commit
-/// that was not pushed to GitHub.
+/// `true` when View changes was clicked. `place` is `None` while it is not
+/// known whether the commit was pushed.
 fn paint_commit(
     ui: &mut Ui,
     github: Option<&GitHubRepo>,
-    commit_url: Option<&str>,
+    place: Option<&CommitPlace>,
     palette: &Palette,
     avatars: &mut AvatarService,
     body: &CommitBody<'_>,
@@ -675,7 +675,7 @@ fn paint_commit(
         repo: github.clone(),
         head: body.oid.to_owned(),
     });
-    hash_block(ui, palette, body.oid, commit_url);
+    hash_block(ui, palette, body.oid, place);
     if let Some(author) = body.author {
         ui.label(RichText::new("Author").small().color(palette.text_muted));
         ui.add_space(2.0);
@@ -758,7 +758,7 @@ fn view_changes_button(ui: &mut Ui, palette: &Palette) -> egui::Response {
     ui.add(button).on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, commit_url: Option<&str>) {
+fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, place: Option<&CommitPlace>) {
     ui.label(RichText::new("Hash").small().color(palette.text_muted));
     ui.add_space(2.0);
     let hash = place_sidebar_text(ui, RichText::new(oid).monospace().color(palette.hash), true)
@@ -767,11 +767,26 @@ fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, commit_url: Option<&str
     if hash.clicked() {
         widgets::copy_commit_hash(ui.ctx(), oid);
     }
-    if let Some(url) = commit_url {
+    if let Some(place) = place {
         ui.add_space(4.0);
-        open_on_github(ui, palette, url);
+        match place {
+            CommitPlace::GitHub(url) => open_on_github(ui, palette, url),
+            CommitPlace::Local => in_local_git(ui, palette),
+        }
     }
     ui.add_space(10.0);
+}
+
+/// Git mark where a pushed commit has the GitHub one, with nothing to open.
+fn in_local_git(ui: &mut Ui, palette: &Palette) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ui.spacing().icon_spacing;
+        let mark = icons::icon(ui, Icon::Git, palette.text_muted);
+        let text = RichText::new("In local Git").color(palette.text_muted);
+        // Selectable text would take the pointer for itself, like a link.
+        let label = ui.add(Label::new(text).selectable(false));
+        (mark | label).on_hover_text("On no GitHub branch as of the last fetch or push");
+    });
 }
 
 /// GitHub mark beside the commit link. The mark opens the same page, and stays
@@ -781,7 +796,7 @@ fn open_on_github(ui: &mut Ui, palette: &Palette, url: &str) {
         let gap = ui.spacing().icon_spacing;
         ui.spacing_mut().item_spacing.x = gap;
         let mark = ui
-            .add(icons::tinted(ui, Icon::GitHub, palette.accent).sense(Sense::CLICK))
+            .add(icons::tinted(ui, Icon::GitHub, palette.text).sense(Sense::CLICK))
             .on_hover_cursor(CursorIcon::PointingHand);
         mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "GitHub"));
         ui.hyperlink_to("Open on GitHub", url);

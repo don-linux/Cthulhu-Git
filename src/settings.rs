@@ -57,6 +57,9 @@ pub struct Settings {
     /// Author avatars are downloaded from GitHub and Gravatar. Off draws
     /// initials only and sends nothing.
     pub author_avatars: bool,
+    /// The logo draws itself when the app opens. Off goes straight to the
+    /// first screen.
+    pub startup_animation: bool,
     /// A GitHub token was saved in the system keychain. The token itself is
     /// never written here; this flag only says whether to look for it, so a
     /// user without a token never triggers a keychain prompt.
@@ -179,6 +182,7 @@ impl Default for Settings {
             terminal_font: None,
             history_columns: HistoryColumns::default(),
             author_avatars: true,
+            startup_animation: true,
             github_token_in_keyring: false,
         }
     }
@@ -436,12 +440,13 @@ mod tests {
     }
 
     /// A file older than these flags shows both sidebars, hides the terminal,
-    /// draws avatars and does not look for a token. A saved value loads back.
+    /// draws avatars and the startup animation, and does not look for a token.
+    /// A saved value loads back.
     #[test]
     fn missing_flags_take_their_defaults_and_saved_ones_load_back() {
         /// The field a row reads and writes.
         type Flag = fn(&mut Settings) -> &mut bool;
-        let flags: [(&str, bool, Flag); 5] = [
+        let flags: [(&str, bool, Flag); 6] = [
             ("history sidebar hidden", false, |settings| {
                 &mut settings.history_sidebar_hidden
             }),
@@ -453,6 +458,9 @@ mod tests {
             }),
             ("author avatars", true, |settings| {
                 &mut settings.author_avatars
+            }),
+            ("startup animation", true, |settings| {
+                &mut settings.startup_animation
             }),
             ("token in the keyring", false, |settings| {
                 &mut settings.github_token_in_keyring

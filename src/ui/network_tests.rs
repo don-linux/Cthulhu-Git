@@ -524,6 +524,7 @@ fn open_settings_with(
     });
     let view = SettingsView {
         author_avatars: true,
+        startup_animation: true,
         api_status: api,
         busy: false,
         syncing: None,
@@ -1207,7 +1208,10 @@ fn each_settings_page_marks_its_button_and_draws_its_text() {
         ("About", &["Copy version info"]),
         (
             "Appearance",
-            &["Typeface for the interface. Every face here is bundled with the app."],
+            &[
+                "The startup animation and the typeface of the interface.",
+                "Every face here is bundled with the app.",
+            ],
         ),
     ];
     for (case, texts) in cases {

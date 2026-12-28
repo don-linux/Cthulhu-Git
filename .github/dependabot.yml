@@ -28,6 +28,9 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: egui_kittest
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # The version egui uses, whichever that is: see Cargo.toml.
+      - dependency-name: vello_cpu
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: github-actions
     directory: /

@@ -55,6 +55,7 @@ fn main() -> eframe::Result {
                     |name| env::var_os(name),
                     Keychain::new(SystemKeychain),
                 ),
+                Some(ui::Intro::new()),
             )))
         }),
     )

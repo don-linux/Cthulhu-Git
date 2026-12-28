@@ -3,8 +3,9 @@
 //! bar, and the title at the right. Pages are listed on the left; the chosen
 //! page is a centered column on the right. Both columns scroll.
 //!
-//! Appearance chooses the interface typeface. Terminal chooses the typeface
-//! of the terminal only. Both lists are the faces compiled into the app.
+//! Appearance turns the startup animation on or off and chooses the interface
+//! typeface. Terminal chooses the typeface of the terminal only. Both lists
+//! are the faces compiled into the app.
 //!
 //! With a repository open, the Terminal page draws the shell prompt in the
 //! chosen font. That shell ignores pointer and keyboard, and it is not the
@@ -64,16 +65,17 @@ enum Page {
 }
 
 const PAGES: [(Page, &str, Icon); 5] = [
-    (Page::Appearance, "Appearance", Icon::Type),
+    (Page::Appearance, "Appearance", Icon::Sliders),
     (Page::Terminal, "Terminal", Icon::Terminal),
-    (Page::History, "History", Icon::CircleUserRound),
-    (Page::GitHubAuth, "GitHub Auth", Icon::KeyRound),
+    (Page::History, "History", Icon::CircleUser),
+    (Page::GitHubAuth, "GitHub Auth", Icon::GitHub),
     (Page::About, "About", Icon::Info),
 ];
 
-/// What the History, GitHub Auth, and About pages read.
+/// What the pages read, other than the chosen fonts and the token.
 pub struct SettingsView {
     pub author_avatars: bool,
+    pub startup_animation: bool,
     pub api_status: ApiStatus,
     /// A folder dialog or a repository open is already in progress.
     pub busy: bool,
@@ -205,7 +207,13 @@ pub fn show(
                     }
                     match page {
                         Page::Appearance => {
-                            appearance_page(ui, &palette, ui_font, &mut actions);
+                            appearance_page(
+                                ui,
+                                &palette,
+                                ui_font,
+                                view_state.startup_animation,
+                                &mut actions,
+                            );
                         }
                         Page::Terminal => {
                             terminal_page(ui, &palette, terminal_font, &mut actions);
@@ -246,14 +254,34 @@ pub fn show(
     actions
 }
 
-fn appearance_page(ui: &mut Ui, palette: &Palette, saved: Option<&str>, actions: &mut Vec<Action>) {
+fn appearance_page(
+    ui: &mut Ui,
+    palette: &Palette,
+    saved: Option<&str>,
+    animation_on: bool,
+    actions: &mut Vec<Action>,
+) {
     page_header(
         ui,
         palette,
         "Appearance",
-        "Typeface for the interface. Every face here is bundled with the app.",
+        "The startup animation and the typeface of the interface.",
     );
+    // Above the faces: under them it would be out of sight in a low window.
     section(ui, |ui| {
+        if let Some(on) = switch(ui, palette, "Show the startup animation", animation_on) {
+            actions.push(Action::SetStartupAnimation(on));
+        }
+        help(
+            ui,
+            palette,
+            "The logo draws itself each time the app opens. A click or a key skips it. Off goes \
+             straight to your repository, or to the home screen.",
+        );
+    });
+    section(ui, |ui| {
+        section_title(ui, palette, "Interface typeface");
+        help(ui, palette, "Every face here is bundled with the app.");
         if let Some(text) = stale_font(saved, fonts::UI_FACES) {
             help(
                 ui,
@@ -456,7 +484,17 @@ fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {
         about_row(ui, palette, "Version date", &about.version_date, false);
         about_row(ui, palette, "Commit", &about.commit, true);
         about_row(ui, palette, "License", &about.license, false);
-        about_row(ui, palette, "Git", &about.git_version, false);
+        ui.vertical(|ui| {
+            about_label(ui, palette, "Git");
+            ui.horizontal(|ui| {
+                icons::icon(ui, Icon::Git, palette.text);
+                let version = RichText::new(&about.git_version)
+                    .size(BODY_SIZE)
+                    .color(palette.text);
+                // A row does not wrap on its own, and this can be git's error.
+                ui.add(egui::Label::new(version).wrap());
+            });
+        });
         ui.horizontal(|ui| {
             icons::icon(ui, Icon::GitHub, palette.text);
             link(ui, palette, &about.repository, &about.repository);
@@ -492,14 +530,19 @@ fn about_logo(ui: &mut Ui) {
     });
 }
 
+/// The name over an About value, which goes right under it.
+fn about_label(ui: &mut Ui, palette: &Palette, label: &str) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.label(
+        RichText::new(label)
+            .size(HELP_SIZE)
+            .color(palette.text_muted),
+    );
+}
+
 fn about_row(ui: &mut Ui, palette: &Palette, label: &str, value: &str, monospace: bool) {
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(
-            RichText::new(label)
-                .size(HELP_SIZE)
-                .color(palette.text_muted),
-        );
+        about_label(ui, palette, label);
         let mut text = RichText::new(value).size(BODY_SIZE).color(if monospace {
             palette.hash
         } else {
@@ -512,6 +555,12 @@ fn about_row(ui: &mut Ui, palette: &Palette, label: &str, value: &str, monospace
     });
 }
 
+/// A setting that is on or off. Returns the new value when it was clicked.
+fn switch(ui: &mut Ui, palette: &Palette, label: &str, mut on: bool) -> Option<bool> {
+    let label = RichText::new(label).size(BODY_SIZE).color(palette.text);
+    ui.checkbox(&mut on, label).changed().then_some(on)
+}
+
 fn history_page(ui: &mut Ui, palette: &Palette, avatars_on: bool, actions: &mut Vec<Action>) {
     page_header(
         ui,
@@ -520,16 +569,7 @@ fn history_page(ui: &mut Ui, palette: &Palette, avatars_on: bool, actions: &mut 
         "Author pictures and the width of the history columns.",
     );
     section(ui, |ui| {
-        let mut on = avatars_on;
-        if ui
-            .checkbox(
-                &mut on,
-                RichText::new("Show author avatars")
-                    .size(BODY_SIZE)
-                    .color(palette.text),
-            )
-            .changed()
-        {
+        if let Some(on) = switch(ui, palette, "Show author avatars", avatars_on) {
             actions.push(Action::SetAuthorAvatars(on));
         }
         help(
