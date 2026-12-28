@@ -63,6 +63,7 @@ then bring back what 0.38 needs. Commit `53e2dac` made that change once:
 | `src/ui/repo_view.rs` | The terminal's splitter takes its line from `Ui::resize_line_stroke`, called every frame, so its highlight fades |
 | `src/ui/network_tests.rs` | `ColorImage` hides its fields: `resolution()`, `width()`, `height()` and `image[(x, y)]` |
 | `docs/THEMES.md` | Grids and tables are part of what `visuals` maps |
+| `Cargo.toml` | `vello_cpu` goes to the version `epaint` asks for, 0.4 with egui 0.38. It stays in `ignore`: it follows egui |
 
 Then run the checks in `AGENTS.md` and look at both diff modes in the window.
 

@@ -24,6 +24,13 @@ platform asks for, so nothing is scaled from a bitmap:
   PNGs are used instead of the SVG because some desktops draw SVG icons
   without the filters the drawing relies on.
 
+- **Startup animation** (`src/ui/intro.rs`): `build.rs` renders a 512 px PNG
+  as well, and writes the shapes and colors of the figure to `logo_shapes.rs`,
+  which `vello_cpu` draws as they grow. It finds them by the ids
+  `cthulhu-git-mark`, `beard`, `eyes`, `brows` and `commits`, and the
+  tentacles by their `limb` gradient. The build fails when one is missing, or
+  when a tentacle does not have as many curves on one side as on the other.
+
 To change the icon, edit `assets/icon.svg` and rebuild.
 
 ## Interface icons

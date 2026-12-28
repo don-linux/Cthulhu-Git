@@ -58,6 +58,9 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 # HTTPS for avatars and the GitHub API: rustls with aws-lc-rs, no OpenSSL.
 ureq = "3.6.0"
+# Draws the logo in color while the startup animation grows it. egui already
+# uses it for color glyphs: ask for the version egui does, or the app carries two.
+vello_cpu = { version = "0.2.0", default-features = false, features = ["std", "u8_pipeline"] }
 zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]

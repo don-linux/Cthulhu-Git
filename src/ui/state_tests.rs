@@ -224,6 +224,7 @@ fn a_launch_reaches_only_what_the_settings_allow() {
             Some(path),
             AvatarService::with_transport(transport, None, !author_avatars),
             GitHubAuth::new(Arc::new(Offline), |_| None, keychain),
+            None,
         );
 
         assert_eq!(app.github.busy(), saved_token, "{case:?}: the keychain");

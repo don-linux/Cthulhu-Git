@@ -312,6 +312,7 @@ pub(super) fn drive_settings(
             theme::apply(ui.ctx(), theme::DEFAULT_THEME);
             let view = SettingsView {
                 author_avatars: true,
+                startup_animation: true,
                 api_status: ApiStatus::default(),
                 busy: *busy_ui.borrow(),
                 syncing: *syncing_ui.borrow(),
@@ -497,6 +498,7 @@ pub(super) fn describe_action(action: &Action) -> String {
         Action::Reload => "Reload".to_owned(),
         Action::SetHistoryColumns(columns) => format!("SetHistoryColumns({columns:?})"),
         Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
+        Action::SetStartupAnimation(on) => format!("SetStartupAnimation({on})"),
     }
 }
 

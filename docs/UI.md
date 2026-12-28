@@ -120,6 +120,12 @@ commits and says so when there are more.
 
 ### Which screen opens on launch
 
+Every launch starts with the logo drawing itself in the middle of the window,
+lines first and the color behind them, while the repository opens. It takes a
+second. Then the logo fades out over the repository, or flies to its place on
+the home screen. A click or a key skips it, and Settings → Appearance turns it
+off.
+
 1. A folder passed on the command line (the Linux desktop entry passes one
    with `%f`). An argument that starts with `-`, such as Finder's `-psn_…`,
    is ignored, except `--version` and `-V`, which print the version and exit.
@@ -160,6 +166,7 @@ A screen never changes the app or the settings by itself.
 | Home | `home.rs` |
 | Repository | `repo_view.rs`; the table in `history.rs`, the author card and detail reads in `hover.rs`, **View changes** in `changes.rs`, the commit window in `commit.rs`, the diff both show in `diff_view.rs`, the shell in `terminal.rs` |
 | Settings | `settings.rs`; the GitHub Auth page's state in `github_auth.rs` |
+| Startup animation | `intro.rs`, over either screen; the figure in color in `intro/creature.rs`; `home.rs` says where the logo lands and brings its parts in |
 | Shared | `watch.rs`, `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
 
 ### Workers
@@ -201,9 +208,12 @@ may land.
    (`git::inspect`, or `inspect_root` for a root saved earlier), then reads
    branches, the latest commit, the detached `HEAD` and the GitHub remote
    (`read_repo`).
-3. At launch, `CthulhuApp::new` waits up to a second for that answer while
-   eframe keeps the window hidden, so a quick open is the first frame instead
-   of Home.
+3. At launch the startup animation (`Intro`, `intro.rs`) covers the window
+   meanwhile. A repository that is open when the logo is finished shows as the
+   logo fades out; otherwise the logo lands on Home, which says what is being
+   opened or why it failed. The Home cards are not read while an open runs
+   behind the animation. Without one, `CthulhuApp::new` waits up to a second
+   for the answer while eframe keeps the window hidden.
 4. `finish_open` installs `Screen::Repo` with only the current branch
    checked, and remembers the root in the settings. A failure stays on the
    screen it started from, and the last repository is forgotten only when the
