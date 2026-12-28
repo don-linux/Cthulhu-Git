@@ -91,9 +91,7 @@ pub(super) fn ui_harness<'a>(show: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a
         .build_ui(show)
 }
 
-/// Presses or releases `button` at `pos`, then runs a frame. The tests that
-/// drag or click by hand have a shell in the window, and those run on Unix.
-#[cfg(unix)]
+/// Presses or releases `button` at `pos`, then runs a frame.
 pub(super) fn press<State>(
     harness: &mut Harness<'_, State>,
     pos: egui::Pos2,
