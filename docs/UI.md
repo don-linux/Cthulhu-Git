@@ -85,6 +85,33 @@ the `GIT_*` variables the app inherited. Leaving the terminal, for another
 control or another window, reads the repository again, and so does ending its
 shell: a branch switch or a commit typed there shows up.
 
+### Shortcuts
+
+These work anywhere in the window. Settings → **Shortcuts** lists them and
+resets them all. On macOS Ctrl is Cmd, except to go Home: Cmd+Space opens
+Spotlight there.
+
+| Keys | What they do |
+| ---- | ------------ |
+| Ctrl+B | Shows or hides the branches |
+| Ctrl+Shift+B | Shows or hides the commit details |
+| Ctrl+J | Shows the terminal and gives it the keyboard, or hides it |
+| Ctrl+S | Opens Settings |
+| Ctrl+Space | Goes to the home screen |
+| Ctrl+O | Opens the folder dialog |
+
+They come before the shell's own keys, so the terminal does not get them. Each
+one does what its button does and waits where that one is disabled: nothing
+leaves a repository while a command runs in it, and the first three need it on
+screen. Under a modal none works.
+
+In Settings, a click on one opens a dialog that shows the keys pressed.
+Pressing others replaces them, and they are used only once saved, with **Save**
+or Enter; Escape or **Cancel** leaves the shortcut as it was. Backspace disables
+it. New keys need Ctrl or Alt (Cmd, Ctrl or Option on macOS), or a function key.
+The ones that copy, cut and paste, and the ones of another shortcut, cannot be
+saved.
+
 ### Changes made elsewhere
 
 What another program does to `.git` shows without coming back to the window.
@@ -170,9 +197,10 @@ avatars on, and reads the keychain, only when the settings say so.
 `CthulhuApp` owns all state. `Screen` is `Home` or `Repo(OpenedRepo)`, and
 Settings covers either one (`settings_open`) while the repository, terminal
 included, stays open underneath. Each frame, `CthulhuApp::ui` first polls
-every worker, then draws one screen, which returns a list of `Action`s, and
-then applies them: open, go Home, toggle a sidebar, fetch, save a setting.
-A screen never changes the app or the settings by itself.
+every worker and takes the shortcuts out of the input, then draws one screen.
+The shortcuts and the screen each give a list of `Action`s, which it then
+applies: open, go Home, toggle a sidebar, fetch, save a setting. A screen never
+changes the app or the settings by itself.
 
 | Screen | Files |
 | ------ | ----- |
@@ -180,7 +208,7 @@ A screen never changes the app or the settings by itself.
 | Repository | `repo_view.rs`; the table in `history.rs`, the author card and detail reads in `hover.rs`, **View changes** in `changes.rs`, the commit window in `commit.rs`, the diff both show in `diff_view.rs`, the shell in `terminal.rs` |
 | Settings | `settings.rs`; the GitHub Auth page's state in `github_auth.rs` |
 | Startup animation | `intro.rs`, over either screen; the figure in color in `intro/creature.rs`; `home.rs` says where the logo lands and brings its parts in |
-| Shared | `watch.rs`, `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
+| Shared | `shortcuts.rs`, `watch.rs`, `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
 
 ### Workers
 

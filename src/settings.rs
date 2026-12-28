@@ -1,7 +1,7 @@
 //! User settings, stored as one JSON file in the per-user config folder of
 //! each OS. The map for changing this module is `docs/SETTINGS.md`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -54,6 +54,12 @@ pub struct Settings {
     /// keeps every default; a bad field keeps only its own default.
     #[serde(deserialize_with = "lenient_columns")]
     pub history_columns: HistoryColumns,
+    /// The keyboard shortcuts the user changed: the keys as text, such as
+    /// `Ctrl+Shift+E`, by the id of what they do. One that is missing, or whose
+    /// keys mean nothing to the window, keeps its default. A value that is not
+    /// an object keeps every default; keys that are not text are dropped.
+    #[serde(deserialize_with = "lenient_shortcuts")]
+    pub shortcuts: BTreeMap<String, String>,
     /// Author avatars are downloaded from GitHub and Gravatar. Off draws
     /// initials only and sends nothing.
     pub author_avatars: bool,
@@ -169,6 +175,20 @@ where
     Ok(columns.normalized())
 }
 
+fn lenient_shortcuts<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let serde_json::Value::Object(saved) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(BTreeMap::new());
+    };
+    let text = |(id, keys)| match keys {
+        serde_json::Value::String(keys) => Some((id, keys)),
+        _ => None,
+    };
+    Ok(saved.into_iter().filter_map(text).collect())
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -181,6 +201,7 @@ impl Default for Settings {
             ui_font: None,
             terminal_font: None,
             history_columns: HistoryColumns::default(),
+            shortcuts: BTreeMap::new(),
             author_avatars: true,
             startup_animation: true,
             github_token_in_keyring: false,
@@ -717,6 +738,30 @@ mod tests {
             saved_json(&out_of_range, &path)["history_columns"]["message"],
             defaults.message
         );
+    }
+
+    /// A shortcut this version does not know is kept: a newer one wrote it.
+    #[test]
+    fn bad_shortcuts_cost_only_themselves() {
+        // (the field in the file, what is left of it)
+        let cases: [(&str, &[(&str, &str)]); 4] = [
+            (
+                r#"{ "open_settings": "Ctrl+E", "go_home": 7, "of_the_future": "Ctrl+9" }"#,
+                &[("of_the_future", "Ctrl+9"), ("open_settings", "Ctrl+E")],
+            ),
+            ("null", &[]),
+            ("12", &[]),
+            (r#"["Ctrl+E"]"#, &[]),
+        ];
+        for case @ (field, left) in cases {
+            let (_dir, path) =
+                settings_file(&format!(r#"{{ "theme": "abyss", "shortcuts": {field} }}"#));
+            let loaded = Settings::load_from(&path).expect(field);
+            assert_eq!(loaded.theme.as_deref(), Some("abyss"), "{case:?}");
+            let left = left.iter().map(|(id, keys)| ((*id).into(), (*keys).into()));
+            assert_eq!(loaded.shortcuts, left.collect(), "{case:?}");
+            assert_eq!(reload(&loaded, &path), loaded, "{case:?}: saved again");
+        }
     }
 
     #[test]

@@ -56,6 +56,7 @@ pub enum Icon {
     GitHub,
     Info,
     X,
+    Zap,
 }
 
 impl Icon {
@@ -79,6 +80,7 @@ impl Icon {
             Self::GitHub => "github",
             Self::Info => "info",
             Self::X => "x",
+            Self::Zap => "zap",
         }
     }
 
@@ -102,6 +104,7 @@ impl Icon {
             Self::GitHub => built!("github"),
             Self::Info => built!("info"),
             Self::X => built!("x"),
+            Self::Zap => built!("zap"),
         }
     }
 

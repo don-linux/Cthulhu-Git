@@ -25,7 +25,7 @@ use super::history;
 use super::home;
 use super::hover::{self, CachedCommit, CommitPlace};
 use super::icons::{self, Icon};
-use super::terminal;
+use super::terminal::{self, Terminal};
 use super::theme::{self, Palette};
 use super::widgets;
 use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind};
@@ -313,14 +313,20 @@ fn detail_column(
     }
     ui.allocate_ui(Vec2::new(ui.available_width(), terminal_h), |ui| {
         ui.set_min_height(terminal_h);
-        terminal::show(
+        let left = terminal::show(
             ui,
             &mut repo.terminal,
             &repo.info.root,
             repo.view_id,
             palette,
             true,
-        )
+        );
+        // A shell that is still starting has nothing to hold the focus.
+        if repo.focus_terminal && matches!(repo.terminal, Some(Terminal::Live(_))) {
+            repo.focus_terminal = false;
+            ui.memory_mut(|memory| memory.request_focus(terminal::focus_id(repo.view_id)));
+        }
+        left
     })
     .inner
 }

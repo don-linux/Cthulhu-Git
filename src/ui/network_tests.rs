@@ -525,13 +525,14 @@ fn open_settings_with(
     let actions = Rc::new(RefCell::new(Vec::new()));
     let actions_ui = Rc::clone(&actions);
     let mut fonts = fonts.map(|chosen| (chosen, super::fonts::FontService::default()));
-    let mut font_pages = settings::FontPages::default();
-    font_pages.preview = cwd.as_ref().map(|_| Terminal::Exited {
+    let mut page_state = settings::PageState::default();
+    page_state.preview = cwd.as_ref().map(|_| Terminal::Exited {
         message: PREVIEW_EXITED.to_owned(),
     });
     let view = SettingsView {
         author_avatars: true,
         startup_animation: true,
+        shortcuts: std::collections::BTreeMap::new(),
         api_status: api,
         busy: false,
         syncing: None,
@@ -558,7 +559,7 @@ fn open_settings_with(
                 ui,
                 ui_font.as_deref(),
                 terminal_font.as_deref(),
-                &mut font_pages,
+                &mut page_state,
                 cwd.as_deref(),
                 &view,
                 &mut github_ui.borrow_mut(),
@@ -1208,13 +1209,23 @@ fn the_typeface_list_opens_over_the_window_and_closes() {
     }
 }
 
+/// The pages of Settings, as its side bar names them.
+const PAGES: [&str; 6] = [
+    "Appearance",
+    "Terminal",
+    "History",
+    "Shortcuts",
+    "GitHub Auth",
+    "About",
+];
+
 /// kittest panics on a glyph no loaded face has. Each interface face draws
 /// every settings page and both lists of typefaces.
 #[test]
 fn every_interface_face_draws_every_settings_page() {
     for face in super::fonts::UI_FACES {
         let (mut harness, _, _) = open_font_settings(Some(face.id.to_owned()), None);
-        for page in ["Appearance", "Terminal", "History", "GitHub Auth", "About"] {
+        for page in PAGES {
             settings_button(&harness, page).click();
             harness.run_steps(2);
             if ["Appearance", "Terminal"].contains(&page) {
@@ -1273,7 +1284,6 @@ fn is_marked(harness: &Harness<'_, ()>, name: &str) -> bool {
 /// what it says.
 #[test]
 fn each_settings_page_marks_its_button_and_draws_its_text() {
-    const PAGES: [&str; 5] = ["Appearance", "Terminal", "History", "GitHub Auth", "About"];
     let (mut harness, _github, _actions) = open_settings_with(
         AboutInfo::current("2.43.0"),
         true,
@@ -1286,7 +1296,7 @@ fn each_settings_page_marks_its_button_and_draws_its_text() {
         },
     );
     // (case: the page, text it draws)
-    let cases: [(&str, &[&str]); 5] = [
+    let cases: [(&str, &[&str]); 6] = [
         (
             "Terminal",
             &["Typeface for the terminal only. OpenMono Nerd is the default."],
@@ -1295,6 +1305,7 @@ fn each_settings_page_marks_its_button_and_draws_its_text() {
             "History",
             &["Author pictures and the width of the history columns."],
         ),
+        ("Shortcuts", &["They work anywhere in the window."]),
         (
             "GitHub Auth",
             &[

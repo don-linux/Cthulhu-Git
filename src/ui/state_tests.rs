@@ -18,10 +18,10 @@ use super::github_auth::GitHubAuth;
 use super::github_auth::tests::{keychain_that_answers, offline};
 use super::home::Glance;
 use super::task::Task;
-use super::test_support::{Offline, commit, listed_branch, opened};
+use super::test_support::{Offline, commit, describe_action, listed_branch, opened};
 use super::watch::Watched;
 use super::{
-    CthulhuApp, FolderPicker, GraphLoad, JobError, OpenedRepo, Opening, Refreshed, Screen,
+    Command, CthulhuApp, FolderPicker, GraphLoad, JobError, OpenedRepo, Opening, Refreshed, Screen,
     SyncCommand, SyncJob, SyncKind, SyncOutcome, apply_refresh, loaded_settings, selected_tips,
 };
 
@@ -494,6 +494,56 @@ fn refreshed(name: &str, branches: &[(&str, bool)]) -> Refreshed {
         latest: None,
         detached_oid: None,
         github: Vec::new(),
+    }
+}
+
+/// A shortcut does what its button does, and waits where that one is disabled
+/// or is not on screen.
+#[test]
+fn a_shortcut_waits_where_its_button_does() {
+    const COMMANDS: [Command; 6] = [
+        Command::ToggleBranches,
+        Command::ToggleDetail,
+        Command::ToggleTerminal,
+        Command::OpenSettings,
+        Command::Home,
+        Command::Browse,
+    ];
+    let toggles = [
+        "ToggleBranchesSidebar",
+        "ToggleDetailSidebar",
+        "ToggleTerminal",
+    ];
+    let none = ["-"; 3];
+    // (a repository is on screen, Settings covers it, a fetch runs, what each
+    // of COMMANDS does)
+    let cases = [
+        (false, false, false, none, ["OpenSettings", "-", "Browse"]),
+        (false, true, false, none, ["-", "Home", "Browse"]),
+        (
+            true,
+            false,
+            false,
+            toggles,
+            ["OpenSettings", "Home", "Browse"],
+        ),
+        (true, true, false, none, ["-", "Home", "Browse"]),
+        (true, false, true, toggles, ["OpenSettings", "-", "-"]),
+        (true, true, true, none, none),
+    ];
+    for case @ (on_repo, in_settings, fetching, sidebars, screens) in cases {
+        let mut app = app_for_save(Settings::default(), None, None);
+        if on_repo {
+            app.screen = Screen::Repo(Box::new(opened("waits", &[commit("one")], false)));
+        }
+        app.settings_open = in_settings;
+        // The job runs for as long as its sender lives.
+        let _fetch = fetching.then(|| run_job(&mut app, Some(SyncKind::Fetch)));
+        let done = COMMANDS.map(|command| {
+            app.shortcut_action(command)
+                .map_or_else(|| "-".to_owned(), |action| describe_action(&action))
+        });
+        assert_eq!(done.as_slice(), [sidebars, screens].concat(), "{case:?}");
     }
 }
 

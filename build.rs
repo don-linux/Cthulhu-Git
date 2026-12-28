@@ -39,7 +39,7 @@ const WINDOWS_ICON_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 const UI_ICONS_DIR: &str = "assets/icons";
 
 /// Interface icons, by file name without `.svg`. Must match `src/ui/icons.rs`.
-const UI_ICONS: [&str; 17] = [
+const UI_ICONS: [&str; 18] = [
     "panel-left",
     "panel-right",
     "house",
@@ -57,6 +57,7 @@ const UI_ICONS: [&str; 17] = [
     "github",
     "info",
     "x",
+    "zap",
 ];
 
 /// Side of the interface icons' masks. The app shrinks each one to the pixels it

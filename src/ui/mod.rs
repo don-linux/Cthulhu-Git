@@ -31,6 +31,7 @@ mod repo_view;
 #[cfg(test)]
 mod repo_view_tests;
 mod settings;
+mod shortcuts;
 #[cfg(test)]
 mod state_tests;
 mod task;
@@ -60,6 +61,7 @@ use folder_picker::FolderPicker;
 pub use github_auth::GitHubAuth;
 use intro::Exit;
 pub use intro::Intro;
+use shortcuts::Command;
 use task::{Stopped, Task};
 use watch::{Due, Unread, Watched};
 
@@ -104,6 +106,9 @@ pub struct OpenedRepo {
     pub view_id: egui::Id,
     /// Shell for this repository. `None` until the terminal strip is shown.
     pub terminal: Option<terminal::Terminal>,
+    /// The shortcut showed the terminal: it gets the keyboard once its shell
+    /// has started.
+    pub focus_terminal: bool,
     /// The remotes on GitHub, the preferred one first: that one answers for
     /// avatars and issue links.
     pub github: Vec<GitHubRemote>,
@@ -163,6 +168,9 @@ pub enum Action {
     /// window does the same, without an action.
     Reload,
     SetHistoryColumns(HistoryColumns),
+    /// The id of a shortcut and its new keys, `None` for the default ones.
+    SetShortcut(&'static str, Option<String>),
+    ResetShortcuts,
     SetAuthorAvatars(bool),
     /// For the next launch.
     SetStartupAnimation(bool),
@@ -242,11 +250,11 @@ pub struct CthulhuApp {
     /// Covers the current screen. A repository underneath stays open.
     settings_open: bool,
     fonts: fonts::FontService,
-    /// The shell drawn on the Terminal settings page, and whether the list of
-    /// typefaces is open. That shell is separate from the repository terminal so
-    /// its size does not resize that session. Dropped when settings closes; not
-    /// saved.
-    font_pages: settings::FontPages,
+    /// The shell drawn on the Terminal settings page, whether the list of
+    /// typefaces is open, and the shortcut being changed. That shell is separate
+    /// from the repository terminal so its size does not resize that session.
+    /// Dropped when settings closes; not saved.
+    page_state: settings::PageState,
     graph_load: Option<GraphLoad>,
     sync_job: Option<SyncJob>,
     avatars: AvatarService,
@@ -359,7 +367,7 @@ impl CthulhuApp {
             opened_count: 0,
             settings_open: false,
             fonts,
-            font_pages: settings::FontPages::default(),
+            page_state: settings::PageState::default(),
             graph_load: None,
             sync_job: None,
             avatars,
@@ -512,7 +520,7 @@ impl CthulhuApp {
 
     fn close_settings(&mut self) {
         self.settings_open = false;
-        self.font_pages = settings::FontPages::default();
+        self.page_state = settings::PageState::default();
     }
 
     /// Installs the open's result if it arrives within `wait`.
@@ -576,6 +584,7 @@ impl CthulhuApp {
                     latest: refreshed.latest,
                     view_id: egui::Id::unique(("repo-view", self.opened_count)),
                     terminal: None,
+                    focus_terminal: false,
                     github: refreshed.github,
                     hover: hover::HoverCache::default(),
                     pushed: hover::PushedCache::default(),
@@ -730,6 +739,48 @@ impl CthulhuApp {
         self.picker = Some(open_dialog(self.browse_start()));
     }
 
+    /// What the shortcuts pressed in this frame ask for. They wait while a
+    /// modal is open, which would lose what it holds or stay over another
+    /// screen; the one of Settings reads the new keys of a shortcut.
+    fn pressed_shortcuts(&mut self, ctx: &egui::Context) -> Vec<Action> {
+        let modal = ctx.memory(|memory| memory.top_modal_layer().is_some());
+        if modal {
+            return Vec::new();
+        }
+        shortcuts::take(ctx, &self.settings.shortcuts)
+            .into_iter()
+            .filter_map(|command| self.shortcut_action(command))
+            .collect()
+    }
+
+    /// `None` where the button that does the same is disabled or not there.
+    fn shortcut_action(&mut self, command: Command) -> Option<Action> {
+        let syncing = self.sync_for_open_repo().is_some();
+        let at_home = matches!(self.screen, Screen::Home) && !self.settings_open;
+        let repo = match &mut self.screen {
+            Screen::Repo(repo) if !self.settings_open => Some(repo),
+            _ => None,
+        };
+        match command {
+            Command::OpenSettings => (!self.settings_open).then_some(Action::OpenSettings),
+            Command::Home => (!syncing && !at_home).then_some(Action::Home),
+            Command::Browse => (!syncing).then_some(Action::Browse),
+            Command::ToggleBranches => repo.map(|_| Action::ToggleBranchesSidebar),
+            Command::ToggleDetail => repo.map(|_| Action::ToggleDetailSidebar),
+            Command::ToggleTerminal => {
+                // The strip lives in the detail sidebar: hiding that hides it too.
+                let sidebar_hidden = self.settings.detail_sidebar_hidden;
+                let only_the_sidebar = sidebar_hidden && !self.settings.terminal_hidden;
+                repo?.focus_terminal = sidebar_hidden || self.settings.terminal_hidden;
+                Some(if only_the_sidebar {
+                    Action::ToggleDetailSidebar
+                } else {
+                    Action::ToggleTerminal
+                })
+            }
+        }
+    }
+
     /// The folder dialog starts next to the most recent repository.
     fn browse_start(&self) -> Option<&Path> {
         self.settings
@@ -762,7 +813,7 @@ impl eframe::App for CthulhuApp {
             Screen::Repo(repo) => repo.terminal.take(),
             Screen::Home => None,
         };
-        let preview = self.font_pages.preview.take();
+        let preview = self.page_state.preview.take();
         terminal::close_all(repo.into_iter().chain(preview), Duration::from_secs(2));
     }
 
@@ -786,6 +837,8 @@ impl eframe::App for CthulhuApp {
         }
         self.poll_git_version();
         self.sync_glances(ui.ctx());
+        // Before anything draws: the terminal and the fields take the keys.
+        let pressed = self.pressed_shortcuts(ui.ctx());
 
         let syncing = self.sync_for_open_repo();
         let history_loading = self.history_loading();
@@ -803,7 +856,7 @@ impl eframe::App for CthulhuApp {
                 Screen::Repo(repo) => Some(repo.info.root.clone()),
                 Screen::Home => None,
             };
-            terminal::service(ui.ctx(), &mut self.font_pages.preview);
+            terminal::service(ui.ctx(), &mut self.page_state.preview);
             // Settings asked above, so no answer yet means it is on its way.
             let git_label = match &self.git_version {
                 Some(Ok(answer)) => answer.clone(),
@@ -813,6 +866,7 @@ impl eframe::App for CthulhuApp {
             let view = settings::SettingsView {
                 author_avatars: self.settings.author_avatars,
                 startup_animation: self.settings.startup_animation,
+                shortcuts: self.settings.shortcuts.clone(),
                 api_status: self.avatars.api_status(),
                 busy: self.opening.is_some() || self.picker.is_some(),
                 syncing,
@@ -824,7 +878,7 @@ impl eframe::App for CthulhuApp {
                 ui,
                 self.settings.ui_font.as_deref(),
                 self.settings.terminal_font.as_deref(),
-                &mut self.font_pages,
+                &mut self.page_state,
                 cwd.as_deref(),
                 &view,
                 &mut self.github,
@@ -864,7 +918,7 @@ impl eframe::App for CthulhuApp {
             }
         };
 
-        for action in actions {
+        for action in pressed.into_iter().chain(actions) {
             match action {
                 Action::Browse => {
                     self.browse(|start| FolderPicker::open(ui.ctx(), frame, start));
@@ -931,6 +985,17 @@ impl eframe::App for CthulhuApp {
                     if self.settings.history_columns != columns {
                         self.update_settings(move |settings| settings.history_columns = columns);
                     }
+                }
+                Action::SetShortcut(id, keys) => {
+                    self.update_settings(move |settings| {
+                        match &keys {
+                            Some(keys) => settings.shortcuts.insert(id.to_owned(), keys.clone()),
+                            None => settings.shortcuts.remove(id),
+                        };
+                    });
+                }
+                Action::ResetShortcuts => {
+                    self.update_settings(|settings| settings.shortcuts.clear());
                 }
                 Action::SetAuthorAvatars(on) => {
                     self.avatars.set_enabled(on);

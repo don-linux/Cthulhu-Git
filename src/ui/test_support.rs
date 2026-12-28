@@ -3,7 +3,7 @@
 //! and queries over what they draw and name.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -197,6 +197,7 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
         latest,
         view_id: egui::Id::unique(("fixture-repo", name, truncated)),
         terminal: None,
+        focus_terminal: false,
         github: Vec::new(),
         hover: HoverCache::default(),
         pushed: PushedCache::default(),
@@ -301,7 +302,7 @@ pub(super) fn drive_settings(
     let actions_ui = Rc::clone(&actions);
     let busy_ui = Rc::clone(busy);
     let syncing_ui = Rc::clone(syncing);
-    let mut font_pages = settings::FontPages::default();
+    let mut page_state = settings::PageState::default();
     let mut github = super::github_auth::tests::offline();
     let harness = Harness::builder()
         .with_size(WINDOW_SIZE)
@@ -311,6 +312,7 @@ pub(super) fn drive_settings(
             let view = SettingsView {
                 author_avatars: true,
                 startup_animation: true,
+                shortcuts: BTreeMap::new(),
                 api_status: ApiStatus::default(),
                 busy: *busy_ui.borrow(),
                 syncing: *syncing_ui.borrow(),
@@ -319,7 +321,7 @@ pub(super) fn drive_settings(
                 about: about_info(),
             };
             let produced =
-                settings::show(ui, None, None, &mut font_pages, None, &view, &mut github);
+                settings::show(ui, None, None, &mut page_state, None, &view, &mut github);
             *actions_ui.borrow_mut() = produced;
         });
     (harness, actions)
@@ -497,6 +499,8 @@ pub(super) fn describe_action(action: &Action) -> String {
         Action::Commit(message) => format!("Commit({message})"),
         Action::Reload => "Reload".to_owned(),
         Action::SetHistoryColumns(columns) => format!("SetHistoryColumns({columns:?})"),
+        Action::SetShortcut(id, keys) => format!("SetShortcut({id}, {keys:?})"),
+        Action::ResetShortcuts => "ResetShortcuts".to_owned(),
         Action::SetAuthorAvatars(on) => format!("SetAuthorAvatars({on})"),
         Action::SetStartupAnimation(on) => format!("SetStartupAnimation({on})"),
     }

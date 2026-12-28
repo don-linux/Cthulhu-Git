@@ -452,6 +452,17 @@ fn every_control_has_an_accessible_name() {
         let palette = theme::DEFAULT_THEME.palette;
         let _ = super::commit::show(ui.ctx(), &mut repo, None, &palette);
     });
+    let mut shortcut = settings("Shortcuts");
+    let row = buttons_labeled(&shortcut, "Go to the home screen: Ctrl + Space");
+    // Out of view at this size, where a pointer would not reach it.
+    row[0].click_accesskit();
+    shortcut.run_steps(3);
+    let new_keys: Names = &[
+        ("Go to the home screen: Ctrl + Space", None),
+        ("Save", None),
+        ("Cancel", None),
+    ];
+    let shortcut = ("the new keys of a shortcut", shortcut, new_keys);
     let cases: [(&str, Harness<'_, ()>, Names); 11] = [
         (
             "the repository at the smallest window",
@@ -535,7 +546,7 @@ fn every_control_has_an_accessible_name() {
             ],
         ),
     ];
-    for (case, mut harness, expected) in cases {
+    for (case, mut harness, expected) in cases.into_iter().chain([shortcut]) {
         harness.step();
         // egui's own scroll bars carry no name, and the app cannot give them one.
         let controls = harness.query_all(kittest::by().predicate(|node| {

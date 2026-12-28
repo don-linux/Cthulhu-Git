@@ -1079,5 +1079,6 @@ fn settle_sync(harness: &mut Harness<'_, CthulhuApp>) {
 }
 
 mod commit;
+mod shortcuts;
 mod watch;
 mod workers;

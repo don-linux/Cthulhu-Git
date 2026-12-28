@@ -12,23 +12,26 @@
 //! chosen font. That shell ignores pointer and keyboard, and it is not the
 //! repository terminal.
 //!
-//! The History page turns author avatars on or off. The GitHub Auth page
-//! holds the optional read-only token.
+//! The History page turns author avatars on or off. The Shortcuts page changes
+//! the keys of [`SHORTCUTS`]. The GitHub Auth page holds the optional read-only
+//! token.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use cthulhu_git::github::{ApiStatus, RateLimit, TOKEN_TEMPLATE_URL};
 use cthulhu_git::settings::{HistoryColumns, sanitize_font_name};
 use eframe::egui::{
-    self, Align, Button, Color32, CursorIcon, FontId, Frame, Id, Key, Label, Layout, Margin,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
-    accesskit::HasPopup,
+    self, Align, Align2, Button, Color32, CursorIcon, FontId, Frame, Id, Key, KeyboardShortcut,
+    Label, Layout, Margin, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    Ui, UiBuilder, Vec2, WidgetInfo, accesskit::HasPopup,
 };
 
 use super::fonts::{self, Face};
 use super::github_auth::{GitHubAuth, Notice, Stored, token_field_id};
 use super::icons::{self, Icon};
+use super::shortcuts::{self, SHORTCUTS, Shortcut};
 use super::terminal::{self, Terminal};
 use super::theme::{self, Palette};
 use super::widgets;
@@ -56,6 +59,13 @@ const HELP_SIZE: f32 = 15.0;
 const NAV_LABEL_SIZE: f32 = 16.0;
 const BAR_TITLE_SIZE: f32 = 18.0;
 const BUTTON_MIN: Vec2 = Vec2::new(0.0, 36.0);
+/// Wide enough for three keys, so the buttons of the shortcuts line up. More
+/// keys take a second line.
+const SHORTCUT_BUTTON: Vec2 = Vec2::new(170.0, 36.0);
+/// Room for a refusal on two lines, in the widest bundled face.
+const SHORTCUT_SIZE: Vec2 = Vec2::new(420.0, 256.0);
+/// The keyboard drawn in that dialog, or the keys pressed.
+const KEYS_HEIGHT: f32 = 100.0;
 const NAV_ITEM_GAP: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,30 +73,42 @@ enum Page {
     Appearance,
     Terminal,
     History,
+    Shortcuts,
     GitHubAuth,
     About,
 }
 
-const PAGES: [(Page, &str, Icon); 5] = [
+const PAGES: [(Page, &str, Icon); 6] = [
     (Page::Appearance, "Appearance", Icon::Sliders),
     (Page::Terminal, "Terminal", Icon::Terminal),
     (Page::History, "History", Icon::CircleUser),
+    (Page::Shortcuts, "Shortcuts", Icon::Zap),
     (Page::GitHubAuth, "GitHub Auth", Icon::GitHub),
     (Page::About, "About", Icon::Info),
 ];
 
-/// What the font pages keep while Settings is open. Closing it drops them.
+/// What the pages keep while Settings is open. Closing it drops them.
 #[derive(Default)]
-pub struct FontPages {
+pub struct PageState {
     /// The shell the Terminal page draws in the chosen font.
     pub preview: Option<Terminal>,
     picker: Picker,
+    changing: Option<Changing>,
+}
+
+/// The shortcut whose new keys are asked for.
+struct Changing {
+    shortcut: &'static Shortcut,
+    /// The last keys pressed. They are not its own until they are saved.
+    pressed: Option<KeyboardShortcut>,
 }
 
 /// What the pages read, other than the chosen fonts and the token.
 pub struct SettingsView {
     pub author_avatars: bool,
     pub startup_animation: bool,
+    /// The shortcuts the user changed, as the settings file has them.
+    pub shortcuts: BTreeMap<String, String>,
     pub api_status: ApiStatus,
     /// A folder dialog or a repository open is already in progress.
     pub busy: bool,
@@ -149,7 +171,7 @@ pub fn show(
     ui: &mut Ui,
     ui_font: Option<&str>,
     terminal_font: Option<&str>,
-    font_pages: &mut FontPages,
+    state: &mut PageState,
     cwd: Option<&Path>,
     view_state: &SettingsView,
     github: &mut GitHubAuth,
@@ -223,7 +245,7 @@ pub fn show(
                                 &palette,
                                 ui_font,
                                 view_state.startup_animation,
-                                &mut font_pages.picker,
+                                &mut state.picker,
                                 &mut actions,
                             );
                         }
@@ -232,7 +254,7 @@ pub fn show(
                                 ui,
                                 &palette,
                                 terminal_font,
-                                &mut font_pages.picker,
+                                &mut state.picker,
                                 &mut actions,
                             );
                             if let Some(cwd) = cwd {
@@ -243,12 +265,21 @@ pub fn show(
                                             .size(SUBTITLE_SIZE)
                                             .color(palette.text_muted),
                                     );
-                                    shell_preview(ui, &palette, &mut font_pages.preview, cwd);
+                                    shell_preview(ui, &palette, &mut state.preview, cwd);
                                 });
                             }
                         }
                         Page::History => {
                             history_page(ui, &palette, view_state.author_avatars, &mut actions);
+                        }
+                        Page::Shortcuts => {
+                            shortcuts_page(
+                                ui,
+                                &palette,
+                                &view_state.shortcuts,
+                                &mut state.changing,
+                                &mut actions,
+                            );
                         }
                         Page::GitHubAuth => {
                             github_page(
@@ -671,6 +702,206 @@ fn history_page(ui: &mut Ui, palette: &Palette, avatars_on: bool, actions: &mut 
             actions.push(Action::SetHistoryColumns(HistoryColumns::default()));
         }
     });
+}
+
+fn shortcuts_page(
+    ui: &mut Ui,
+    palette: &Palette,
+    saved: &BTreeMap<String, String>,
+    changing: &mut Option<Changing>,
+    actions: &mut Vec<Action>,
+) {
+    page_header(
+        ui,
+        palette,
+        "Keyboard Shortcuts",
+        "They work anywhere in the window.",
+    );
+    section(ui, |ui| {
+        help(ui, palette, "Click one to change its keys.");
+        for shortcut in &SHORTCUTS {
+            if shortcut_row(ui, palette, shortcut, saved) {
+                *changing = Some(Changing {
+                    shortcut,
+                    pressed: None,
+                });
+            }
+        }
+    });
+    section(ui, |ui| {
+        help(
+            ui,
+            palette,
+            "They work in the terminal too: the shell does not get these keys.",
+        );
+        if text_button(ui, "Reset all shortcuts", !saved.is_empty()).clicked() {
+            actions.push(Action::ResetShortcuts);
+        }
+    });
+    actions.extend(shortcut_modal(ui.ctx(), palette, saved, changing));
+}
+
+/// What a shortcut does, and its keys on the button that changes them. Returns
+/// whether it was clicked.
+fn shortcut_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    shortcut: &Shortcut,
+    saved: &BTreeMap<String, String>,
+) -> bool {
+    let keys = shortcuts::shown(shortcut.keys(saved));
+    let button = ui
+        .horizontal(|ui| {
+            // The button is placed first so the name takes whatever width remains.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let button = Button::new(RichText::new(&keys).size(BODY_SIZE))
+                    .min_size(SHORTCUT_BUTTON)
+                    .wrap();
+                let button = ui.scope(|ui| {
+                    ui.set_max_width(SHORTCUT_BUTTON.x);
+                    ui.add(button)
+                });
+                let button = button.inner.on_hover_cursor(CursorIcon::PointingHand);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_width(ui.available_width());
+                    let name = RichText::new(shortcut.label).size(BODY_SIZE);
+                    ui.add(Label::new(name.color(palette.text)).wrap());
+                });
+                button
+            })
+            .inner
+        })
+        .inner;
+    ui.ctx().accesskit_node_builder(button.id, |node| {
+        node.set_label(format!("{}: {keys}", shortcut.label));
+        node.set_has_popup(HasPopup::Dialog);
+    });
+    button.clicked()
+}
+
+/// Asks for the new keys of a shortcut and shows the ones pressed, which
+/// nothing uses until they are saved.
+fn shortcut_modal(
+    ctx: &egui::Context,
+    palette: &Palette,
+    saved: &BTreeMap<String, String>,
+    changing: &mut Option<Changing>,
+) -> Option<Action> {
+    let Changing { shortcut, pressed } = changing.as_mut()?;
+    // Before the dialog draws: its buttons would take the keys.
+    let captured = shortcuts::capture(ctx);
+    *pressed = captured.or(*pressed);
+    let keys = pressed.filter(|keys| *keys != shortcuts::DISABLE);
+    let refused = keys.and_then(|keys| shortcut.refusal(keys, saved));
+    let ready = pressed.is_some() && refused.is_none();
+    let (mut save, mut cancel) = (false, false);
+    let response = widgets::modal(ctx, "shortcut", palette, SHORTCUT_SIZE, |ui| {
+        section_title(ui, palette, shortcut.label);
+        body(ui, palette, "Press the new keys.");
+        let (area, drawing) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), KEYS_HEIGHT), Sense::hover());
+        if pressed.is_some() {
+            let shown = shortcuts::shown(keys);
+            paint_keys(ui, palette, area, &shown);
+            drawing.widget_info(|| WidgetInfo::labeled(Role::Label, true, &shown));
+        } else {
+            paint_keyboard(ui, palette, area);
+        }
+        match &refused {
+            Some(why) => colored(ui, why, palette.warning),
+            None if ready => help(ui, palette, "Press Enter to save, or other keys instead."),
+            None => help(
+                ui,
+                palette,
+                "Press Escape to cancel, or Backspace to disable the shortcut.",
+            ),
+        }
+        ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
+            ui.horizontal(|ui| {
+                let button = text_button(ui, "Save", ready);
+                if captured.is_some() && ready {
+                    button.request_focus();
+                }
+                save = button.clicked();
+                cancel = text_button(ui, "Cancel", true).clicked();
+            });
+        });
+    });
+    let action = save.then(|| Action::SetShortcut(shortcut.id, shortcut.stored(keys)));
+    if save || cancel || response.should_close() {
+        *changing = None;
+    }
+    action
+}
+
+/// A keyboard with keys being pressed, while none has been.
+fn paint_keyboard(ui: &Ui, palette: &Palette, area: Rect) {
+    const KEY: Vec2 = Vec2::new(26.0, 14.0);
+    const STEP: Vec2 = Vec2::new(32.0, 19.0);
+    /// What each row is moved to the right of the one above.
+    const SLANT: f32 = 10.0;
+    const COLUMNS: [f32; 7] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    const PRESSED: [f32; 3] = [1.0, 3.0, 6.0];
+    const ARROW: f32 = 18.0;
+    let size = Vec2::new(
+        6.0 * STEP.x + 2.0 * SLANT + KEY.x,
+        ARROW + 6.0 + 2.0 * STEP.y + KEY.y,
+    );
+    let origin = Align2::CENTER_CENTER.align_size_within_rect(size, area).min;
+    let keys = origin + Vec2::new(0.0, ARROW + 6.0);
+    for row in [0.0, 1.0, 2.0] {
+        for column in COLUMNS {
+            let pressed = row == 0.0 && PRESSED.contains(&column);
+            let at = keys + Vec2::new(column * STEP.x + row * SLANT, row * STEP.y);
+            let fill = if pressed {
+                palette.accent
+            } else {
+                palette.text_muted
+            };
+            ui.painter()
+                .rect_filled(Rect::from_min_size(at, KEY), 3.0, fill);
+            if pressed {
+                let above = at + Vec2::new(KEY.x / 2.0, -ARROW - 4.0);
+                let stroke = Stroke::new(2.0, palette.accent);
+                ui.painter().arrow(above, Vec2::new(0.0, ARROW), stroke);
+            }
+        }
+    }
+}
+
+/// Each of the keys of `shown` on a cap of its own.
+fn paint_keys(ui: &Ui, palette: &Palette, area: Rect, shown: &str) {
+    const CAP_HEIGHT: f32 = 40.0;
+    const CAP_PAD: f32 = 14.0;
+    const GAP: f32 = 8.0;
+    let caps: Vec<_> = shown
+        .split(" + ")
+        .map(|name| {
+            let font = FontId::proportional(SECTION_SIZE);
+            let text = ui
+                .painter()
+                .layout_no_wrap(name.to_owned(), font, palette.text);
+            let width = (text.size().x + 2.0 * CAP_PAD).max(CAP_HEIGHT);
+            (text, Vec2::new(width, CAP_HEIGHT))
+        })
+        .collect();
+    let gaps = GAP * caps.len().saturating_sub(1) as f32;
+    let width = caps.iter().map(|(_, size)| size.x).sum::<f32>() + gaps;
+    let size = Vec2::new(width, CAP_HEIGHT);
+    let mut at = Align2::CENTER_CENTER.align_size_within_rect(size, area).min;
+    for (text, size) in caps {
+        let cap = Rect::from_min_size(at, size);
+        ui.painter().rect(
+            cap,
+            widgets::CORNER_RADIUS,
+            palette.surface_active,
+            Stroke::new(1.0, palette.border),
+            StrokeKind::Inside,
+        );
+        let corner = Align2::CENTER_CENTER.align_size_within_rect(text.size(), cap);
+        ui.painter().galley(corner.min, text, palette.text);
+        at.x += size.x + GAP;
+    }
 }
 
 /// Read-only uses the token has today, and what it could add later with the
