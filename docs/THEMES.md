@@ -29,8 +29,8 @@ light as the theme's `dark` says.
 | `src/ui/theme/mod.rs` | `THEMES` | Registry of every theme |
 | `src/ui/theme/mod.rs` | `DEFAULT_THEME` | Used when settings have no theme or an unknown id |
 | `src/ui/theme/mod.rs` | `by_id`, `resolve` | Id lookup, with fallback to the default |
-| `src/ui/theme/mod.rs` | `apply` | Activates a theme; pins egui to the theme's dark/light base (ignores the OS preference) |
-| `src/ui/theme/mod.rs` | `visuals` | The palette-to-egui mapping (widgets, panels, selection, strokes) |
+| `src/ui/theme/mod.rs` | `apply` | Activates a theme; pins egui to the theme's dark/light base (ignores the OS preference); sets the text sizes, the same in every theme (`docs/FONTS.md`) |
+| `src/ui/theme/mod.rs` | `visuals` | The palette-to-egui mapping (widgets, panels, selection, strokes), and letters drawn on whole pixels |
 | `src/ui/theme/mod.rs` | `current` | The active theme, for views |
 | `src/ui/theme/dark.rs` | `THEME` | The dark theme (the only one today) |
 | `src/ui/mod.rs` | `CthulhuApp::new` | Applies the saved theme at startup |

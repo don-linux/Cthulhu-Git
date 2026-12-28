@@ -4,7 +4,7 @@
 
 mod dark;
 
-use eframe::egui::{self, Color32, Context, Id, Stroke, Visuals};
+use eframe::egui::{self, Color32, Context, Id, Stroke, TextStyle, Visuals};
 
 /// How many distinct lane colors a theme provides. Extra lanes cycle through them.
 /// This is the git layer's count, so the palette and the assignment cannot diverge.
@@ -79,6 +79,15 @@ pub fn resolve(id: Option<&str>) -> &'static Theme {
     id.and_then(by_id).unwrap_or(DEFAULT_THEME)
 }
 
+/// The text styles that differ from egui's, in points. Its 13 for text and 9
+/// for the small one are hard to read at 100 %. Monospace stays at 13, where
+/// its letters are as tall as the interface's at 14.
+const TEXT_SIZES: [(TextStyle, f32); 3] = [
+    (TextStyle::Small, 11.0),
+    (TextStyle::Body, 14.0),
+    (TextStyle::Button, 14.0),
+];
+
 fn storage_id() -> Id {
     Id::unique("cthulhu-git-theme")
 }
@@ -97,6 +106,11 @@ pub fn apply(ctx: &Context, theme: &'static Theme) {
     // and a hand resting on the mouse still moves it a little.
     ctx.global_style_mut(|style| {
         style.interaction.show_tooltips_only_when_still = false;
+        for (text, size) in TEXT_SIZES {
+            if let Some(font) = style.text_styles.get_mut(&text) {
+                font.size = size;
+            }
+        }
     });
     ctx.data_mut(|data| data.insert_temp(storage_id(), theme));
 }
@@ -161,6 +175,10 @@ fn visuals(theme: &Theme) -> Visuals {
     visuals.warn_fg_color = palette.warning;
     visuals.error_fg_color = palette.error;
 
+    // egui would draw each letter at one of four fractions of a pixel, for more
+    // even gaps. At 100 % that blurs a stem in one place and not in the next.
+    visuals.text_options.subpixel_binning = false;
+
     visuals.panel_fill = palette.background;
     visuals.window_fill = palette.surface;
     visuals.window_stroke = Stroke::new(1.0, palette.border);
@@ -219,5 +237,31 @@ mod tests {
         assert_eq!(style.visuals.dark_mode, theme.dark);
         assert_eq!(style.visuals.panel_fill, theme.palette.background);
         assert_eq!(style.visuals.error_fg_color, theme.palette.error);
+    }
+
+    /// Two copies of a letter that differ look like a blurry one and a sharp one.
+    #[test]
+    fn every_copy_of_a_letter_is_drawn_alike() {
+        let ctx = Context::default();
+        // The options of a pass are those set in the one before.
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                apply(ui.ctx(), DEFAULT_THEME);
+            })
+            .textures_delta
+            .clear();
+        }
+        for (style, font) in &ctx.global_style().text_styles {
+            let galley = ctx.fonts_mut(|fonts| {
+                fonts.layout_no_wrap("illicit filling".into(), font.clone(), Color32::WHITE)
+            });
+            let drawn: std::collections::BTreeSet<_> = galley.rows[0]
+                .glyphs
+                .iter()
+                .filter(|glyph| glyph.chr == 'l')
+                .map(|glyph| glyph.uv_rect.min)
+                .collect();
+            assert_eq!(drawn.len(), 1, "{style:?}: the l of {font:?}");
+        }
     }
 }

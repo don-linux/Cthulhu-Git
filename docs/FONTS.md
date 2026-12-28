@@ -37,6 +37,18 @@ does not change the interface, and the other way around.
 egui treats strong text as a brighter color, not a heavier weight, so only
 the Regular cut of each family is bundled.
 
+## Size and sharpness
+
+Text is 14 points and the small labels are 11; egui's own 13 and 9 are hard to
+read on a screen at 100 %. The built-in monospace stays at 13, where its letters
+are as tall as the interface's at 14. The history table is larger, 17 points in
+both faces, and Settings has sizes of its own.
+
+Each letter starts on a whole pixel. egui would place it on a quarter of one
+(`subpixel_binning`): the gaps between letters come out more even, but at 100 %
+the same letter is sharp in one place and blurred in the next. The price is a
+gap up to half a pixel wider or narrower.
+
 ## Where things are
 
 | File | Symbol | What it controls |
@@ -47,6 +59,8 @@ the Regular cut of each family is bundled.
 | `src/ui/fonts.rs` | `DEFAULT_TERMINAL_ID` | OpenMono Nerd |
 | `src/ui/fonts.rs` | `BUILTIN_TERMINAL_ID` | `builtin`, the monospace shipped with egui: Hack |
 | `src/ui/fonts.rs` | `FontService::sync` | Installs both choices with one `set_fonts` |
+| `src/ui/theme/mod.rs` | `TEXT_SIZES`, `visuals` | Text sizes, and letters on whole pixels |
+| `src/ui/history.rs` | `TEXT_SIZE` | Text size of the history table |
 | `src/ui/settings.rs` | `INTERFACE`, on the Appearance page | Interface choice |
 | `src/ui/settings.rs` | `TERMINAL`, on the Terminal page | Terminal choice. The page also has the live prompt preview while a repository is open |
 | `src/ui/settings.rs` | `typeface`, `typeface_modal` | The button with the face in use, and the list it opens |

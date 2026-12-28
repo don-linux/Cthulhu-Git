@@ -16,7 +16,7 @@ use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, Galley, Id, Label, Layout, Mesh, Pos2, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo,
+    RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 
 use super::avatars::{self, AvatarService};
@@ -26,8 +26,9 @@ use super::theme::{Palette, with_alpha};
 use super::widgets;
 use super::{ListedBranch, OpenedRepo};
 
-/// Commit text and branch labels, relative to egui's body size.
-const TEXT_SCALE: f32 = 1.3;
+/// Commit text, hashes and branch labels: the table is read more than the rest
+/// of the window, so it is larger.
+const TEXT_SIZE: f32 = 17.0;
 /// Space between a column's edge and its content. Titles use the same, so
 /// each title starts where its content does.
 pub(super) const CELL_PAD: f32 = 8.0;
@@ -322,8 +323,8 @@ pub fn show(
         .ctx()
         .data(|data| data.get_temp(live_id))
         .unwrap_or(saved);
-    let text_font = scaled(ui, &TextStyle::Body);
-    let mono_font = scaled(ui, &TextStyle::Monospace);
+    let text_font = FontId::proportional(TEXT_SIZE);
+    let mono_font = FontId::monospace(TEXT_SIZE);
     let hash_width = ui
         .painter()
         .layout_no_wrap(
@@ -364,10 +365,11 @@ pub fn show(
         }
         layout = layout_columns(panel, &live, mins, graph.columns);
     }
-    let line = ui
-        .text_style_height(&TextStyle::Monospace)
-        .max(ui.text_style_height(&TextStyle::Body))
-        * TEXT_SCALE;
+    let line = ui.fonts_mut(|fonts| {
+        fonts
+            .row_height(&mono_font)
+            .max(fonts.row_height(&text_font))
+    });
     let row_height = (line + ROW_PAD).max(ROW_MIN);
     let context = github.first().map(|remote| RepoContext {
         repo: remote.repo.clone(),
@@ -469,12 +471,6 @@ fn share_for(wanted: f32, min: f32, panel: f32) -> u16 {
         return *HistoryColumns::RANGE.start();
     }
     per_mille_for(wanted, panel)
-}
-
-fn scaled(ui: &Ui, style: &TextStyle) -> FontId {
-    let mut font = style.resolve(ui.style());
-    font.size *= TEXT_SCALE;
-    font
 }
 
 fn empty_history(branches: &[ListedBranch], detached: bool) -> &'static str {
