@@ -24,7 +24,7 @@ remembered.
 | Top bar, left | Panel button that hides or shows the branches sidebar; the choice is remembered | |
 | Top bar, centered | Repository name (name of the root folder; hover for the full path) | `cthulhu-demo` |
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
-| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. The current branch and the checked ones say how many commits they have. A right click on one opens [its menu](#a-branchs-menu) | `main · 12 commits · origin/main · in sync` |
+| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. With more than one, the box above them checks every branch, or unchecks all but `main` (without one, `master`, then `trunk`, then the current branch). The current branch and the checked ones say how many commits they have. A right click on one opens [its menu](#a-branchs-menu) | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
 | Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |

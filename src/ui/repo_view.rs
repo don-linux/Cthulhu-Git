@@ -8,8 +8,8 @@
 //! toggle at the right end.
 
 use cthulhu_git::git::{
-    Branch, CommitDetail, CommitFile, CommitStats, Deletion, Divergence, GraphBranch, Head, Person,
-    Upstream,
+    self, Branch, CommitDetail, CommitFile, CommitStats, Deletion, Divergence, GraphBranch, Head,
+    Person, Upstream,
 };
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
@@ -406,14 +406,20 @@ fn branches_panel(
     palette: &Palette,
     blocked: Option<&str>,
 ) -> Option<Action> {
-    ui.add(
-        Label::new(
-            RichText::new(format!("Branches ({})", repo.branches.len()))
-                .strong()
-                .color(palette.text),
-        )
-        .truncate(),
-    );
+    ui.horizontal(|ui| {
+        // A single branch has its own box.
+        if repo.branches.len() > 1 {
+            every_branch_box(ui, &mut repo.branches);
+        }
+        ui.add(
+            Label::new(
+                RichText::new(format!("Branches ({})", repo.branches.len()))
+                    .strong()
+                    .color(palette.text),
+            )
+            .truncate(),
+        );
+    });
     ui.add_space(6.0);
 
     if repo.branches.is_empty() {
@@ -536,6 +542,40 @@ fn loss(commits: u64) -> (String, &'static str) {
         "{has} on no other branch, here or on a remote, and on no tag. Deleting the branch loses {them}."
     );
     (lost, "Delete anyway")
+}
+
+/// Checks every branch, or unchecks all but the main one, so the graph still
+/// has a history to show. With no main branch, the current one stays.
+fn every_branch_box(ui: &mut Ui, branches: &mut [ListedBranch]) {
+    let main = git::main_branch(branches.iter().map(|listed| listed.branch.name.as_str()));
+    let kept = branches
+        .iter()
+        .position(|listed| main.map_or(listed.branch.current, |main| listed.branch.name == main));
+    let mut others = branches
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != kept);
+    let checked = if branches.iter().all(|listed| listed.checked) {
+        Some(true)
+    } else if others.any(|(_, listed)| listed.checked) {
+        None
+    } else {
+        Some(false)
+    };
+    let check = checked != Some(true);
+    let hint = match kept {
+        _ if check => "Check every branch".to_owned(),
+        Some(kept) => format!("Uncheck every branch but {}", branches[kept].branch.name),
+        None => "Uncheck every branch".to_owned(),
+    };
+    if widgets::mixed_checkbox(ui, checked, true, "Every branch")
+        .on_hover_text(hint)
+        .clicked()
+    {
+        for (index, listed) in branches.iter_mut().enumerate() {
+            listed.checked = check || Some(index) == kept;
+        }
+    }
 }
 
 /// `count` is `None` for a branch whose commits have not been counted.

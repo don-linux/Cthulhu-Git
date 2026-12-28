@@ -38,7 +38,7 @@ pub use exec::{Git, GitError, GitVersion, env_names_match, inherited_git_var_is_
 pub use glance::{CommitGlance, Divergence, RepoGlance, glance};
 pub use graph::{
     GraphBranch, GraphCandidate, GraphCommit, GraphRow, GraphTip, GraphTrace, HistoryGraph,
-    LANE_COLORS, MAX_TIPS, branch_graph, graph_tips, head_commit_oid, layout_graph,
+    LANE_COLORS, MAX_TIPS, branch_graph, graph_tips, head_commit_oid, layout_graph, main_branch,
 };
 pub use log::{
     CommitDetail, CommitFile, CommitHover, CommitStats, Person, SHORT_OID_LEN, commit_hover,

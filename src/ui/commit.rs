@@ -13,9 +13,7 @@ use cthulhu_git::git::{
     self, Change, ChangeKind, Git, GitError, Head, Snapshot, StageState, Touched, WorkSide,
 };
 use eframe::egui::{
-    Align, Button, Checkbox, Context, Key, Label, Layout, RichText, ScrollArea, TextEdit, Ui, Vec2,
-    WidgetInfo,
-    accesskit::{Role, Toggled},
+    Align, Button, Context, Key, Label, Layout, RichText, ScrollArea, TextEdit, Ui, Vec2,
 };
 
 use super::changes;
@@ -576,21 +574,13 @@ fn notices(ui: &mut Ui, work: &WorkTree, palette: &Palette) {
     }
 }
 
-/// A box with no text beside it. A screen reader reads `name`.
 fn stage_box(ui: &mut Ui, state: StageState, enabled: bool, name: &str) -> bool {
-    let mut checked = state == StageState::Staged;
-    let response = ui.add_enabled(
-        enabled,
-        Checkbox::without_text(&mut checked).indeterminate(state == StageState::Partial),
-    );
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, checked, name));
-    if state == StageState::Partial {
-        // `WidgetInfo` knows only checked and unchecked.
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_toggled(Toggled::Mixed);
-        });
-    }
-    response.clicked()
+    let checked = match state {
+        StageState::Staged => Some(true),
+        StageState::Partial => None,
+        StageState::Unstaged | StageState::Conflict => Some(false),
+    };
+    widgets::mixed_checkbox(ui, checked, enabled, name).clicked()
 }
 
 fn file_list(ui: &mut Ui, work: &mut WorkTree, palette: &Palette, height: f32) {
@@ -752,7 +742,7 @@ impl WorkTree {
 mod tests {
     use std::sync::mpsc;
 
-    use eframe::egui;
+    use eframe::egui::{self, accesskit::Role};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 

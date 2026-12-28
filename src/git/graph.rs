@@ -214,17 +214,22 @@ pub fn graph_tips(branches: &[GraphCandidate<'_>], detached_oid: Option<&str>) -
     tips
 }
 
-/// `main`, then `master`, then `trunk`, when that branch is checked and has a commit.
-fn named_principal(branches: &[GraphCandidate<'_>]) -> Option<usize> {
+/// `main`, then `master`, then `trunk`: the first of them among `names`.
+pub fn main_branch<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     const NAMES: [&str; 3] = ["main", "master", "trunk"];
-    for name in NAMES {
-        if let Some(index) = branches.iter().position(|branch| {
-            branch.checked && branch.oid.is_some_and(is_oid) && branch.name == name
-        }) {
-            return Some(index);
-        }
-    }
-    None
+    names
+        .filter_map(|name| Some((NAMES.iter().position(|main| *main == name)?, name)))
+        .min()
+        .map(|(_, name)| name)
+}
+
+/// The [`main_branch`] of the branches that are checked and have a commit.
+fn named_principal(branches: &[GraphCandidate<'_>]) -> Option<usize> {
+    let drawn = branches
+        .iter()
+        .filter(|branch| branch.checked && branch.oid.is_some_and(is_oid));
+    let main = main_branch(drawn.map(|branch| branch.name))?;
+    branches.iter().position(|branch| branch.name == main)
 }
 
 /// The newest checked tip. The earlier sidebar row wins a tie. A missing time

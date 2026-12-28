@@ -1486,6 +1486,67 @@ fn a_right_click_on_a_branch_opens_its_menu() {
     assert!(menu_rows(&harness, "Copy name").is_empty(), "still open");
 }
 
+/// The box above the list checks every branch, and unchecks all but `main`,
+/// or the branch that stands in for it.
+#[test]
+fn the_box_above_the_branches_checks_all_and_unchecks_all_but_main() {
+    use egui::accesskit::Toggled;
+    // (branches, the current one, those checked before,
+    //  how the box shows, those checked after a click)
+    type Case = (
+        &'static [&'static str],
+        Option<&'static str>,
+        &'static [&'static str],
+        Toggled,
+        &'static [&'static str],
+    );
+    const THREE: &[&str] = &["dev", "main", "old"];
+    const OLDER: &[&str] = &["dev", "master", "trunk"];
+    const UNNAMED: &[&str] = &["dev", "old"];
+    const CASES: [Case; 9] = [
+        (THREE, Some("main"), &["main"], Toggled::False, THREE),
+        (THREE, Some("main"), &[], Toggled::False, THREE),
+        (THREE, Some("main"), &["dev", "main"], Toggled::Mixed, THREE),
+        (THREE, Some("main"), &["dev", "old"], Toggled::Mixed, THREE),
+        (THREE, Some("main"), THREE, Toggled::True, &["main"]),
+        (THREE, Some("dev"), THREE, Toggled::True, &["main"]),
+        (OLDER, Some("dev"), OLDER, Toggled::True, &["master"]),
+        (UNNAMED, Some("old"), UNNAMED, Toggled::True, &["old"]),
+        (UNNAMED, None, UNNAMED, Toggled::True, &[]),
+    ];
+    for case @ (names, current, before, shows, after) in CASES {
+        let head = current.map_or_else(
+            || Head::Detached {
+                short_oid: "0123456789ab".to_owned(),
+            },
+            |name| Head::Branch(name.to_owned()),
+        );
+        let branches = names
+            .iter()
+            .map(|name| ListedBranch {
+                checked: before.contains(name),
+                ..listed_branch(name, current == Some(*name))
+            })
+            .collect();
+        let mut drive = closed_repo(repo_at("every-branch", head, branches));
+        drive.branches_open = true;
+        let (mut harness, drive, _actions) = drive_repo(drive);
+        let every = harness.get_by_role_and_label(Role::CheckBox, "Every branch");
+        assert_eq!(every.accesskit_node().toggled(), Some(shows), "{case:?}");
+        every.click_accesskit();
+        harness.run();
+        let drive = drive.borrow();
+        let checked: Vec<&str> = drive
+            .repo
+            .branches
+            .iter()
+            .filter(|listed| listed.checked)
+            .map(|listed| listed.branch.name.as_str())
+            .collect();
+        assert_eq!(checked, after, "{case:?}");
+    }
+}
+
 /// A branch drawn in the graph shows a dot of its lane's color, with a size,
 /// between its checkbox and its name, and one left out shows none. The counts under the
 /// name start where the name does.

@@ -4,8 +4,10 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align2, Button, Color32, Context, CursorIcon, Frame, Id, Margin, Modal, ModalResponse,
-    Order, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    self, Align2, Button, Checkbox, Color32, Context, CursorIcon, Frame, Id, Margin, Modal,
+    ModalResponse, Order, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    Vec2, WidgetInfo,
+    accesskit::{Role, Toggled},
 };
 
 use super::icons::{self, Icon};
@@ -104,6 +106,24 @@ pub fn secondary_button(ui: &mut Ui, text: &str, icon: Icon) -> Response {
         .corner_radius(CORNER_RADIUS)
         .min_size(ACTION_BUTTON);
     ui.add(button).on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A box with no text beside it, checked in part when `checked` is `None`. A
+/// screen reader reads `name`.
+pub fn mixed_checkbox(ui: &mut Ui, checked: Option<bool>, enabled: bool, name: &str) -> Response {
+    let mut on = checked == Some(true);
+    let response = ui.add_enabled(
+        enabled,
+        Checkbox::without_text(&mut on).indeterminate(checked.is_none()),
+    );
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, on, name));
+    if checked.is_none() {
+        // `WidgetInfo` knows only checked and unchecked.
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_toggled(Toggled::Mixed);
+        });
+    }
+    response
 }
 
 /// Scrolls the control that Tab just focused into view. egui does this for a
