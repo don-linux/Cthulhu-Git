@@ -173,8 +173,8 @@ jobs:
           rpm -qpl "$rpm" | grep -qx /usr/share/doc/cthulhu-git/fonts/FONTS.md
           rpm -qpl "$rpm" | grep -qx /usr/share/cthulhu-git/fonts/FONTS.md
 
-          # The binary embeds every bundled font, so both packages list each
-          # notice by hand: a font added without its line fails here.
+          # The binary embeds every bundled font, so both packages list its
+          # notices by hand: a font added without them fails here.
           while IFS= read -r -d '' licence; do
             rel="${licence#assets/fonts/}"
             doc="/usr/share/doc/cthulhu-git/fonts/${rel}"
@@ -183,7 +183,7 @@ jobs:
             test -f "$keep"
             rpm -qpl "$rpm" | grep -qx "$doc"
             rpm -qpl "$rpm" | grep -qx "$keep"
-          done < <(find assets/fonts -type f -name '*.txt' -print0)
+          done < <(find assets/fonts -type f ! -name '*.[ot]tf' -print0)
 
           cd "$RUNNER_TEMP"
           rm -rf -- "$RUNNER_TEMP/squashfs-root"

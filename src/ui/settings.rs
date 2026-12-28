@@ -258,7 +258,7 @@ fn appearance_page(ui: &mut Ui, palette: &Palette, saved: Option<&str>, actions:
             help(
                 ui,
                 palette,
-                &format!("\"{text}\" is not bundled. The interface is using Ubuntu."),
+                &format!("\"{text}\" is not bundled. The interface is using Ubuntu Sans."),
             );
         }
         for face in fonts::UI_FACES {
@@ -277,14 +277,14 @@ fn terminal_page(ui: &mut Ui, palette: &Palette, saved: Option<&str>, actions: &
         ui,
         palette,
         "Terminal Font",
-        "Typeface for the terminal only. Meslo LGS NF is the default.",
+        "Typeface for the terminal only. OpenMono Nerd is the default.",
     );
     section(ui, |ui| {
         if let Some(text) = stale_terminal(saved) {
             help(
                 ui,
                 palette,
-                &format!("\"{text}\" is not bundled. The terminal is using Meslo LGS NF."),
+                &format!("\"{text}\" is not bundled. The terminal is using OpenMono Nerd."),
             );
         }
         let builtin = saved.is_some_and(fonts::is_builtin_terminal);
@@ -306,7 +306,7 @@ fn terminal_page(ui: &mut Ui, palette: &Palette, saved: Option<&str>, actions: &
         help(
             ui,
             palette,
-            "Prompt icons are in Meslo LGS NF. The other faces do not include them.",
+            "Prompt icons are in OpenMono Nerd and Meslo LGS NF. The other faces do not include them.",
         );
     });
 }

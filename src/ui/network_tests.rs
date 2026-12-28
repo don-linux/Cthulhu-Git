@@ -495,7 +495,7 @@ type FontChoice = Rc<RefCell<(Option<String>, Option<String>)>>;
 /// Appearance offers interface faces only.
 fn assert_no_terminal_face(harness: &Harness<'_, ()>) {
     assert!(
-        harness.query_by_label("Meslo LGS NF").is_none(),
+        harness.query_by_label("OpenMono Nerd").is_none(),
         "terminal face listed on Appearance\n{}",
         label_dump(harness)
     );
@@ -1056,9 +1056,10 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
         ApiStatus::default(),
     );
     for name in [
+        "Ubuntu Sans",
+        "Cascadia Code NF",
         "Ubuntu",
         "Ubuntu Mono",
-        "Ubuntu Sans",
         "IBM Plex Sans",
         "Obel Mono",
         "Aspekta",
@@ -1076,7 +1077,13 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
         !painted_fonts(&harness, PREVIEW_EXITED).is_empty(),
         "no shell preview with a repository open"
     );
-    for name in ["Built-in", "Obel Mono", "Meslo LGS NF", "Departure Mono"] {
+    for name in [
+        "Built-in",
+        "OpenMono Nerd",
+        "Meslo LGS NF",
+        "Obel Mono",
+        "Departure Mono",
+    ] {
         harness.get_by_label(name);
     }
     assert!(
@@ -1183,7 +1190,7 @@ fn each_settings_page_marks_its_button_and_draws_its_text() {
     let cases: [(&str, &[&str]); 5] = [
         (
             "Terminal",
-            &["Typeface for the terminal only. Meslo LGS NF is the default."],
+            &["Typeface for the terminal only. OpenMono Nerd is the default."],
         ),
         (
             "History",
@@ -1231,7 +1238,7 @@ fn the_terminal_page_marks_the_saved_face_and_stores_no_id_for_the_default() {
     // (case, the saved terminal font, the row marked, what choosing the
     // default face stores)
     let cases = [
-        ("nothing saved", None, "Meslo LGS NF", "[]"),
+        ("nothing saved", None, "OpenMono Nerd", "[]"),
         ("built-in", Some("builtin"), "Built-in", CLEARED),
         ("built-in in capitals", Some("BUILTIN"), "Built-in", CLEARED),
         (
@@ -1259,7 +1266,7 @@ fn the_terminal_page_marks_the_saved_face_and_stores_no_id_for_the_default() {
             "{case:?}: a bundled face is reported\n{}",
             label_dump(&harness)
         );
-        click_label(&mut harness, "Meslo LGS NF");
+        click_label(&mut harness, "OpenMono Nerd");
         assert_eq!(describe_actions(&actions.borrow()), stored, "{case:?}");
     }
 }
@@ -1275,7 +1282,7 @@ fn unknown_font_name_is_reported_and_does_not_pick_a_bundled_id() {
         "opening Appearance rewrote the font: {:?}",
         describe_actions(&actions.borrow())
     );
-    harness.get_by_label("\"JetBrains Mono\" is not bundled. The interface is using Ubuntu.");
+    harness.get_by_label("\"JetBrains Mono\" is not bundled. The interface is using Ubuntu Sans.");
     assert_no_terminal_face(&harness);
 
     click_label(&mut harness, "Terminal");
@@ -1284,7 +1291,7 @@ fn unknown_font_name_is_reported_and_does_not_pick_a_bundled_id() {
         "opening Terminal rewrote the font: {:?}",
         describe_actions(&actions.borrow())
     );
-    harness.get_by_label("\"Fira Code\" is not bundled. The terminal is using Meslo LGS NF.");
+    harness.get_by_label("\"Fira Code\" is not bundled. The terminal is using OpenMono Nerd.");
     assert_eq!(chosen.borrow().0.as_deref(), Some("JetBrains Mono"));
     assert_eq!(chosen.borrow().1.as_deref(), Some("Fira Code"));
 }

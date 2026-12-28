@@ -20,10 +20,10 @@ use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId, TextStyl
 pub const TERMINAL_FAMILY: &str = "terminal";
 
 /// Saved `ui_font` of `None` or an unknown id uses this face.
-pub const DEFAULT_UI_ID: &str = "ubuntu";
+pub const DEFAULT_UI_ID: &str = "ubuntu-sans";
 
 /// Saved `terminal_font` of `None` or an unknown id uses this face.
-pub const DEFAULT_TERMINAL_ID: &str = "meslo-lgs-nf";
+pub const DEFAULT_TERMINAL_ID: &str = "openmono-nerd";
 
 /// Saved `terminal_font` that keeps egui's built-in monospace.
 pub const BUILTIN_TERMINAL_ID: &str = "builtin";
@@ -54,8 +54,22 @@ pub struct Face {
 pub const UI_FACES: &[Face] = &[
     Face {
         id: DEFAULT_UI_ID,
-        name: "Ubuntu",
+        name: "Ubuntu Sans",
         note: "Default",
+        bytes: include_bytes!("../../assets/fonts/ubuntu-sans/UbuntuSans-Regular.ttf"),
+        terminal_size: None,
+    },
+    Face {
+        id: "cascadia-code-nf",
+        name: "Cascadia Code NF",
+        note: "Monospace",
+        bytes: include_bytes!("../../assets/fonts/cascadia-code-nf/CascadiaCodeNF-Regular.ttf"),
+        terminal_size: None,
+    },
+    Face {
+        id: "ubuntu",
+        name: "Ubuntu",
+        note: "Sans",
         bytes: include_bytes!("../../assets/fonts/ubuntu/Ubuntu-Regular.ttf"),
         terminal_size: None,
     },
@@ -64,13 +78,6 @@ pub const UI_FACES: &[Face] = &[
         name: "Ubuntu Mono",
         note: "Monospace",
         bytes: include_bytes!("../../assets/fonts/ubuntu-mono/UbuntuMono-Regular.ttf"),
-        terminal_size: None,
-    },
-    Face {
-        id: "ubuntu-sans",
-        name: "Ubuntu Sans",
-        note: "Sans",
-        bytes: include_bytes!("../../assets/fonts/ubuntu-sans/UbuntuSans-Regular.ttf"),
         terminal_size: None,
     },
     Face {
@@ -107,8 +114,15 @@ pub const UI_FACES: &[Face] = &[
 pub const TERMINAL_FACES: &[Face] = &[
     Face {
         id: DEFAULT_TERMINAL_ID,
-        name: "Meslo LGS NF",
+        name: "OpenMono Nerd",
         note: "Default",
+        bytes: include_bytes!("../../assets/fonts/openmono-nerd/OpenMonoNerd-Regular.ttf"),
+        terminal_size: None,
+    },
+    Face {
+        id: "meslo-lgs-nf",
+        name: "Meslo LGS NF",
+        note: "Monospace",
         bytes: include_bytes!("../../assets/fonts/meslo-lgs-nf/MesloLGS-NF-Regular.ttf"),
         terminal_size: None,
     },
@@ -183,9 +197,9 @@ pub struct FontService {
 impl FontService {
     /// Installs `ui_font` and `terminal_font` when either id changed.
     ///
-    /// A missing or unknown interface id is Ubuntu. A missing or unknown
-    /// terminal id is Meslo LGS NF. [`BUILTIN_TERMINAL_ID`] keeps the built-in
-    /// monospace.
+    /// A missing or unknown interface id is [`DEFAULT_UI_ID`]. A missing or
+    /// unknown terminal id is [`DEFAULT_TERMINAL_ID`]. [`BUILTIN_TERMINAL_ID`]
+    /// keeps the built-in monospace.
     pub fn sync(
         &mut self,
         ctx: &egui::Context,
@@ -289,7 +303,7 @@ fn proportional_fallbacks(fonts: &FontDefinitions) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// nf-oct-terminal. Meslo LGS NF has it; Obel Mono does not.
+    /// nf-fa-terminal. The Nerd Font faces have it; Obel Mono does not.
     const PROMPT_ICON: char = '\u{f120}';
 
     /// (saved id, interface face, terminal face). Case and the whitespace
@@ -297,8 +311,8 @@ mod tests {
     /// the default. Only `builtin` turns the terminal face off.
     #[test]
     fn saved_ids_resolve_to_a_bundled_face() {
-        const UI: &str = "ubuntu";
-        const TERMINAL: Option<&str> = Some("meslo-lgs-nf");
+        const UI: &str = "ubuntu-sans";
+        const TERMINAL: Option<&str> = Some("openmono-nerd");
         for (saved, ui, terminal) in [
             (None, UI, TERMINAL),
             (Some(""), UI, TERMINAL),
@@ -310,7 +324,8 @@ mod tests {
             (Some("/tmp/cthulhu-font-probe.ttf"), UI, TERMINAL),
             (Some(" INTER "), "inter", TERMINAL),
             (Some("inter\n"), "inter", TERMINAL),
-            (Some("UBUNTU-SANS"), "ubuntu-sans", TERMINAL),
+            (Some("UBUNTU-MONO"), "ubuntu-mono", TERMINAL),
+            (Some("ubuntu"), "ubuntu", TERMINAL),
             (Some(" Obel-Mono "), "obel-mono", Some("obel-mono")),
             (Some("meslo-lgs-nf"), UI, Some("meslo-lgs-nf")),
             (Some("Departure-Mono"), UI, Some("departure-mono")),
@@ -333,19 +348,19 @@ mod tests {
     /// loaded, and the terminal size belongs to the loaded face.
     #[test]
     fn faces_are_measured_only_once_egui_has_loaded_them() {
-        const MESLO: Option<&str> = Some(DEFAULT_TERMINAL_ID);
+        const OPENMONO: Option<&str> = Some(DEFAULT_TERMINAL_ID);
         const DEPARTURE: Option<&str> = Some("departure-mono");
         let ctx = egui::Context::default();
         let mut service = FontService::default();
         // (case, interface, terminal, text laid out first, loaded proportional, loaded terminal)
         #[rustfmt::skip]
         let passes = [
-            ("first faces after text", Some("inter"), MESLO, true, "Ubuntu-Light", None),
-            ("next pass", Some("inter"), MESLO, false, "inter", MESLO),
-            ("Departure after text keeps Meslo", Some("obel-mono"), DEPARTURE, true, "inter", MESLO),
+            ("first faces after text", Some("inter"), OPENMONO, true, "Ubuntu-Light", None),
+            ("next pass", Some("inter"), OPENMONO, false, "inter", OPENMONO),
+            ("Departure after text keeps OpenMono", Some("obel-mono"), DEPARTURE, true, "inter", OPENMONO),
             ("Departure at 11 pt", Some("obel-mono"), DEPARTURE, false, "obel-mono", DEPARTURE),
-            ("blank before text", None, None, false, DEFAULT_UI_ID, MESLO),
-            ("builtin after text keeps Meslo", None, Some("builtin"), true, DEFAULT_UI_ID, MESLO),
+            ("blank before text", None, None, false, DEFAULT_UI_ID, OPENMONO),
+            ("builtin after text keeps OpenMono", None, Some("builtin"), true, DEFAULT_UI_ID, OPENMONO),
             ("builtin drops the family", None, Some("builtin"), false, DEFAULT_UI_ID, None),
             ("Departure from builtin", None, DEPARTURE, false, DEFAULT_UI_ID, DEPARTURE),
         ];
@@ -432,16 +447,18 @@ mod tests {
             }
         }
 
-        // One real load. A missing glyph measures zero wide, so Meslo's prompt
-        // icon is its own glyph, not a fallback's.
+        // One real load. A missing glyph measures zero wide, so the prompt icon
+        // of a Nerd Font face is its own glyph, not a fallback's.
         let ctx = egui::Context::default();
         ctx.begin_pass(egui::RawInput::default());
         FontService::default().sync(&ctx, None, Some(DEFAULT_TERMINAL_ID));
         ctx.fonts_mut(|fonts| {
-            let meslo = FontId::new(14.0, FontFamily::Name(DEFAULT_TERMINAL_ID.into()));
             let obel = FontId::new(14.0, FontFamily::Name("obel-mono".into()));
             assert!(fonts.glyph_width(&obel, 'M') > 0.0);
-            assert!(fonts.glyph_width(&meslo, PROMPT_ICON) > 0.0);
+            for id in [DEFAULT_TERMINAL_ID, "meslo-lgs-nf", "cascadia-code-nf"] {
+                let nerd = FontId::new(14.0, FontFamily::Name(id.into()));
+                assert!(fonts.glyph_width(&nerd, PROMPT_ICON) > 0.0, "{id}");
+            }
             assert_eq!(fonts.glyph_width(&obel, PROMPT_ICON), 0.0);
             // The interface face has no emoji: the fallbacks behind it draw them.
             let interface = FontId::new(14.0, FontFamily::Proportional);

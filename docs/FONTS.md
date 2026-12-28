@@ -17,11 +17,11 @@ SIL OFL 1.1). An emoji newer than that font may come from the system.
 
 ```text
 settings.json "ui_font": "inter"   (ids are trimmed and matched without regard to case)
-  -> fonts::resolve_ui            unknown or missing id -> ubuntu
+  -> fonts::resolve_ui            unknown or missing id -> ubuntu-sans
   -> FontService::sync            egui proportional family
 
 settings.json "terminal_font": null
-  -> fonts::resolve_terminal      unknown or missing id -> meslo-lgs-nf
+  -> fonts::resolve_terminal      unknown or missing id -> openmono-nerd
                                   "builtin" -> built-in monospace
   -> FontService::sync            egui family "terminal", measured one pass later
 ```
@@ -39,8 +39,8 @@ the Regular cut of each family is bundled.
 | ---- | ------ | ---------------- |
 | `src/ui/fonts.rs` | `UI_FACES` | Interface catalog, in page order |
 | `src/ui/fonts.rs` | `TERMINAL_FACES` | Terminal catalog, in page order |
-| `src/ui/fonts.rs` | `DEFAULT_UI_ID` | Ubuntu |
-| `src/ui/fonts.rs` | `DEFAULT_TERMINAL_ID` | Meslo LGS NF |
+| `src/ui/fonts.rs` | `DEFAULT_UI_ID` | Ubuntu Sans |
+| `src/ui/fonts.rs` | `DEFAULT_TERMINAL_ID` | OpenMono Nerd |
 | `src/ui/fonts.rs` | `BUILTIN_TERMINAL_ID` | `builtin`, the monospace shipped with egui |
 | `src/ui/fonts.rs` | `FontService::sync` | Installs both choices with one `set_fonts` |
 | `src/ui/settings.rs` | Appearance page | Interface choice |
@@ -51,32 +51,59 @@ the Regular cut of each family is bundled.
 
 | Id | Name | File | License |
 | -- | ---- | ---- | ------- |
+| `ubuntu-sans` | Ubuntu Sans | `assets/fonts/ubuntu-sans/UbuntuSans-Regular.ttf` | Ubuntu Font Licence 1.0 |
+| `cascadia-code-nf` | Cascadia Code NF | `assets/fonts/cascadia-code-nf/CascadiaCodeNF-Regular.ttf` | SIL OFL 1.1 |
 | `ubuntu` | Ubuntu | `assets/fonts/ubuntu/Ubuntu-Regular.ttf` | Ubuntu Font Licence 1.0 |
 | `ubuntu-mono` | Ubuntu Mono | `assets/fonts/ubuntu-mono/UbuntuMono-Regular.ttf` | Ubuntu Font Licence 1.0 |
-| `ubuntu-sans` | Ubuntu Sans | `assets/fonts/ubuntu-sans/UbuntuSans-Regular.ttf` | Ubuntu Font Licence 1.0 |
 | `ibm-plex-sans` | IBM Plex Sans | `assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf` | SIL OFL 1.1 |
 | `obel-mono` | Obel Mono | `assets/fonts/obel-mono/ObelMono-Regular.ttf` | SIL OFL 1.1 |
 | `aspekta` | Aspekta | `assets/fonts/aspekta/Aspekta-400.ttf` | SIL OFL 1.1 |
 | `inter` | Inter | `assets/fonts/inter/Inter-Regular.ttf` | SIL OFL 1.1 |
 
-`null` uses `ubuntu`.
+`null` uses `ubuntu-sans`.
+
+Cascadia Code NF is release 2407.24 of
+[microsoft/cascadia-code](https://github.com/microsoft/cascadia-code), the
+static Regular. It is the standard Cascadia Code plus the Nerd Fonts icons:
+every character of the standard file has the same outline here, so that file
+is not bundled too.
+
+Ligatures are on. In Inter and Cascadia Code NF, `->` in a commit message is
+drawn as an arrow; copying the text still gives `->`. The terminal lays out one
+character per cell, so it has none.
 
 ## Terminal
 
 | Id | Name | File | License |
 | -- | ---- | ---- | ------- |
+| `openmono-nerd` | OpenMono Nerd | `assets/fonts/openmono-nerd/OpenMonoNerd-Regular.ttf` | SIL OFL 1.1 |
 | `meslo-lgs-nf` | Meslo LGS NF | `assets/fonts/meslo-lgs-nf/MesloLGS-NF-Regular.ttf` | Apache 2.0 |
 | `obel-mono` | Obel Mono | same file as the interface face | SIL OFL 1.1 |
 | `departure-mono` | Departure Mono | `assets/fonts/departure-mono/DepartureMono-Regular.otf` | SIL OFL 1.1 |
 
-`null` uses `meslo-lgs-nf`. `builtin` keeps the monospace shipped with the
-app. Departure Mono is drawn at 11 pt so its pixels sit on the grid. Meslo
-LGS NF is the face that includes prompt icons.
+`null` uses `openmono-nerd`. `builtin` keeps the monospace shipped with the
+app. Departure Mono is drawn at 11 pt so its pixels sit on the grid. OpenMono
+Nerd and Meslo LGS NF are the faces that include prompt icons.
+
+OpenMono Nerd is release 1.002 of
+[anomalyco/openmono](https://github.com/anomalyco/openmono), the font of
+<https://openmono.com>. It is OpenMono plus the Nerd Fonts icons, with every
+character one cell wide; plain OpenMono draws the dash, the ellipsis and the
+arrows wider than a terminal cell.
+
+## Nerd Fonts icons
+
+The icons come from several projects, each with its own license.
+`assets/fonts/openmono-nerd/NERD-FONTS.md` lists them and `licenses/`, next to
+it, has their texts. Cascadia Code NF has icons of those same sets, and its
+release carries no notice for them: keep that folder while either face is
+bundled.
 
 ## Add a face
 
 1. Put the unmodified Regular file and its license text in a new directory
-   under `assets/fonts/<id>/`. Do not rename the font inside the file.
+   under `assets/fonts/<id>/`. Do not rename the font inside the file. List
+   the notices in both package sections of `Cargo.toml`.
 2. Add a `Face` to `UI_FACES` or `TERMINAL_FACES` in `src/ui/fonts.rs`.
    The `id` is what settings store. A monospaced face that is already bundled
    may use that same id in the other catalog; share one `include_bytes!`.

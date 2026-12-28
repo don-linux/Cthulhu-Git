@@ -38,13 +38,14 @@ pub struct Settings {
     /// Whether the terminal strip in the right sidebar is hidden.
     /// A missing field keeps it hidden, unlike the sidebars.
     pub terminal_hidden: bool,
-    /// Interface typeface. `None`, blank, or an unknown id keeps Ubuntu.
-    /// An id from the bundled catalog, not a file path or a system family.
+    /// Interface typeface. `None`, blank, or an unknown id keeps
+    /// `ubuntu-sans`. An id from the bundled catalog, not a file path or a
+    /// system family.
     /// A value that is not a string is ignored, so the rest of the file loads.
     #[serde(deserialize_with = "lenient_font")]
     pub ui_font: Option<String>,
     /// Font drawn in the terminal. `None`, blank, or an unknown id keeps
-    /// Meslo LGS NF. `builtin` keeps the monospace shipped with the app.
+    /// `openmono-nerd`. `builtin` keeps the monospace shipped with the app.
     /// Any other value is an id from the bundled catalog, not a file path.
     /// A value that is not a string is ignored, so the rest of the file loads.
     #[serde(deserialize_with = "lenient_font")]

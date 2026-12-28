@@ -469,7 +469,7 @@ fn every_control_has_an_accessible_name() {
             &[
                 ("Appearance", Some(true)),
                 ("Terminal", Some(false)),
-                ("Ubuntu", Some(true)),
+                ("Ubuntu Sans", Some(true)),
                 ("Inter", Some(false)),
             ],
         ),
