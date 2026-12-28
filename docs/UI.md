@@ -55,9 +55,10 @@ button at the top.
 (`diff_view.rs`): both versions side by side, or in one column with the
 **Inline** button, a narrow window, or a file that is only on one side. The
 words that changed are marked, unchanged stretches fold, and the code has the
-colors of its language. Ctrl+F searches the side that has the keyboard; Escape
-closes that search first, and the window after it. Links do not open: they come
-from the repository.
+colors of its language. In a long file the text comes first and the colors
+follow, from its first line down. Ctrl+F searches the side that has the
+keyboard; Escape closes that search first, and the window after it. Links do not
+open: they come from the repository.
 
 ### Terminal
 
@@ -168,7 +169,8 @@ that repaint even when its worker panics.
 | Branch and latest commit of each Home card | `start_glance` → `scan_glances` | `poll_glances` |
 | `git --version` for the About page | `ensure_git_version` | `poll_git_version` |
 | The folder dialog | `FolderPicker::open` (`folder_picker.rs`) | `poll_picker` |
-| A commit's details, and a file's change, compared and colored | `Reads` (`hover.rs`), one for the cards, one for **View changes** and one for the commit window | that cache, on the next frame that asks |
+| A commit's details, and a file's change, compared | `Reads` (`hover.rs`), one for the cards, one for **View changes** and one for the commit window | that cache, on the next frame that asks |
+| The colors of the change on screen, one worker for each side, in parts | `Coloring` (`diff_view.rs`), which the window that shows the change owns: closing it or choosing another file stops them | that change, on the next frame |
 | Avatars: a few download threads and a disk cache | `AvatarService` (`avatars.rs`) | `AvatarService::poll` |
 | Keychain, `gh auth token`, `GET /user` | `GitHubAuth` (`github_auth.rs`) | `poll_github` |
 | The shell | `terminal.rs`, on a PTY from `alacritty_terminal` | `terminal::service` |

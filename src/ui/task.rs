@@ -1,4 +1,4 @@
-//! One result computed off the UI thread.
+//! Work done off the UI thread: one result, or one that comes in parts.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -13,22 +13,32 @@ pub struct Task<T> {
 }
 
 /// The worker ended without an answer: it panicked, or its thread could not
-/// start.
+/// start. A [`Task::stream`] also ends like this after its last part.
 #[derive(Debug)]
 pub struct Stopped;
 
 /// The worker's end of the channel. Dropping it lets the sender go, then asks
 /// for a repaint, so the frame it wakes finds the answer or [`Stopped`].
-struct Wake<T> {
+pub struct Wake<T> {
     sender: Option<mpsc::Sender<T>>,
     ctx: Context,
 }
 
 impl<T> Wake<T> {
-    fn send(&self, value: T) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.send(value);
+    /// Sends one part and asks for the frame that shows it. `false` once the
+    /// task was dropped: nobody waits for the rest, so the worker stops.
+    pub fn part(&self, value: T) -> bool {
+        let sent = self.send(value);
+        if sent {
+            self.ctx.request_repaint();
         }
+        sent
+    }
+
+    fn send(&self, value: T) -> bool {
+        self.sender
+            .as_ref()
+            .is_some_and(|sender| sender.send(value).is_ok())
     }
 }
 
@@ -41,6 +51,15 @@ impl<T> Drop for Wake<T> {
 
 impl<T: Send + 'static> Task<T> {
     pub fn spawn(ctx: &Context, work: impl FnOnce() -> T + Send + 'static) -> Self {
+        // Dropping the `Wake` asks for the repaint.
+        Self::stream(ctx, move |wake| {
+            wake.send(work());
+        })
+    }
+
+    /// Work that answers with [`Wake::part`] as it goes. Dropping a task does
+    /// not stop its thread: the work has to look at what `part` returns.
+    pub fn stream(ctx: &Context, work: impl FnOnce(&Wake<T>) + Send + 'static) -> Self {
         let (sender, receiver) = mpsc::channel();
         let wake = Wake {
             sender: Some(sender),
@@ -48,7 +67,7 @@ impl<T: Send + 'static> Task<T> {
         };
         let _ = thread::Builder::new()
             .name("task".to_owned())
-            .spawn(move || wake.send(work()));
+            .spawn(move || work(&wake));
         Self::from_receiver(receiver)
     }
 }
@@ -60,7 +79,8 @@ impl<T> Task<T> {
         Self { receiver }
     }
 
-    /// `None` while the work runs. Drop the task once this returns `Some`.
+    /// `None` while the work runs. Drop the task once this returns `Some`, or
+    /// for a [`stream`](Self::stream), once it returns the last part.
     pub fn poll(&self) -> Option<Result<T, Stopped>> {
         self.wait(Duration::ZERO)
     }
@@ -91,5 +111,29 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("a repaint after the panic");
         assert!(matches!(task.poll(), Some(Err(Stopped))));
+    }
+
+    #[test]
+    fn each_part_wakes_the_window_until_the_task_is_dropped() {
+        const LIMIT: Duration = Duration::from_secs(10);
+        let ctx = Context::default();
+        let (woke, wakes) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = woke.send(());
+        });
+        let (ask, asked) = mpsc::channel();
+        let (said, waited_for) = mpsc::channel();
+        let task = Task::stream(&ctx, move |wake| {
+            while asked.recv().is_ok() {
+                let _ = said.send(wake.part("part"));
+            }
+        });
+        ask.send(()).expect("the worker runs");
+        wakes.recv_timeout(LIMIT).expect("a repaint after the part");
+        assert!(matches!(task.poll(), Some(Ok("part"))));
+        assert_eq!(waited_for.recv_timeout(LIMIT), Ok(true));
+        drop(task);
+        ask.send(()).expect("the worker runs");
+        assert_eq!(waited_for.recv_timeout(LIMIT), Ok(false), "nobody waits");
     }
 }

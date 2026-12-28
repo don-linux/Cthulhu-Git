@@ -44,8 +44,8 @@ file when a limit changes. What waits for a release of a dependency is in
 - A file is compared whole up to 50,000 lines, 8 MiB of patch and 16 KiB in one
   line. Past that, the diff has three lines around each change and no line
   numbers, shows its first 50,000 lines, cuts each at 16 KiB, and shows an
-  error when even that is over 8 MiB. Coloring one side of a file
-  stops after half a second, and the lines after that stay plain.
+  error when even that is over 8 MiB. The colors of a long file come after its
+  text, from the first line down.
 - Open on GitHub goes by the remote-tracking branches, as the last push or
   fetch left them, and asks GitHub nothing. A commit that is there but on none
   of them has no link: one of a branch deleted on GitHub and pruned here, one

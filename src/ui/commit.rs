@@ -19,7 +19,7 @@ use eframe::egui::{
 };
 
 use super::changes;
-use super::diff_view::{self, DiffView};
+use super::diff_view::{self, Coloring, DiffView};
 use super::hover::Reads;
 use super::task::Task;
 use super::theme::{self, Palette};
@@ -63,6 +63,7 @@ struct Session {
     selected: Option<String>,
     /// The half shown of a file staged in part.
     side: WorkSide,
+    coloring: Coloring,
     error: Option<String>,
     /// Closed without a commit: only the way back is left to run.
     leaving: bool,
@@ -138,6 +139,7 @@ impl WorkTree {
             queue: VecDeque::new(),
             selected: None,
             side: WorkSide::Staged,
+            coloring: Coloring::default(),
             error: None,
             leaving: false,
             focus_message: true,
@@ -152,6 +154,7 @@ impl WorkTree {
     fn leave(&mut self) {
         if let Some(session) = &mut self.session {
             session.queue.clear();
+            session.coloring = Coloring::default();
             session.leaving = true;
         }
         // The way back reads the changes again when it ends.
@@ -672,6 +675,7 @@ fn change_pane(ui: &mut Ui, work: &mut WorkTree, root: &Path, palette: &Palette,
         };
         let selected = session.selected.as_deref();
         let Some(change) = selected.and_then(|path| find(&work.changes, path)) else {
+            session.coloring = Coloring::default();
             return;
         };
         let partial = change.state() == StageState::Partial;
@@ -707,7 +711,8 @@ fn change_pane(ui: &mut Ui, work: &mut WorkTree, root: &Path, palette: &Palette,
             })
         });
         let shown = work.diffs.cached_mut(&key);
-        diff_view::pane(ui, &change.path, &key, shown, palette);
+        let coloring = &mut session.coloring;
+        diff_view::pane(ui, &change.path, &key, shown, coloring, palette);
     });
 }
 
@@ -1036,13 +1041,31 @@ mod tests {
     }
 
     /// The commit under way takes what is staged, so the modal waits for it.
+    /// What the modal staged takes a while to go back, and meanwhile nobody
+    /// sees the change it was coloring.
     #[test]
     fn escape_waits_for_the_commit_to_end() {
         for (syncing, closes) in [(None, true), (Some(SyncKind::Commit), false)] {
             let mut harness = modal(&[("a", b"M ")], Vec2::new(1000.0, 600.0), syncing);
             harness.key_press(Key::Escape);
             harness.run_steps(2);
-            assert_eq!(harness.state().work.is_restoring(), closes);
+            let work = &harness.state().work;
+            assert_eq!(work.is_restoring(), closes);
+            let session = work.session.as_ref().expect("nothing polls it here");
+            assert_eq!(session.coloring.is_idle(), closes, "restoring: {closes}");
+        }
+    }
+
+    /// Another program can commit or discard the last change with the modal
+    /// open.
+    #[test]
+    fn coloring_stops_when_no_change_is_left() {
+        let mut harness = modal(&[("a", b"M ")], Vec2::new(1000.0, 600.0), None);
+        for (left, idle) in [(1, false), (0, true)] {
+            harness.state_mut().work.changes.truncate(left);
+            harness.run_steps(2);
+            let session = harness.state().work.session.as_ref().expect("open");
+            assert_eq!(session.coloring.is_idle(), idle, "{left} changes left");
         }
     }
 

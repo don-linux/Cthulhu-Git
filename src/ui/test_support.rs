@@ -17,7 +17,7 @@ use cthulhu_git::github::{
     ApiStatus, GitHubRemote, GitHubRepo, HttpError, HttpResponse, Transport,
 };
 use cthulhu_git::settings::HistoryColumns;
-use eframe::egui::{self, accesskit::Role};
+use eframe::egui::{self, accesskit::Role, epaint::TextShape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{self, NodeT, Queryable};
 use tempfile::TempDir;
@@ -574,7 +574,16 @@ pub(super) fn click_labeled<State>(harness: &Harness<'_, State>, label: &str) {
 /// Where text that contains `needle` was painted, labeled or not. The lines
 /// of a file have no label of their own: the viewer is one text field.
 pub(super) fn painted<State>(harness: &Harness<'_, State>, needle: &str) -> Vec<egui::Rect> {
-    fn collect(shape: &egui::Shape, needle: &str, found: &mut Vec<egui::Rect>) {
+    let texts = painted_texts(harness, needle).into_iter();
+    texts.map(TextShape::visual_bounding_rect).collect()
+}
+
+/// Every text painted that contains `needle`.
+pub(super) fn painted_texts<'a, State>(
+    harness: &'a Harness<'_, State>,
+    needle: &str,
+) -> Vec<&'a TextShape> {
+    fn collect<'a>(shape: &'a egui::Shape, needle: &str, found: &mut Vec<&'a TextShape>) {
         match shape {
             egui::Shape::Vec(shapes) => {
                 for shape in shapes {
@@ -582,7 +591,7 @@ pub(super) fn painted<State>(harness: &Harness<'_, State>, needle: &str) -> Vec<
                 }
             }
             egui::Shape::Text(text) if text.galley.text().contains(needle) => {
-                found.push(text.visual_bounding_rect());
+                found.push(text);
             }
             _ => {}
         }
@@ -634,7 +643,8 @@ pub(super) fn read_diff(path: &str, old: &str, new: &str) -> State<DiffView> {
         old: old.to_owned(),
         new: new.to_owned(),
     };
-    State::Ready(Box::new(DiffView::new(texts, path, theme::DEFAULT_THEME)))
+    let view = DiffView::new(texts, path, theme::DEFAULT_THEME);
+    State::Ready(Box::new(view.settled()))
 }
 
 /// The detail sidebar asks `git show` for the latest commit. A seeded hover

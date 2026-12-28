@@ -13,7 +13,7 @@ use eframe::egui::{
     TextStyle, Ui, Vec2, text::LayoutJob,
 };
 
-use super::diff_view::{self, DiffView};
+use super::diff_view::{self, Coloring, DiffView};
 use super::hover::Reads;
 use super::theme::{self, Palette};
 use super::widgets;
@@ -51,6 +51,7 @@ pub struct Changes {
     pub oid: String,
     files: Vec<CommitFile>,
     selected: usize,
+    coloring: Coloring,
 }
 
 impl Changes {
@@ -59,6 +60,7 @@ impl Changes {
             oid,
             files,
             selected: 0,
+            coloring: Coloring::default(),
         }
     }
 
@@ -225,7 +227,7 @@ fn file_counts(ui: &mut Ui, file: &CommitFile, palette: &Palette) {
 
 fn diff_pane(
     ui: &mut Ui,
-    changes: &Changes,
+    changes: &mut Changes,
     diffs: &mut DiffCache,
     palette: &Palette,
     height: f32,
@@ -242,9 +244,10 @@ fn diff_pane(
             Some(old) => format!("{} (was {old})", file.path),
             None => file.path.clone(),
         };
-        let path = file.diff_path();
-        let change = diffs.cached_mut(&(changes.oid.clone(), path.to_owned()));
-        diff_view::pane(ui, &heading, path, change, palette);
+        let key = (changes.oid.clone(), file.diff_path().to_owned());
+        let change = diffs.cached_mut(&key);
+        let coloring = &mut changes.coloring;
+        diff_view::pane(ui, &heading, &key.1, change, coloring, palette);
     });
 }
 
