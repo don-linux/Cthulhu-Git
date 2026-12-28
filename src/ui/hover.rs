@@ -475,7 +475,7 @@ pub(super) fn email_link(ui: &mut Ui, email: &str, palette: &Palette) {
     }
 }
 
-/// One line, broken anywhere inside `ui`'s width.
+/// `text` on as many rows as it takes inside `ui`'s width.
 pub(super) fn fitting_label(ui: &mut Ui, text: RichText) {
     let galley = fitting_galley(ui, text);
     ui.add(Label::new(galley));
@@ -486,7 +486,8 @@ fn fitting_link(ui: &mut Ui, text: RichText, url: &str) {
     ui.hyperlink_to(galley, url);
 }
 
-/// `text` laid out to break anywhere inside `ui`'s width.
+/// `text` laid out inside `ui`'s width. A row ends between two words, and
+/// inside one only when that word alone is longer than the row.
 pub(super) fn fitting_galley(
     ui: &mut Ui,
     text: impl Into<WidgetText>,
@@ -498,7 +499,6 @@ pub(super) fn fitting_galley(
         ui.text_valign(),
     ));
     job.wrap.max_width = width;
-    job.wrap.break_anywhere = true;
     job.wrap.max_rows = usize::MAX;
     job.wrap.overflow_character = None;
     ui.fonts_mut(|fonts| fonts.layout_job(job))
@@ -708,8 +708,10 @@ fn line_with_links(
         ui.spacing_mut().item_spacing.x = 0.0;
         for segment in issue_segments(line) {
             match segment {
+                // Not `fitting_label`: egui goes on with the row a link left
+                // half full only when it lays the text out itself.
                 Segment::Text(content) => {
-                    fitting_label(ui, text(content));
+                    ui.label(text(content));
                 }
                 Segment::Issue {
                     label,
@@ -955,6 +957,64 @@ mod tests {
                 assert!(
                     window.contains_rect(rect),
                     "{name:?}: {label:?} at {rect:?} is outside the card"
+                );
+            }
+        }
+    }
+
+    /// A row of a message ends between two words, or inside one that is longer
+    /// than the row. The text after a link goes on beside it.
+    #[test]
+    fn a_message_breaks_between_words() {
+        const PROSE: &str = "They come before the shell's own keys, or the terminal could not be \
+                             closed with the key that opened it.";
+        const LINKED: &str = "Commit from the bar (#74) without leaving the history, and keep the \
+                              message when git refuses it.";
+        let long = format!("See {}", "abyss".repeat(40));
+        let github = GitHubRepo {
+            owner: "ada".to_owned(),
+            name: "notes".to_owned(),
+        };
+        let palette = crate::ui::theme::DEFAULT_THEME.palette;
+        // (message, a remote to link to, whether a word is longer than the row)
+        for case @ (message, remote, long_word) in [
+            (PROSE, None, false),
+            (PROSE, Some(&github), false),
+            (LINKED, None, false),
+            (LINKED, Some(&github), false),
+            (long.as_str(), None, true),
+            (long.as_str(), Some(&github), true),
+        ] {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(220.0, 600.0));
+            let harness = egui_kittest::Harness::builder()
+                .with_size(window.size())
+                .build_ui(|ui| message_with_links(ui, message, remote, &palette));
+            let mut rows = 0;
+            let mut cut = false;
+            for clipped in &harness.output().shapes {
+                let egui::Shape::Text(text) = &clipped.shape else {
+                    continue;
+                };
+                assert!(
+                    window.contains_rect(text.visual_bounding_rect()),
+                    "{case:?}: {:?} leaves the window",
+                    text.galley.text()
+                );
+                rows += text.galley.rows.len();
+                if let Some((_, full)) = text.galley.rows.split_last() {
+                    cut |= full
+                        .iter()
+                        .any(|row| !row.text().is_empty() && !row.text().ends_with(' '));
+                }
+            }
+            assert!(rows > 2, "{case:?}: the message fits without a break");
+            assert_eq!(cut, long_word, "{case:?}: a word cut in two");
+            if remote.is_some() && message == LINKED {
+                let link = harness.get_by_label("#74").rect();
+                let after = harness.get_by_label_contains(") without").rect();
+                assert!(
+                    link.y_range().contains(after.top() + 1.0),
+                    "{case:?}: the text after the link starts at {after:?}, not beside {link:?}"
                 );
             }
         }
