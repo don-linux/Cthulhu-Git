@@ -70,8 +70,13 @@ another program, and other programs paste what was selected here. The shell
 does not see the app's `GH_TOKEN` or `GITHUB_TOKEN`, nor, on Linux and macOS,
 the `GIT_*` variables the app inherited. Leaving the terminal, for another
 control or another window, reads the repository again, and so does ending its
-shell: a branch switch or a commit typed there shows up. Coming back to the
-window reads it again too, for what another program did meanwhile.
+shell: a branch switch or a commit typed there shows up.
+
+### Changes made elsewhere
+
+What another program does to `.git` shows without coming back to the window.
+Coming back reads the repository again too, for the files edited meanwhile,
+which are not watched.
 
 ### History table
 
@@ -149,7 +154,7 @@ A screen never changes the app or the settings by itself.
 | Home | `home.rs` |
 | Repository | `repo_view.rs`; the table in `history.rs`, the author card and detail reads in `hover.rs`, **View changes** in `changes.rs`, the commit window in `commit.rs`, the diff both show in `diff_view.rs`, the shell in `terminal.rs` |
 | Settings | `settings.rs`; the GitHub Auth page's state in `github_auth.rs` |
-| Shared | `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
+| Shared | `watch.rs`, `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
 
 ### Workers
 
@@ -164,7 +169,8 @@ that repaint even when its worker panics.
 | Open a repository: discover git, read root, head, branches, latest commit, remotes | `open` → `load` | `poll_opening` → `finish_open` |
 | The history graph of the checked branches | `sync_graph` | `poll_graph` |
 | The number of commits of the current branch and of each checked one, one branch at a time | `sync_counts` | `sync_counts`, on the next frame |
-| Fetch, pull, a branch switch, a commit, or a reload after the terminal | `start_sync` | `poll_sync` |
+| Fetch, pull, a branch switch, a commit, or a reload | `start_sync` | `poll_sync` |
+| The watch of `.git`, for as long as the repository is on screen | `load` → `Watched::start` (`watch.rs`) | `poll_watch`, which starts a reload, or reads only what is not committed when just the index changed |
 | What changed in the work tree; each box of the commit window, one at a time; and putting back what was staged | `WorkTree::poll` (`commit.rs`) | `WorkTree::poll`, on a later frame |
 | Branch and latest commit of each Home card | `start_glance` → `scan_glances` | `poll_glances` |
 | `git --version` for the About page | `ensure_git_version` | `poll_git_version` |
@@ -185,9 +191,10 @@ may land.
 
 1. A folder from the command line, the folder dialog or a Home card reaches
    `CthulhuApp::open`, which closes Settings and starts the open worker.
-2. The worker (`load`) discovers git, finds the root (`git::inspect`, or
-   `inspect_root` for a root saved earlier), then reads branches, the latest
-   commit, the detached `HEAD` and the GitHub remote (`read_repo`).
+2. The worker (`load`) discovers git, starts the watch, finds the root
+   (`git::inspect`, or `inspect_root` for a root saved earlier), then reads
+   branches, the latest commit, the detached `HEAD` and the GitHub remote
+   (`read_repo`).
 3. At launch, `CthulhuApp::new` waits up to a second for that answer while
    eframe keeps the window hidden, so a quick open is the first frame instead
    of Home.
@@ -203,7 +210,11 @@ may land.
 Changing which branches are checked asks for a new graph the same way.
 Leaving the terminal or ending its shell reads the repository again
 (`Action::Reload`), so what was typed there shows up. `poll_work` starts the
-same read when the window gets the focus back.
+same read when the window gets the focus back, and `poll_watch` when `.git`
+changed: 200 ms after the last write, or a second after the first one when
+they do not stop, as in a rebase. Nothing is read while a command of the
+window runs. It takes what is `Unread` before it reads the repository, so its
+own writes do not have it read twice.
 
 ### Where to read next
 

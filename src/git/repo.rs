@@ -99,7 +99,7 @@ fn repository_root(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
     let mut answers = kind.lines();
     if answers.next() == Some("true") {
         let git_dir = git.require_ok(dir, &["rev-parse", "--absolute-git-dir"])?;
-        return git_path(git_dir.stdout);
+        return git_path(dir, git_dir.stdout);
     }
     // `.git`, a folder inside it, or a `--separate-git-dir` gitdir has no
     // work tree. Opening the parent would be wrong for a separate gitdir or
@@ -140,10 +140,11 @@ pub fn still_holds_a_repository(root: &Path) -> bool {
 
 fn show_toplevel(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
     let output = git.require_ok(dir, &["rev-parse", "--show-toplevel"])?;
-    git_path(output.stdout)
+    git_path(dir, output.stdout)
 }
 
-fn git_path(stdout: Vec<u8>) -> Result<PathBuf, GitError> {
+/// The path git printed when it ran in `dir`, which a relative one starts at.
+pub(super) fn git_path(dir: &Path, stdout: Vec<u8>) -> Result<PathBuf, GitError> {
     let mut stdout = stdout;
     // Git adds one trailing newline (`\n` on Unix, `\r\n` on Windows). A
     // directory whose name itself ends in CR or LF must keep that byte.
@@ -159,8 +160,8 @@ fn git_path(stdout: Vec<u8>) -> Result<PathBuf, GitError> {
     }
 
     // Git for Windows prints `C:/...`; canonicalizing gives native separators.
-    let root = path_from_bytes(stdout);
-    Ok(dunce::canonicalize(&root).unwrap_or(root))
+    let path = dir.join(path_from_bytes(stdout));
+    Ok(dunce::canonicalize(&path).unwrap_or(path))
 }
 
 fn read_head(git: &Git, root: &Path) -> Result<Head, GitError> {

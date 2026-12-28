@@ -22,9 +22,20 @@ file when a limit changes. What waits for a release of a dependency is in
   because a clone can carry one with its own hooks.
 - Conflicts are resolved in a terminal. While a file has one, no box can be
   checked and nothing can be committed from the window.
-- Nothing watches the repository. It is read when it opens, after each command,
-  on leaving the terminal, and when the app gets the focus back. What changed
-  in the files is read then too, and when the commit window opens.
+- Only `.git` is watched. A commit, a switch, a fetch or staging done by
+  another program shows by itself, once it stops writing or every second. An
+  edited file does not: what changed in the files is read with the repository,
+  which is when it opens, when `.git` changes, after each command, on leaving
+  the terminal and when the app gets the focus back, and when the commit
+  window opens.
+- The system does not report every change to `.git`: not one made from another
+  computer on a network disk, nor by a Windows program on a Windows disk seen
+  from WSL 2, nor any once Linux runs out of inotify watches. A `refs` folder
+  that is a symlink, or a `.git` replaced while it is open, is not watched
+  either. The repository is then read at the other moments above, and nothing
+  says so.
+- Windows can refuse to rename or move the folder of a repository while it is
+  open here, because its `.git` is being watched. Go Home first.
 - What changed is read with the repository's `clean` and `process` filters
   off, so a file behind one, such as a Git LFS file, can show as modified when
   only its date is new, and its diff compares what the filter would have

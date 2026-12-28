@@ -106,6 +106,27 @@ commits a branch has takes a `git rev-list --count` of its own, so the window
 asks for it after the repository opens, and only for the current branch and the
 checked ones.
 
+## Watching `.git` (`watch.rs`)
+
+`Watch` calls back when something changes what the window shows, through
+`notify`: inotify on Linux, FSEvents on macOS, `ReadDirectoryChangesW` on
+Windows. `git rev-parse --absolute-git-dir --git-common-dir` finds the
+folders, so a linked worktree, whose `.git` is a file, a submodule and a bare
+repository work the same.
+
+| Watched | Reports |
+| --- | --- |
+| The git folder of this work tree, without what is inside its folders | `Index` for `index`, `Refs` for `HEAD` |
+| The common one, the same way | `Refs` for `packed-refs` and `config` |
+| `refs` and `reftable`, whole | `Refs` for anything |
+
+- Reads are not reported. By default `notify` also tells that a file was
+  opened, and git opens `HEAD` and the refs to read them: each read would ask
+  for the next one. The client's own reads write nothing in `.git`.
+- A `*.lock` is left out: git writes it first and renames it over the file.
+- Symlinks are not followed. A repository could hold one to `/`.
+- The watch starts before the repository is read, so nothing falls in between.
+
 ## Reading the history (`graph.rs`, `log.rs`)
 
 One

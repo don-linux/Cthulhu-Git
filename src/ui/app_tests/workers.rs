@@ -210,6 +210,7 @@ fn child_leaving_the_terminal_reads_what_it_changed() {
         ..Settings::default()
     };
     let mut harness = opened_with(&config, &shown, Some(repo.root.clone()));
+    stop_watching(&mut harness);
     let ctx = harness.ctx.clone();
     let kind =
         |harness: &Harness<'_, CthulhuApp>| harness.state().sync_job.as_ref().map(|job| job.kind);

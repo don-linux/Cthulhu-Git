@@ -23,6 +23,7 @@ use super::diff_view::{self, Coloring, DiffView};
 use super::hover::Reads;
 use super::task::Task;
 use super::theme::{self, Palette};
+use super::watch::Unread;
 use super::widgets;
 use super::{Action, JobError, OpenedRepo, SyncKind};
 
@@ -187,11 +188,17 @@ impl WorkTree {
 
     /// Lands what finished and starts what waits. Returns an error with no
     /// modal left to show it.
-    pub fn poll(&mut self, ctx: &Context, root: &Path) -> Option<String> {
-        self.poll_for(ctx, root, Duration::ZERO)
+    pub fn poll(&mut self, ctx: &Context, root: &Path, unread: &Unread) -> Option<String> {
+        self.poll_for(ctx, root, unread, Duration::ZERO)
     }
 
-    fn poll_for(&mut self, ctx: &Context, root: &Path, limit: Duration) -> Option<String> {
+    fn poll_for(
+        &mut self,
+        ctx: &Context,
+        root: &Path,
+        unread: &Unread,
+        limit: Duration,
+    ) -> Option<String> {
         let mut said = None;
         if let Some((_, task)) = &self.running
             && let Some(answer) = task.wait(limit)
@@ -204,7 +211,7 @@ impl WorkTree {
             });
             said = self.land(&job, answer);
         }
-        self.start(ctx, root);
+        self.start(ctx, root, unread);
         said
     }
 
@@ -238,7 +245,7 @@ impl WorkTree {
         None
     }
 
-    fn start(&mut self, ctx: &Context, root: &Path) {
+    fn start(&mut self, ctx: &Context, root: &Path, unread: &Unread) {
         if self
             .running
             .as_ref()
@@ -247,6 +254,7 @@ impl WorkTree {
             return;
         }
         let root = root.to_path_buf();
+        let unread = unread.clone();
         // No box was clicked: there is nothing to put back.
         self.session
             .take_if(|session| session.leaving && session.snapshot.is_none());
@@ -254,7 +262,8 @@ impl WorkTree {
             if session.leaving {
                 if let Some(snapshot) = session.snapshot.take() {
                     let touched = std::mem::take(&mut session.touched);
-                    let task = Task::spawn(ctx, move || restore(&root, &snapshot, &touched));
+                    let task =
+                        Task::spawn(ctx, move || restore(&root, &snapshot, &touched, &unread));
                     self.running = Some((Job::Restore, task));
                 }
                 return;
@@ -277,7 +286,7 @@ impl WorkTree {
                 let (Step::One { stage, .. } | Step::All { stage }) = step;
                 let snapshot = session.snapshot.clone();
                 let task = Task::spawn(ctx, move || {
-                    run_step(&root, snapshot, change.as_ref(), stage)
+                    run_step(&root, snapshot, change.as_ref(), stage, &unread)
                 });
                 // A read under way answers for before this step.
                 self.running = Some((Job::Step(step), task));
@@ -300,7 +309,7 @@ impl WorkTree {
 
     /// Puts back what the modal staged before the window closes, for as long
     /// as `limit`.
-    pub fn leave_now(&mut self, root: &Path, limit: Duration) {
+    pub fn leave_now(&mut self, root: &Path, unread: &Unread, limit: Duration) {
         let deadline = Instant::now() + limit;
         self.leave();
         while self.is_restoring() {
@@ -309,7 +318,7 @@ impl WorkTree {
                 return;
             }
             // No window is left to wake or to show an error.
-            let _ = self.poll_for(&Context::default(), root, left);
+            let _ = self.poll_for(&Context::default(), root, unread, left);
         }
     }
 
@@ -397,6 +406,7 @@ fn run_step(
     snapshot: Option<Snapshot>,
     change: Option<&Change>,
     stage: bool,
+    unread: &Unread,
 ) -> Answer {
     let git = match Git::discover() {
         Ok(git) => git,
@@ -416,6 +426,7 @@ fn run_step(
         // Without a way back nothing is staged.
         Err(error) => (None, Err(error)),
     };
+    unread.read_index();
     Answer {
         snapshot,
         command: command.map_err(JobError::from),
@@ -423,16 +434,17 @@ fn run_step(
     }
 }
 
-fn restore(root: &Path, snapshot: &Snapshot, touched: &Touched) -> Answer {
-    match Git::discover() {
-        Ok(git) => Answer {
-            snapshot: None,
-            command: snapshot
-                .restore(&git, root, touched)
-                .map_err(JobError::from),
-            changes: Some(git::work_status(&git, root)),
-        },
-        Err(error) => Answer::without_git(error),
+fn restore(root: &Path, snapshot: &Snapshot, touched: &Touched, unread: &Unread) -> Answer {
+    let git = match Git::discover() {
+        Ok(git) => git,
+        Err(error) => return Answer::without_git(error),
+    };
+    let command = snapshot.restore(&git, root, touched);
+    unread.read_index();
+    Answer {
+        snapshot: None,
+        command: command.map_err(JobError::from),
+        changes: Some(git::work_status(&git, root)),
     }
 }
 

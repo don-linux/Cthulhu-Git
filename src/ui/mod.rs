@@ -36,16 +36,17 @@ mod terminal;
 #[cfg(test)]
 mod test_support;
 mod theme;
+mod watch;
 mod widgets;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
-    self, Branch, CommitDetail, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph,
+    self, Branch, CommitDetail, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph, Moved,
     RepoInfo,
 };
 use cthulhu_git::github::{self as gh, GitHubRemote};
@@ -56,6 +57,7 @@ pub use avatars::AvatarService;
 use folder_picker::FolderPicker;
 pub use github_auth::GitHubAuth;
 use task::{Stopped, Task};
+use watch::{Due, Unread, Watched};
 
 /// Newest commits read for the branch graph; the view says when there are more.
 const HISTORY_LIMIT: usize = 1000;
@@ -109,6 +111,7 @@ pub struct OpenedRepo {
     pub changes: Option<changes::Changes>,
     /// What is not committed yet, and the modal that commits it.
     pub work: commit::WorkTree,
+    pub watched: Watched,
 }
 
 /// A local branch and whether it is drawn in the history graph.
@@ -181,7 +184,7 @@ enum Screen {
     Repo(Box<OpenedRepo>),
 }
 
-type OpenResult = Result<Refreshed, GitError>;
+type OpenResult = Result<(Refreshed, Watched), GitError>;
 
 struct Opening {
     path: PathBuf,
@@ -454,7 +457,8 @@ impl CthulhuApp {
         // open, is what the user looks for next, not the settings it covers.
         self.close_settings();
         let worker_path = path.clone();
-        let task = Task::spawn(ctx, move || load(&worker_path, saved));
+        let worker_ctx = ctx.clone();
+        let task = Task::spawn(ctx, move || load(&worker_ctx, &worker_path, saved));
         self.opening = Some(Opening { path, task });
     }
 
@@ -490,7 +494,7 @@ impl CthulhuApp {
     /// on the repository screen and keeps `last_repository`.
     fn finish_open(&mut self, path: &Path, result: OpenResult) {
         match result {
-            Ok(refreshed) => {
+            Ok((refreshed, watched)) => {
                 // The history of the repository it replaces is not waited for.
                 self.graph_load = None;
                 let root = refreshed.info.root.clone();
@@ -529,6 +533,7 @@ impl CthulhuApp {
                     diffs: changes::DiffCache::default(),
                     changes: None,
                     work: commit::WorkTree::default(),
+                    watched,
                 }));
                 self.clear_error();
             }
@@ -715,6 +720,7 @@ impl eframe::App for CthulhuApp {
         self.poll_opening(ui.ctx(), Duration::ZERO);
         self.poll_graph();
         self.poll_sync(ui.ctx());
+        self.poll_watch(ui.ctx());
         self.poll_work(ui.ctx());
         self.poll_picker(ui.ctx());
         self.poll_github(ui.ctx());
@@ -920,19 +926,20 @@ fn scan_glances(paths: Vec<PathBuf>, sender: Sender<GlanceResult>, ctx: egui::Co
 /// does not reject the open or forget the repository.
 /// A `saved` path is a root that opened before, and must still be one (see
 /// [`git::inspect_root`]). Any other may be a folder inside the repository.
-fn load(path: &Path, saved: bool) -> OpenResult {
+fn load(ctx: &egui::Context, path: &Path, saved: bool) -> OpenResult {
     let git = Git::discover()?;
+    let watched = Watched::start(ctx, &git, path);
     let info = if saved {
         git::inspect_root(&git, path)?
     } else {
         git::inspect(&git, path)?
     };
-    read_repo(&git, info)
+    Ok((read_repo(&git, info)?, watched))
 }
 
 /// Branches and the latest commit of the repository `info` found, without
 /// rebuilding the graph.
-fn read_repo(git: &Git, info: git::RepoInfo) -> OpenResult {
+fn read_repo(git: &Git, info: git::RepoInfo) -> Result<Refreshed, GitError> {
     let branches = git::branches(git, &info.root, &info.head)?;
     let latest = git::latest_commit(git, &info.root, &info.head)?;
     let detached_oid = match &info.head {
@@ -995,7 +1002,7 @@ struct SyncOutcome {
     refreshed: Option<Result<Refreshed, GitError>>,
 }
 
-fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
+fn run_sync(root: &Path, command: &SyncCommand, unread: &Unread) -> SyncOutcome {
     let git = match Git::discover() {
         Ok(git) => git,
         Err(error) => {
@@ -1014,6 +1021,7 @@ fn run_sync(root: &Path, command: &SyncCommand) -> SyncOutcome {
         SyncCommand::Commit(message) => git::commit(&git, root, message),
         SyncCommand::Reload => Ok(None),
     };
+    unread.read_all();
     SyncOutcome {
         command: result.map_err(JobError::from),
         refreshed: Some(git::inspect_root(&git, root).and_then(|info| read_repo(&git, info))),
@@ -1118,7 +1126,8 @@ impl CthulhuApp {
         }
         let view_id = repo.view_id;
         let root = repo.info.root.clone();
-        let task = Task::spawn(ctx, move || run_sync(&root, &command));
+        let unread = repo.watched.unread.clone();
+        let task = Task::spawn(ctx, move || run_sync(&root, &command, &unread));
         // A reload is not something the user asked for: the banner stays.
         if kind.is_some() {
             self.clear_error();
@@ -1210,6 +1219,28 @@ impl CthulhuApp {
         }
     }
 
+    /// Reads again what another program changed in `.git`.
+    fn poll_watch(&mut self, ctx: &egui::Context) {
+        let Screen::Repo(repo) = &mut self.screen else {
+            return;
+        };
+        // What runs now reads the repository when it ends, and with it what it
+        // changed itself. What is still unread then came from elsewhere.
+        let running = self
+            .sync_job
+            .as_ref()
+            .is_some_and(|job| job.view_id == repo.view_id);
+        if running {
+            return;
+        }
+        match repo.watched.unread.due(Instant::now()) {
+            Some(Due::Now(Moved::Refs)) => self.start_sync(ctx, SyncCommand::Reload),
+            Some(Due::Now(Moved::Index)) => repo.work.reread(),
+            Some(Due::In(wait)) => ctx.request_repaint_after(wait),
+            None => {}
+        }
+    }
+
     /// Reads the repository again when the user comes back to the window: they
     /// may have edited a file, committed or pushed in another program meanwhile.
     fn poll_work(&mut self, ctx: &egui::Context) {
@@ -1229,7 +1260,7 @@ impl CthulhuApp {
             // not wait for that.
             repo.work.reread();
         }
-        if let Some(error) = repo.work.poll(ctx, &repo.info.root) {
+        if let Some(error) = repo.work.poll(ctx, &repo.info.root, &repo.watched.unread) {
             self.note_error(&error);
         }
     }
@@ -1247,7 +1278,8 @@ impl CthulhuApp {
         {
             return;
         }
-        repo.work.leave_now(&repo.info.root, EXIT_WAIT);
+        repo.work
+            .leave_now(&repo.info.root, &repo.watched.unread, EXIT_WAIT);
     }
 
     fn poll_graph(&mut self) {

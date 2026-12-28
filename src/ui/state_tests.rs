@@ -5,9 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use cthulhu_git::git::{Branch, GitError, Head, HistoryGraph, Person, RepoInfo, Upstream};
+use cthulhu_git::git::{Branch, GitError, Head, HistoryGraph, Moved, Person, RepoInfo, Upstream};
 use cthulhu_git::github::{HttpError, HttpResponse, Transport};
 use cthulhu_git::settings::Settings;
 use eframe::egui;
@@ -19,6 +19,7 @@ use super::github_auth::tests::{keychain_that_answers, offline};
 use super::home::Glance;
 use super::task::Task;
 use super::test_support::{Offline, commit, listed_branch, opened};
+use super::watch::Watched;
 use super::{
     CthulhuApp, FolderPicker, GraphLoad, JobError, OpenedRepo, Opening, Refreshed, Screen,
     SyncCommand, SyncJob, SyncKind, SyncOutcome, apply_refresh, loaded_settings, selected_tips,
@@ -577,7 +578,7 @@ fn only_the_current_and_the_checked_branches_are_counted() {
 
     let mut app = app_for_save(Settings::default(), None, None);
     let path = Path::new("/repos/lanterns");
-    app.finish_open(path, Ok(read(["a", "b", "c"])));
+    app.finish_open(path, Ok((read(["a", "b", "c"]), Watched::default())));
     check(&mut app, "main", false);
     assert_eq!(count(&mut app, Some(12)), tip("a"), "the current branch");
     assert_eq!(count(&mut app, None), None, "no branch is checked");
@@ -603,12 +604,12 @@ fn a_sync_result_lands_only_on_the_repository_that_ran_it() {
         let mut app = app_for_save(Settings::default(), None, None);
         app.finish_open(
             Path::new("/repos/first"),
-            Ok(refreshed("first", &[("main", true)])),
+            Ok((refreshed("first", &[("main", true)]), Watched::default())),
         );
         let sender = run_job(&mut app, None);
         if another_opens {
             let second = refreshed("second", &[("trunk", true)]);
-            app.finish_open(Path::new("/repos/second"), Ok(second));
+            app.finish_open(Path::new("/repos/second"), Ok((second, Watched::default())));
         }
         let reread = refreshed("first", &[("main", true), ("feature", false)]);
         sender
@@ -705,7 +706,7 @@ fn a_failed_read_says_why_until_one_works() {
     ];
     let mut app = app_for_save(Settings::default(), None, None);
     let opened = refreshed("reread", &branches);
-    app.finish_open(&root(), Ok(opened));
+    app.finish_open(&root(), Ok((opened, Watched::default())));
     app.error = Some(EARLIER.to_owned());
     for (step, kind, command, refreshed, banner) in steps {
         let sender = run_job(&mut app, kind);
@@ -732,7 +733,7 @@ fn the_banner_keeps_what_is_still_true() {
     let ctx = egui::Context::default();
     let mut app = app_for_save(Settings::default(), None, None);
     let opened = refreshed("kept", &[("main", true)]);
-    app.finish_open(Path::new("/repos/kept"), Ok(opened));
+    app.finish_open(Path::new("/repos/kept"), Ok((opened, Watched::default())));
     app.unsaved
         .push((Box::new(|_: &mut Settings| {}), UNSAVED.to_owned()));
     let Screen::Repo(repo) = &mut app.screen else {
@@ -794,7 +795,7 @@ fn a_history_is_opening_only_while_a_branch_is_checked() {
     for checked in [true, false] {
         let mut app = app_for_save(Settings::default(), None, None);
         let opened = refreshed("slow", &[("main", true)]);
-        app.finish_open(Path::new("/repos/slow"), Ok(opened));
+        app.finish_open(Path::new("/repos/slow"), Ok((opened, Watched::default())));
         let _still_reading = load_history(&mut app);
         let Screen::Repo(repo) = &mut app.screen else {
             panic!("no repository on screen");
@@ -814,7 +815,7 @@ fn leaving_the_terminal_while_a_job_runs_reads_again_after_it() {
     for (case, kind) in [("a fetch", Some(SyncKind::Fetch)), ("a reload", None)] {
         let mut app = app_for_save(Settings::default(), None, None);
         let opened = refreshed("busy", &[("main", true)]);
-        app.finish_open(Path::new("/repos/busy"), Ok(opened));
+        app.finish_open(Path::new("/repos/busy"), Ok((opened, Watched::default())));
         let sender = run_job(&mut app, kind);
         app.start_sync(&ctx, SyncCommand::Reload);
         let job = app.sync_job.as_ref().expect("the job still runs");
@@ -831,6 +832,42 @@ fn leaving_the_terminal_while_a_job_runs_reads_again_after_it() {
     }
 }
 
+/// The watch sees what a command of the window writes while it runs, and the
+/// command reads all of it when it ends. Only what is still unread then is
+/// read again.
+#[test]
+fn the_watch_waits_for_the_command_that_runs() {
+    let ctx = egui::Context::default();
+    for (case, unread_after) in [("its own change", false), ("one from elsewhere", true)] {
+        let mut app = app_for_save(Settings::default(), None, None);
+        let opened = refreshed("watched", &[("main", true)]);
+        app.finish_open(
+            Path::new("/repos/watched"),
+            Ok((opened, Watched::default())),
+        );
+        let sender = run_job(&mut app, Some(SyncKind::Fetch));
+        let unread = repo_on_screen(&app).watched.unread.clone();
+        unread.add(Moved::Refs, Instant::now());
+        // The burst is over, and the fetch is not.
+        std::thread::sleep(Duration::from_millis(300));
+        app.poll_watch(&ctx);
+        let job = app.sync_job.as_ref().expect("the fetch still runs");
+        assert!(!job.reread, "{case}: asked for while the fetch runs");
+        if !unread_after {
+            unread.read_all();
+        }
+        sender
+            .send(SyncOutcome {
+                command: Ok(None),
+                refreshed: None,
+            })
+            .expect("send");
+        app.poll_sync(&ctx);
+        app.poll_watch(&ctx);
+        assert_eq!(app.sync_job.is_some(), unread_after, "{case}: read again");
+    }
+}
+
 /// The history of a large repository may still be loading when another one
 /// opens. The new one's is read as soon as it has a commit.
 #[test]
@@ -838,11 +875,11 @@ fn opening_a_repository_does_not_wait_for_the_history_of_the_last() {
     let ctx = egui::Context::default();
     let mut app = app_for_save(Settings::default(), None, None);
     let first = refreshed("first", &[("main", true)]);
-    app.finish_open(Path::new("/repos/first"), Ok(first));
+    app.finish_open(Path::new("/repos/first"), Ok((first, Watched::default())));
     let _still_reading = load_history(&mut app);
     let mut unborn = refreshed("second", &[("trunk", true)]);
     unborn.branches.clear();
-    app.finish_open(Path::new("/repos/second"), Ok(unborn));
+    app.finish_open(Path::new("/repos/second"), Ok((unborn, Watched::default())));
     app.sync_graph(&ctx);
     assert!(app.graph_load.is_none(), "there is no history to read yet");
 
@@ -876,7 +913,7 @@ fn an_opened_repository_shows_its_history_opening_at_once() {
             path: PathBuf::from("/repos/fresh"),
             task: Task::spawn(&ctx, || {
                 std::thread::sleep(Duration::from_millis(50));
-                Ok(fresh)
+                Ok((fresh, Watched::default()))
             }),
         });
         app.poll_opening(&ctx, Duration::from_secs(10));
@@ -941,7 +978,7 @@ fn the_bar_waits_only_for_this_repositorys_command() {
         let mut app = app_for_save(Settings::default(), None, None);
         app.finish_open(
             Path::new("/repos/bar"),
-            Ok(refreshed("bar", &[("main", true)])),
+            Ok((refreshed("bar", &[("main", true)]), Watched::default())),
         );
         let view_id = if own {
             repo_on_screen(&app).view_id

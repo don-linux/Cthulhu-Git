@@ -9,7 +9,7 @@ use crate::ui::SyncCommand;
 
 /// A repository with an identity of its own: the window's git reads the
 /// `~/.gitconfig` of whoever runs the tests.
-fn repo_with(name: &str, files: &[(&str, &str)]) -> GitRepo {
+pub(super) fn repo_with(name: &str, files: &[(&str, &str)]) -> GitRepo {
     let repo = GitRepo::init(name);
     for (key, value) in [
         ("user.name", "cthulhu"),
@@ -27,7 +27,7 @@ fn repo_with(name: &str, files: &[(&str, &str)]) -> GitRepo {
     repo
 }
 
-fn ask_git(repo: &GitRepo, args: &[&str]) -> String {
+pub(super) fn ask_git(repo: &GitRepo, args: &[&str]) -> String {
     let scratch = repo.root.parent().expect("the folder above");
     let mut command = harness::git_command(&git_program(), scratch, &repo.root);
     harness::trimmed_stdout(harness::git_output(command.args(args), args))
@@ -41,7 +41,7 @@ fn index(repo: &GitRepo) -> (String, String) {
     )
 }
 
-fn has_button(harness: &Harness<'_, CthulhuApp>) -> bool {
+pub(super) fn has_button(harness: &Harness<'_, CthulhuApp>) -> bool {
     !buttons_labeled(harness, "Commit").is_empty()
 }
 
@@ -50,14 +50,14 @@ fn come_back(harness: &mut Harness<'_, CthulhuApp>) {
     harness.step();
 }
 
-fn window(config: &AppSettings, repo: &GitRepo) -> Harness<'static, CthulhuApp> {
+pub(super) fn window(config: &AppSettings, repo: &GitRepo) -> Harness<'static, CthulhuApp> {
     let mut harness = config.harness(Some(repo.root.clone()));
     settle_open(&mut harness);
     harness.set_size(eframe::egui::vec2(1280.0, 900.0));
     harness
 }
 
-fn open_modal(harness: &mut Harness<'_, CthulhuApp>) {
+pub(super) fn open_modal(harness: &mut Harness<'_, CthulhuApp>) {
     step_until(harness, "the Commit button", has_button);
     click_labeled(harness, "Commit");
     step_until_text(harness, "Commit to main");
@@ -67,7 +67,7 @@ fn modal_is_open(harness: &Harness<'_, CthulhuApp>) -> bool {
     count_text(harness, "Commit to main") > 0
 }
 
-fn click_box(harness: &mut Harness<'_, CthulhuApp>, name: &str) {
+pub(super) fn click_box(harness: &mut Harness<'_, CthulhuApp>, name: &str) {
     harness.get_by_role_and_label(Role::CheckBox, name).click();
     harness.step();
 }
@@ -84,7 +84,7 @@ fn write_message(harness: &mut Harness<'_, CthulhuApp>, message: &str) {
 }
 
 /// Steps until nothing the modal asked of git is left to run.
-fn settle_work(harness: &mut Harness<'_, CthulhuApp>) {
+pub(super) fn settle_work(harness: &mut Harness<'_, CthulhuApp>) {
     step_until(harness, "git to finish", |harness| {
         let Screen::Repo(repo) = &harness.state().screen else {
             panic!("left the repository screen");
@@ -99,6 +99,7 @@ fn the_button_is_there_only_while_something_changed() {
     let config = AppSettings::new();
     let repo = repo_with("changes", &[("kept.txt", "1\n")]);
     let mut harness = window(&config, &repo);
+    stop_watching(&mut harness);
     settle_work(&mut harness);
     assert!(!has_button(&harness), "a clean repository offers a commit");
     let new = repo.root.join("new.txt");
@@ -320,6 +321,7 @@ fn a_new_commit_links_to_github_once_it_is_pushed() {
 
         assert_text(&harness, "origin/main · 1 ahead");
 
+        stop_watching(&mut harness);
         run_git(&repo.root, &PUSHED);
         return_after_push(&mut harness);
         step_until(&mut harness, case, |harness| {
