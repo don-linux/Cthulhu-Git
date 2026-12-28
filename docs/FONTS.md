@@ -26,6 +26,10 @@ settings.json "terminal_font": null
   -> FontService::sync            egui family "terminal", measured one pass later
 ```
 
+The Appearance and Terminal pages each show the face in use on a button. It
+opens the list of all of them in the middle of the window, each drawn in
+itself, scrolled to the one in use. Choosing a face closes the list.
+
 Hashes and diffs stay on the built-in monospace. Choosing Obel Mono for the
 interface or the terminal does not change them. Choosing it for the terminal
 does not change the interface, and the other way around.
@@ -37,14 +41,15 @@ the Regular cut of each family is bundled.
 
 | File | Symbol | What it controls |
 | ---- | ------ | ---------------- |
-| `src/ui/fonts.rs` | `UI_FACES` | Interface catalog, in page order |
-| `src/ui/fonts.rs` | `TERMINAL_FACES` | Terminal catalog, in page order |
+| `src/ui/fonts.rs` | `UI_FACES` | Interface catalog, in the order of its list |
+| `src/ui/fonts.rs` | `TERMINAL_FACES` | Terminal catalog, in the order of its list |
 | `src/ui/fonts.rs` | `DEFAULT_UI_ID` | Ubuntu Sans |
 | `src/ui/fonts.rs` | `DEFAULT_TERMINAL_ID` | OpenMono Nerd |
-| `src/ui/fonts.rs` | `BUILTIN_TERMINAL_ID` | `builtin`, the monospace shipped with egui |
+| `src/ui/fonts.rs` | `BUILTIN_TERMINAL_ID` | `builtin`, the monospace shipped with egui: Hack |
 | `src/ui/fonts.rs` | `FontService::sync` | Installs both choices with one `set_fonts` |
-| `src/ui/settings.rs` | Appearance page | Interface choice |
-| `src/ui/settings.rs` | Terminal page | Terminal choice, plus the live prompt preview while a repository is open |
+| `src/ui/settings.rs` | `INTERFACE`, on the Appearance page | Interface choice |
+| `src/ui/settings.rs` | `TERMINAL`, on the Terminal page | Terminal choice. The page also has the live prompt preview while a repository is open |
+| `src/ui/settings.rs` | `typeface`, `typeface_modal` | The button with the face in use, and the list it opens |
 | `src/settings.rs` | `ui_font`, `terminal_font` | Saved ids |
 
 ## Interface
@@ -81,9 +86,10 @@ character per cell, so it has none.
 | `obel-mono` | Obel Mono | same file as the interface face | SIL OFL 1.1 |
 | `departure-mono` | Departure Mono | `assets/fonts/departure-mono/DepartureMono-Regular.otf` | SIL OFL 1.1 |
 
-`null` uses `openmono-nerd`. `builtin` keeps the monospace shipped with the
-app. Departure Mono is drawn at 11 pt so its pixels sit on the grid. OpenMono
-Nerd and Meslo LGS NF are the faces that include prompt icons.
+`null` uses `openmono-nerd`. `builtin` keeps the monospace shipped with egui,
+which the list calls by its name, Hack. Departure Mono is drawn at 11 pt so its
+pixels sit on the grid. OpenMono Nerd and Meslo LGS NF are the faces that
+include prompt icons.
 
 OpenMono Nerd is release 1.002 of
 [anomalyco/openmono](https://github.com/anomalyco/openmono), the font of

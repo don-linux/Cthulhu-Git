@@ -32,7 +32,8 @@ use super::task::Task;
 use super::terminal::{begin_test_shell, end_test_shell};
 use super::test_support::{
     PIXELS_PER_POINT, WINDOW_SIZE, assert_text, button_dump, button_label, buttons_labeled,
-    click_labeled, count_text, harness, hover_tooltip, label_rect, painted, temp_dir, visible_text,
+    click_labeled, count_text, harness, hover_tooltip, label_rect, open_typefaces, painted,
+    temp_dir, visible_text,
 };
 use super::{AvatarService, CthulhuApp, Intro, Screen};
 
@@ -300,6 +301,7 @@ fn the_startup_animation_ends_on_the_first_screen() {
 
 #[test]
 fn a_folder_outside_a_repository_shows_its_error_where_it_was_picked() {
+    const TYPEFACES: &str = "Every face here is bundled with the app.";
     let config = AppSettings::new();
     let (_tmp, path) = plain_dir("not-a-repo");
     let mut harness = config.harness(Some(path));
@@ -327,10 +329,13 @@ fn a_folder_outside_a_repository_shows_its_error_where_it_was_picked() {
     assert_repo(&harness, "rlyeh-kept");
     assert_text(&harness, "not inside a Git repository");
 
-    // Picked from Settings, the folder's error is shown, not Settings.
+    // Picked from Settings, the folder's error is shown, not Settings, nor the
+    // list of typefaces once Settings opens again.
     harness.state_mut().settings_open = true;
     harness.state_mut().error = None;
     harness.step();
+    open_typefaces(&mut harness);
+    assert_text(&harness, TYPEFACES);
     harness.state_mut().open(&ctx, path, false);
     settle_open(&mut harness);
     harness.step();
@@ -340,6 +345,9 @@ fn a_folder_outside_a_repository_shows_its_error_where_it_was_picked() {
     );
     assert_repo(&harness, "rlyeh-kept");
     assert_text(&harness, "not inside a Git repository");
+    harness.state_mut().settings_open = true;
+    harness.run_steps(3);
+    assert_eq!(count_text(&harness, TYPEFACES), 0, "the list is still open");
 }
 
 #[test]

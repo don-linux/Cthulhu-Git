@@ -23,8 +23,8 @@ use super::test_support::{
     ActionLog, FixtureCommit, PIXELS_PER_POINT, WINDOW_SIZE, assert_exact, assert_text,
     bar_buttons, button_covering, button_dump, button_label, buttons_labeled, changes_modal,
     click_labeled, commit, describe_action, describe_actions, hover_tooltip, in_menu, label_rect,
-    listed_branch, opened, push_to_github, repo_at, seed_latest_hover, settings_at_rest, show_repo,
-    top_bar_buttons, ui_harness, visible_text,
+    listed_branch, open_typefaces, opened, push_to_github, repo_at, seed_latest_hover,
+    settings_at_rest, show_repo, top_bar_buttons, ui_harness, visible_text,
 };
 use super::{Action, FOLDER_BUSY, ListedBranch, OpenedRepo, SyncKind, theme};
 
@@ -423,6 +423,11 @@ fn every_control_has_an_accessible_name() {
         harness.step();
         harness
     };
+    let typefaces = |page: &str| {
+        let mut harness = settings(page);
+        open_typefaces(&mut harness);
+        harness
+    };
     let modal = changes_modal(vec![
         cthulhu_git::git::CommitFile {
             path: "guide/setup.md".to_owned(),
@@ -447,7 +452,7 @@ fn every_control_has_an_accessible_name() {
         let palette = theme::DEFAULT_THEME.palette;
         let _ = super::commit::show(ui.ctx(), &mut repo, None, &palette);
     });
-    let cases: [(&str, Harness<'_, ()>, Names); 9] = [
+    let cases: [(&str, Harness<'_, ()>, Names); 11] = [
         (
             "the repository at the smallest window",
             full_repository(WINDOW_SIZE),
@@ -469,6 +474,14 @@ fn every_control_has_an_accessible_name() {
             &[
                 ("Appearance", Some(true)),
                 ("Terminal", Some(false)),
+                ("Interface typeface: Ubuntu Sans", None),
+            ],
+        ),
+        (
+            "the interface typefaces",
+            typefaces("Appearance"),
+            &[
+                ("Close", None),
                 ("Ubuntu Sans", Some(true)),
                 ("Inter", Some(false)),
             ],
@@ -476,7 +489,15 @@ fn every_control_has_an_accessible_name() {
         (
             "Settings, Terminal",
             settings("Terminal"),
-            &[("Terminal", Some(true)), ("Built-in", Some(false))],
+            &[
+                ("Terminal", Some(true)),
+                ("Terminal typeface: OpenMono Nerd", None),
+            ],
+        ),
+        (
+            "the terminal typefaces",
+            typefaces("Terminal"),
+            &[("Hack", Some(false)), ("OpenMono Nerd", Some(true))],
         ),
         (
             "Settings, History",

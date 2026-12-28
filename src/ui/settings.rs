@@ -4,8 +4,9 @@
 //! page is a centered column on the right. Both columns scroll.
 //!
 //! Appearance turns the startup animation on or off and chooses the interface
-//! typeface. Terminal chooses the typeface of the terminal only. Both lists
-//! are the faces compiled into the app.
+//! typeface. Terminal chooses the typeface of the terminal only. Each page
+//! shows the face in use on a button; the list, of the faces compiled into the
+//! app, opens over the window.
 //!
 //! With a repository open, the Terminal page draws the shell prompt in the
 //! chosen font. That shell ignores pointer and keyboard, and it is not the
@@ -21,7 +22,8 @@ use cthulhu_git::github::{ApiStatus, RateLimit, TOKEN_TEMPLATE_URL};
 use cthulhu_git::settings::{HistoryColumns, sanitize_font_name};
 use eframe::egui::{
     self, Align, Button, Color32, CursorIcon, FontId, Frame, Id, Key, Label, Layout, Margin,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
+    accesskit::HasPopup,
 };
 
 use super::fonts::{self, Face};
@@ -34,8 +36,9 @@ use super::{Action, SyncKind};
 
 const NAV_WIDTH: f32 = 260.0;
 const PAGE_WIDTH: f32 = 780.0;
-const UI_SAMPLE: &str = "The quick brown fox jumps over the lazy dog.";
-const TERMINAL_SAMPLE: &str = "main  21de8d4a3b7c  Rise from the sea";
+/// The list of typefaces, where the window has the room.
+const PICKER_SIZE: Vec2 = Vec2::new(560.0, 480.0);
+const SPECIMEN_MARGIN: Margin = Margin::symmetric(12, 10);
 /// Space above and below the prompt, inside the preview border.
 const PREVIEW_PAD: f32 = 8.0;
 const PAGE_TOP: f32 = 40.0;
@@ -71,6 +74,14 @@ const PAGES: [(Page, &str, Icon); 5] = [
     (Page::GitHubAuth, "GitHub Auth", Icon::GitHub),
     (Page::About, "About", Icon::Info),
 ];
+
+/// What the font pages keep while Settings is open. Closing it drops them.
+#[derive(Default)]
+pub struct FontPages {
+    /// The shell the Terminal page draws in the chosen font.
+    pub preview: Option<Terminal>,
+    picker: Picker,
+}
 
 /// What the pages read, other than the chosen fonts and the token.
 pub struct SettingsView {
@@ -138,7 +149,7 @@ pub fn show(
     ui: &mut Ui,
     ui_font: Option<&str>,
     terminal_font: Option<&str>,
-    preview: &mut Option<Terminal>,
+    font_pages: &mut FontPages,
     cwd: Option<&Path>,
     view_state: &SettingsView,
     github: &mut GitHubAuth,
@@ -212,11 +223,18 @@ pub fn show(
                                 &palette,
                                 ui_font,
                                 view_state.startup_animation,
+                                &mut font_pages.picker,
                                 &mut actions,
                             );
                         }
                         Page::Terminal => {
-                            terminal_page(ui, &palette, terminal_font, &mut actions);
+                            terminal_page(
+                                ui,
+                                &palette,
+                                terminal_font,
+                                &mut font_pages.picker,
+                                &mut actions,
+                            );
                             if let Some(cwd) = cwd {
                                 section(ui, |ui| {
                                     centered_text(
@@ -225,7 +243,7 @@ pub fn show(
                                             .size(SUBTITLE_SIZE)
                                             .color(palette.text_muted),
                                     );
-                                    shell_preview(ui, &palette, preview, cwd);
+                                    shell_preview(ui, &palette, &mut font_pages.preview, cwd);
                                 });
                             }
                         }
@@ -259,6 +277,7 @@ fn appearance_page(
     palette: &Palette,
     saved: Option<&str>,
     animation_on: bool,
+    picker: &mut Picker,
     actions: &mut Vec<Action>,
 ) {
     page_header(
@@ -267,7 +286,6 @@ fn appearance_page(
         "Appearance",
         "The startup animation and the typeface of the interface.",
     );
-    // Above the faces: under them it would be out of sight in a low window.
     section(ui, |ui| {
         if let Some(on) = switch(ui, palette, "Show the startup animation", animation_on) {
             actions.push(Action::SetStartupAnimation(on));
@@ -280,8 +298,7 @@ fn appearance_page(
         );
     });
     section(ui, |ui| {
-        section_title(ui, palette, "Interface typeface");
-        help(ui, palette, "Every face here is bundled with the app.");
+        section_title(ui, palette, INTERFACE.title);
         if let Some(text) = stale_font(saved, fonts::UI_FACES) {
             help(
                 ui,
@@ -289,18 +306,18 @@ fn appearance_page(
                 &format!("\"{text}\" is not bundled. The interface is using Ubuntu Sans."),
             );
         }
-        for face in fonts::UI_FACES {
-            let selected = fonts::resolve_ui(saved) == face.id;
-            if choice_row(ui, palette, face, UI_SAMPLE, selected).clicked() {
-                let next = (face.id != fonts::DEFAULT_UI_ID).then_some(face.id);
-                store_font(saved, next, actions, Action::SetUiFont);
-            }
-        }
+        actions.extend(typeface(ui, palette, &INTERFACE, saved, picker));
         help(ui, palette, "Commit hashes keep the built-in monospace.");
     });
 }
 
-fn terminal_page(ui: &mut Ui, palette: &Palette, saved: Option<&str>, actions: &mut Vec<Action>) {
+fn terminal_page(
+    ui: &mut Ui,
+    palette: &Palette,
+    saved: Option<&str>,
+    picker: &mut Picker,
+    actions: &mut Vec<Action>,
+) {
     page_header(
         ui,
         palette,
@@ -315,22 +332,7 @@ fn terminal_page(ui: &mut Ui, palette: &Palette, saved: Option<&str>, actions: &
                 &format!("\"{text}\" is not bundled. The terminal is using OpenMono Nerd."),
             );
         }
-        let builtin = saved.is_some_and(fonts::is_builtin_terminal);
-        if choice_builtin(ui, palette, builtin).clicked() {
-            store_font(
-                saved,
-                Some(fonts::BUILTIN_TERMINAL_ID),
-                actions,
-                Action::SetTerminalFont,
-            );
-        }
-        for face in fonts::TERMINAL_FACES {
-            let selected = !builtin && fonts::resolve_terminal(saved) == Some(face.id);
-            if choice_row(ui, palette, face, TERMINAL_SAMPLE, selected).clicked() {
-                let next = (face.id != fonts::DEFAULT_TERMINAL_ID).then_some(face.id);
-                store_font(saved, next, actions, Action::SetTerminalFont);
-            }
-        }
+        actions.extend(typeface(ui, palette, &TERMINAL, saved, picker));
         help(
             ui,
             palette,
@@ -352,115 +354,191 @@ fn stale_terminal(saved: Option<&str>) -> Option<String> {
     stale_font(saved, fonts::TERMINAL_FACES).filter(|name| !fonts::is_builtin_terminal(name))
 }
 
-fn store_font(
-    saved: Option<&str>,
-    next: Option<&str>,
-    actions: &mut Vec<Action>,
-    make: impl Fn(Option<String>) -> Action,
-) {
-    let current = saved.and_then(sanitize_font_name);
-    if current.as_deref() != next {
-        actions.push(make(next.map(str::to_owned)));
+/// A typeface the user chooses: its button on the page and the list it opens.
+struct Typeface {
+    title: &'static str,
+    sample: &'static str,
+    /// Listed before `faces`.
+    builtin: Option<Choice>,
+    faces: &'static [Face],
+    default_id: &'static str,
+    /// The id in use for a saved one.
+    resolve: fn(Option<&str>) -> &'static str,
+    store: fn(Option<String>) -> Action,
+}
+
+const INTERFACE: Typeface = Typeface {
+    title: "Interface typeface",
+    sample: "The quick brown fox jumps over the lazy dog.",
+    builtin: None,
+    faces: fonts::UI_FACES,
+    default_id: fonts::DEFAULT_UI_ID,
+    resolve: fonts::resolve_ui,
+    store: Action::SetUiFont,
+};
+
+const TERMINAL: Typeface = Typeface {
+    title: "Terminal typeface",
+    sample: "main  21de8d4a3b7c  Rise from the sea",
+    builtin: Some(Choice {
+        id: fonts::BUILTIN_TERMINAL_ID,
+        name: "Hack",
+        note: "Monospace",
+    }),
+    faces: fonts::TERMINAL_FACES,
+    default_id: fonts::DEFAULT_TERMINAL_ID,
+    resolve: |saved| fonts::resolve_terminal(saved).unwrap_or(fonts::BUILTIN_TERMINAL_ID),
+    store: Action::SetTerminalFont,
+};
+
+impl Typeface {
+    fn choices(&self) -> impl Iterator<Item = Choice> {
+        let faces = self.faces.iter().map(|face| Choice {
+            id: face.id,
+            name: face.name,
+            note: face.note,
+        });
+        self.builtin.into_iter().chain(faces)
     }
 }
 
-struct Specimen<'a> {
-    id: &'a str,
-    title: &'a str,
-    note: &'a str,
-    sample: &'a str,
-    title_font: egui::FontId,
-    sample_font: egui::FontId,
+#[derive(Clone, Copy)]
+struct Choice {
+    id: &'static str,
+    name: &'static str,
+    note: &'static str,
 }
 
-fn choice_row(
+/// The list of typefaces over the page.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Picker {
+    #[default]
+    Closed,
+    /// Open, with the face in use still to be scrolled into view.
+    Opening,
+    Open,
+}
+
+/// The face in use, as a button that opens the list of all of them.
+fn typeface(
     ui: &mut Ui,
     palette: &Palette,
-    face: &Face,
-    sample: &str,
-    selected: bool,
-) -> egui::Response {
-    specimen_row(
-        ui,
-        palette,
-        Specimen {
-            id: face.id,
-            title: face.name,
-            note: face.note,
-            sample,
-            title_font: fonts::preview_font(ui, face.id, BODY_SIZE),
-            sample_font: fonts::preview_font(ui, face.id, HELP_SIZE),
-        },
-        selected,
-    )
-}
-
-fn choice_builtin(ui: &mut Ui, palette: &Palette, selected: bool) -> egui::Response {
-    let mut title = egui::TextStyle::Monospace.resolve(ui.style());
-    title.size = BODY_SIZE;
-    let mut sample = title.clone();
-    sample.size = HELP_SIZE;
-    specimen_row(
-        ui,
-        palette,
-        Specimen {
-            id: "builtin",
-            title: "Built-in",
-            note: "Shipped with the app",
-            sample: TERMINAL_SAMPLE,
-            title_font: title,
-            sample_font: sample,
-        },
-        selected,
-    )
-}
-
-fn specimen_row(
-    ui: &mut Ui,
-    palette: &Palette,
-    row: Specimen<'_>,
-    selected: bool,
-) -> egui::Response {
-    let Specimen {
-        id,
-        title,
-        note,
-        sample,
-        title_font,
-        sample_font,
-    } = row;
-    widgets::selectable_row(
-        ui,
-        palette,
-        id,
-        title,
-        selected,
-        Margin::symmetric(12, 10),
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    Label::new(RichText::new(title).font(title_font).color(palette.text))
-                        .selectable(false),
-                );
-                ui.add(
-                    Label::new(
-                        RichText::new(note)
-                            .size(HELP_SIZE)
-                            .color(palette.text_muted),
-                    )
-                    .selectable(false),
-                );
-            });
-            ui.add(
-                Label::new(
-                    RichText::new(sample)
-                        .font(sample_font)
-                        .color(palette.text_muted),
-                )
-                .selectable(false),
+    kind: &Typeface,
+    saved: Option<&str>,
+    picker: &mut Picker,
+) -> Option<Action> {
+    let current = (kind.resolve)(saved);
+    if let Some(choice) = kind.choices().find(|choice| choice.id == current) {
+        let name = format!("{}: {}", kind.title, choice.name);
+        let button = widgets::selectable_row(
+            ui,
+            palette,
+            kind.title,
+            &name,
+            false,
+            SPECIMEN_MARGIN,
+            |ui| specimen(ui, palette, choice, kind.sample, Some("Change…")),
+        );
+        // It opens a list: it is not a row that can be the chosen one.
+        ui.ctx().accesskit_node_builder(button.id, |node| {
+            node.clear_toggled();
+            node.set_has_popup(HasPopup::Dialog);
+        });
+        if !button.has_focus() {
+            ui.painter().rect_stroke(
+                button.rect,
+                widgets::CORNER_RADIUS,
+                Stroke::new(1.0, palette.border),
+                StrokeKind::Inside,
             );
-        },
-    )
+        }
+        if button.clicked() {
+            *picker = Picker::Opening;
+        }
+    }
+    if *picker == Picker::Closed {
+        return None;
+    }
+    let picked = typeface_modal(ui.ctx(), palette, kind, current, picker)?;
+    let next = (picked != kind.default_id).then_some(picked);
+    let stored = saved.and_then(sanitize_font_name);
+    (stored.as_deref() != next).then(|| (kind.store)(next.map(str::to_owned)))
+}
+
+/// Every face of `kind`, each drawn in itself. Returns the id of the one
+/// clicked, which closes the list.
+fn typeface_modal(
+    ctx: &egui::Context,
+    palette: &Palette,
+    kind: &Typeface,
+    current: &str,
+    picker: &mut Picker,
+) -> Option<&'static str> {
+    let mut picked = None;
+    let mut closed = false;
+    let response = widgets::modal(ctx, kind.title, palette, PICKER_SIZE, |ui| {
+        ui.horizontal(|ui| {
+            section_title(ui, palette, kind.title);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                closed = icons::icon_button(ui, Icon::X, palette.text, "Close").clicked();
+            });
+        });
+        help(ui, palette, "Every face here is bundled with the app.");
+        ScrollArea::vertical()
+            .id_salt("typefaces")
+            .auto_shrink(false)
+            .animated(false)
+            .show(ui, |ui| {
+                for choice in kind.choices() {
+                    let selected = choice.id == current;
+                    let row = widgets::selectable_row(
+                        ui,
+                        palette,
+                        choice.id,
+                        choice.name,
+                        selected,
+                        SPECIMEN_MARGIN,
+                        |ui| specimen(ui, palette, choice, kind.sample, None),
+                    );
+                    // egui measures a new modal on a pass of its own, unseen.
+                    if selected && *picker == Picker::Opening && !ui.is_sizing_pass() {
+                        row.scroll_to_me(Some(Align::Center));
+                        *picker = Picker::Open;
+                    }
+                    if row.clicked() {
+                        picked = Some(choice.id);
+                    }
+                }
+                widgets::reveal_focus(ui);
+            });
+    });
+    if response.should_close() || closed || picked.is_some() {
+        *picker = Picker::Closed;
+    }
+    picked
+}
+
+/// A face's name and a sample, both drawn in it. `hint` sits at the right end.
+fn specimen(ui: &mut Ui, palette: &Palette, choice: Choice, sample: &str, hint: Option<&str>) {
+    let line = |ui: &mut Ui, text: RichText| {
+        ui.add(Label::new(text).selectable(false));
+    };
+    let title_font = fonts::preview_font(ui, choice.id, BODY_SIZE);
+    let sample_font = fonts::preview_font(ui, choice.id, HELP_SIZE);
+    ui.horizontal(|ui| {
+        let title = RichText::new(choice.name).font(title_font);
+        line(ui, title.color(palette.text));
+        let note = RichText::new(choice.note).size(HELP_SIZE);
+        line(ui, note.color(palette.text_muted));
+        if let Some(hint) = hint {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let hint = RichText::new(hint).size(HELP_SIZE);
+                line(ui, hint.color(palette.accent));
+            });
+        }
+    });
+    let sample = RichText::new(sample).font(sample_font);
+    line(ui, sample.color(palette.text_muted));
 }
 
 fn about_page(ui: &mut Ui, palette: &Palette, about: &AboutInfo) {

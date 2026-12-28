@@ -25,7 +25,7 @@ pub const DEFAULT_UI_ID: &str = "ubuntu-sans";
 /// Saved `terminal_font` of `None` or an unknown id uses this face.
 pub const DEFAULT_TERMINAL_ID: &str = "openmono-nerd";
 
-/// Saved `terminal_font` that keeps egui's built-in monospace.
+/// Saved `terminal_font` that keeps egui's built-in monospace, Hack.
 pub const BUILTIN_TERMINAL_ID: &str = "builtin";
 
 /// Departure Mono is a pixel face. 11pt lands on its grid.
@@ -50,7 +50,7 @@ pub struct Face {
     terminal_size: Option<f32>,
 }
 
-/// Interface faces, in the order the Appearance page lists them.
+/// Interface faces, in the order of their list.
 pub const UI_FACES: &[Face] = &[
     Face {
         id: DEFAULT_UI_ID,
@@ -110,7 +110,7 @@ pub const UI_FACES: &[Face] = &[
     },
 ];
 
-/// Terminal faces, in the order the Terminal page lists them.
+/// Terminal faces, in the order of their list.
 pub const TERMINAL_FACES: &[Face] = &[
     Face {
         id: DEFAULT_TERMINAL_ID,
@@ -177,9 +177,12 @@ pub fn resolve_terminal(saved: Option<&str>) -> Option<&'static str> {
     Some(face_by_id(TERMINAL_FACES, name).map_or(DEFAULT_TERMINAL_ID, |face| face.id))
 }
 
-/// The specimen font for a bundled face. Proportional until egui has loaded
-/// the named family.
+/// The specimen font for a bundled face, or for [`BUILTIN_TERMINAL_ID`].
+/// Proportional until egui has loaded the named family.
 pub fn preview_font(ui: &egui::Ui, id: &str, size: f32) -> FontId {
+    if id == BUILTIN_TERMINAL_ID {
+        return FontId::monospace(size);
+    }
     let family = FontFamily::Name(id.into());
     if ui.fonts(|fonts| fonts.definitions().families.contains_key(&family)) {
         FontId::new(size, family)

@@ -30,7 +30,8 @@ use super::hover::{self, Segment};
 use super::settings::{self, AboutInfo, SettingsView};
 use super::terminal::Terminal;
 use super::test_support::{
-    Offline, assert_exact, buttons_labeled, describe_actions, opened_graph, show_repo,
+    Offline, assert_exact, button_label, buttons_labeled, describe_actions, open_typefaces,
+    opened_graph, press, show_repo,
 };
 use super::theme;
 use super::{Action, OpenedRepo};
@@ -492,13 +493,18 @@ const PREVIEW_EXITED: &str = "exit 0";
 /// The interface and terminal faces the settings page is drawn with.
 type FontChoice = Rc<RefCell<(Option<String>, Option<String>)>>;
 
-/// Appearance offers interface faces only.
-fn assert_no_terminal_face(harness: &Harness<'_, ()>) {
-    assert!(
-        harness.query_by_label("OpenMono Nerd").is_none(),
-        "terminal face listed on Appearance\n{}",
-        label_dump(harness)
-    );
+/// The faces in the open list, in its order; none while it is closed.
+fn listed_faces(harness: &Harness<'_, ()>) -> Vec<String> {
+    let faces = || {
+        super::fonts::UI_FACES
+            .iter()
+            .chain(super::fonts::TERMINAL_FACES)
+    };
+    harness
+        .query_all_by_role(Role::Button)
+        .map(|node| button_label(&node))
+        .filter(|name| name == "Hack" || faces().any(|face| face.name == name))
+        .collect()
 }
 
 /// `cwd` is the open repository, which gives the Terminal page its preview. The
@@ -519,7 +525,8 @@ fn open_settings_with(
     let actions = Rc::new(RefCell::new(Vec::new()));
     let actions_ui = Rc::clone(&actions);
     let mut fonts = fonts.map(|chosen| (chosen, super::fonts::FontService::default()));
-    let mut preview = cwd.as_ref().map(|_| Terminal::Exited {
+    let mut font_pages = settings::FontPages::default();
+    font_pages.preview = cwd.as_ref().map(|_| Terminal::Exited {
         message: PREVIEW_EXITED.to_owned(),
     });
     let view = SettingsView {
@@ -551,7 +558,7 @@ fn open_settings_with(
                 ui,
                 ui_font.as_deref(),
                 terminal_font.as_deref(),
-                &mut preview,
+                &mut font_pages,
                 cwd.as_deref(),
                 &view,
                 &mut github_ui.borrow_mut(),
@@ -1056,21 +1063,22 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
         None,
         ApiStatus::default(),
     );
-    for name in [
-        "Ubuntu Sans",
-        "Cascadia Code NF",
-        "Ubuntu",
-        "Ubuntu Mono",
-        "IBM Plex Sans",
-        "Obel Mono",
-        "Aspekta",
-        "Inter",
-    ] {
-        harness.get_by_label(name);
-    }
-    assert_no_terminal_face(&harness);
+    open_typefaces(&mut harness);
+    assert_eq!(
+        listed_faces(&harness),
+        [
+            "Ubuntu Sans",
+            "Cascadia Code NF",
+            "Ubuntu",
+            "Ubuntu Mono",
+            "IBM Plex Sans",
+            "Obel Mono",
+            "Aspekta",
+            "Inter",
+        ]
+    );
 
-    click_label(&mut harness, "Inter");
+    click_face(&mut harness, "Inter");
     assert_exact(&actions.borrow(), &["SetUiFont(Some(\"inter\"))"]);
 
     click_label(&mut harness, "Terminal");
@@ -1078,22 +1086,19 @@ fn appearance_and_terminal_offer_different_bundled_faces() {
         !painted_fonts(&harness, PREVIEW_EXITED).is_empty(),
         "no shell preview with a repository open"
     );
-    for name in [
-        "Built-in",
-        "OpenMono Nerd",
-        "Meslo LGS NF",
-        "Obel Mono",
-        "Departure Mono",
-    ] {
-        harness.get_by_label(name);
-    }
-    assert!(
-        harness.query_by_label("Ubuntu Sans").is_none(),
-        "interface face listed on Terminal\n{}",
-        label_dump(&harness)
+    open_typefaces(&mut harness);
+    assert_eq!(
+        listed_faces(&harness),
+        [
+            "Hack",
+            "OpenMono Nerd",
+            "Meslo LGS NF",
+            "Obel Mono",
+            "Departure Mono",
+        ]
     );
 
-    click_label(&mut harness, "Departure Mono");
+    click_face(&mut harness, "Departure Mono");
     assert_exact(
         &actions.borrow(),
         &["SetTerminalFont(Some(\"departure-mono\"))"],
@@ -1118,15 +1123,104 @@ fn open_font_settings(
     (harness, actions, chosen)
 }
 
+/// Scrolls to a face of the open list and clicks it.
+fn click_face(harness: &mut Harness<'_, ()>, name: &str) {
+    settings_button(harness, name).scroll_to_me();
+    harness.run_steps(2);
+    settings_button(harness, name).click();
+    harness.step();
+}
+
+/// The list of typefaces opens from the page's button, in the middle of the
+/// window and with the face in use in view. Choosing one, Close, Escape and a
+/// click outside each close it, and only choosing another face stores it.
+#[test]
+fn the_typeface_list_opens_over_the_window_and_closes() {
+    const LOW: egui::Vec2 = egui::Vec2::new(1100.0, 420.0);
+    type Leave = fn(&mut Harness<'_, ()>);
+    // (case, how the list is left, what that stores)
+    let cases: [(&str, Leave, &[&str]); 5] = [
+        (
+            "another face",
+            |harness| click_face(harness, "Aspekta"),
+            &["SetUiFont(Some(\"aspekta\"))"],
+        ),
+        (
+            "the face in use",
+            |harness| click_face(harness, "Inter"),
+            &[],
+        ),
+        ("Close", |harness| click_label(harness, "Close"), &[]),
+        (
+            "Escape",
+            |harness| {
+                harness.key_press(egui::Key::Escape);
+                harness.step();
+            },
+            &[],
+        ),
+        (
+            "a click outside",
+            |harness| {
+                let outside = egui::pos2(20.0, LOW.y - 20.0);
+                harness.hover_at(outside);
+                harness.step();
+                for pressed in [true, false] {
+                    press(harness, outside, egui::PointerButton::Primary, pressed);
+                }
+                harness.step();
+            },
+            &[],
+        ),
+    ];
+    for (case, leave, stored) in cases {
+        let (mut harness, actions, _chosen) = open_font_settings(Some("inter".to_owned()), None);
+        harness.set_size(LOW);
+        harness.step();
+        assert!(
+            listed_faces(&harness).is_empty(),
+            "{case:?}: open before the click"
+        );
+        // Twice: the list scrolls to the face in use each time it opens.
+        for opening in ["first", "second"] {
+            let case = (case, opening);
+            open_typefaces(&mut harness);
+            assert!(
+                is_marked(&harness, "Inter"),
+                "{case:?}: Inter is not marked"
+            );
+            let above = harness.get_by_label("Every face here is bundled with the app.");
+            let window = harness.ctx.content_rect();
+            let row = settings_button(&harness, "Inter").rect();
+            assert!(
+                (row.center().x - window.center().x).abs() < 20.0,
+                "{case:?}: {row:?} is not in the middle of {window:?}"
+            );
+            assert!(
+                above.rect().bottom() <= row.top() && row.bottom() <= window.bottom(),
+                "{case:?}: the face in use is out of view at {row:?} in {window:?}"
+            );
+            leave(&mut harness);
+            assert_exact(&actions.borrow(), stored);
+            harness.run_steps(2);
+            assert!(listed_faces(&harness).is_empty(), "{case:?}: still open");
+        }
+    }
+}
+
 /// kittest panics on a glyph no loaded face has. Each interface face draws
-/// every settings page.
+/// every settings page and both lists of typefaces.
 #[test]
 fn every_interface_face_draws_every_settings_page() {
     for face in super::fonts::UI_FACES {
         let (mut harness, _, _) = open_font_settings(Some(face.id.to_owned()), None);
-        for page in ["Terminal", "History", "GitHub Auth", "About"] {
-            click_label(&mut harness, page);
-            harness.step();
+        for page in ["Appearance", "Terminal", "History", "GitHub Auth", "About"] {
+            settings_button(&harness, page).click();
+            harness.run_steps(2);
+            if ["Appearance", "Terminal"].contains(&page) {
+                open_typefaces(&mut harness);
+                click_label(&mut harness, "Close");
+            }
         }
     }
 }
@@ -1135,11 +1229,12 @@ fn every_interface_face_draws_every_settings_page() {
 fn obel_on_one_surface_does_not_change_the_other() {
     let (mut harness, actions, chosen) =
         open_font_settings(Some("ubuntu-sans".to_owned()), Some("builtin".to_owned()));
-    click_label(&mut harness, "Obel Mono");
+    open_typefaces(&mut harness);
+    click_face(&mut harness, "Obel Mono");
     assert_exact(&actions.borrow(), &["SetUiFont(Some(\"obel-mono\"))"]);
     chosen.borrow_mut().0 = Some("obel-mono".to_owned());
     harness.step();
-    assert_no_terminal_face(&harness);
+    settings_button(&harness, "Interface typeface: Obel Mono");
 
     click_label(&mut harness, "Terminal");
     assert!(
@@ -1150,12 +1245,15 @@ fn obel_on_one_surface_does_not_change_the_other() {
         "opening Terminal changed the interface face: {:?}",
         describe_actions(&actions.borrow())
     );
-    click_label(&mut harness, "Obel Mono");
+    settings_button(&harness, "Terminal typeface: Hack");
+    open_typefaces(&mut harness);
+    click_face(&mut harness, "Obel Mono");
     assert_exact(&actions.borrow(), &["SetTerminalFont(Some(\"obel-mono\"))"]);
     assert_eq!(chosen.borrow().0.as_deref(), Some("obel-mono"));
 }
 
-/// The one button named `name`: a page in the side bar or a face's row.
+/// The one button named `name`: a page in the side bar, or a face in the open
+/// list.
 fn settings_button<'a>(harness: &'a Harness<'_, ()>, name: &str) -> egui_kittest::Node<'a> {
     let mut found = buttons_labeled(harness, name);
     assert_eq!(
@@ -1210,7 +1308,7 @@ fn each_settings_page_marks_its_button_and_draws_its_text() {
             "Appearance",
             &[
                 "The startup animation and the typeface of the interface.",
-                "Every face here is bundled with the app.",
+                "Commit hashes keep the built-in monospace.",
             ],
         ),
     ];
@@ -1233,8 +1331,8 @@ fn each_settings_page_marks_its_button_and_draws_its_text() {
     }
 }
 
-/// The Terminal page marks the saved face and no other, and warns only about
-/// a face that is not bundled. Choosing the default face stores no id, the
+/// The Terminal page names the saved face, its list marks that one and no
+/// other, and it warns only about a face that is not bundled. Choosing the default face stores no id, the
 /// same as never having chosen.
 #[test]
 fn the_terminal_page_marks_the_saved_face_and_stores_no_id_for_the_default() {
@@ -1243,8 +1341,8 @@ fn the_terminal_page_marks_the_saved_face_and_stores_no_id_for_the_default() {
     // default face stores)
     let cases = [
         ("nothing saved", None, "OpenMono Nerd", "[]"),
-        ("built-in", Some("builtin"), "Built-in", CLEARED),
-        ("built-in in capitals", Some("BUILTIN"), "Built-in", CLEARED),
+        ("built-in", Some("builtin"), "Hack", CLEARED),
+        ("built-in in capitals", Some("BUILTIN"), "Hack", CLEARED),
         (
             "another bundled face",
             Some("obel-mono"),
@@ -1252,13 +1350,15 @@ fn the_terminal_page_marks_the_saved_face_and_stores_no_id_for_the_default() {
             CLEARED,
         ),
     ];
-    let rows: Vec<&str> = std::iter::once("Built-in")
+    let rows: Vec<&str> = std::iter::once("Hack")
         .chain(super::fonts::TERMINAL_FACES.iter().map(|face| face.name))
         .collect();
     for (case, saved, expected, stored) in cases {
         let (mut harness, actions, _chosen) = open_font_settings(None, saved.map(str::to_owned));
         click_label(&mut harness, "Terminal");
         harness.step();
+        settings_button(&harness, &format!("Terminal typeface: {expected}"));
+        open_typefaces(&mut harness);
         let marked: Vec<&str> = rows
             .iter()
             .copied()
@@ -1270,7 +1370,7 @@ fn the_terminal_page_marks_the_saved_face_and_stores_no_id_for_the_default() {
             "{case:?}: a bundled face is reported\n{}",
             label_dump(&harness)
         );
-        click_label(&mut harness, "OpenMono Nerd");
+        click_face(&mut harness, "OpenMono Nerd");
         assert_eq!(describe_actions(&actions.borrow()), stored, "{case:?}");
     }
 }
@@ -1287,7 +1387,7 @@ fn unknown_font_name_is_reported_and_does_not_pick_a_bundled_id() {
         describe_actions(&actions.borrow())
     );
     harness.get_by_label("\"JetBrains Mono\" is not bundled. The interface is using Ubuntu Sans.");
-    assert_no_terminal_face(&harness);
+    settings_button(&harness, "Interface typeface: Ubuntu Sans");
 
     click_label(&mut harness, "Terminal");
     assert!(
@@ -1296,6 +1396,7 @@ fn unknown_font_name_is_reported_and_does_not_pick_a_bundled_id() {
         describe_actions(&actions.borrow())
     );
     harness.get_by_label("\"Fira Code\" is not bundled. The terminal is using OpenMono Nerd.");
+    settings_button(&harness, "Terminal typeface: OpenMono Nerd");
     assert_eq!(chosen.borrow().0.as_deref(), Some("JetBrains Mono"));
     assert_eq!(chosen.borrow().1.as_deref(), Some("Fira Code"));
 }

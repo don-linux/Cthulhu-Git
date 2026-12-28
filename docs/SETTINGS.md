@@ -43,7 +43,7 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/settings.rs` | `set_ui_font` | Stores the sanitized interface face id (trimmed, hidden characters stripped, at most 128 bytes); a blank name or one with an interior newline clears it |
 | `src/settings.rs` | `set_terminal_font` | The same for the terminal face id |
 | `src/ui/settings.rs` | `show` | Settings sidebar and the Appearance, Terminal, History, GitHub Auth and About pages |
-| `src/ui/mod.rs` | `CthulhuApp::font_preview` | A 32-row preview shell on the Terminal page, started in the open repository; the page draws its prompt block, up to 8 lines. Ignores pointer and keyboard. Dropped when settings closes. Not saved |
+| `src/ui/mod.rs` | `CthulhuApp::font_pages` | Whether the list of typefaces is open, and a 32-row preview shell on the Terminal page, started in the open repository; the page draws its prompt block, up to 8 lines. That shell ignores pointer and keyboard. Both are dropped when settings closes. Not saved |
 | `src/ui/fonts.rs` | `FontService` | Registers the bundled interface and terminal faces |
 | `src/ui/mod.rs` | `Action::SetUiFont` | Stores the interface face id and saves |
 | `src/ui/mod.rs` | `Action::SetTerminalFont` | Stores the terminal face id and saves |

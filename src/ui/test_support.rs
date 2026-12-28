@@ -27,7 +27,6 @@ use super::diff_view::DiffView;
 use super::hover::{HoverCache, PushedCache, State};
 use super::repo_view;
 use super::settings::{self, AboutInfo, SettingsView};
-use super::terminal::Terminal;
 use super::theme;
 use super::{Action, ListedBranch, OpenedRepo, SyncKind};
 
@@ -303,7 +302,7 @@ pub(super) fn drive_settings(
     let actions_ui = Rc::clone(&actions);
     let busy_ui = Rc::clone(busy);
     let syncing_ui = Rc::clone(syncing);
-    let mut preview: Option<Terminal> = None;
+    let mut font_pages = settings::FontPages::default();
     let mut github = super::github_auth::tests::offline();
     let harness = Harness::builder()
         .with_size(WINDOW_SIZE)
@@ -320,7 +319,8 @@ pub(super) fn drive_settings(
                 error: None,
                 about: about_info(),
             };
-            let produced = settings::show(ui, None, None, &mut preview, None, &view, &mut github);
+            let produced =
+                settings::show(ui, None, None, &mut font_pages, None, &view, &mut github);
             *actions_ui.borrow_mut() = produced;
         });
     (harness, actions)
@@ -573,6 +573,18 @@ pub(super) fn click_labeled<State>(harness: &Harness<'_, State>, label: &str) {
         button_dump(harness)
     );
     buttons[0].click();
+}
+
+/// Opens the list of typefaces of the Settings page on screen, from the button
+/// that names the one in use.
+pub(super) fn open_typefaces<State>(harness: &mut Harness<'_, State>) {
+    let button = harness
+        .query_all_by_role(Role::Button)
+        .find(|node| button_label(node).contains(" typeface: "))
+        .unwrap_or_else(|| panic!("no typeface button\n{}", button_dump(harness)));
+    button.click();
+    // The click, the pass that measures the list, and the one that shows it.
+    harness.run_steps(3);
 }
 
 /// Where text that contains `needle` was painted, labeled or not. The lines

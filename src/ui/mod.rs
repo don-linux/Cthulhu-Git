@@ -232,10 +232,11 @@ pub struct CthulhuApp {
     /// Covers the current screen. A repository underneath stays open.
     settings_open: bool,
     fonts: fonts::FontService,
-    /// Shell drawn on the Terminal settings page. Separate from the repository
-    /// terminal so the preview size does not resize that session. Dropped when
-    /// settings closes; not saved.
-    font_preview: Option<terminal::Terminal>,
+    /// The shell drawn on the Terminal settings page, and whether the list of
+    /// typefaces is open. That shell is separate from the repository terminal so
+    /// its size does not resize that session. Dropped when settings closes; not
+    /// saved.
+    font_pages: settings::FontPages,
     graph_load: Option<GraphLoad>,
     sync_job: Option<SyncJob>,
     avatars: AvatarService,
@@ -348,7 +349,7 @@ impl CthulhuApp {
             opened_count: 0,
             settings_open: false,
             fonts,
-            font_preview: None,
+            font_pages: settings::FontPages::default(),
             graph_load: None,
             sync_job: None,
             avatars,
@@ -501,7 +502,7 @@ impl CthulhuApp {
 
     fn close_settings(&mut self) {
         self.settings_open = false;
-        self.font_preview = None;
+        self.font_pages = settings::FontPages::default();
     }
 
     /// Installs the open's result if it arrives within `wait`.
@@ -750,7 +751,7 @@ impl eframe::App for CthulhuApp {
             Screen::Repo(repo) => repo.terminal.take(),
             Screen::Home => None,
         };
-        let preview = self.font_preview.take();
+        let preview = self.font_pages.preview.take();
         terminal::close_all(repo.into_iter().chain(preview), Duration::from_secs(2));
     }
 
@@ -791,7 +792,7 @@ impl eframe::App for CthulhuApp {
                 Screen::Repo(repo) => Some(repo.info.root.clone()),
                 Screen::Home => None,
             };
-            terminal::service(ui.ctx(), &mut self.font_preview);
+            terminal::service(ui.ctx(), &mut self.font_pages.preview);
             // Settings asked above, so no answer yet means it is on its way.
             let git_label = match &self.git_version {
                 Some(Ok(answer)) => answer.clone(),
@@ -812,7 +813,7 @@ impl eframe::App for CthulhuApp {
                 ui,
                 self.settings.ui_font.as_deref(),
                 self.settings.terminal_font.as_deref(),
-                &mut self.font_preview,
+                &mut self.font_pages,
                 cwd.as_deref(),
                 &view,
                 &mut self.github,

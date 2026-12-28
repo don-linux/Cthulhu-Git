@@ -198,12 +198,24 @@ pub fn file_modal(
     palette: &Palette,
     add: impl FnOnce(&mut Ui),
 ) -> ModalResponse<()> {
+    modal(ctx, id, palette, Vec2::new(1200.0, 800.0), add)
+}
+
+/// A modal in the middle of the window: `largest`, or what the window has room
+/// for.
+pub fn modal(
+    ctx: &Context,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    palette: &Palette,
+    largest: Vec2,
+    add: impl FnOnce(&mut Ui),
+) -> ModalResponse<()> {
     // egui moves a modal that is larger than the window but never shrinks it,
     // so the floors stay below the app's 520×400 minimum window.
     let available = ctx.content_rect();
     let size = Vec2::new(
-        (available.width() - 80.0).clamp(280.0, 1200.0),
-        (available.height() - 80.0).clamp(200.0, 800.0),
+        (available.width() - 80.0).clamp(280.0, largest.x),
+        (available.height() - 80.0).clamp(200.0, largest.y),
     );
     Modal::new(Id::unique(id))
         .frame(Frame::NONE)
@@ -328,8 +340,8 @@ mod tests {
 
     use crate::ui::home::tests::idle_home;
     use crate::ui::test_support::{
-        PIXELS_PER_POINT, WINDOW_SIZE, buttons_labeled, changes_modal, listed_branch, repo_at,
-        seed_latest_hover, settings_at_rest, show_repo, store_hover,
+        PIXELS_PER_POINT, WINDOW_SIZE, buttons_labeled, changes_modal, listed_branch,
+        open_typefaces, repo_at, seed_latest_hover, settings_at_rest, show_repo, store_hover,
     };
 
     use super::{CLIPBOARD_TOAST_SECS, centered_column, copy_commit_hash, show_clipboard_toast};
@@ -464,7 +476,8 @@ mod tests {
             .map(|index| Person::new(format!("Mob Member {index}"), "mob@example.invalid"))
             .collect();
 
-        let settings = settings_at_rest();
+        let mut typefaces = settings_at_rest();
+        open_typefaces(&mut typefaces);
 
         // The smallest window stacks Home in one column; a wide one puts the
         // recents beside the mark, in a list of their own.
@@ -539,7 +552,7 @@ mod tests {
         );
 
         let cases = [
-            ("Settings", settings),
+            ("the list of typefaces", typefaces),
             ("Home with 12 recents", home(WINDOW_SIZE)),
             (
                 "a wide Home with 12 recents",
