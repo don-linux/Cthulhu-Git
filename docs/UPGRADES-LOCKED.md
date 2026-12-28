@@ -36,8 +36,8 @@ egui rather than crates.io, so do not expect the next version by a date.
 crates.io names the egui it depends on.
 
 **How.** Raise `eframe`, `egui_kittest` and the four `rustext-*` crates in the
-same commit, then bring back what 0.38 needs. Commit `53e2dac` made that
-change once:
+same commit, take the first two out of `ignore` in `.github/dependabot.yml`,
+then bring back what 0.38 needs. Commit `53e2dac` made that change once:
 
 | File | For egui 0.38 |
 | --- | --- |

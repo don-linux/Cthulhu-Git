@@ -1,0 +1,40 @@
+# Version updates, once a week. Security updates do not wait for the schedule
+# or the cooldown; they are turned on in the repository's settings. But cargo
+# refuses a version less than a week old here, a fix too: take that one by hand,
+# as .cargo/config.toml says.
+#
+# Not here: the Rust toolchain. Its version is also in Cargo.toml and the
+# README, which Dependabot does not change. Nor the crates in vendor/: it skips
+# what [patch.crates-io] replaces.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # The same week as .cargo/config.toml, which Dependabot's cargo obeys.
+    cooldown:
+      default-days: 7
+    # Dependabot calls 0.25 to 0.26 a minor update, and cargo a breaking one, so
+    # only patches share a pull request.
+    groups:
+      diff-viewer:
+        patterns: ["rustext-*"]
+      patches:
+        update-types: [patch]
+    # The diff viewer holds them at 0.37: docs/UPGRADES-LOCKED.md.
+    ignore:
+      - dependency-name: eframe
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: egui_kittest
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
