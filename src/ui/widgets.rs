@@ -215,7 +215,7 @@ pub fn modal(
     let available = ctx.content_rect();
     let size = Vec2::new(
         (available.width() - 80.0).clamp(280.0, largest.x),
-        (available.height() - 80.0).clamp(200.0, largest.y),
+        (available.height() - 80.0).max(200.0).min(largest.y),
     );
     Modal::new(Id::unique(id))
         .frame(Frame::NONE)
@@ -270,50 +270,70 @@ pub fn error_banner(ui: &mut Ui, message: &str) {
         });
 }
 
-/// How long the "copied" notice stays up. A later copy starts the wait over.
-const CLIPBOARD_TOAST_SECS: f64 = 2.0;
+/// How long a notice stays up. A later one starts the wait over.
+const COPIED_SECS: f64 = 2.0;
+/// Longer, and in larger letters: it has the hash that brings the branch back.
+const DELETED_SECS: f64 = 4.0;
+const DELETED_SIZE: f32 = 18.0;
 /// Clears the bottom bar (about 32px) and leaves a gap above its buttons.
-const CLIPBOARD_TOAST_LIFT: f32 = 48.0;
+const NOTICE_LIFT: f32 = 48.0;
 
 #[derive(Clone)]
-struct ClipboardToast {
-    notice: String,
+struct Notice {
+    text: RichText,
     until: f64,
 }
 
-fn clipboard_toast_id() -> Id {
-    Id::unique("cthulhu-clipboard-toast")
+fn notice_id() -> Id {
+    Id::unique("cthulhu-notice")
 }
 
-/// Puts the full hash on the clipboard and posts a short notice for
-/// [`show_clipboard_toast`].
-pub(super) fn copy_commit_hash(ctx: &Context, oid: &str) {
-    ctx.copy_text(oid.to_owned());
-    let notice = format!("Copied {}", cthulhu_git::git::short_oid(oid));
-    let until = ctx.input(|input| input.time) + CLIPBOARD_TOAST_SECS;
+/// Posts a notice for [`paint_notice`].
+fn show_notice(ctx: &Context, text: RichText, secs: f64) {
+    let until = ctx.input(|input| input.time) + secs;
     ctx.data_mut(|data| {
-        data.insert_temp(clipboard_toast_id(), ClipboardToast { notice, until });
+        data.insert_temp(notice_id(), Notice { text, until });
     });
     ctx.request_repaint();
 }
 
-/// Draws the notice from [`copy_commit_hash`], centered just above the bottom
+fn show_copied(ctx: &Context, what: &str) {
+    show_notice(ctx, RichText::new(format!("Copied {what}")), COPIED_SECS);
+}
+
+/// Says which branch was deleted, and where it was.
+pub(super) fn show_deleted(ctx: &Context, text: String) {
+    show_notice(ctx, RichText::new(text).size(DELETED_SIZE), DELETED_SECS);
+}
+
+/// Puts the full hash on the clipboard and says so.
+pub(super) fn copy_commit_hash(ctx: &Context, oid: &str) {
+    ctx.copy_text(oid.to_owned());
+    show_copied(ctx, cthulhu_git::git::short_oid(oid));
+}
+
+pub(super) fn copy_branch_name(ctx: &Context, name: &str) {
+    ctx.copy_text(name.to_owned());
+    show_copied(ctx, name);
+}
+
+/// Draws the notice from [`show_notice`], centered just above the bottom
 /// bar. The area does not take clicks, so a commit underneath can still be chosen.
-pub(super) fn show_clipboard_toast(ctx: &Context) {
-    let id = clipboard_toast_id();
-    let Some(toast) = ctx.data(|data| data.get_temp::<ClipboardToast>(id)) else {
+pub(super) fn paint_notice(ctx: &Context) {
+    let id = notice_id();
+    let Some(notice) = ctx.data(|data| data.get_temp::<Notice>(id)) else {
         return;
     };
     let now = ctx.input(|input| input.time);
-    if now >= toast.until {
-        ctx.data_mut(|data| data.remove::<ClipboardToast>(id));
+    if now >= notice.until {
+        ctx.data_mut(|data| data.remove::<Notice>(id));
         return;
     }
-    ctx.request_repaint_after(Duration::from_secs_f64(toast.until - now));
+    ctx.request_repaint_after(Duration::from_secs_f64(notice.until - now));
     let palette = theme::current(ctx).palette;
     egui::Area::new(id.with("popup"))
         .order(Order::Foreground)
-        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -CLIPBOARD_TOAST_LIFT))
+        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -NOTICE_LIFT))
         .interactable(false)
         .fade_in(false)
         .show(ctx, |ui| {
@@ -323,7 +343,7 @@ pub(super) fn show_clipboard_toast(ctx: &Context) {
                 .corner_radius(CORNER_RADIUS)
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(&toast.notice).color(palette.text));
+                    ui.label(notice.text.color(palette.text));
                 });
         });
 }
@@ -344,43 +364,62 @@ mod tests {
         open_typefaces, repo_at, seed_latest_hover, settings_at_rest, show_repo, store_hover,
     };
 
-    use super::{CLIPBOARD_TOAST_SECS, centered_column, copy_commit_hash, show_clipboard_toast};
+    use super::{
+        COPIED_SECS, DELETED_SECS, centered_column, copy_commit_hash, paint_notice, show_deleted,
+    };
 
-    /// The notice shows inside the window for `CLIPBOARD_TOAST_SECS`, then
-    /// goes. It asks for a frame by its end, so it goes even when nothing
-    /// else moves.
+    /// A notice shows inside the window for its seconds, then goes. It asks for
+    /// a frame by its end, so it goes even when nothing else moves.
     #[test]
-    fn the_copied_notice_shows_in_the_window_for_its_seconds_then_goes() {
+    fn a_notice_shows_in_the_window_for_its_seconds_then_goes() {
         const OID: &str = "0123456789abcdef0123456789abcdef01234567";
         const STEP: f32 = 0.25;
-        let mut harness = Harness::builder()
-            .with_step_dt(STEP)
-            .build_ui(|ui| show_clipboard_toast(ui.ctx()));
-        copy_commit_hash(&harness.ctx, OID);
-        let until = harness.ctx.input(|input| input.time) + CLIPBOARD_TOAST_SECS;
-        let notice = format!("Copied {}", cthulhu_git::git::short_oid(OID));
-        let last = (CLIPBOARD_TOAST_SECS / f64::from(STEP)).round() as u32;
-        // egui lays a new area out unseen on its first frame.
-        harness.step();
-        for frame in 2..=last {
+        type Post = fn(&egui::Context, &str);
+        // As long as git lets a branch name be.
+        let deleted = format!("Deleted {} (was 0123456789ab)", "deep/".repeat(48));
+        // (what it says, how it is posted, its seconds)
+        let cases: [(&str, Post, f64); 2] = [
+            (
+                "Copied 0123456789ab",
+                |ctx, _| copy_commit_hash(ctx, OID),
+                COPIED_SECS,
+            ),
+            (
+                &deleted,
+                |ctx, text| show_deleted(ctx, text.to_owned()),
+                DELETED_SECS,
+            ),
+        ];
+        for (notice, post, secs) in cases {
+            let mut harness = Harness::builder()
+                .with_step_dt(STEP)
+                .build_ui(|ui| paint_notice(ui.ctx()));
+            post(&harness.ctx, notice);
+            let until = harness.ctx.input(|input| input.time) + secs;
+            let last = (secs / f64::from(STEP)).round() as u32;
+            // egui lays a new area out unseen on its first frame.
             harness.step();
-            let when = format!("{:.2} s after the copy", f64::from(frame) * f64::from(STEP));
-            let shown = harness.query_by_label(&notice).map(|node| node.rect());
-            assert_eq!(shown.is_some(), frame < last, "{when}");
-            let Some(rect) = shown else {
-                continue;
-            };
-            let window = harness.ctx.content_rect();
-            assert!(
-                window.contains_rect(rect),
-                "{when}: {rect:?} is outside {window:?}"
-            );
-            let left = until - harness.ctx.input(|input| input.time);
-            let next = harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-            assert!(
-                next.as_secs_f64() <= left + 1e-6,
-                "{when}: the next frame in {next:?}, the notice ends in {left} s"
-            );
+            for frame in 2..=last {
+                harness.step();
+                let after = f64::from(frame) * f64::from(STEP);
+                let when = format!("{notice:?}, {after:.2} s after it was posted");
+                let shown = harness.query_by_label(notice).map(|node| node.rect());
+                assert_eq!(shown.is_some(), frame < last, "{when}");
+                let Some(rect) = shown else {
+                    continue;
+                };
+                let window = harness.ctx.content_rect();
+                assert!(
+                    window.contains_rect(rect),
+                    "{when}: {rect:?} is outside {window:?}"
+                );
+                let left = until - harness.ctx.input(|input| input.time);
+                let next = harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                assert!(
+                    next.as_secs_f64() <= left + 1e-6,
+                    "{when}: the next frame in {next:?}, the notice ends in {left} s"
+                );
+            }
         }
     }
 

@@ -1,4 +1,5 @@
-//! Local branches (`refs/heads`) and how each one stands against its upstream.
+//! Local branches (`refs/heads`): how each one stands against its upstream,
+//! and deleting one.
 //!
 //! `for-each-ref` does not expand `%xNN` the way `git log --format` does, so
 //! the field separator is a literal unit separator in the format string.
@@ -7,7 +8,7 @@
 
 use std::path::Path;
 
-use super::exec::{Git, GitError};
+use super::exec::{Git, GitError, rejected};
 use super::log::{self, FIELD_SEPARATOR, count};
 use super::repo::Head;
 
@@ -63,7 +64,7 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
     let args = ["for-each-ref", format.as_str(), "refs/heads"];
     let output = git.require_ok(root, &args)?;
     let branches = parse_refs(&output.stdout).ok_or_else(|| {
-        super::exec::rejected(
+        rejected(
             &format!("git {}", args.join(" ")),
             "unrecognized for-each-ref output",
         )
@@ -81,14 +82,101 @@ pub fn branches(git: &Git, root: &Path, head: &Head) -> Result<Vec<Branch>, GitE
 pub fn count_commits(git: &Git, root: &Path, oid: &str) -> Result<u64, GitError> {
     // `--` keeps a file named like the hash in the work tree from making git
     // refuse it.
-    let args = ["rev-list", "--count", oid, "--"];
-    let output = git.require_ok(root, &args)?;
+    rev_list_count(git, root, &["rev-list", "--count", oid, "--"])
+}
+
+fn rev_list_count(git: &Git, root: &Path, args: &[&str]) -> Result<u64, GitError> {
+    let output = git.require_ok(root, args)?;
     parse_count(&output.stdout).ok_or_else(|| {
-        super::exec::rejected(
+        rejected(
             &format!("git {}", args.join(" ")),
             "unrecognized rev-list output",
         )
     })
+}
+
+/// What deleting a branch would do, for the user to agree to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deletion {
+    pub name: String,
+    /// Full hash of its last commit.
+    pub tip: String,
+    /// How many of its commits nothing else reaches: they would be lost.
+    pub lost: u64,
+}
+
+/// Deletes the local branch `name` and returns the full hash of its last
+/// commit, the way back to it.
+///
+/// It deletes only what was `agreed` to. Without that, or when the branch or
+/// what would be lost with it is no longer the same, nothing is deleted and
+/// [`GitError::NotAgreed`] says what to ask.
+///
+/// A branch that is checked out, here or in another worktree, is an error
+/// before it is a question: git would refuse it whatever the answer.
+pub fn delete_branch(
+    git: &Git,
+    root: &Path,
+    name: &str,
+    agreed: Option<&Deletion>,
+) -> Result<String, GitError> {
+    let branch = format!("refs/heads/{name}");
+    let found = git.run(root, &["rev-parse", "--verify", "--quiet", &branch])?;
+    let tip = log::single_value(&found.stdout)
+        .filter(|oid| found.status.success() && log::is_oid(oid))
+        .ok_or_else(|| rejected("git branch", "the branch does not exist"))?;
+    let worktrees = git.require_ok(root, &["worktree", "list", "--porcelain"])?;
+    let worktrees = String::from_utf8_lossy(&worktrees.stdout);
+    if let Some(path) = checked_out_at(&worktrees, &branch) {
+        return Err(rejected(
+            "git branch",
+            format!("{name} is checked out at {path}"),
+        ));
+    }
+    let deletion = Deletion {
+        name: name.to_owned(),
+        tip: tip.to_owned(),
+        lost: only_reached_by(git, root, &branch, tip)?,
+    };
+    if agreed != Some(&deletion) {
+        return Err(GitError::NotAgreed(deletion));
+    }
+    git.require_ok_online(root, &["branch", "-D", "--", name])?;
+    Ok(deletion.tip)
+}
+
+/// Commits of `branch`, whose last one is `tip`, that nothing else reaches.
+///
+/// `--all` is every ref and the `HEAD` of every worktree. A stash holds the
+/// commit it was made on, but only until it is dropped. A branch name has no
+/// character that `--exclude` reads as a pattern.
+fn only_reached_by(git: &Git, root: &Path, branch: &str, tip: &str) -> Result<u64, GitError> {
+    let itself = format!("--exclude={branch}");
+    let args = [
+        "rev-list",
+        "--count",
+        tip,
+        "--not",
+        &itself,
+        "--exclude=refs/stash",
+        "--all",
+        "--",
+    ];
+    rev_list_count(git, root, &args)
+}
+
+/// The worktree that `branch` is checked out in, from
+/// `git worktree list --porcelain`: a `worktree <path>` line, then its others.
+fn checked_out_at<'a>(worktrees: &'a str, branch: &str) -> Option<&'a str> {
+    let mut path = "";
+    for line in worktrees.lines() {
+        if let Some(next) = line.strip_prefix("worktree ") {
+            path = next;
+        } else if line.strip_prefix("branch ") == Some(branch) {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn parse_count(stdout: &[u8]) -> Option<u64> {

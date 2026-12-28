@@ -2889,8 +2889,9 @@ fn view_changes_shows_tags_and_a_colored_diff() {
 }
 
 /// kittest panics on a glyph no loaded face has. Each interface face draws
-/// the history, the branches, the commit sidebar, the author card and a
-/// renamed file's change.
+/// the history, the branches, the commit sidebar, the author card, a renamed
+/// file's change, and the question before a branch is deleted, which has room
+/// above its buttons.
 #[test]
 fn every_interface_face_draws_the_repository() {
     for face in UI_FACES {
@@ -2908,6 +2909,22 @@ fn every_interface_face_draws_the_repository() {
         );
         open_changes(&mut harness);
         harness.get_by_label(RENAMED_HEADING);
+
+        let repo = &mut harness.state_mut().repo;
+        repo.changes = None;
+        repo.deletion = Some(cthulhu_git::git::Deletion {
+            name: "feature/necronomicon".to_owned(),
+            tip: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            lost: 100_000,
+        });
+        harness.run_steps(3);
+        let question = harness.get_by_label_contains("on no other branch").rect();
+        let answer = harness.get_by_role_and_label(Role::Button, "Cancel").rect();
+        assert!(
+            question.bottom() <= answer.top(),
+            "{}: the question at {question:?} runs into {answer:?}",
+            face.id
+        );
     }
 }
 

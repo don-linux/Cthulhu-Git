@@ -72,8 +72,8 @@ Every invocation goes through one helper:
   cannot redirect it to another repository, choose `core.sshCommand`, or run a
   planted `git-remote-*`;
 - stdout or stderr over 8 MiB is an error, never a cut answer. `git --version`
-  is killed after 1 s, reads after 60 s, staging, fetch, pull or a switch
-  after 3 minutes, and a commit after 10, because its hooks may build or test. On Linux and macOS the limit signals the whole process group, and
+  is killed after 1 s, reads after 60 s, staging, fetch, pull, a switch
+  or deleting a branch after 3 minutes, and a commit after 10, because its hooks may build or test. On Linux and macOS the limit signals the whole process group, and
   on Windows a Job Object assigned at spawn ends git and every helper still
   in that job, including one whose parent already exited, so a helper git
   spawned does not keep the pipe open. `taskkill` is the fallback when the
@@ -105,6 +105,23 @@ One `git for-each-ref` lists the branches with their upstreams. How many
 commits a branch has takes a `git rev-list --count` of its own, so the window
 asks for it after the repository opens, and only for the current branch and the
 checked ones.
+
+## Deleting a branch (`branches.rs`)
+
+`delete_branch` deletes only what the user agreed to: the branch, the commit it
+is on, and how many commits are lost with it. The first call has no agreement,
+so it deletes nothing and its error carries those three for the window to ask.
+The second one brings them back. They are read again each time, and if they are
+no longer the same it is a new question.
+
+1. `git worktree list --porcelain`: a branch that is checked out, here or in
+   another worktree, is refused before there is a question.
+2. `git rev-list --count <tip> --not --exclude=refs/heads/<name> --exclude=refs/stash --all --`
+   counts the commits that only this branch reaches. `--all` is every ref and
+   the `HEAD` of every worktree.
+3. `git branch -D -- <name>`. `-d` would add nothing: it compares only with the
+   upstream, or with `HEAD` when there is none, so it refuses a branch merged
+   into another one or pushed without an upstream.
 
 ## Watching `.git` (`watch.rs`)
 

@@ -6,7 +6,8 @@ file when a limit changes. What waits for a release of a dependency is in
 
 - No push, no amend, and a file is staged whole, never some of its lines. A
   commit message is one line. Staging, committing, fetch, fast-forward pull,
-  and switching the current local branch are the writes. Switching uses `git switch --no-guess`
+  switching the current local branch and deleting another one are the writes.
+  Switching uses `git switch --no-guess`
   on Git 2.23 and newer, so HEAD stays attached to that branch and a remote of
   the same name is not turned into a new local branch. Git 2.15 through 2.22
   use `git checkout` after the local ref is confirmed, and a branch name that
@@ -15,6 +16,13 @@ file when a limit changes. What waits for a release of a dependency is in
   file that would be overwritten, or a branch checked out in another worktree,
   leaves the repository unchanged. The switch updates the work tree, so smudge
   filters and the `post-checkout` hook run.
+- Only a local branch is deleted, never the one on the remote, and one at a
+  time. The branch that is checked out, here or in another worktree, stays. No
+  branch is created or renamed. The question before one is deleted counts as
+  lost the commits on no other branch, remote-tracking branch or tag, as the
+  last fetch left them; a stash does not count. There is no undo: the notice
+  says which commit the branch was on, and `git branch <name> <commit>` in the
+  terminal brings it back.
 - Every write runs what the repository's config names (its ssh command,
   credential helper, hooks, filters and `gpg.program`), as it does in a
   terminal: open a folder you did not create only if you would run `git` in

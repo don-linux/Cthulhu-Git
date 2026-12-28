@@ -24,12 +24,25 @@ remembered.
 | Top bar, left | Panel button that hides or shows the branches sidebar; the choice is remembered | |
 | Top bar, centered | Repository name (name of the root folder; hover for the full path) | `cthulhu-demo` |
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
-| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. The current branch and the checked ones say how many commits they have | `main · 12 commits · origin/main · in sync` |
+| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. The current branch and the checked ones say how many commits they have. A right click on one opens [its menu](#a-branchs-menu) | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
 | Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
 | Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only). **Commit** follows them while there is something to commit | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
 | Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
+
+### A branch's menu
+
+A right click anywhere on a branch of the left sidebar offers **Switch to this
+branch**, **Copy name** and **Delete branch…**. The current branch can only be
+copied, and while a command runs so can the others; the hover says why.
+
+Deleting always asks first. The question says how many commits would be lost,
+the ones on no other branch, remote or tag, or that none is; the button is then
+**Delete anyway** or **Delete**. If the branch, or what would be lost with it,
+changes meanwhile, it asks again. Once deleted, a notice says which commit the
+branch was on. A branch open in another worktree is not asked about: the red
+panel says where it is open.
 
 ### Commit
 
@@ -182,7 +195,7 @@ that repaint even when its worker panics.
 | Open a repository: discover git, read root, head, branches, latest commit, remotes | `open` → `load` | `poll_opening` → `finish_open` |
 | The history graph of the checked branches | `sync_graph` | `poll_graph` |
 | The number of commits of the current branch and of each checked one, one branch at a time | `sync_counts` | `sync_counts`, on the next frame |
-| Fetch, pull, a branch switch, a commit, or a reload | `start_sync` | `poll_sync` |
+| Fetch, pull, a branch switch, deleting a branch, a commit, or a reload | `start_sync` | `poll_sync` |
 | The watch of `.git`, for as long as the repository is on screen | `load` → `Watched::start` (`watch.rs`) | `poll_watch`, which starts a reload, or reads only what is not committed when just the index changed |
 | What changed in the work tree; each box of the commit window, one at a time; and putting back what was staged | `WorkTree::poll` (`commit.rs`) | `WorkTree::poll`, on a later frame |
 | Branch and latest commit of each Home card | `start_glance` → `scan_glances` | `poll_glances` |

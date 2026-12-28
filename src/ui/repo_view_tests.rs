@@ -1153,6 +1153,8 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
     const FETCH_WAIT: &str = "Wait for the fetch to finish.";
     const PULL_WAIT: &str = "Wait for the pull to finish.";
     const SWITCH_WAIT: &str = "Wait for the branch switch to finish.";
+    const DELETE_WAIT: &str = "Wait for the branch to be deleted.";
+    const DELETING: &str = "Deleting the branch…";
     const COMMIT_WAIT: &str = "Wait for the commit to finish.";
     const RESTORE_WAIT: &str = "Wait for the staged files to be put back.";
     const RESTORING: &str = "Putting back the staged files…";
@@ -1161,7 +1163,7 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
     // runs. Home stays while a folder opens: that open lands on Home as well.
     /// The controls that wait, each with its tip.
     type Blocked = &'static [(usize, &'static str)];
-    let cases: [(&str, Option<SyncKind>, bool, Blocked); 6] = [
+    let cases: [(&str, Option<SyncKind>, bool, Blocked); 7] = [
         (
             "fetch",
             Some(SyncKind::Fetch),
@@ -1199,6 +1201,19 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
                 (4, "Switching…"),
                 (5, "Switching…"),
                 (6, "Switching…"),
+            ],
+        ),
+        (
+            "deleting a branch",
+            Some(SyncKind::DeleteBranch),
+            false,
+            &[
+                (0, DELETE_WAIT),
+                (1, DELETE_WAIT),
+                (3, DELETING),
+                (4, DELETING),
+                (5, DELETING),
+                (6, DELETING),
             ],
         ),
         (
@@ -1352,6 +1367,112 @@ fn clicking_a_branch_name_checks_and_unchecks_it() {
             .collect();
         assert_eq!(checked, [main, dev], "{case:?}");
     }
+}
+
+/// A right click anywhere on a branch's row opens the menu of that branch, and
+/// checks nothing.
+#[test]
+fn a_right_click_on_a_branch_opens_its_menu() {
+    const SWITCH: &str = "Switch to this branch";
+    const DELETE: &str = "Delete branch…";
+    type Place = fn(egui::Rect, egui::Rect) -> egui::Pos2;
+    // Where, from the checkbox and the name.
+    let places: [(&str, Place); 4] = [
+        ("the name", |_, name| name.center()),
+        ("the checkbox", |checkbox, _| checkbox.center()),
+        ("the counts under the name", |_, name| {
+            name.left_bottom() + egui::vec2(8.0, 10.0)
+        }),
+        // The sidebar is never narrower than 220 points.
+        ("the empty end of the row", |_, name| {
+            egui::pos2(200.0, name.center().y)
+        }),
+    ];
+    // (the branch, what is running, the item clicked, what it asks for, or why
+    // it cannot be clicked)
+    let choices = [
+        ("dev", None, SWITCH, Ok("Checkout(dev)")),
+        ("dev", None, DELETE, Ok("DeleteBranch(dev, None)")),
+        ("main", None, SWITCH, Err("This is the current branch.")),
+        (
+            "main",
+            None,
+            DELETE,
+            Err("The current branch cannot be deleted. Switch to another one first."),
+        ),
+        ("dev", Some(SyncKind::Fetch), SWITCH, Err("Fetching…")),
+        ("dev", Some(SyncKind::Fetch), DELETE, Err("Fetching…")),
+    ];
+    for (place, at) in places {
+        for (name, syncing, item, expected) in choices {
+            let case = format!("{item:?} from {place} of {name:?}");
+            let mut drive = closed_repo(repo_at(
+                "branch-actions",
+                Head::Branch("main".to_owned()),
+                vec![listed_branch("main", true), listed_branch("dev", false)],
+            ));
+            drive.branches_open = true;
+            drive.syncing = syncing;
+            let (mut harness, drive, actions) = drive_repo(drive);
+            let (checkbox, label) = branch_row(&harness, name);
+            let at = at(checkbox, label.rect());
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerMoved(at));
+                harness.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            harness.step();
+            harness.step();
+            assert_eq!(menu_rows(&harness, item).len(), 1, "{case}: no menu");
+            match expected {
+                Ok(action) => {
+                    click_menu_row(&mut harness, item);
+                    assert_exact(&actions.borrow(), &[action]);
+                    harness.step();
+                    assert!(menu_rows(&harness, item).is_empty(), "{case}: still open");
+                }
+                Err(why) => {
+                    let row = menu_row(&harness, item).rect();
+                    assert_eq!(hover_tooltip(&mut harness, row), why, "{case}");
+                    click_menu_row(&mut harness, item);
+                    assert_exact(&actions.borrow(), &[]);
+                }
+            }
+            let checked = |listed: &ListedBranch| listed.checked == listed.branch.current;
+            assert!(
+                drive.borrow().repo.branches.iter().all(checked),
+                "{case}: a branch was checked or unchecked"
+            );
+        }
+    }
+
+    // The current branch has a name to copy, even while a command runs.
+    let mut drive = closed_repo(repo_at(
+        "branch-name",
+        Head::Branch("main".to_owned()),
+        vec![listed_branch("main", true)],
+    ));
+    drive.branches_open = true;
+    drive.syncing = Some(SyncKind::Fetch);
+    let (mut harness, _drive, actions) = drive_repo(drive);
+    harness
+        .get_by_role_and_label(Role::CheckBox, "main")
+        .click_secondary();
+    harness.run_steps(2);
+    click_menu_row(&mut harness, "Copy name");
+    let copied = &harness.output().platform_output.commands;
+    assert!(
+        matches!(&copied[..], [egui::OutputCommand::CopyText(name)] if name == "main"),
+        "{copied:?}"
+    );
+    assert_exact(&actions.borrow(), &[]);
+    harness.step();
+    assert_text(&harness, "Copied main");
+    assert!(menu_rows(&harness, "Copy name").is_empty(), "still open");
 }
 
 /// A branch drawn in the graph shows a dot of its lane's color, with a size,

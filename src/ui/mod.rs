@@ -48,8 +48,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cthulhu_git::git::{
-    self, Branch, CommitDetail, Git, GitError, GraphCandidate, GraphTip, Head, HistoryGraph, Moved,
-    RepoInfo,
+    self, Branch, CommitDetail, Deletion, Git, GitError, GraphCandidate, GraphTip, Head,
+    HistoryGraph, Moved, RepoInfo,
 };
 use cthulhu_git::github::{self as gh, GitHubRemote};
 use cthulhu_git::settings::{HistoryColumns, Settings, SettingsError};
@@ -117,6 +117,8 @@ pub struct OpenedRepo {
     pub changes: Option<changes::Changes>,
     /// What is not committed yet, and the modal that commits it.
     pub work: commit::WorkTree,
+    /// The branch the user is asked about before it is deleted.
+    pub deletion: Option<Deletion>,
     pub watched: Watched,
 }
 
@@ -148,6 +150,12 @@ pub enum Action {
     Pull,
     /// Local branch to check out. The name is the short ref, unchanged.
     Checkout(String),
+    /// Local branch to delete.
+    DeleteBranch {
+        name: String,
+        /// What the user agreed to, once asked.
+        agreed: Option<Deletion>,
+    },
     /// Commit what is staged, with this message.
     Commit(String),
     /// Read the repository again without running a command: the user left the
@@ -169,6 +177,7 @@ pub enum SyncKind {
     Fetch,
     Pull,
     Checkout,
+    DeleteBranch,
     Commit,
     /// Putting back what was staged before a commit that was not made.
     Restore,
@@ -181,6 +190,7 @@ impl SyncKind {
             Self::Fetch => "Wait for the fetch to finish.",
             Self::Pull => "Wait for the pull to finish.",
             Self::Checkout => "Wait for the branch switch to finish.",
+            Self::DeleteBranch => "Wait for the branch to be deleted.",
             Self::Commit => "Wait for the commit to finish.",
             Self::Restore => "Wait for the staged files to be put back.",
         }
@@ -572,6 +582,7 @@ impl CthulhuApp {
                     diffs: changes::DiffCache::default(),
                     changes: None,
                     work: commit::WorkTree::default(),
+                    deletion: None,
                     watched,
                 }));
                 self.clear_error();
@@ -906,6 +917,9 @@ impl eframe::App for CthulhuApp {
                 Action::Checkout(name) => {
                     self.start_sync(ui.ctx(), SyncCommand::Checkout(name));
                 }
+                Action::DeleteBranch { name, agreed } => {
+                    self.start_sync(ui.ctx(), SyncCommand::DeleteBranch { name, agreed });
+                }
                 Action::Commit(message) => {
                     self.start_sync(ui.ctx(), SyncCommand::Commit(message));
                 }
@@ -1007,6 +1021,10 @@ enum SyncCommand {
     Fetch(String),
     Pull,
     Checkout(String),
+    DeleteBranch {
+        name: String,
+        agreed: Option<Deletion>,
+    },
     Commit(String),
     Reload,
 }
@@ -1018,6 +1036,7 @@ impl SyncCommand {
             Self::Fetch(_) => Some(SyncKind::Fetch),
             Self::Pull => Some(SyncKind::Pull),
             Self::Checkout(_) => Some(SyncKind::Checkout),
+            Self::DeleteBranch { .. } => Some(SyncKind::DeleteBranch),
             Self::Commit(_) => Some(SyncKind::Commit),
             Self::Reload => None,
         }
@@ -1041,7 +1060,8 @@ struct SyncJob {
 /// before it refuses, and a failing `post-checkout` hook runs after HEAD has
 /// moved. So the repository is read again either way.
 struct SyncOutcome {
-    /// `Ok` carries what git warned about while succeeding.
+    /// `Ok` carries what git warned about while succeeding, or which branch
+    /// was deleted.
     command: Result<Option<String>, JobError>,
     /// `None` when git could not be run or the worker stopped.
     refreshed: Option<Result<Refreshed, GitError>>,
@@ -1062,6 +1082,10 @@ fn run_sync(root: &Path, command: &SyncCommand, unread: &Unread) -> SyncOutcome 
         SyncCommand::Pull => git::pull_ff_only(&git, root).map(|()| None),
         SyncCommand::Checkout(name) => {
             git::switch_branch(&git, root, name).map(|stderr| left_behind(&stderr))
+        }
+        SyncCommand::DeleteBranch { name, agreed } => {
+            git::delete_branch(&git, root, name, agreed.as_ref())
+                .map(|tip| Some(format!("Deleted {name} (was {})", git::short_oid(&tip))))
         }
         SyncCommand::Commit(message) => git::commit(&git, root, message),
         SyncCommand::Reload => Ok(None),
@@ -1246,12 +1270,24 @@ impl CthulhuApp {
                 repo.graph_requested.clear();
             }
         }
-        let command = outcome.command.map_err(|error| error.to_string());
         repo.work.reread();
-        let said = if job.kind == Some(SyncKind::Commit) {
-            repo.work.commit_ended(command)
-        } else {
-            command.unwrap_or_else(Some)
+        let said = match (job.kind, outcome.command) {
+            (Some(SyncKind::Commit), command) => repo
+                .work
+                .commit_ended(command.map_err(|error| error.to_string())),
+            (Some(SyncKind::DeleteBranch), Ok(deleted)) => {
+                if let Some(notice) = deleted {
+                    widgets::show_deleted(ctx, notice);
+                }
+                None
+            }
+            // Not a failure: this is what the window asks.
+            (_, Err(JobError::Git(GitError::NotAgreed(deletion)))) => {
+                repo.deletion = Some(deletion);
+                None
+            }
+            (_, Ok(warning)) => warning,
+            (_, Err(error)) => Some(error.to_string()),
         };
         // A reload is nothing but the read. A command that never got to read
         // the repository again leaves what the last read said.

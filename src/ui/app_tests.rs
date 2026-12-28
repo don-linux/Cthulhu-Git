@@ -928,6 +928,78 @@ fn a_switch_shows_where_head_landed_and_what_git_said() {
     }
 }
 
+/// Deleting a branch always asks, and says what is lost. The branch stays after
+/// Cancel or Escape, and once deleted the window says where it was. One that is
+/// checked out elsewhere is not asked about: it cannot be deleted.
+#[test]
+fn a_branch_is_deleted_only_after_asking() {
+    let config = AppSettings::new();
+    let repo = GitRepo::init("delete-branch");
+    repo.empty_commit("Awaken");
+    for branch in ["elsewhere", "merged"] {
+        run_git(&repo.root, &["branch", branch]);
+    }
+    run_git(&repo.root, &["checkout", "-b", "topic"]);
+    repo.empty_commit("Seal");
+    run_git(&repo.root, &["checkout", "main"]);
+    run_git(&repo.root, &["worktree", "add", "../linked", "elsewhere"]);
+    let mut harness = config.harness(Some(repo.root.clone()));
+    settle_open(&mut harness);
+    harness.set_size(eframe::egui::vec2(1280.0, 900.0));
+    stop_watching(&mut harness);
+
+    let has = |harness: &Harness<'_, CthulhuApp>, name: &str| {
+        let Screen::Repo(opened) = &harness.state().screen else {
+            panic!("no repository on screen");
+        };
+        let mut listed = opened.branches.iter();
+        listed.any(|listed| listed.branch.name == name)
+    };
+    let choose_delete = |harness: &mut Harness<'_, CthulhuApp>, name: &str| {
+        harness
+            .get_by_role_and_label(Role::CheckBox, name)
+            .click_secondary();
+        harness.run_steps(2);
+        click_labeled(harness, "Delete branch…");
+        harness.step();
+        settle_sync(harness);
+        harness.step();
+    };
+
+    for (name, loss, agree) in [
+        ("merged", "none is lost", "Delete"),
+        ("topic", "1 commit is on no other branch", "Delete anyway"),
+    ] {
+        let question = format!("Delete {name}?");
+        let notice = format!("Deleted {name} (was ");
+        for answer in ["Cancel", "Escape", agree] {
+            choose_delete(&mut harness, name);
+            assert_text(&harness, &question);
+            assert_text(&harness, loss);
+            assert!(has(&harness, name), "{name}: deleted without asking");
+            if answer == "Escape" {
+                harness.key_press(eframe::egui::Key::Escape);
+            } else {
+                click_labeled(&harness, answer);
+            }
+            harness.step();
+            settle_sync(&mut harness);
+            harness.step();
+            let case = format!("{name}, {answer}");
+            assert_eq!(count_text(&harness, &question), 0, "{case}: still asking");
+            assert_eq!(has(&harness, name), answer != agree, "{case}");
+            let said = count_text(&harness, &notice) > 0;
+            assert_eq!(said, answer == agree, "{case}: the notice");
+            assert_eq!(harness.state().error, None, "{case}");
+        }
+    }
+
+    choose_delete(&mut harness, "elsewhere");
+    assert_eq!(count_text(&harness, "Delete elsewhere?"), 0);
+    assert_text(&harness, "elsewhere is checked out at ");
+    assert!(has(&harness, "elsewhere"));
+}
+
 /// The sidebar reads the latest commit with the window's own git, and View
 /// changes reads the file's patch the same way: nothing here is seeded.
 #[test]

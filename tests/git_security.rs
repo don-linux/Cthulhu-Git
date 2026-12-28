@@ -23,8 +23,8 @@ use std::time::{Duration, SystemTime};
 use cthulhu_git::git::{
     Change, DiscoverInputs, FileView, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo,
     Snapshot, Touched, WorkSide, branch_graph, branches, commit, commit_hover, count_commits,
-    discover_with, fetch, file_diff, glance, head_commit_oid, inspect, is_on_remote, pull_ff_only,
-    stage, stage_all, switch_branch, unstage, unstage_all, work_diff, work_status,
+    delete_branch, discover_with, fetch, file_diff, glance, head_commit_oid, inspect, is_on_remote,
+    pull_ff_only, stage, stage_all, switch_branch, unstage, unstage_all, work_diff, work_status,
 };
 use tempfile::TempDir;
 
@@ -1535,6 +1535,12 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
         let mut touched = Touched::default();
         touched.add_all(std::slice::from_ref(&change));
         let shown = work_diff(&fixture.git, &planted, &change, WorkSide::Unstaged);
+        // "linked" was left by the switch above.
+        let Err(GitError::NotAgreed(deletion)) =
+            delete_branch(&fixture.git, &planted, "linked", None)
+        else {
+            panic!("core.bare={bare}: a deletion nobody agreed to");
+        };
         let writes = [
             ("show a change", shown.map(drop)),
             ("stage", stage(&fixture.git, &planted, &change)),
@@ -1555,6 +1561,10 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
             (
                 "switch",
                 switch_branch(&fixture.git, &planted, "linked").map(drop),
+            ),
+            (
+                "delete a branch",
+                delete_branch(&fixture.git, &planted, "linked", Some(&deletion)).map(drop),
             ),
         ];
         for (write, result) in writes {

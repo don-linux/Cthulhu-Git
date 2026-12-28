@@ -1,19 +1,21 @@
 //! Repository screen. A top bar with the branch and detail toggles and the
-//! repository name, a sidebar of local branches, the commit history in the
-//! middle ([`super::history`]), the chosen commit on the right (the latest,
-//! until a hash or message is clicked) with the terminal beneath it, and a
-//! bottom bar with Home, a folder shortcut and Settings, the current branch
-//! (a menu that checks out another local branch), fetch, pull and, when
-//! something changed, commit, and the terminal toggle at the right end.
+//! repository name, a sidebar of local branches (a right click on one opens
+//! its menu), the commit history in the middle ([`super::history`]), the
+//! chosen commit on the right (the latest, until a hash or message is clicked)
+//! with the terminal beneath it, and a bottom bar with Home, a folder shortcut
+//! and Settings, the current branch (a menu that checks out another local
+//! branch), fetch, pull and, when something changed, commit, and the terminal
+//! toggle at the right end.
 
 use cthulhu_git::git::{
-    CommitDetail, CommitFile, CommitStats, Divergence, GraphBranch, Head, Person, Upstream,
+    Branch, CommitDetail, CommitFile, CommitStats, Deletion, Divergence, GraphBranch, Head, Person,
+    Upstream,
 };
 use cthulhu_git::github::{GitHubRepo, RepoContext};
 use cthulhu_git::settings::HistoryColumns;
 use eframe::egui::{
-    self, Align, Button, Color32, CursorIcon, Frame, Label, Layout, Margin, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, Vec2, WidgetText, containers::menu::MenuButton,
+    self, Align, Button, Color32, CursorIcon, Frame, Label, Layout, Margin, Pos2, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, Ui, Vec2, WidgetText, containers::menu::MenuButton,
 };
 
 use super::avatars::{self, AvatarService};
@@ -67,6 +69,18 @@ pub fn show(
     let mut detail_open = state.detail_open;
     let mut terminal_open = state.terminal_open;
     let syncing = state.syncing;
+    // Why the branch menus, fetch, pull and commit all wait.
+    let blocked = match syncing {
+        Some(SyncKind::Fetch) => Some("Fetching…"),
+        Some(SyncKind::Pull) => Some("Pulling…"),
+        Some(SyncKind::Checkout) => Some("Switching…"),
+        Some(SyncKind::DeleteBranch) => Some("Deleting the branch…"),
+        Some(SyncKind::Commit) => Some("Committing…"),
+        Some(SyncKind::Restore) => Some("Putting back the staged files…"),
+        // The folder being opened replaces this repository when it lands, and a
+        // command started now would run on.
+        None => state.busy.then_some(FOLDER_BUSY),
+    };
     let sidebar_default =
         (ui.available_width() * SIDEBAR_DEFAULT_SHARE).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
     // Replies from the shell have to land even while the strip is hidden.
@@ -90,17 +104,6 @@ pub fn show(
                 ui.separator();
                 let (branch_label, branch_color) = branch_text(&repo.info.head, &palette);
                 let offer = sync_offer(&repo.info.head, &repo.branches);
-                // Why the branch menu, fetch, pull and commit all wait.
-                let blocked = match syncing {
-                    Some(SyncKind::Fetch) => Some("Fetching…"),
-                    Some(SyncKind::Pull) => Some("Pulling…"),
-                    Some(SyncKind::Checkout) => Some("Switching…"),
-                    Some(SyncKind::Commit) => Some("Committing…"),
-                    Some(SyncKind::Restore) => Some("Putting back the staged files…"),
-                    // The folder being opened replaces this repository when
-                    // it lands, and a command started now would run on.
-                    None => state.busy.then_some(FOLDER_BUSY),
-                };
                 // The strip lives in the detail sidebar: hiding that hides it too.
                 let terminal_shown = terminal_open && detail_open;
                 let (terminal_tint, terminal_hover) = if terminal_shown {
@@ -189,7 +192,7 @@ pub fn show(
         .size_range(SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH)
         .frame(side)
         .show_collapsible(ui, &mut branches_open, |ui| {
-            branches_panel(ui, repo, &palette);
+            actions.extend(branches_panel(ui, repo, &palette, blocked));
         });
 
     egui::Panel::right("repo-detail-sidebar")
@@ -247,6 +250,7 @@ pub fn show(
     }
 
     actions.extend(commit::show(ui.ctx(), repo, syncing, &palette));
+    actions.extend(ask_to_delete(ui.ctx(), &mut repo.deletion, &palette));
 
     if terminal_open != terminal_was_open {
         actions.push(Action::ToggleTerminal);
@@ -260,7 +264,7 @@ pub fn show(
     if left_terminal {
         actions.push(Action::Reload);
     }
-    widgets::show_clipboard_toast(ui.ctx());
+    widgets::paint_notice(ui.ctx());
     actions
 }
 
@@ -389,7 +393,13 @@ fn top_bar(
     });
 }
 
-fn branches_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) {
+/// `blocked` says why no branch can be switched to or deleted now.
+fn branches_panel(
+    ui: &mut Ui,
+    repo: &mut OpenedRepo,
+    palette: &Palette,
+    blocked: Option<&str>,
+) -> Option<Action> {
     ui.add(
         Label::new(
             RichText::new(format!("Branches ({})", repo.branches.len()))
@@ -402,9 +412,10 @@ fn branches_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) {
 
     if repo.branches.is_empty() {
         ui.label(RichText::new("No branches.").color(palette.text_muted));
-        return;
+        return None;
     }
 
+    let mut action = None;
     let tips = super::selected_tips(&repo.branches, repo.detached_oid.as_deref());
     ScrollArea::vertical()
         .id_salt(repo.view_id.with("branches"))
@@ -419,23 +430,120 @@ fn branches_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) {
                     None => Some(0),
                     Some(oid) => repo.counts.get(oid).copied().flatten(),
                 };
-                branch_row(ui, listed, lane, count, palette);
+                let row = branch_row(ui, listed, lane, count, palette);
+                row.container_context_menu(|ui| {
+                    if let Some(chosen) = branch_actions(ui, &listed.branch, palette, blocked) {
+                        // As in `pick_branch`: a key does not close the menu.
+                        ui.close();
+                        action = Some(chosen);
+                    }
+                });
             }
             widgets::reveal_focus(ui);
         });
+    action
+}
+
+/// The menu of a branch in the sidebar.
+fn branch_actions(
+    ui: &mut Ui,
+    branch: &Branch,
+    palette: &Palette,
+    blocked: Option<&str>,
+) -> Option<Action> {
+    let item = |ui: &mut Ui, label: RichText, blocked: Option<&str>| {
+        ui.add_enabled(blocked.is_none(), Button::new(label))
+            .on_disabled_hover_text(blocked.unwrap_or_default())
+            .clicked()
+    };
+    let current = |why| blocked.or(branch.current.then_some(why));
+    let mut action = None;
+    if item(
+        ui,
+        RichText::new("Switch to this branch"),
+        current("This is the current branch."),
+    ) {
+        action = Some(Action::Checkout(branch.name.clone()));
+    }
+    if item(ui, RichText::new("Copy name"), None) {
+        widgets::copy_branch_name(ui.ctx(), &branch.name);
+        ui.close();
+    }
+    if item(
+        ui,
+        RichText::new("Delete branch…").color(palette.error),
+        current("The current branch cannot be deleted. Switch to another one first."),
+    ) {
+        action = Some(Action::DeleteBranch {
+            name: branch.name.clone(),
+            agreed: None,
+        });
+    }
+    action
+}
+
+/// Room for the question on three lines, in the widest bundled face.
+const ASK_SIZE: Vec2 = Vec2::new(440.0, 120.0);
+
+/// Asks before a branch is deleted. `Some` once the user agrees.
+fn ask_to_delete(
+    ctx: &egui::Context,
+    asked: &mut Option<Deletion>,
+    palette: &Palette,
+) -> Option<Action> {
+    let deletion = asked.as_ref()?;
+    let (loss, answer) = loss(deletion.lost);
+    let (mut agreed, mut cancelled) = (false, false);
+    let response = widgets::modal(ctx, "delete-branch", palette, ASK_SIZE, |ui| {
+        let title = RichText::new(format!("Delete {}?", deletion.name));
+        ui.add(Label::new(title.strong().size(18.0).color(palette.text)).truncate());
+        ui.label(RichText::new(loss).color(palette.text));
+        ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
+            ui.horizontal(|ui| {
+                cancelled = ui.button("Cancel").clicked();
+                let delete = RichText::new(answer).color(palette.error);
+                agreed = ui.button(delete).clicked();
+            });
+        });
+    });
+    let action = agreed.then(|| Action::DeleteBranch {
+        name: deletion.name.clone(),
+        agreed: Some(deletion.clone()),
+    });
+    if agreed || cancelled || response.should_close() {
+        *asked = None;
+    }
+    action
+}
+
+/// What a deletion costs, and the words that agree to it.
+fn loss(commits: u64) -> (String, &'static str) {
+    let (has, them) = match commits {
+        0 => {
+            let safe = "All of its commits are also somewhere else: none is lost.";
+            return (safe.to_owned(), "Delete");
+        }
+        1 => ("1 commit is".to_owned(), "it"),
+        _ => (format!("{commits} commits are"), "them"),
+    };
+    let lost = format!(
+        "{has} on no other branch, here or on a remote, and on no tag. Deleting the branch loses {them}."
+    );
+    (lost, "Delete anyway")
 }
 
 /// `count` is `None` for a branch whose commits have not been counted.
+/// Returns the whole row, as wide as the sidebar.
 fn branch_row(
     ui: &mut Ui,
     listed: &mut ListedBranch,
     lane: Option<usize>,
     count: Option<u64>,
     palette: &Palette,
-) {
+) -> Response {
     let width = ui.available_width();
     ui.push_id(&listed.branch.name, |ui| {
-        ui.set_max_width(width);
+        ui.set_width(width);
         let name_left = ui.horizontal(|ui| {
             let checkbox = ui.add(egui::Checkbox::without_text(&mut listed.checked));
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(LANE_DOT), Sense::hover());
@@ -479,8 +587,11 @@ fn branch_row(
                 .truncate(),
             );
         });
-    });
-    ui.add_space(8.0);
+        // Part of the row, so a right click there finds the branch too. egui
+        // puts its own spacing after it.
+        ui.add_space(8.0 - ui.spacing().item_spacing.y);
+    })
+    .response
 }
 
 fn branch_metrics(count: Option<u64>, upstream: &Upstream) -> String {
@@ -1017,8 +1128,6 @@ fn branch_text(head: &Head, palette: &Palette) -> (RichText, Color32) {
 
 #[cfg(test)]
 mod tests {
-    use cthulhu_git::git::Branch;
-
     use super::*;
 
     #[test]

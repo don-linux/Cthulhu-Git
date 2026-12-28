@@ -2,7 +2,8 @@
 //!
 //! Reads do not write. Fetch updates the remote-tracking ref of the current
 //! branch, pull fast-forwards that branch, switch checks out another local
-//! branch, and `stage` prepares and records a commit. No libgit2 or gitoxide: the app uses whatever git the user already
+//! branch, `delete_branch` deletes one, and `stage` prepares and records a
+//! commit. No libgit2 or gitoxide: the app uses whatever git the user already
 //! has, so behavior (config, credentials, hooks) matches their terminal.
 //! How git is found, run and read: `docs/GIT.md`.
 
@@ -28,7 +29,7 @@ mod proptest_tests;
 #[path = "../../tests/common/executable.rs"]
 pub(crate) mod test_executable;
 
-pub use branches::{Branch, Upstream, branches, count_commits};
+pub use branches::{Branch, Deletion, Upstream, branches, count_commits, delete_branch};
 pub use diff::FileView;
 pub(crate) use discover::is_executable;
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};

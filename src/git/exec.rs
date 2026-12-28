@@ -9,6 +9,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::branches::Deletion;
+
 /// `--no-optional-locks` needs Git 2.15.
 const MIN_GIT_VERSION: (u32, u32, u32) = (2, 15, 0);
 
@@ -154,6 +156,9 @@ pub enum GitError {
         status: ExitStatus,
         stderr: String,
     },
+    /// The window asks instead of showing this.
+    #[error("{} was not deleted: nobody agreed to it yet.", .0.name)]
+    NotAgreed(Deletion),
 }
 
 fn path_list(paths: &[PathBuf]) -> String {
@@ -307,7 +312,8 @@ impl Git {
     }
 
     /// For the commands that write, and may connect: fetch, pull, and a
-    /// switch, which downloads what a partial clone left out.
+    /// switch, which downloads what a partial clone left out. Deleting a
+    /// branch goes through here too, for the refusal below.
     ///
     /// They run the repository's hooks and `core.sshCommand`, so they refuse a
     /// repository with no `.git`. A clone can carry one as plain files, but

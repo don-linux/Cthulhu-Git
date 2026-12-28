@@ -11,7 +11,7 @@ commit and commit history.
 
 When something changed, **Commit** in the bottom bar shows each file and its
 diff, stages the ones you check and commits them. Fetch, fast-forward pull and
-switching the current local branch are there too. There is no push yet.
+switching to or deleting a local branch are there too. There is no push yet.
 
 ## Requirements
 

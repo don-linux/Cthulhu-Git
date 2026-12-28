@@ -1,5 +1,5 @@
 //! Unusual repository states for `inspect`, `branches`, `latest_commit`,
-//! `branch_graph` and `switch_branch`.
+//! `branch_graph`, `switch_branch` and `delete_branch`.
 //!
 //! Fixtures shell out to the system git. Author identity is set on those
 //! commands only, so the test process environment stays untouched.
@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use cthulhu_git::git::{
-    Branch, Git, GitError, GitVersion, GraphTip, Head, HistoryGraph, RepoInfo, SHORT_OID_LEN,
-    branch_graph, branches, commit_hover, count_commits, glance, inspect, latest_commit,
-    pull_ff_only, short_oid, switch_branch,
+    Branch, Deletion, Git, GitError, GitVersion, GraphTip, Head, HistoryGraph, RepoInfo,
+    SHORT_OID_LEN, branch_graph, branches, commit_hover, count_commits, delete_branch, glance,
+    inspect, latest_commit, pull_ff_only, short_oid, switch_branch,
 };
 
 type Repo = common::TempRepo;
@@ -1042,6 +1042,123 @@ fn switch_to_a_dash_named_branch_attaches_head_or_is_refused_on_old_git() {
             "{case:?}"
         );
         assert_switched_to(&repo, "-switch");
+    }
+}
+
+/// A branch is deleted only by who agreed to what is lost with it now. What
+/// is on another branch, a remote or a tag is not lost.
+#[test]
+fn a_branch_is_deleted_only_after_agreeing_to_what_is_lost() {
+    // (case, the branch, git commands run on main, commits that would be lost)
+    const CASES: [(&str, &str, &[&[&str]], u64); 10] = [
+        ("merged", "topic", &[&["merge", "topic"]], 0),
+        (
+            "in another branch",
+            "topic",
+            &[&["branch", "topic-2", "topic"]],
+            0,
+        ),
+        ("tagged", "topic", &[&["tag", "keep", "topic"]], 0),
+        (
+            "pushed, with no upstream",
+            "topic",
+            &[&["update-ref", "refs/remotes/origin/topic", "topic"]],
+            0,
+        ),
+        ("nowhere else", "topic", &[], 2),
+        (
+            "its first commit elsewhere",
+            "topic",
+            &[&["branch", "topic-2", "topic~1"]],
+            1,
+        ),
+        (
+            "only in a stash",
+            "topic",
+            &[&["update-ref", "refs/stash", "topic"]],
+            2,
+        ),
+        (
+            "main has no commits",
+            "topic",
+            &[
+                &["symbolic-ref", "HEAD", "refs/heads/empty"],
+                &["branch", "-D", "main"],
+            ],
+            3,
+        ),
+        ("a name like an option", "-D", &[], 2),
+        ("a name git reads as the previous branch", "-", &[], 2),
+    ];
+    for case @ (_, name, setup, lost) in CASES {
+        let repo = Repo::with_commit();
+        let branch = format!("refs/heads/{name}");
+        let commit_on_it = |message| {
+            repo.git(&["checkout", "--detach", &branch]);
+            repo.commit(message);
+            repo.git(&["update-ref", &branch, "HEAD"]);
+            repo.git(&["checkout", "main"]);
+        };
+        repo.git(&["update-ref", &branch, "HEAD"]);
+        commit_on_it("one");
+        commit_on_it("two");
+        let tip = repo.git(&["rev-parse", &branch]);
+        repo.git(&[
+            "config",
+            &format!("branch.{name}.description"),
+            "kept with it",
+        ]);
+        for args in setup {
+            repo.git(args);
+        }
+        let delete = |agreed| delete_branch(&repo.git, &repo.root, name, agreed);
+        let left = || repo.git(&["for-each-ref", &branch]);
+
+        let deletion = Deletion {
+            name: name.to_owned(),
+            tip: tip.clone(),
+            lost,
+        };
+        let on_another_commit = Deletion {
+            tip: repo.git(&["rev-parse", &format!("{branch}~1")]),
+            ..deletion.clone()
+        };
+        let losing_more = Deletion {
+            lost: lost + 1,
+            ..deletion.clone()
+        };
+        for agreed in [None, Some(&on_another_commit), Some(&losing_more)] {
+            match delete(agreed) {
+                Err(GitError::NotAgreed(asked)) => assert_eq!(asked, deletion, "{case:?}"),
+                other => panic!("{case:?}, agreed to {agreed:?}: {other:?}"),
+            }
+            assert_ne!(left(), "", "{case:?}: deleted without agreeing");
+        }
+        assert_eq!(delete(Some(&deletion)).expect(name), tip, "{case:?}");
+        assert_eq!(left(), "", "{case:?}: still there");
+        let config = fs::read_to_string(repo.root.join(".git/config")).expect("config");
+        assert!(!config.contains("kept with it"), "{case:?}: {config}");
+        assert!(
+            matches!(delete(None), Err(GitError::Rejected { .. })),
+            "{case:?}: a branch that is gone"
+        );
+    }
+}
+
+/// A branch that is checked out stays, and says where instead of asking.
+#[test]
+fn a_checked_out_branch_is_not_deleted() {
+    let repo = Repo::with_commit();
+    let linked = repo.add_linked_worktree(&["-b", "topic"]);
+    repo.commit("only on main");
+    repo.commit_in(&linked, "only on topic");
+    for name in ["main", "topic"] {
+        let error = delete_branch(&repo.git, &repo.root, name, None).expect_err(name);
+        assert!(
+            matches!(&error, GitError::Rejected { stderr, .. } if stderr.contains("is checked out at")),
+            "{name:?}: {error:?}"
+        );
+        repo.git(&["rev-parse", "--verify", &format!("refs/heads/{name}")]);
     }
 }
 
