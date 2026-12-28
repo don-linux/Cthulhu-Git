@@ -840,12 +840,10 @@ fn a_switch_shows_where_head_landed_and_what_git_said() {
             Head::Branch(target.to_owned()),
             "{case}: the bar does not show where HEAD is"
         );
-        assert!(
-            opened
-                .branches
-                .iter()
-                .any(|listed| listed.branch.name == target && listed.checked),
-            "{case}: the branch HEAD landed on is not in the graph"
+        assert_eq!(
+            checked(&harness),
+            [target],
+            "{case}: the graph has to show where HEAD landed, and only that"
         );
         let message = harness.state().error.clone().unwrap_or_default();
         assert!(message.contains(banner), "{case}: error={message}");
@@ -898,6 +896,15 @@ fn step_until(
         thread::sleep(Duration::from_millis(100));
     }
     panic!("{what:?} never showed\n{}", visible_text(harness));
+}
+
+/// The branches drawn in the graph.
+fn checked(harness: &Harness<'_, CthulhuApp>) -> Vec<String> {
+    let Screen::Repo(opened) = &harness.state().screen else {
+        panic!("no repository on screen");
+    };
+    let checked = opened.branches.iter().filter(|listed| listed.checked);
+    checked.map(|listed| listed.branch.name.clone()).collect()
 }
 
 /// As where the system cannot watch the folder: the repository is read again

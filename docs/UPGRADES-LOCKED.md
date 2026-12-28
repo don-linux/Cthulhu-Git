@@ -9,6 +9,7 @@ Last checked against each project: 2026-12-27.
 
 | Locked today | Waits for | Then |
 | --- | --- | --- |
+| [A plain `cargo update`](#two-versions-taken-before-their-week) | 2027-01-04 | Nothing to look out for |
 | [egui 0.37](#egui-stays-at-037) | A `rustext-egui` that takes a newer egui | Three fixes in egui 0.38 |
 | [`vendor/syntect`](#vendorsyntect) | A `syntect` that uses a newer `fancy-regex` | Delete the copy |
 | [`vendor/alacritty_terminal`](#vendoralacritty_terminal) | An `alacritty_terminal` after 0.26.0 that has the three fixes of the copy | Delete the copy |
@@ -23,6 +24,23 @@ cargo info syntect           # the latest version published
 cargo tree --locked -i egui  # which crates here use it, and so hold it
 ```
 
+## Two versions taken before their week
+
+Cargo skips a version published less than a week ago (`.cargo/config.toml`),
+and cannot make an exception for one crate. Builds keep what `Cargo.lock`
+holds, so the exceptions are there:
+
+| Crate | Published | Why it did not wait | A week old on |
+| --- | --- | --- | --- |
+| `mimalloc` 3.7.3 | 2026-12-23 | The version before it is 0.1.52 | 2026-12-30 |
+| `zbus` and `zbus_macros` 5.19.1 | 2026-12-28 | It closes RUSTSEC-2026-0724 | 2027-01-04 |
+
+Until then, do not run `cargo update` without `-p`. Before the first date it
+fails on `mimalloc`; between the two it takes `zbus` back to 5.19.0, the
+version with the flaw, and only a line of its output says so.
+
+**Unlocks on** 2027-01-04. Delete this section and its row.
+
 ## egui stays at 0.37
 
 The diff viewer is [`rustext-egui`](https://crates.io/crates/rustext-egui), and
@@ -36,8 +54,8 @@ egui rather than crates.io, so do not expect the next version by a date.
 crates.io names the egui it depends on.
 
 **How.** Raise `eframe`, `egui_kittest` and the four `rustext-*` crates in the
-same commit, then bring back what 0.38 needs. Commit `53e2dac` made that
-change once:
+same commit, take the first two out of `ignore` in `.github/dependabot.yml`,
+then bring back what 0.38 needs. Commit `53e2dac` made that change once:
 
 | File | For egui 0.38 |
 | --- | --- |

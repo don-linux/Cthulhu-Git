@@ -70,7 +70,7 @@ fn what_another_program_does_to_git_shows_by_itself() {
                 .any(|listed| listed.branch.name == "deep/below")
         }),
         ("a switch", &["checkout", "deep/below"], &|harness| {
-            opened(harness).info.head == Head::Branch("deep/below".to_owned())
+            checked(harness) == ["deep/below"]
         }),
         (
             "a commit there",

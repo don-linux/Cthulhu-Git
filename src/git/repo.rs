@@ -17,6 +17,16 @@ pub enum Head {
     },
 }
 
+impl Head {
+    /// The branch `HEAD` is on, with commits or without.
+    pub fn branch(&self) -> Option<&str> {
+        match self {
+            Self::Branch(name) | Self::Unborn(name) => Some(name),
+            Self::Detached { .. } => None,
+        }
+    }
+}
+
 /// A repository as it was opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoInfo {

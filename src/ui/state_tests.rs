@@ -724,6 +724,89 @@ fn a_failed_read_says_why_until_one_works() {
     }
 }
 
+/// A switch, made here or in another program, leaves only the branch it landed
+/// on in the graph, even one that was checked before. Everything else keeps
+/// what the user checked.
+#[test]
+fn a_switch_leaves_only_its_branch_in_the_graph() {
+    const NAMES: [&str; 4] = ["main", "one", "two", "three"];
+    let on = |name: &str| Head::Branch(name.to_owned());
+    let unborn = || Head::Unborn("bare".to_owned());
+    let detached = || Head::Detached {
+        short_oid: "0123456789ab".to_owned(),
+    };
+    let read = |head: &Head| {
+        let mut names = NAMES.to_vec();
+        if head.branch() == Some("bare") {
+            names.push("bare");
+        }
+        let branches: Vec<_> = names
+            .into_iter()
+            .map(|name| (name, head.branch() == Some(name)))
+            .collect();
+        let mut read = refreshed("switched", &branches);
+        read.info.head = head.clone();
+        read
+    };
+    // (step, checked by the user before it, where HEAD is after it, what is
+    // checked then)
+    let steps: [(&str, &[&str], Head, &[&str]); 10] = [
+        (
+            "a commit",
+            &["one", "two"],
+            on("main"),
+            &["main", "one", "two"],
+        ),
+        ("a switch", &[], on("one"), &["one"]),
+        (
+            "a rebase",
+            &["main", "three"],
+            detached(),
+            &["main", "one", "three"],
+        ),
+        ("its end", &[], on("one"), &["main", "one", "three"]),
+        (
+            "a commit checked out",
+            &[],
+            detached(),
+            &["main", "one", "three"],
+        ),
+        ("a branch after it", &[], on("two"), &["two"]),
+        ("back to one", &["one"], on("one"), &["one"]),
+        ("an empty branch", &["two"], unborn(), &["bare"]),
+        ("its first commit", &["main"], on("bare"), &["main", "bare"]),
+        ("back to main", &[], on("main"), &["main"]),
+    ];
+    for kind in [None, Some(SyncKind::Checkout)] {
+        let mut app = app_for_save(Settings::default(), None, None);
+        let opened = (read(&on("main")), Watched::default());
+        app.finish_open(Path::new("/repos/switched"), Ok(opened));
+        for (step, by_hand, head, expected) in &steps {
+            let Screen::Repo(repo) = &mut app.screen else {
+                panic!("no repository on screen");
+            };
+            for listed in &mut repo.branches {
+                listed.checked |= by_hand.contains(&listed.branch.name.as_str());
+            }
+            let sender = run_job(&mut app, kind);
+            sender
+                .send(SyncOutcome {
+                    command: Ok(None),
+                    refreshed: Some(Ok(read(head))),
+                })
+                .expect("send");
+            app.poll_sync(&egui::Context::default());
+            let checked: Vec<&str> = repo_on_screen(&app)
+                .branches
+                .iter()
+                .filter(|listed| listed.checked)
+                .map(|listed| listed.branch.name.as_str())
+                .collect();
+            assert_eq!(checked, *expected, "{step}, a command: {}", kind.is_some());
+        }
+    }
+}
+
 /// Starting a command, opening a folder or going Home clears the banner,
 /// but not what is still true.
 #[test]
