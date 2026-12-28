@@ -5,7 +5,7 @@
 //! - Every target: `OUT_DIR/icon-512.png` and `OUT_DIR/logo_shapes.rs`, the same
 //!   drawing larger and the shapes it is made of, for the startup animation
 //!   (`src/ui/intro.rs`).
-//! - Every target: `OUT_DIR/icons/<name>.rgba` for each interface icon in
+//! - Every target: `OUT_DIR/icons/<name>.alpha` for each interface icon in
 //!   `assets/icons/`, embedded by `src/ui/icons.rs`.
 //! - Windows targets: a multi-size `.ico` plus `VERSIONINFO`, compiled into the
 //!   executable so Explorer, the taskbar and Task Manager show the icon and name.
@@ -59,9 +59,17 @@ const UI_ICONS: [&str; 17] = [
     "x",
 ];
 
-/// Side of the rendered interface icons. Drawn at about 18 points, this stays
-/// sharp up to 3x display scaling.
-const UI_ICON_SIZE: u32 = 64;
+/// Side of the interface icons' masks. The app shrinks each one to the pixels it
+/// is drawn on, about 18 points, so this is enough up to a scale of 7.
+const UI_ICON_SIZE: u32 = 128;
+
+/// Sides in pixels, on a screen at 100 %, of an icon and of the one in a
+/// branch's tag. Each icon is also written at these, fitted to the pixels.
+const FIT_SIZES: [u32; 2] = [18, 16];
+/// Side of the grid Rune Icons draws on.
+const RUNE_GRID: f32 = 24.0;
+/// How many times larger a fitted icon is drawn before it is averaged down.
+const FIT_SAMPLES: u32 = 8;
 
 /// Straight segments for each curve of the icon's outlines. The curves are
 /// short, so a few are enough.
@@ -378,7 +386,7 @@ fn outlines(path: &usvg::Path) -> Vec<Vec<[f32; 2]>> {
 }
 
 /// Rune Icons draws in black, and each brand mark in its own color. Only the
-/// shape is kept, in white, so the app can tint it.
+/// shape is kept, one byte of alpha for each pixel, so the app can tint it.
 fn render_ui_icons(out_dir: &Path) {
     let icons_dir = out_dir.join("icons");
     fs::create_dir_all(&icons_dir).expect("create OUT_DIR/icons");
@@ -386,13 +394,151 @@ fn render_ui_icons(out_dir: &Path) {
         let path = format!("{UI_ICONS_DIR}/{name}.svg");
         let svg = fs::read(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
         let tree = load_svg(&path, &svg);
-        let rgba: Vec<u8> = render(&tree, UI_ICON_SIZE)
+        let mut alpha: Vec<u8> = render(&tree, UI_ICON_SIZE)
             .pixels()
             .iter()
-            .flat_map(|pixel| [u8::MAX, u8::MAX, u8::MAX, pixel.alpha()])
+            .map(|pixel| pixel.alpha())
             .collect();
-        fs::write(icons_dir.join(format!("{name}.rgba")), rgba)
+        let mut paths = Vec::new();
+        walk(tree.root(), &mut paths);
+        // The brand marks are filled shapes: they have no line to fit.
+        let lines = paths.iter().all(|path| path.stroke().is_some());
+        for size in FIT_SIZES {
+            let large = if lines {
+                fitted(&paths, size)
+            } else {
+                render(&tree, size * FIT_SAMPLES)
+            };
+            alpha.extend(averaged(&large));
+        }
+        fs::write(icons_dir.join(format!("{name}.alpha")), alpha)
             .unwrap_or_else(|error| panic!("write the {name} icon: {error}"));
+    }
+}
+
+/// An icon for a screen at 100 %, [`FIT_SAMPLES`] times larger than its `size`.
+/// Its lines keep their width, about a pixel and a half, but what runs straight
+/// is centered on the edge between two pixels and covers both alike. Only shrunk,
+/// a line covers one pixel and leaves a soft one beside it.
+fn fitted(paths: &[&usvg::Path], size: u32) -> tiny_skia::Pixmap {
+    let scale = size as f32 / RUNE_GRID;
+    let [columns, rows] = straight(paths);
+    let place = |point: tiny_skia::Point| {
+        tiny_skia::Point::from_xy(fit(&columns, point.x, scale), fit(&rows, point.y, scale))
+    };
+    let side = size * FIT_SAMPLES;
+    let mut large = tiny_skia::Pixmap::new(side, side).expect("non-zero icon size");
+    let enlarge = scale * FIT_SAMPLES as f32;
+    let transform = tiny_skia::Transform::from_scale(enlarge, enlarge);
+    for path in paths {
+        let mut moved = tiny_skia::PathBuilder::new();
+        for segment in path.data().segments() {
+            match segment {
+                PathSegment::MoveTo(end) => {
+                    let end = place(end);
+                    moved.move_to(end.x, end.y);
+                }
+                PathSegment::LineTo(end) => {
+                    let end = place(end);
+                    moved.line_to(end.x, end.y);
+                }
+                PathSegment::QuadTo(control, end) => {
+                    let (control, end) = (place(control), place(end));
+                    moved.quad_to(control.x, control.y, end.x, end.y);
+                }
+                PathSegment::CubicTo(first, second, end) => {
+                    let (first, second, end) = (place(first), place(second), place(end));
+                    moved.cubic_to(first.x, first.y, second.x, second.y, end.x, end.y);
+                }
+                PathSegment::Close => moved.close(),
+            }
+        }
+        let stroke = path.stroke().expect("only lines are fitted");
+        large.stroke_path(
+            &moved.finish().expect("the path had points before"),
+            &tiny_skia::Paint::default(),
+            &stroke.to_tiny_skia(),
+            transform,
+            None,
+        );
+    }
+    large
+}
+
+/// The alpha of `large`, one byte for each square of [`FIT_SAMPLES`] pixels.
+fn averaged(large: &tiny_skia::Pixmap) -> Vec<u8> {
+    let side = large.width() / FIT_SAMPLES;
+    (0..side * side)
+        .map(|at| {
+            let (left, top) = (at % side * FIT_SAMPLES, at / side * FIT_SAMPLES);
+            let sum: u32 = (top..top + FIT_SAMPLES)
+                .flat_map(|y| (left..left + FIT_SAMPLES).filter_map(move |x| large.pixel(x, y)))
+                .map(|pixel| u32::from(pixel.alpha()))
+                .sum();
+            (sum / (FIT_SAMPLES * FIT_SAMPLES)) as u8
+        })
+        .collect()
+}
+
+/// Where the lines of an icon run straight up and straight across, in order.
+/// The sides of a curve count too: a circle is sharp when its four sides are.
+fn straight(paths: &[&usvg::Path]) -> [Vec<f32>; 2] {
+    let mut found = [Vec::new(), Vec::new()];
+    let mut line = |from: tiny_skia::Point, to: tiny_skia::Point| {
+        let (across, down) = ((from.x - to.x).abs(), (from.y - to.y).abs());
+        if across < 0.02 && down > 0.02 {
+            found[0].push(from.x);
+        } else if down < 0.02 && across > 0.02 {
+            found[1].push(from.y);
+        }
+    };
+    for path in paths {
+        let (mut start, mut last) = (tiny_skia::Point::zero(), tiny_skia::Point::zero());
+        for segment in path.data().segments() {
+            match segment {
+                PathSegment::MoveTo(end) => (start, last) = (end, end),
+                PathSegment::LineTo(end) => {
+                    line(last, end);
+                    last = end;
+                }
+                PathSegment::QuadTo(control, end) => {
+                    line(last, control);
+                    line(end, control);
+                    last = end;
+                }
+                PathSegment::CubicTo(first, second, end) => {
+                    line(last, first);
+                    line(end, second);
+                    last = end;
+                }
+                PathSegment::Close => {
+                    line(last, start);
+                    last = start;
+                }
+            }
+        }
+    }
+    for places in &mut found {
+        places.sort_by(f32::total_cmp);
+        places.dedup_by(|next, kept| (*next - *kept).abs() < 0.1);
+    }
+    found
+}
+
+/// Moves `at` so that each of the `straight` places falls on the edge of a pixel,
+/// and what is between two of them keeps its share of the way. `scale` is the
+/// pixels in a unit. Counted from the middle, so both halves move alike.
+fn fit(straight: &[f32], at: f32, scale: f32) -> f32 {
+    let middle = RUNE_GRID / 2.0;
+    let whole = |place: f32| middle + ((place - middle) * scale).round() / scale;
+    let next = straight.partition_point(|place| *place <= at);
+    match (&straight[..next], &straight[next..]) {
+        ([.., before], [after, ..]) => {
+            let share = (at - before) / (after - before);
+            whole(*before) + share * (whole(*after) - whole(*before))
+        }
+        ([.., only], []) | ([], [only, ..]) => at + whole(*only) - only,
+        ([], []) => at,
     }
 }
 
