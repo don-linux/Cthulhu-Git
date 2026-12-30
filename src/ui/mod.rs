@@ -109,6 +109,9 @@ pub struct OpenedRepo {
     /// The shortcut showed the terminal: it gets the keyboard once its shell
     /// has started.
     pub focus_terminal: bool,
+    /// The terminal takes the place of the history and the commit details,
+    /// instead of its strip. Not saved: a repository opens on its history.
+    pub full_terminal: bool,
     /// The remotes on GitHub, the preferred one first: that one answers for
     /// avatars and issue links.
     pub github: Vec<GitHubRemote>,
@@ -585,6 +588,7 @@ impl CthulhuApp {
                     view_id: egui::Id::unique(("repo-view", self.opened_count)),
                     terminal: None,
                     focus_terminal: false,
+                    full_terminal: false,
                     github: refreshed.github,
                     hover: hover::HoverCache::default(),
                     pushed: hover::PushedCache::default(),
@@ -753,7 +757,8 @@ impl CthulhuApp {
             .collect()
     }
 
-    /// `None` where the button that does the same is disabled or not there.
+    /// `None` where the button that does the same is disabled or not there, and
+    /// when only the place of the terminal changes, which is not a setting.
     fn shortcut_action(&mut self, command: Command) -> Option<Action> {
         let syncing = self.sync_for_open_repo().is_some();
         let at_home = matches!(self.screen, Screen::Home) && !self.settings_open;
@@ -766,17 +771,33 @@ impl CthulhuApp {
             Command::Home => (!syncing && !at_home).then_some(Action::Home),
             Command::Browse => (!syncing).then_some(Action::Browse),
             Command::ToggleBranches => repo.map(|_| Action::ToggleBranchesSidebar),
-            Command::ToggleDetail => repo.map(|_| Action::ToggleDetailSidebar),
+            Command::ToggleDetail => {
+                // Under the full terminal they may be open already.
+                let covered = std::mem::take(&mut repo?.full_terminal);
+                (!covered || self.settings.detail_sidebar_hidden)
+                    .then_some(Action::ToggleDetailSidebar)
+            }
             Command::ToggleTerminal => {
+                let repo = repo?;
                 // The strip lives in the detail sidebar: hiding that hides it too.
                 let sidebar_hidden = self.settings.detail_sidebar_hidden;
-                let only_the_sidebar = sidebar_hidden && !self.settings.terminal_hidden;
-                repo?.focus_terminal = sidebar_hidden || self.settings.terminal_hidden;
-                Some(if only_the_sidebar {
-                    Action::ToggleDetailSidebar
+                let strip_hidden = sidebar_hidden || self.settings.terminal_hidden;
+                // The full terminal goes back to its strip.
+                let was_full = std::mem::take(&mut repo.full_terminal);
+                repo.focus_terminal = was_full || strip_hidden;
+                if was_full && !strip_hidden {
+                    None
+                } else if sidebar_hidden && !self.settings.terminal_hidden {
+                    Some(Action::ToggleDetailSidebar)
                 } else {
-                    Action::ToggleTerminal
-                })
+                    Some(Action::ToggleTerminal)
+                }
+            }
+            Command::ToggleFullTerminal => {
+                let repo = repo?;
+                repo.full_terminal = !repo.full_terminal;
+                repo.focus_terminal = repo.full_terminal;
+                None
             }
         }
     }

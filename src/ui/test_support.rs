@@ -198,6 +198,7 @@ pub(super) fn opened(name: &str, commits: &[FixtureCommit], truncated: bool) -> 
         view_id: egui::Id::unique(("fixture-repo", name, truncated)),
         terminal: None,
         focus_terminal: false,
+        full_terminal: false,
         github: Vec::new(),
         hover: HoverCache::default(),
         pushed: PushedCache::default(),

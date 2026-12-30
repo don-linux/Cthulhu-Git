@@ -5,7 +5,8 @@
 //! with the terminal beneath it, and a bottom bar with Home, a folder shortcut
 //! and Settings, the current branch (a menu that checks out another local
 //! branch), fetch, pull and, when something changed, commit, and the terminal
-//! toggle at the right end.
+//! toggle at the right end. The full terminal takes the place of the history
+//! and of the chosen commit.
 
 use cthulhu_git::git::{
     self, Branch, CommitDetail, CommitFile, CommitStats, Deletion, Divergence, GraphBranch, Head,
@@ -109,7 +110,7 @@ pub fn show(
                 let (branch_label, branch_color) = branch_text(&repo.info.head, &palette);
                 let offer = sync_offer(&repo.info.head, &repo.branches);
                 // The strip lives in the detail sidebar: hiding that hides it too.
-                let terminal_shown = terminal_open && detail_open;
+                let terminal_shown = repo.full_terminal || (terminal_open && detail_open);
                 let (terminal_tint, terminal_hover) = if terminal_shown {
                     (palette.accent, "Hide terminal")
                 } else {
@@ -181,6 +182,7 @@ pub fn show(
                     .inner;
                 if terminal_toggle.clicked() {
                     terminal_open = !terminal_shown;
+                    repo.full_terminal = false;
                     // Showing the strip opens the sidebar it lives in.
                     if terminal_open {
                         detail_open = true;
@@ -199,14 +201,18 @@ pub fn show(
             actions.extend(branches_panel(ui, repo, &palette, blocked));
         });
 
-    egui::Panel::right("repo-detail-sidebar")
-        .resizable(true)
-        .default_size(sidebar_default)
-        .size_range(SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH)
-        .frame(side)
-        .show_collapsible(ui, &mut detail_open, |ui| {
-            left_terminal |= detail_column(ui, repo, &palette, terminal_open, avatars);
-        });
+    // Left out instead of collapsed: sliding away, it would resize the shell
+    // on every frame.
+    if !repo.full_terminal {
+        egui::Panel::right("repo-detail-sidebar")
+            .resizable(true)
+            .default_size(sidebar_default)
+            .size_range(SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH)
+            .frame(side)
+            .show_collapsible(ui, &mut detail_open, |ui| {
+                left_terminal |= detail_column(ui, repo, &palette, terminal_open, avatars);
+            });
+    }
 
     egui::CentralPanel::default()
         .frame(side_frame(&palette))
@@ -214,6 +220,10 @@ pub fn show(
             if let Some(error) = state.error {
                 widgets::error_banner(ui, error);
                 ui.add_space(12.0);
+            }
+            if repo.full_terminal {
+                left_terminal |= terminal_panel(ui, repo, &palette);
+                return;
             }
             let history = history::show(
                 ui,
@@ -259,9 +269,9 @@ pub fn show(
     if terminal_open != terminal_was_open {
         actions.push(Action::ToggleTerminal);
     }
-    // A button that hides the strip is drawn before it, so a strip that had
-    // the keyboard is not drawn to see it go.
-    if !terminal_open || !detail_open {
+    // A button that hides the terminal is drawn before it, so a terminal that
+    // had the keyboard is not drawn to see it go.
+    if !repo.full_terminal && (!terminal_open || !detail_open) {
         left_terminal |= terminal::surrender_focus(ui.ctx(), &mut repo.terminal, repo.view_id);
     }
     // A command typed in the shell may have switched branch or committed.
@@ -317,22 +327,28 @@ fn detail_column(
     }
     ui.allocate_ui(Vec2::new(ui.available_width(), terminal_h), |ui| {
         ui.set_min_height(terminal_h);
-        let left = terminal::show(
-            ui,
-            &mut repo.terminal,
-            &repo.info.root,
-            repo.view_id,
-            palette,
-            true,
-        );
-        // A shell that is still starting has nothing to hold the focus.
-        if repo.focus_terminal && matches!(repo.terminal, Some(Terminal::Live(_))) {
-            repo.focus_terminal = false;
-            ui.memory_mut(|memory| memory.request_focus(terminal::focus_id(repo.view_id)));
-        }
-        left
+        terminal_panel(ui, repo, palette)
     })
     .inner
+}
+
+/// The repository's shell in the space left, the same one in the strip and in
+/// full. True on the frame it loses the keyboard.
+fn terminal_panel(ui: &mut Ui, repo: &mut OpenedRepo, palette: &Palette) -> bool {
+    let left = terminal::show(
+        ui,
+        &mut repo.terminal,
+        &repo.info.root,
+        repo.view_id,
+        palette,
+        true,
+    );
+    // A shell that is still starting has nothing to hold the focus.
+    if repo.focus_terminal && matches!(repo.terminal, Some(Terminal::Live(_))) {
+        repo.focus_terminal = false;
+        ui.memory_mut(|memory| memory.request_focus(terminal::focus_id(repo.view_id)));
+    }
+    left
 }
 
 fn side_frame(palette: &Palette) -> Frame {
@@ -346,7 +362,7 @@ fn side_frame(palette: &Palette) -> Frame {
 /// toggle.
 fn top_bar(
     ui: &mut Ui,
-    repo: &OpenedRepo,
+    repo: &mut OpenedRepo,
     palette: &Palette,
     branches_open: &mut bool,
     detail_open: &mut bool,
@@ -363,7 +379,8 @@ fn top_bar(
             *branches_open = !*branches_open;
         }
 
-        let (detail_tint, detail_hover) = if *detail_open {
+        let detail_shown = *detail_open && !repo.full_terminal;
+        let (detail_tint, detail_hover) = if detail_shown {
             (palette.accent, "Hide commit details")
         } else {
             (palette.text_muted, "Show commit details")
@@ -374,7 +391,8 @@ fn top_bar(
             })
             .inner;
         if detail_toggle.clicked() {
-            *detail_open = !*detail_open;
+            *detail_open = !detail_shown;
+            repo.full_terminal = false;
         }
 
         let row = ui.max_rect();

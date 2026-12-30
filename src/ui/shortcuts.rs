@@ -15,6 +15,7 @@ pub enum Command {
     ToggleBranches,
     ToggleDetail,
     ToggleTerminal,
+    ToggleFullTerminal,
     OpenSettings,
     Home,
     Browse,
@@ -30,8 +31,9 @@ pub struct Shortcut {
 }
 
 /// Every shortcut, in the order Settings lists them. With the same keys on
-/// two, which only a file edited by hand can have, the first one answers.
-pub static SHORTCUTS: [Shortcut; 6] = [
+/// two, the first one answers: a file edited by hand can have that, or one
+/// saved before a later version took those keys for a new shortcut.
+pub static SHORTCUTS: [Shortcut; 7] = [
     Shortcut {
         command: Command::ToggleBranches,
         id: "toggle_branches",
@@ -49,6 +51,12 @@ pub static SHORTCUTS: [Shortcut; 6] = [
         id: "toggle_terminal",
         label: "Show or hide the terminal",
         default: keys(Modifiers::COMMAND, Key::J),
+    },
+    Shortcut {
+        command: Command::ToggleFullTerminal,
+        id: "toggle_full_terminal",
+        label: "Swap the history for the terminal",
+        default: keys(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::J),
     },
     Shortcut {
         command: Command::OpenSettings,

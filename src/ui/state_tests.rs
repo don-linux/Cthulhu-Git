@@ -544,6 +544,11 @@ fn a_shortcut_waits_where_its_button_does() {
                 .map_or_else(|| "-".to_owned(), |action| describe_action(&action))
         });
         assert_eq!(done.as_slice(), [sidebars, screens].concat(), "{case:?}");
+        // Where the terminal goes is not a setting: the repository changes.
+        let asked = app.shortcut_action(Command::ToggleFullTerminal);
+        assert!(asked.is_none(), "{case:?}: the full terminal");
+        let full = matches!(&app.screen, Screen::Repo(repo) if repo.full_terminal);
+        assert_eq!(full, on_repo && !in_settings, "{case:?}: the full terminal");
     }
 }
 

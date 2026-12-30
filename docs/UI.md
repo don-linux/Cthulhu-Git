@@ -85,6 +85,13 @@ the `GIT_*` variables the app inherited. Leaving the terminal, for another
 control or another window, reads the repository again, and so does ending its
 shell: a branch switch or a commit typed there shows up.
 
+It has two places, with the same shell in both: the strip under the commit
+details and, with Ctrl+Shift+J, the whole window but the bars and the branches.
+The full terminal covers the history and the commit details; the same keys
+bring them back as they were. So do the terminal button, which hides the strip
+too, and the button of the commit details, which shows them. It is not
+remembered: a repository opens on its history.
+
 ### Shortcuts
 
 These work anywhere in the window. Settings → **Shortcuts** lists them and
@@ -95,15 +102,16 @@ Spotlight there.
 | ---- | ------------ |
 | Ctrl+B | Shows or hides the branches |
 | Ctrl+Shift+B | Shows or hides the commit details |
-| Ctrl+J | Shows the terminal and gives it the keyboard, or hides it |
+| Ctrl+J | Shows the terminal under the commit details and gives it the keyboard, or hides it. From the full terminal, goes back to that strip |
+| Ctrl+Shift+J | Puts the terminal in place of the history and the commit details and gives it the keyboard, or brings them back |
 | Ctrl+S | Opens Settings |
 | Ctrl+Space | Goes to the home screen |
 | Ctrl+O | Opens the folder dialog |
 
 They come before the shell's own keys, so the terminal does not get them. Each
 one does what its button does and waits where that one is disabled: nothing
-leaves a repository while a command runs in it, and the first three need it on
-screen. Under a modal none works.
+leaves a repository while a command runs in it, and the first four need it on
+screen. Only the full terminal has no button. Under a modal none works.
 
 In Settings, a click on one opens a dialog that shows the keys pressed.
 Pressing others replaces them, and they are used only once saved, with **Save**

@@ -18,15 +18,22 @@ fn press(harness: &mut Harness<'_, CthulhuApp>, modifiers: Modifiers, key: Key) 
     harness.run_steps(3);
 }
 
-/// The shortcut that shows the terminal gives it the keyboard. The shell does
-/// not get the ones pressed there: they still work, and the same one hides it.
+/// The window on a new repository, with `/bin/sh` as its shell. Whether the
+/// terminal and the right sidebar are hidden comes from the settings file.
 #[cfg(unix)]
-#[test]
-fn the_terminal_takes_the_keyboard_and_leaves_the_shortcuts() {
-    use eframe::egui;
+struct WithShell {
+    config: AppSettings,
+    harness: Harness<'static, CthulhuApp>,
+    /// What has the keyboard while the terminal does.
+    typing: eframe::egui::Id,
+    _repo: GitRepo,
+}
 
-    // (the terminal was hidden, and its sidebar)
-    for case @ (terminal_hidden, sidebar_hidden) in [(true, false), (true, true), (false, true)] {
+#[cfg(unix)]
+impl WithShell {
+    fn new(terminal_hidden: bool, sidebar_hidden: bool) -> Self {
+        use eframe::egui;
+
         let config = AppSettings::new();
         let repo = GitRepo::init("shortcut-repo");
         repo.empty_commit("Awaken");
@@ -46,29 +53,128 @@ fn the_terminal_takes_the_keyboard_and_leaves_the_shortcuts() {
         );
         let shell = begin_test_shell(&ui, &repo.root, "$ ");
         let Screen::Repo(opened) = &mut harness.state_mut().screen else {
-            panic!("{case:?}: the repository closed");
+            panic!("the repository closed");
         };
         opened.terminal = Some(shell);
         let typing = super::super::terminal::focus_id(opened.view_id);
-        let shown = |config: &AppSettings| {
-            let saved = config.json();
-            ["terminal_hidden", "detail_sidebar_hidden"].map(|key| saved[key] == false)
-        };
+        Self {
+            config,
+            harness,
+            typing,
+            _repo: repo,
+        }
+    }
 
-        press(&mut harness, Modifiers::COMMAND, Key::J);
-        assert_eq!(shown(&config), [true, true], "{case:?}: not shown");
-        step_until(&mut harness, "the terminal with the keyboard", |harness| {
-            harness.ctx.memory(|memory| memory.has_focus(typing))
-        });
+    /// Whether the settings file shows the terminal, and the right sidebar.
+    fn saved(&self) -> [bool; 2] {
+        let saved = self.config.json();
+        ["terminal_hidden", "detail_sidebar_hidden"].map(|key| saved[key] == false)
+    }
 
-        press(&mut harness, Modifiers::COMMAND, Key::B);
+    fn typing(&self) -> bool {
+        self.harness
+            .ctx
+            .memory(|memory| memory.has_focus(self.typing))
+    }
+
+    fn wait_for_the_keyboard(&mut self) {
+        let typing = self.typing;
+        step_until(
+            &mut self.harness,
+            "the terminal with the keyboard",
+            |harness| harness.ctx.memory(|memory| memory.has_focus(typing)),
+        );
+    }
+}
+
+/// The shortcut that shows the terminal gives it the keyboard. The shell does
+/// not get the ones pressed there: they still work, and the same one hides it.
+#[cfg(unix)]
+#[test]
+fn the_terminal_takes_the_keyboard_and_leaves_the_shortcuts() {
+    // (the terminal was hidden, and its sidebar)
+    for case @ (terminal_hidden, sidebar_hidden) in [(true, false), (true, true), (false, true)] {
+        let mut window = WithShell::new(terminal_hidden, sidebar_hidden);
+        press(&mut window.harness, Modifiers::COMMAND, Key::J);
+        assert_eq!(window.saved(), [true, true], "{case:?}: not shown");
+        window.wait_for_the_keyboard();
+
+        press(&mut window.harness, Modifiers::COMMAND, Key::B);
         assert_eq!(
-            config.json()["history_sidebar_hidden"],
+            window.config.json()["history_sidebar_hidden"],
             true,
             "{case:?}: the branches are still there"
         );
-        press(&mut harness, Modifiers::COMMAND, Key::J);
-        assert_eq!(shown(&config), [false, true], "{case:?}: not hidden");
+        press(&mut window.harness, Modifiers::COMMAND, Key::J);
+        assert_eq!(window.saved(), [false, true], "{case:?}: not hidden");
+    }
+}
+
+/// The full terminal leaves only the branches beside it, and has the keyboard.
+/// Every way out brings the history back with what was asked for: the sidebar
+/// as it was, the terminal in its strip, or the commit details.
+#[cfg(unix)]
+#[test]
+fn the_full_terminal_covers_the_history_and_the_details() {
+    type Leave = fn(&mut Harness<'_, CthulhuApp>);
+    const SHIFTED: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+    fn click(harness: &mut Harness<'_, CthulhuApp>, label: &str) {
+        harness.get_by_label(label).click();
+        harness.run_steps(3);
+    }
+    // (how the user leaves, whether the terminal and its sidebar are shown
+    // afterwards, `None` for as they were)
+    let ways: [(&str, Leave, [Option<bool>; 2]); 5] = [
+        (
+            "the same shortcut",
+            |harness| press(harness, SHIFTED, Key::J),
+            [None, None],
+        ),
+        (
+            "the shortcut of the strip",
+            |harness| press(harness, Modifiers::COMMAND, Key::J),
+            [Some(true), Some(true)],
+        ),
+        (
+            "the shortcut of the details",
+            |harness| press(harness, SHIFTED, Key::B),
+            [None, Some(true)],
+        ),
+        (
+            "the terminal button",
+            |harness| click(harness, "Hide terminal"),
+            [Some(false), None],
+        ),
+        (
+            "the details button",
+            |harness| click(harness, "Show commit details"),
+            [None, Some(true)],
+        ),
+    ];
+    for (way, leave, after) in ways {
+        for before in [[false, false], [false, true], [true, false], [true, true]] {
+            let case = (way, before);
+            let mut window = WithShell::new(!before[0], !before[1]);
+            // (the history, the commit details, the branches)
+            let on_screen = |window: &WithShell| {
+                ["Commit history (", "Latest commit", "Branches ("]
+                    .map(|text| count_text(&window.harness, text) > 0)
+            };
+            press(&mut window.harness, SHIFTED, Key::J);
+            window.wait_for_the_keyboard();
+            assert_eq!(on_screen(&window), [false, false, true], "{case:?}: full");
+            assert_eq!(window.saved(), before, "{case:?}: full, and saved");
+
+            leave(&mut window.harness);
+            let [terminal, sidebar] = [0, 1].map(|at| after[at].unwrap_or(before[at]));
+            assert_eq!(window.saved(), [terminal, sidebar], "{case:?}: saved");
+            assert_eq!(on_screen(&window), [true, sidebar, true], "{case:?}: left");
+            if way == "the shortcut of the strip" {
+                window.wait_for_the_keyboard();
+            } else if !(terminal && sidebar) {
+                assert!(!window.typing(), "{case:?}: a hidden terminal is typed in");
+            }
+        }
     }
 }
 
