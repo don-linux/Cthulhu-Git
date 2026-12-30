@@ -8,7 +8,7 @@
 //! panel, the table scrolls sideways.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cthulhu_git::git::{GraphBranch, GraphRow, MAX_TIPS, PathCommit, PathRow, Person, branch_path};
 use cthulhu_git::github::{GitHubRemote, RepoContext};
@@ -53,7 +53,10 @@ const CHIP_LIT_BOOST: u8 = 40;
 /// seconds they take.
 const DIM: f32 = 0.68;
 const DIM_SECONDS: f64 = 0.3;
-const GLOW_FRAME: Duration = Duration::from_millis(16);
+/// From the start of a frame of the light to the start of the next. The window
+/// draws in step with the monitor, so this is every refresh at 60 Hz, with
+/// some to spare for the work of the frame, and about every other at 144 Hz.
+pub(super) const GLOW_FRAME: Duration = Duration::from_millis(12);
 const AVATAR: f32 = 26.0;
 /// How far each stacked avatar sits from the previous one.
 const AVATAR_STEP: f32 = AVATAR * 0.62;
@@ -217,6 +220,7 @@ pub fn show(
     avatars: &mut AvatarService,
     loading: bool,
 ) -> HistoryOutput {
+    let started = Instant::now();
     // While this view's log is still running, or after it failed, an empty
     // table is not "no commits". The banner says why; a later sync may clear
     // it, and this line stays until a load succeeds.
@@ -404,11 +408,13 @@ pub fn show(
         })
         .inner;
 
-    // The light moves every 16 ms. Ask only while one of its lanes was drawn
-    // and the window has the keyboard, so a lit branch scrolled away, or the
-    // app in the background, does not repaint the whole UI forever.
+    // Ask only while one of its lanes was drawn and the window has the
+    // keyboard, so a lit branch scrolled away, or the app in the background,
+    // does not repaint the whole UI forever. The wait counts what this frame
+    // has taken: added on top, it would miss the monitor's next refresh.
     if lane_seen && ui.input(|input| input.focused) {
-        ui.ctx().request_repaint_after(GLOW_FRAME);
+        ui.ctx()
+            .request_repaint_after(GLOW_FRAME.saturating_sub(started.elapsed()));
     }
 
     let columns = if let Some(columns) = done {

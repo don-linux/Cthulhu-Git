@@ -21,6 +21,7 @@ use egui_kittest::{Harness, HarnessBuilder};
 
 use super::avatars::AvatarService;
 use super::fonts::{FontService, UI_FACES};
+use super::history::GLOW_FRAME;
 use super::hover::State;
 use super::repo_view::{self, ViewState};
 use super::test_support::{
@@ -1950,24 +1951,21 @@ fn a_lit_lane_asks_for_frames_only_while_it_is_visible_and_focused() {
         screen(repo, HistoryColumns::default(), false, false),
     );
     harness.run_steps(2);
-    assert!(
-        repaint_delay(&harness) > Duration::from_millis(16),
-        "nothing is lit"
-    );
+    assert!(repaint_delay(&harness) > GLOW_FRAME, "nothing is lit");
 
     click_branch(&mut harness, "feature");
     // A hover read finishing in the same frame asks for a frame immediately,
-    // which is sooner than the light's 16 ms.
+    // which is sooner than the light does.
     assert!(
-        repaint_delay(&harness) <= Duration::from_millis(16),
-        "the light should keep moving, delay {:?}",
+        repaint_delay(&harness) < GLOW_FRAME,
+        "the light should keep moving, and its wait count what the frame took, delay {:?}",
         repaint_delay(&harness)
     );
 
     harness.input_mut().focused = false;
     harness.step();
     assert!(
-        repaint_delay(&harness) > Duration::from_millis(16),
+        repaint_delay(&harness) > GLOW_FRAME,
         "the window is in the background"
     );
 
@@ -1983,7 +1981,7 @@ fn a_lit_lane_asks_for_frames_only_while_it_is_visible_and_focused() {
         harness.step();
     }
     assert!(
-        repaint_delay(&harness) > Duration::from_millis(16),
+        repaint_delay(&harness) > GLOW_FRAME,
         "the lit lane is scrolled out of the window\n{}\ndelay {:?}",
         labels(&harness),
         repaint_delay(&harness)
