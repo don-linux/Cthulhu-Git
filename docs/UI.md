@@ -26,7 +26,7 @@ remembered.
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
 | Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. With more than one, the box above them checks every branch, or unchecks all but `main` (without one, `master`, then `trunk`, then the current branch). The current branch and the checked ones say how many commits they have. A right click on one opens [its menu](#a-branchs-menu) | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
-| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date, message, branches, tags, files changed and **View changes**; the terminal beneath it | |
+| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date beside a calendar, message, branches and tags with an icon each, files changed and **View changes**; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
 | Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only). **Commit** follows them while there is something to commit | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
 | Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
@@ -140,7 +140,8 @@ its row away): avatar, author with a mail link when the address is a plain
 `GH-123` and `owner/repo#123` linked when the repository is on GitHub), the
 branches and tags on that commit, files changed with insertions and deletions,
 the full hash (click it to copy), and Open on GitHub once the commit was pushed
-to a GitHub remote.
+to a GitHub remote. The date, the branches and the tags have the same icons as
+in the right sidebar.
 
 Open on GitHub, here and in the right sidebar, opens the commit in the first
 GitHub remote that has it: `upstream`, then `origin`, then the others. After a

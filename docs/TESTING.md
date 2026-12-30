@@ -27,7 +27,7 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `src/ui/widgets.rs` | What the screens share: Tab on every screen and the focus outline, the notices after a copy and after a deletion, the centered column. |
 | `src/ui/icons.rs` | An interface icon is as many pixels as it is drawn on at every display scale, shrinking it skips none of its shape, and at 100 % its straight lines have no soft edge. |
 | `src/ui/theme/mod.rs` | A theme's palette reaches egui whatever the system prefers, and each letter is drawn alike wherever it falls. |
-| `src/ui/hover.rs`, `src/ui/changes.rs` | The commit card: relative times, issue and mail links, where a message breaks into rows, and the cache of git reads. The changes window: its file list and the diff beside it. |
+| `src/ui/hover.rs`, `src/ui/changes.rs` | The commit card: relative times, issue and mail links, where a message and the name in a chip break into rows, and the cache of git reads. The changes window: its file list and the diff beside it. |
 | `src/ui/commit.rs` | The commit window without git: what Commit waits for, what a box shows before git answers, what cannot be checked, how a commit ends, and that it all fits the smallest window. |
 | `src/ui/diff_view.rs` | The diff viewer: both modes, the folded lines, the colors that come after the text and when they stop, its keys and Escape, links that do not open, and the excerpt of a long file. |
 | `src/ui/github_auth.rs` | The GitHub token's states: typed, taken from the environment, saved, verified, removed, and a keychain or a settings file that fails. |

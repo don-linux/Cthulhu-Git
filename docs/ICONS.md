@@ -56,8 +56,9 @@ On a screen at 100 % a line of these icons is about a pixel and a half wide, and
 only shrunk it leaves a soft pixel beside a full one. For that scale `build.rs`
 also writes each icon fitted to its pixels, at 18 and at 16 px: the lines are as
 wide, but what runs straight is moved, by less than a pixel, to cover two pixels
-alike. Larger scales have pixels enough without it, and the two marks are filled
-shapes, with no line to move.
+alike. Larger scales have pixels enough without it, and the two marks are only
+filled shapes, with no line to move. A filled dot among the lines, like the one
+in `tag`, moves with them.
 
 [`ICON-LICENSES.md`](../assets/icons/ICON-LICENSES.md) says where the icons come
 from and under which licenses. The binary embeds them, so every package carries

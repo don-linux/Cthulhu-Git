@@ -39,7 +39,7 @@ const WINDOWS_ICON_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 const UI_ICONS_DIR: &str = "assets/icons";
 
 /// Interface icons, by file name without `.svg`. Must match `src/ui/icons.rs`.
-const UI_ICONS: [&str; 18] = [
+const UI_ICONS: [&str; 20] = [
     "panel-left",
     "panel-right",
     "house",
@@ -51,11 +51,13 @@ const UI_ICONS: [&str; 18] = [
     "arrow-left",
     "cloud-download",
     "arrow-down-to-line",
+    "calendar",
     "circle-user",
     "folder",
     "git",
     "github",
     "info",
+    "tag",
     "x",
     "zap",
 ];
@@ -402,8 +404,8 @@ fn render_ui_icons(out_dir: &Path) {
             .collect();
         let mut paths = Vec::new();
         walk(tree.root(), &mut paths);
-        // The brand marks are filled shapes: they have no line to fit.
-        let lines = paths.iter().all(|path| path.stroke().is_some());
+        // The brand marks are only filled shapes: they have no line to fit.
+        let lines = paths.iter().any(|path| path.stroke().is_some());
         for size in FIT_SIZES {
             let large = if lines {
                 fitted(&paths, size)
@@ -454,14 +456,19 @@ fn fitted(paths: &[&usvg::Path], size: u32) -> tiny_skia::Pixmap {
                 PathSegment::Close => moved.close(),
             }
         }
-        let stroke = path.stroke().expect("only lines are fitted");
-        large.stroke_path(
-            &moved.finish().expect("the path had points before"),
-            &tiny_skia::Paint::default(),
-            &stroke.to_tiny_skia(),
-            transform,
-            None,
-        );
+        let moved = moved.finish().expect("the path had points before");
+        let paint = tiny_skia::Paint::default();
+        // A dot among the lines is a filled shape, such as the hole of `tag`.
+        if let Some(fill) = path.fill() {
+            let rule = match fill.rule() {
+                usvg::FillRule::NonZero => tiny_skia::FillRule::Winding,
+                usvg::FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
+            };
+            large.fill_path(&moved, &paint, rule, transform, None);
+        }
+        if let Some(stroke) = path.stroke() {
+            large.stroke_path(&moved, &paint, &stroke.to_tiny_skia(), transform, None);
+        }
     }
     large
 }

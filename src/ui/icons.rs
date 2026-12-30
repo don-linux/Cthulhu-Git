@@ -50,11 +50,13 @@ pub enum Icon {
     ArrowLeft,
     CloudDownload,
     ArrowDownToLine,
+    Calendar,
     CircleUser,
     Folder,
     Git,
     GitHub,
     Info,
+    Tag,
     X,
     Zap,
 }
@@ -74,11 +76,13 @@ impl Icon {
             Self::ArrowLeft => "arrow-left",
             Self::CloudDownload => "cloud-download",
             Self::ArrowDownToLine => "arrow-down-to-line",
+            Self::Calendar => "calendar",
             Self::CircleUser => "circle-user",
             Self::Folder => "folder",
             Self::Git => "git",
             Self::GitHub => "github",
             Self::Info => "info",
+            Self::Tag => "tag",
             Self::X => "x",
             Self::Zap => "zap",
         }
@@ -98,11 +102,13 @@ impl Icon {
             Self::ArrowLeft => built!("arrow-left"),
             Self::CloudDownload => built!("cloud-download"),
             Self::ArrowDownToLine => built!("arrow-down-to-line"),
+            Self::Calendar => built!("calendar"),
             Self::CircleUser => built!("circle-user"),
             Self::Folder => built!("folder"),
             Self::Git => built!("git"),
             Self::GitHub => built!("github"),
             Self::Info => built!("info"),
+            Self::Tag => built!("tag"),
             Self::X => built!("x"),
             Self::Zap => built!("zap"),
         }
@@ -472,12 +478,26 @@ mod tests {
     /// beside it, on one side or on both.
     #[test]
     fn at_100_percent_the_straight_lines_of_an_icon_cover_their_pixels_alike() {
-        for icon in [Icon::PanelLeft, Icon::PanelRight, Icon::Folder] {
+        // (icon, how far down the row is, how many of the pixels it covers there,
+        // from the left, are of upright lines)
+        for (icon, down, upright) in [
+            (Icon::PanelLeft, 0.5, usize::MAX),
+            (Icon::PanelRight, 0.5, usize::MAX),
+            (Icon::Folder, 0.5, usize::MAX),
+            (Icon::Calendar, 0.5, usize::MAX),
+            // Its left side, before the dot and the slope. The dot is filled,
+            // which must not leave the lines as they are.
+            (Icon::Tag, 0.25, 2),
+        ] {
             for side in FIT_SIDES {
                 let image = icon.pixels(side, FontColorTransferFunction::Off);
-                // Halfway down, each of the three has only upright lines.
-                let row = &image.pixels[side * (side / 2)..][..side];
-                let lines: Vec<u8> = row.iter().map(Color32::a).filter(|a| *a > 0).collect();
+                let row = &image.pixels[side * (side as f32 * down) as usize..][..side];
+                let lines: Vec<u8> = row
+                    .iter()
+                    .map(Color32::a)
+                    .filter(|a| *a > 0)
+                    .take(upright)
+                    .collect();
                 let (Some(least), Some(most)) = (lines.iter().min(), lines.iter().max()) else {
                     panic!("{icon:?} at {side}: no lines");
                 };

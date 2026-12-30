@@ -863,10 +863,11 @@ fn paint_commit(
     match body.date {
         DetailDate::Known { absolute, unix } => {
             let text = hover::date_text(unix, absolute);
-            sidebar_text(ui, RichText::new(text).color(palette.text));
+            hover::date_line(ui, RichText::new(text).color(palette.text), palette);
         }
         DetailDate::Pending => {
-            ui.label(RichText::new("Loading…").color(palette.text_muted));
+            let loading = RichText::new("Loading…").color(palette.text_muted);
+            hover::date_line(ui, loading, palette);
         }
         DetailDate::Failed(message) => {
             sidebar_text(ui, RichText::new(message).color(palette.error));

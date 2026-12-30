@@ -23,10 +23,13 @@ use cthulhu_git::git::{
 };
 use cthulhu_git::github::{GitHubRemote, GitHubRepo, RepoContext};
 use eframe::egui::{
-    self, Context, CursorIcon, FontSelection, Label, RichText, Sense, Ui, Vec2, WidgetText,
+    self, Color32, Context, CursorIcon, FontSelection, Label, RichText, Sense, TextStyle,
+    TextWrapMode, Ui, Vec2, WidgetText,
 };
 
 use super::avatars::{self, AvatarService};
+use super::history::CHIP_ICON;
+use super::icons::{self, Icon};
 use super::theme::Palette;
 use super::widgets;
 
@@ -365,15 +368,15 @@ fn card(
                         ui.label(RichText::new(&author.name).strong().color(palette.text));
                         email_link(ui, &author.email, palette);
                     });
-                    let date = if let Some(hover) = detail {
+                    if let Some(hover) = detail {
                         let when = date_text(Some(hover.authored_unix), &hover.authored_at);
-                        RichText::new(when).color(palette.text_muted)
+                        date_line(ui, RichText::new(when).color(palette.text_muted), palette);
                     } else if let Some(message) = failed {
-                        RichText::new(message).color(palette.error)
+                        ui.label(RichText::new(message).color(palette.error));
                     } else {
-                        RichText::new("Loading…").color(palette.text_muted)
-                    };
-                    ui.label(date);
+                        let loading = RichText::new("Loading…").color(palette.text_muted);
+                        date_line(ui, loading, palette);
+                    }
                 });
             });
 
@@ -508,16 +511,11 @@ pub(super) fn fitting_galley(
 pub(super) fn branch_chips(ui: &mut Ui, branches: &[GraphBranch], palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
         for branch in branches {
+            let name = RichText::new(&branch.name);
+            let name = if branch.current { name.strong() } else { name };
             let color = palette.graph_color(branch.color);
-            let text = RichText::new(&branch.name).color(color);
-            let text = if branch.current { text.strong() } else { text };
-            egui::Frame::new()
-                .fill(palette.graph_chip(branch.color, branch.current))
-                .corner_radius(4)
-                .inner_margin(egui::Margin::symmetric(6, 2))
-                .show(ui, |ui| {
-                    ui.label(text);
-                });
+            let fill = palette.graph_chip(branch.color, branch.current);
+            chip(ui, Icon::GitBranch, name, color, fill);
         }
     });
 }
@@ -526,15 +524,45 @@ pub(super) fn branch_chips(ui: &mut Ui, branches: &[GraphBranch], palette: &Pale
 pub(super) fn tag_chips(ui: &mut Ui, tags: &[String], palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
         for tag in tags {
-            egui::Frame::new()
-                .fill(palette.tag_chip())
-                .corner_radius(4)
-                .inner_margin(egui::Margin::symmetric(6, 2))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(tag).color(palette.warning));
-                });
+            let (color, fill) = (palette.warning, palette.tag_chip());
+            chip(ui, Icon::Tag, RichText::new(tag), color, fill);
         }
     });
+}
+
+/// An icon and a name over `fill`, in a row that wraps. A chip wider than what
+/// is left of the row starts the next one: egui would squeeze it in there and
+/// break its name.
+fn chip(ui: &mut Ui, icon: Icon, name: RichText, color: Color32, fill: Color32) {
+    let name = name.color(color);
+    let whole = WidgetText::from(name.clone())
+        .into_galley(
+            ui,
+            Some(TextWrapMode::Extend),
+            f32::INFINITY,
+            TextStyle::Body,
+        )
+        .size();
+    let margin = egui::Margin::symmetric(6, 2);
+    let gap = ui.spacing().icon_spacing;
+    let left = ui.available_size_before_wrap().x;
+    if left < ui.available_width() && left < margin.sum().x + CHIP_ICON + gap + whole.x {
+        ui.end_row();
+    }
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(4)
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                // As tall as a line, to stay beside the first one of a long name.
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(CHIP_ICON, whole.y), Sense::hover());
+                icons::paint_icon(ui.painter(), ui.ctx(), rect, icon, color);
+                fitting_label(ui, name);
+            });
+        });
 }
 
 /// `N files changed, N insertions(+), N deletions(-)`.
@@ -747,6 +775,15 @@ pub(super) fn date_text(unix: Option<i64>, absolute: &str) -> String {
     }
 }
 
+/// `text`, a commit's date or that git is still reading it, after a calendar.
+pub(super) fn date_line(ui: &mut Ui, text: RichText, palette: &Palette) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ui.spacing().icon_spacing;
+        icons::icon(ui, Icon::Calendar, palette.text_muted);
+        fitting_label(ui, text);
+    });
+}
+
 /// "just now", "5 minutes ago", "3 days ago", "2 years ago". A time in the
 /// future (clock skew) reads as "just now".
 pub(crate) fn relative_time(now: i64, then: i64) -> String {
@@ -798,6 +835,65 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// egui squeezes a frame into what is left of a row, and the name in it
+    /// comes out in pieces, a few letters on each line.
+    #[test]
+    fn a_chip_breaks_its_name_only_when_no_row_can_hold_it() {
+        /// The width of the commit's details at their narrowest.
+        const WIDTH: f32 = 200.0;
+        let many: Vec<String> = (1..=12).map(|index| format!("pkg-{index}@1.0.0")).collect();
+        // (case, names, whether each one fits in a row)
+        let cases = [
+            ("one short name", vec!["main".to_owned()], true),
+            ("a dozen tags of a release", many, true),
+            (
+                "a name that fits only in a row of its own",
+                vec!["v0.0.13".to_owned(), "release-candidate".to_owned()],
+                true,
+            ),
+            (
+                "a name wider than the row",
+                vec!["feature/a-name-nobody-would-want-to-type-twice".to_owned()],
+                false,
+            ),
+        ];
+        let palette = &crate::ui::theme::DEFAULT_THEME.palette;
+        for (case, names, fits) in &cases {
+            let branches: Vec<_> = names
+                .iter()
+                .map(|name| GraphBranch {
+                    name: name.clone(),
+                    color: 0,
+                    current: false,
+                })
+                .collect();
+            for kind in ["branches", "tags"] {
+                let harness = egui_kittest::Harness::builder().build_ui(|ui| {
+                    ui.set_max_width(WIDTH);
+                    ui.label("one line");
+                    if kind == "tags" {
+                        tag_chips(ui, names, palette);
+                    } else {
+                        branch_chips(ui, &branches, palette);
+                    }
+                });
+                let line = harness.get_by_label("one line").rect();
+                for name in names {
+                    let drawn = harness.get_by_label(name).rect();
+                    assert_eq!(
+                        drawn.height() < line.height() * 1.5,
+                        *fits,
+                        "{case:?}, {kind}: {name} at {drawn:?}"
+                    );
+                    assert!(
+                        drawn.right() <= line.left() + WIDTH,
+                        "{case:?}, {kind}: {name} at {drawn:?} leaves the row"
+                    );
+                }
+            }
+        }
     }
 
     /// (Unix seconds, date git printed, text)

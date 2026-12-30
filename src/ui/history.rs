@@ -41,7 +41,8 @@ const LANE_STROKE: f32 = 3.0;
 const DOT_OUTER: f32 = 8.0;
 const DOT_INNER: f32 = 6.0;
 const CONNECTOR_STROKE: f32 = 1.5;
-const CHIP_ICON: f32 = 16.0;
+/// Side of the icon in a branch or tag chip, here and in the commit's details.
+pub(super) const CHIP_ICON: f32 = 16.0;
 const CHIP_PAD: f32 = 5.0;
 /// Extra fill on the branch tag while its line is lit. The tag stays a steady
 /// fill; only the lane carries the traveling crest.
