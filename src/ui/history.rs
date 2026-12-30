@@ -41,8 +41,7 @@ const ROW_MIN: f32 = 40.0;
 pub(super) const LANE_MIN: f32 = 14.0;
 pub(super) const LANE_MAX: f32 = 28.0;
 const LANE_STROKE: f32 = 3.0;
-const DOT_OUTER: f32 = 8.0;
-const DOT_INNER: f32 = 6.0;
+const DOT_RADIUS: f32 = 6.5;
 const CONNECTOR_STROKE: f32 = 1.5;
 /// Side of the icon in a branch or tag chip, here and in the commit's details.
 pub(super) const CHIP_ICON: f32 = 16.0;
@@ -998,11 +997,10 @@ fn lane_center(graph: Rect, lane: usize, lane_width: f32, pixels_per_point: f32)
     center
 }
 
-/// Radii of a commit's dot: the ring around it, which has the row's color,
-/// and the dot. At the narrowest lanes both shrink so neighbors do not touch.
-fn dot_radii(lane_width: f32) -> (f32, f32) {
-    let outer = DOT_OUTER.min(lane_width / 2.0 - 1.0);
-    (outer, DOT_INNER.min(outer - 1.5).max(1.0))
+/// Radius of a commit's dot. At the narrowest lanes it shrinks so neighbors do
+/// not touch.
+fn dot_radius(lane_width: f32) -> f32 {
+    DOT_RADIUS.min(lane_width / 2.0 - 2.0)
 }
 
 /// The lines and the dot of one row. With a branch lit, `lit` has it and what
@@ -1045,9 +1043,7 @@ fn paint_lanes(
         lane_center(graph, row.commit_lane, lane_width, scale),
         graph.center().y,
     );
-    let (outer, inner) = dot_radii(lane_width);
-    painter.circle_filled(dot, outer, fill);
-    painter.circle_filled(dot, inner, dot_color);
+    painter.circle_filled(dot, dot_radius(lane_width), dot_color);
 }
 
 /// The points of a stroke, which `None` starts or ends at the dot of
@@ -1160,7 +1156,7 @@ fn paint_glow(
             color: palette.graph_color(lit.color),
             top,
             row_height: height,
-            dot_radius: dot_radii(layout.lane_width).0,
+            dot_radius: dot_radius(layout.lane_width),
             rows: glowing,
             source: first.top() + below(lit.source) + height / 2.0,
             age: lit.age,

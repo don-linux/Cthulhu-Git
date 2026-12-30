@@ -107,13 +107,16 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         let there = arrived(center.y);
         let beat = pulse(center.y);
         if entry.y < 1.5 {
-            // A commit of the branch: a lamp that the pulse turns on.
-            white += (there.x * (0.13 + 0.5 * beat) + 0.4 * there.y) * bell(away, radius * 0.5);
+            // A commit of the branch: a bright rim tells it from the stroke,
+            // which has the same color, and the pulse lights it inside.
+            white += there.x * 0.9 * bell(away - radius, 0.9);
+            white += (there.x * 0.25 * beat + 0.3 * there.y)
+                * (1.0 - smoothstep(radius - 0.5, radius + 0.5, away));
         } else {
-            // Where it left or was merged: a ring, and a wave that leaves it
-            // when the pulse goes by.
-            let ring = radius + 1.5;
-            rings += there.x * 1.4 * bell(away - ring, 0.9);
+            // Where it left or was merged: a ring that touches the dot, and a
+            // wave that leaves it when the pulse goes by.
+            let ring = radius + 1.2;
+            rings += there.x * 1.6 * bell(away - ring, 1.2);
             rings += there.x * beat * smoothstep(0.0, 0.3, beat) * 0.5
                 * bell(away - ring - (1.0 - beat) * 7.0, 0.9);
         }

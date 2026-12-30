@@ -1764,7 +1764,7 @@ fn glowing(harness: &Harness<'_, Screen>) -> bool {
 /// What the graph column paints on one row.
 struct LaneRow {
     clip: egui::Rect,
-    /// Centers and fills in paint order: the ring around the dot, then the dot.
+    /// Center and fill of each circle.
     circles: Vec<(Pos2, egui::Color32)>,
     lines: Vec<egui::Color32>,
 }
@@ -1827,18 +1827,22 @@ fn the_graph_draws_each_commit_and_line_in_its_branch_color() {
     assert_eq!(painted.len(), rows.len(), "rows with lanes");
     for (row, lanes) in rows.iter().zip(&painted) {
         let case = &row.summary;
+        let [(center, color)] = lanes.circles[..] else {
+            panic!(
+                "{case:?}: a commit is one dot, with nothing around it: {:?}",
+                lanes.circles
+            );
+        };
         assert_eq!(
-            lanes.dot(),
-            Some(palette.graph_color(row.commit_color)),
+            color,
+            palette.graph_color(row.commit_color),
             "{case:?}: the dot's color"
         );
-        for (center, _) in &lanes.circles {
-            assert!(
-                lanes.clip.x_range().contains(center.x),
-                "{case:?}: a dot at {center:?} is outside the graph column {:?}",
-                lanes.clip
-            );
-        }
+        assert!(
+            lanes.clip.x_range().contains(center.x),
+            "{case:?}: a dot at {center:?} is outside the graph column {:?}",
+            lanes.clip
+        );
         // A line that starts and ends on the dot has no length to draw.
         let mut lines: Vec<_> = row
             .traces

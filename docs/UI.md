@@ -164,14 +164,15 @@ the commit's files with the diff of each.
 
 Clicking a commit in the Graph column chooses it too, and lights its branch:
 from the commit it left, through its own, to the one that merged it, or as far
-as the history goes. Those two ends have a ring, the other branches fade, and
-the light has the branch's color. It spreads from the commit clicked, and then
-a pulse keeps climbing from where the branch left to where it was merged. A
-branch that is not checked or was deleted has the color of `main`, and only its
-own part shines. Another click on the same commit puts it out. The branch's
-label in the Branch column lights and puts out the same branch, and goes back to
-the latest commit. The light moves only while it is in view and the window has
-the keyboard: each of its frames draws the whole window.
+as the history goes. Those two ends have a ring, its own commits a bright rim,
+the other branches fade, and the light has the branch's color. It spreads from
+the commit clicked, and then a pulse keeps climbing from where the branch left
+to where it was merged. A branch that is not checked or was deleted has the
+color of `main`, and only its own part shines. Another click on the same commit
+puts it out. The branch's label in the Branch column lights and puts out the
+same branch, and goes back to the latest commit. The light moves only while it
+is in view and the window has the keyboard: each of its frames draws the whole
+window.
 
 Pointing at a commit's Graph cell names the branch it was made on, even one
 that is not checked, was deleted or was never here: `tide-tables`. On a merge
