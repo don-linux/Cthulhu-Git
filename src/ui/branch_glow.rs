@@ -18,7 +18,7 @@ const SEGMENTS: usize = 768;
 const UNIFORM_FLOATS: usize = 4 * (3 + ROWS + SEGMENTS);
 
 /// How far the light gets from a stroke, as the shader's `REACH`.
-pub const REACH: f32 = 26.0;
+pub const REACH: f32 = 18.0;
 /// Seconds from one pulse to the next.
 const PERIOD: f64 = 3.0;
 /// Seconds the light takes to get anywhere in the history.

@@ -29,7 +29,7 @@ struct Glow {
 
 // Where the light ends. A pixel looks at the rows next to its own, so it
 // cannot be more than the height of a row.
-const REACH: f32 = 26.0;
+const REACH: f32 = 18.0;
 // Half of `LANE_STROKE`, in `src/ui/history.rs`.
 const HALF_STROKE: f32 = 1.5;
 // From one pulse to the next.
@@ -72,7 +72,7 @@ fn nearest_on(segment: vec4<f32>, at: vec2<f32>) -> vec2<f32> {
 // a dark background looks like milk.
 fn vivid(color: vec3<f32>) -> vec3<f32> {
     let top = max(color.r, max(color.g, color.b));
-    let pure = color - 0.6 * min(color.r, min(color.g, color.b));
+    let pure = color - 0.45 * min(color.r, min(color.g, color.b));
     return pure * top / max(max(pure.r, max(pure.g, pure.b)), 1e-3);
 }
 
@@ -108,7 +108,7 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
         let beat = pulse(center.y);
         if entry.y < 1.5 {
             // A commit of the branch: a lamp that the pulse turns on.
-            white += (there.x * 0.45 * beat + 0.4 * there.y) * bell(away, radius * 0.5);
+            white += (there.x * (0.13 + 0.5 * beat) + 0.4 * there.y) * bell(away, radius * 0.5);
         } else {
             // Where it left or was merged: a ring, and a wave that leaves it
             // when the pulse goes by.
@@ -127,14 +127,14 @@ fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     // its edge, and weaker than it: that step is what keeps the edge sharp.
     let beside = smoothstep(-0.5, 0.5, outline) * open;
     let edge = 1.0 - smoothstep(REACH * 0.4, REACH, outline);
-    // Most of the light hugs the branch. The haze around it is faint: a strong
-    // one hides the branch in fog.
+    // Strong at the branch and gone a few points away. What is left farther out
+    // is faint: a strong haze hides the branch in fog.
     let outside = max(outline, 0.0);
-    let hug = (0.36 + 0.5 * beat) * exp(-outside / 3.0);
-    let haze = (0.13 + 0.12 * beat) * exp(-outside / 10.0);
-    let halo = (there.x * (hug + haze) + there.y * 0.4 * exp(-outside / 4.0)) * edge * beside;
-    // The head of the pulse is a spark inside the stroke.
-    white += (there.x * 0.6 * beat * beat + there.y * 0.4) * bell(stroke, 1.0) * open;
+    let hug = (0.55 + 0.55 * beat) * exp(-outside / 2.2) + (0.34 + 0.3 * beat) * bell(outside, 4.5);
+    let haze = (0.04 + 0.05 * beat) * exp(-outside / 9.0);
+    let halo = (there.x * (hug + haze) + there.y * 0.5 * exp(-outside / 3.0)) * edge * beside;
+    // The stroke is hot inside, and the head of the pulse is a spark in it.
+    white += (there.x * (0.13 + 0.65 * beat) + there.y * 0.4) * bell(stroke, 1.1) * open;
 
     // Rolls off instead of clipping, so a bright spot keeps its hue.
     var rgb = 1.0 - exp(-(vivid(glow.color.rgb) * (halo + rings * off_stroke) + vec3<f32>(white)));

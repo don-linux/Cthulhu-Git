@@ -51,7 +51,7 @@ const CHIP_PAD: f32 = 5.0;
 const CHIP_LIT_BOOST: u8 = 40;
 /// How far the other branches fade into the row while one is lit, and the
 /// seconds they take.
-const DIM: f32 = 0.68;
+const DIM: f32 = 0.35;
 const DIM_SECONDS: f64 = 0.3;
 /// From the start of a frame of the light to the start of the next. The window
 /// draws in step with the monitor, so this is every refresh at 60 Hz, with
