@@ -901,22 +901,27 @@ fn paint_commit(
         ui.add_space(10.0);
         hover::tag_chips(ui, body.tags, palette);
     }
-    if let Some(stats) = body.stats {
-        ui.add_space(10.0);
-        change_counts(ui, stats, palette);
-    }
-    if body.files.is_empty() {
+    let Some(stats) = body.stats else {
         return false;
-    }
-    ui.add_space(16.0);
-    view_changes_button(ui, palette).clicked()
+    };
+    ui.add_space(10.0);
+    widgets::centered_column(ui, CHANGES_MAX_WIDTH, |ui| {
+        ui.vertical_centered(|ui| {
+            change_counts(ui, stats, palette);
+            if body.files.is_empty() {
+                return false;
+            }
+            ui.add_space(16.0);
+            view_changes_button(ui, palette).clicked()
+        })
+        .inner
+    })
 }
 
 /// How much the commit changed, with a row for each count.
 fn change_counts(ui: &mut Ui, stats: CommitStats, palette: &Palette) {
     ui.label(RichText::new("Changes").small().color(palette.text_muted));
     ui.add_space(2.0);
-    let width = ui.available_width().min(CHANGES_MAX_WIDTH);
     for (name, count, sign, color) in [
         ("Files changed", stats.files, "", palette.text),
         ("Insertions", stats.insertions, "+", palette.diff_added),
@@ -928,7 +933,6 @@ fn change_counts(ui: &mut Ui, stats: CommitStats, palette: &Palette) {
             RichText::new(format!("{sign}{count}")).color(color)
         };
         ui.horizontal(|ui| {
-            ui.set_width(width);
             ui.label(RichText::new(name).color(palette.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(count));
         });
@@ -937,19 +941,13 @@ fn change_counts(ui: &mut Ui, stats: CommitStats, palette: &Palette) {
 
 /// As wide as the counts above it.
 fn view_changes_button(ui: &mut Ui, palette: &Palette) -> Response {
-    let size = Vec2::new(
-        ui.available_width().min(CHANGES_MAX_WIDTH),
-        VIEW_CHANGES_HEIGHT,
-    );
+    let size = Vec2::new(ui.available_width(), VIEW_CHANGES_HEIGHT);
     let icon = icons::tinted(ui, Icon::FileText, palette.accent);
     let label = RichText::new("View changes").color(palette.text);
     let button = Button::image_and_text(icon, label)
         .corner_radius(widgets::CORNER_RADIUS)
         .min_size(size);
-    // A button lines up what it holds as the layout around it does.
-    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Center), |ui| ui.add(button))
-        .inner
-        .on_hover_cursor(CursorIcon::PointingHand)
+    ui.add(button).on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, place: Option<&CommitPlace>) {
