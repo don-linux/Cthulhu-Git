@@ -15,7 +15,8 @@ A theme is only data: a `Palette` of named color roles. `apply` is the only
 code that touches `egui::Visuals`. Views do not pick theme colors with
 `Color32` literals; `Color32::PLACEHOLDER`, `Color32::TRANSPARENT`, the white
 tint of an avatar texture, the white or black of the Git and GitHub marks, the
-white the lit lane's spark mixes in, the backdrop behind **View changes** and
+white in the light of a lit branch (`branch_glow.wgsl`, which adds light and so
+needs a dark background), the backdrop behind **View changes** and
 the commit window, and the terminal's ANSI colors are the exceptions. The code
 in a diff has the colors of a scheme that comes with `rustext-syntax`, dark or
 light as the theme's `dark` says.
@@ -32,6 +33,7 @@ light as the theme's `dark` says.
 | `src/ui/theme/mod.rs` | `apply` | Activates a theme; pins egui to the theme's dark/light base (ignores the OS preference); sets the text sizes, the same in every theme (`docs/FONTS.md`) |
 | `src/ui/theme/mod.rs` | `visuals` | The palette-to-egui mapping (widgets, panels, selection, strokes), and letters drawn on whole pixels |
 | `src/ui/theme/mod.rs` | `current` | The active theme, for views |
+| `src/ui/branch_glow.rs`, `branch_glow.wgsl` | `Glow` | The light of a lit branch, in its `graph` color: how wide and strong it is, its pulse and its rings |
 | `src/ui/theme/dark.rs` | `THEME` | The dark theme (the only one today) |
 | `src/ui/mod.rs` | `CthulhuApp::new` | Applies the saved theme at startup |
 | `src/ui/widgets.rs`, `home.rs`, `repo_view.rs`, `settings.rs`, `terminal.rs` | `theme::current(..).palette` | Where views read colors |

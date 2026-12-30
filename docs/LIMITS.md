@@ -60,6 +60,12 @@ file when a limit changes. What waits for a release of a dependency is in
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, and a commit
   message is cut at 16 KiB.
+- Git does not record the branch a commit was made on. The graph takes the name
+  of a branch that is not checked from the subject of its merge, so it has none
+  after a merge with a subject of its own, such as the title of the pull
+  request. A squash, a rebase or a fast-forward leaves no merge: those commits
+  count as made on the branch that got them. Commits that two merged branches
+  share go to the one merged first.
 - A file is compared whole up to 50,000 lines, 8 MiB of patch and 16 KiB in one
   line. Past that, the diff has three lines around each change and no line
   numbers, shows its first 50,000 lines, cuts each at 16 KiB, and shows an

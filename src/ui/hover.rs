@@ -1031,8 +1031,11 @@ mod tests {
                 author: Person::new("Ada", "ada@example.invalid"),
                 co_authors: vec![Person::new(&name, "grace@example.invalid")],
                 branches: Vec::new(),
+                made_on: None,
+                merged: Vec::new(),
                 commit_lane: 0,
                 commit_color: 0,
+                commit_line: 0,
                 traces: Vec::new(),
             };
             let mut cache = HoverCache::default();

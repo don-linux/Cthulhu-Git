@@ -155,6 +155,19 @@ limit tells whether there are more. Co-authors are the `Co-authored-by:`
 lines of the trailer block, matched like VS Code does; one that names the
 author again (under either identity) only adds an address to the author.
 
+Git does not record the branch a commit was made on, so the graph works it out
+from that same output, with no other call. A checked branch names the commits
+drawn in its color. Any other, deleted ones included, has the name that the
+subject of the merge that brought it in gives: `Merge branch 'x'` and its
+variants (git, GitLab), `Merge pull request #1 from owner/x` (GitHub), `Merge
+pull request '…' (#1) from x into y` (Gitea, Forgejo) and `Merged in x (pull
+request #1)` (Bitbucket).
+
+The same walk numbers the line of each branch, named or not, and every stroke
+of the graph carries the number of its branch. `branch_path` follows one from
+the commit it left to the one that merged it. A deleted branch that was merged,
+went on and was merged again is one line, because both merges name it.
+
 The hover asks
 `git show --encoding=UTF-8 --no-color --no-textconv --no-ext-diff --ignore-submodules=none -M -m --first-parent --root --numstat -z --date=format-local:%Y-%m-%d %H:%M --format=%H%x1f%aN<%aE>%an<%ae>%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B%x1d <oid> --`
 and then one `git for-each-ref --points-at=<oid>` for the tags on that

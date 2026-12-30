@@ -26,7 +26,7 @@ remembered.
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
 | Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. With more than one, the box above them checks every branch, or unchecks all but `main` (without one, `master`, then `trunk`, then the current branch). The current branch and the checked ones say how many commits they have. A right click on one opens [its menu](#a-branchs-menu) | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
-| Right sidebar | The latest commit, or the one whose hash or message was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date beside a calendar, message, branches and tags with an icon each, and under **Changes** the files changed, insertions and deletions, one to a row, with **View changes** below them; the terminal beneath it | |
+| Right sidebar | The latest commit, or the one whose hash, message or place in the graph was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date beside a calendar, message, branches and tags with an icon each, and under **Changes** the files changed, insertions and deletions, one to a row, with **View changes** below them; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
 | Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only). **Commit** follows them while there is something to commit | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
 | Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
@@ -160,8 +160,24 @@ neither, and neither shows while git has not answered.
 
 Clicking a hash or a message makes that commit the one the right sidebar
 shows; clicking an Author cell goes back to the latest. **View changes** opens
-the commit's files with the diff of each. Clicking a branch's label in
-the Branch column lights that branch's lane.
+the commit's files with the diff of each.
+
+Clicking a commit in the Graph column chooses it too, and lights its branch:
+from the commit it left, through its own, to the one that merged it, or as far
+as the history goes. Those two ends have a ring, its own commits a bright rim,
+the other branches fade, and the light has the branch's color. It spreads from
+the commit clicked, and then a pulse keeps climbing from where the branch left
+to where it was merged. A branch that is not checked or was deleted has the
+color of `main`, and only its own part shines. Another click on the same commit
+puts it out. The branch's label in the Branch column lights and puts out the
+same branch, and goes back to the latest commit. The light moves only while it
+is in view and the window has the keyboard: each of its frames draws the whole
+window.
+
+Pointing at a commit's Graph cell names the branch it was made on, even one
+that is not checked, was deleted or was never here: `tide-tables`. On a merge
+it says what came in and where: `Merged tide-tables into main`. Nothing shows
+when the history does not tell ([limits](LIMITS.md)).
 
 Hashes show 12 hex digits, the Linux kernel convention: short, yet unique
 in practice even in very large histories. The history lists the latest 1000
