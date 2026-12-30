@@ -29,7 +29,9 @@ struct Glow {
 
 // Where the light ends. A pixel looks at the rows next to its own, so it
 // cannot be more than the height of a row.
-const REACH: f32 = 32.0;
+const REACH: f32 = 26.0;
+// Half of `LANE_STROKE`, in `src/ui/history.rs`.
+const HALF_STROKE: f32 = 1.5;
 // From one pulse to the next.
 const WAVELENGTH: f32 = 560.0;
 
@@ -66,72 +68,76 @@ fn nearest_on(segment: vec4<f32>, at: vec2<f32>) -> vec2<f32> {
     return segment.xy + along * share;
 }
 
+// The color of the branch with most of its white taken out: a pastel light on
+// a dark background looks like milk.
+fn vivid(color: vec3<f32>) -> vec3<f32> {
+    let top = max(color.r, max(color.g, color.b));
+    let pure = color - 0.6 * min(color.r, min(color.g, color.b));
+    return pure * top / max(max(pure.r, max(pure.g, pure.b)), 1e-3);
+}
+
 @fragment
 fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let at = pixel.xy / glow.table.x;
     let count = i32(glow.table.w);
     let row = i32(floor((at.y - glow.table.y) / glow.table.z));
+    let radius = glow.light.w;
 
-    var distance = REACH;
-    var nearest = at;
-    var dots = 0.0;
-    // 0 on a dot of the branch: strokes end under it, and it has its own light.
+    // How far the pixel is from the middle of a stroke, and from the outline
+    // of the whole branch, strokes and dots. The light follows the outline,
+    // so it is as wide around a dot as along a stroke.
+    var stroke = REACH;
+    var outline = REACH;
+    // 0 on a dot of the branch: strokes end under it.
     var open = 1.0;
+    var rings = 0.0;
     var white = 0.0;
     for (var index = max(row - 1, 0); index <= min(row + 1, count - 1); index++) {
         let entry = glow.rows[index];
         for (var i = i32(entry.z); i < i32(entry.w); i++) {
-            let point = nearest_on(glow.segments[i], at);
-            let away = length(at - point);
-            if away < distance {
-                distance = away;
-                nearest = point;
-            }
+            stroke = min(stroke, length(at - nearest_on(glow.segments[i], at)));
         }
         if entry.y < 0.5 {
             continue;
         }
         let center = vec2<f32>(entry.x, glow.table.y + (f32(index) + 0.5) * glow.table.z);
         let away = length(at - center);
-        let radius = glow.light.w;
-        open *= smoothstep(radius - 1.5, radius + 0.5, away);
+        open *= smoothstep(radius - 0.5, radius + 0.5, away);
+        outline = min(outline, away - radius);
         let there = arrived(center.y);
         let beat = pulse(center.y);
         if entry.y < 1.5 {
-            // A commit of the branch: an aura, and a lamp the pulse turns up.
-            let outside = max(away - radius + 2.0, 0.0);
-            dots += there.x * (0.34 + 0.6 * beat) * bell(outside, 7.0)
-                * smoothstep(radius * 0.45, radius, away);
-            white += there.x * (0.06 + 0.5 * beat + 0.4 * there.y) * bell(away, radius * 0.5);
+            // A commit of the branch: a lamp that the pulse turns on.
+            white += (there.x * 0.45 * beat + 0.4 * there.y) * bell(away, radius * 0.5);
         } else {
             // Where it left or was merged: a ring, and a wave that leaves it
             // when the pulse goes by.
-            let ring = radius + 2.2;
-            dots += there.x * (0.85 + 0.6 * beat) * bell(away - ring, 1.15);
-            dots += there.x * (0.30 + 0.35 * beat) * bell(max(away - ring, 0.0), 6.5)
-                * smoothstep(radius - 2.0, ring, away);
-            let wave = ring + (1.0 - beat) * 13.0;
-            dots += there.x * beat * (1.0 - smoothstep(0.75, 1.0, 1.0 - beat)) * 0.55
-                * bell(away - wave, 1.6);
+            let ring = radius + 1.5;
+            rings += there.x * 1.4 * bell(away - ring, 0.9);
+            rings += there.x * beat * smoothstep(0.0, 0.3, beat) * 0.5
+                * bell(away - ring - (1.0 - beat) * 7.0, 0.9);
         }
     }
 
-    let there = arrived(nearest.y);
-    let beat = pulse(nearest.y);
-    let edge = 1.0 - smoothstep(REACH * 0.45, REACH, distance);
-    // The stroke already has the color of the branch: more of it there would
-    // only wash it out. The light is what comes out of its sides.
-    let beside = smoothstep(0.6, 2.6, distance) * open;
-    let body = (0.52 + 0.55 * beat) * bell(distance, 5.2) * beside;
-    let haze = (0.36 + 0.34 * beat) * exp(-distance / 11.0) * edge * beside;
-    let light = there.x * (body + haze) + there.y * 0.7 * bell(distance, 7.0) * beside + dots;
-    white += (there.x * (0.05 + 0.55 * beat) + there.y * 0.5) * bell(distance, 1.2) * open;
+    outline = min(outline, stroke - HALF_STROKE);
+    let off_stroke = smoothstep(HALF_STROKE - 0.5, HALF_STROKE + 0.5, stroke);
+    let there = arrived(at.y);
+    let beat = pulse(at.y);
+    // The stroke already has the color of the branch, so the light starts at
+    // its edge, and weaker than it: that step is what keeps the edge sharp.
+    let beside = smoothstep(-0.5, 0.5, outline) * open;
+    let edge = 1.0 - smoothstep(REACH * 0.4, REACH, outline);
+    // Most of the light hugs the branch. The haze around it is faint: a strong
+    // one hides the branch in fog.
+    let outside = max(outline, 0.0);
+    let hug = (0.36 + 0.5 * beat) * exp(-outside / 3.0);
+    let haze = (0.13 + 0.12 * beat) * exp(-outside / 10.0);
+    let halo = (there.x * (hug + haze) + there.y * 0.4 * exp(-outside / 4.0)) * edge * beside;
+    // The head of the pulse is a spark inside the stroke.
+    white += (there.x * 0.6 * beat * beat + there.y * 0.4) * bell(stroke, 1.0) * open;
 
     // Rolls off instead of clipping, so a bright spot keeps its hue.
-    var rgb = 1.0 - exp(-(glow.color.rgb * light + vec3<f32>(white)));
-    // Breaks up the bands that eight bits make in a slow falloff.
-    let noise = fract(52.9829189 * fract(dot(pixel.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
-    rgb = max(rgb + noise / 255.0, vec3<f32>(0.0));
+    var rgb = 1.0 - exp(-(vivid(glow.color.rgb) * (halo + rings * off_stroke) + vec3<f32>(white)));
     if glow.color.a > 0.5 {
         rgb = pow(rgb, vec3<f32>(2.2));
     }

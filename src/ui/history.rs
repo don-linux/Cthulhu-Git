@@ -640,7 +640,12 @@ fn history_row(
         // The connector goes under the lanes, so a vertical stroke stays
         // continuous where it crosses.
         if let Some(chip) = &chip {
-            let dot_x = lane_center(graph, row.commit_lane, layout.lane_width);
+            let dot_x = lane_center(
+                graph,
+                row.commit_lane,
+                layout.lane_width,
+                ui.pixels_per_point(),
+            );
             if dot_x - chip.rect.right() > 0.5 {
                 painter.line_segment(
                     [
@@ -984,8 +989,13 @@ fn branch_hover(row: &GraphRow) -> Option<String> {
     }
 }
 
-fn lane_center(graph: Rect, lane: usize, lane_width: f32) -> f32 {
-    graph.left() + CELL_PAD + lane as f32 * lane_width + lane_width / 2.0
+/// The middle of a lane, where a stroke of it fills whole pixels. egui does
+/// this only for straight lines, and the curves and the light have to meet them.
+fn lane_center(graph: Rect, lane: usize, lane_width: f32, pixels_per_point: f32) -> f32 {
+    let mut center = graph.left() + CELL_PAD + lane as f32 * lane_width + lane_width / 2.0;
+    Stroke::new(LANE_STROKE, Color32::TRANSPARENT)
+        .round_center_to_pixel(pixels_per_point, &mut center);
+    center
 }
 
 /// Radii of a commit's dot: the ring around it, which has the row's color,
@@ -1010,8 +1020,9 @@ fn paint_lanes(
         DIM * easing::cubic_out((lit.age / DIM_SECONDS).clamp(0.0, 1.0) as f32)
     });
     let faded = |color: usize| palette.graph_color(color).lerp_to_gamma(fill, dim);
+    let scale = painter.pixels_per_point();
     let line = |from: Option<usize>, to: Option<usize>, color: Color32| {
-        let points = stroke_points(graph, from, to, row.commit_lane, lane_width);
+        let points = stroke_points(graph, from, to, row.commit_lane, lane_width, scale);
         let stroke = Stroke::new(LANE_STROKE, color);
         match points[..] {
             [start, end] => painter.line_segment([start, end], stroke),
@@ -1031,7 +1042,7 @@ fn paint_lanes(
         }
     }
     let dot = Pos2::new(
-        lane_center(graph, row.commit_lane, lane_width),
+        lane_center(graph, row.commit_lane, lane_width, scale),
         graph.center().y,
     );
     let (outer, inner) = dot_radii(lane_width);
@@ -1048,8 +1059,12 @@ fn stroke_points(
     to: Option<usize>,
     commit_lane: usize,
     lane_width: f32,
+    pixels_per_point: f32,
 ) -> Vec<Pos2> {
-    let x = |lane: Option<usize>| lane_center(graph, lane.unwrap_or(commit_lane), lane_width);
+    let x = |lane: Option<usize>| {
+        let lane = lane.unwrap_or(commit_lane);
+        lane_center(graph, lane, lane_width, pixels_per_point)
+    };
     let middle = graph.center().y;
     let start = Pos2::new(x(from), from.map_or(middle, |_| graph.top()));
     let end = Pos2::new(x(to), to.map_or(middle, |_| graph.bottom()));
@@ -1107,6 +1122,7 @@ fn paint_glow(
     palette: &Palette,
 ) {
     let height = first.height();
+    let scale = ui.pixels_per_point();
     // How far a row is from the first one in view.
     let below = |index: usize| (index as f32 - range.start as f32) * height;
     // Light spills over the edge of a row, so the ones next to the view count.
@@ -1123,11 +1139,11 @@ fn paint_glow(
                     .strokes
                     .iter()
                     .map(|&(from, to)| {
-                        stroke_points(graph, from, to, row.commit_lane, layout.lane_width)
+                        stroke_points(graph, from, to, row.commit_lane, layout.lane_width, scale)
                     })
                     .collect(),
                 commit: path.commit,
-                commit_x: lane_center(graph, row.commit_lane, layout.lane_width),
+                commit_x: lane_center(graph, row.commit_lane, layout.lane_width, scale),
             }
         })
         .collect();
