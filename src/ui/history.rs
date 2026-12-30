@@ -1708,6 +1708,7 @@ mod tests {
             from_lane: Some(0),
             to_lane: Some(0),
             color,
+            line: color,
         };
         let row = |commit_color, traces| GraphRow {
             oid: "0".repeat(40),
@@ -1719,6 +1720,7 @@ mod tests {
             merged: Vec::new(),
             commit_lane: 0,
             commit_color,
+            commit_line: commit_color,
             traces,
         };
         let lit = 3;

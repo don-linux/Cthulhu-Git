@@ -1035,6 +1035,7 @@ mod tests {
                 merged: Vec::new(),
                 commit_lane: 0,
                 commit_color: 0,
+                commit_line: 0,
                 traces: Vec::new(),
             };
             let mut cache = HoverCache::default();
