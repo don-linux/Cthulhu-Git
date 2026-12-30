@@ -2425,6 +2425,18 @@ fn a_co_author_is_not_given_the_authors_picture() {
     );
 }
 
+/// The sidebar shows `count` in the row that `name` starts.
+fn assert_change_count(harness: &Harness<'_, Screen>, name: &str, count: &str) {
+    let row = harness.get_by_label(name).rect();
+    assert!(
+        label_rects(harness, count)
+            .iter()
+            .any(|rect| rect.left() > row.right() && row.y_range().contains(rect.center().y)),
+        "{name} should be {count}\n{}",
+        labels(harness)
+    );
+}
+
 #[test]
 fn selected_commit_shows_the_hover_details() {
     let mut repo = two_commits();
@@ -2447,7 +2459,7 @@ fn selected_commit_shows_the_hover_details() {
             stats: Some(CommitStats {
                 files: 2,
                 insertions: 4,
-                deletions: 1,
+                deletions: 0,
             }),
             tags: Vec::new(),
         },
@@ -2455,9 +2467,13 @@ fn selected_commit_shows_the_hover_details() {
     let mut harness = history_window(repo, true);
     select_newer(&mut harness);
     harness.get_by_label("just now · 2024-05-01 09:30");
-    harness.get_by_label("2 files changed");
-    harness.get_by_label("4 insertions(+)");
-    harness.get_by_label("1 deletion(-)");
+    for (name, count) in [
+        ("Files changed", "2"),
+        ("Insertions", "+4"),
+        ("Deletions", "0"),
+    ] {
+        assert_change_count(&harness, name, count);
+    }
     harness.get_by_label("Grace Hopper");
     harness.get_by_label("#12");
     harness.get_by_label("Open on GitHub");
@@ -2813,7 +2829,13 @@ fn view_changes_shows_tags_and_a_colored_diff() {
     const DATE: &str = " · 2024-05-01 09:30";
     let mut harness = history_window(estuary_commit(), true);
     harness.get_by_label("v1,0");
-    harness.get_by_label("1 file changed");
+    for (name, count) in [
+        ("Files changed", "1"),
+        ("Insertions", "+1"),
+        ("Deletions", "-1"),
+    ] {
+        assert_change_count(&harness, name, count);
+    }
     let sidebar_branches = label_rects(&harness, "main").len();
     let addresses = harness.query_all_by_label(ADDRESS).count();
     let dates = harness.query_all_by_label_contains(DATE).count();

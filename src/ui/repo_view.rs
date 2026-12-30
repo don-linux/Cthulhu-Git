@@ -37,6 +37,10 @@ const SIDEBAR_DEFAULT_SHARE: f32 = 0.22;
 const SIDEBAR_MIN_WIDTH: f32 = 220.0;
 const SIDEBAR_MAX_WIDTH: f32 = 560.0;
 const DETAIL_AVATAR: f32 = 28.0;
+/// Widest the counts of a commit's changes and the button under them get. In a
+/// wide sidebar a count at the far edge would be hard to match to its name.
+const CHANGES_MAX_WIDTH: f32 = 240.0;
+const VIEW_CHANGES_HEIGHT: f32 = 34.0;
 
 /// What the repository screen reads besides the repository itself.
 pub struct ViewState<'a> {
@@ -899,21 +903,53 @@ fn paint_commit(
     }
     if let Some(stats) = body.stats {
         ui.add_space(10.0);
-        hover::commit_stats_line(ui, stats, palette);
+        change_counts(ui, stats, palette);
     }
     if body.files.is_empty() {
         return false;
     }
-    ui.add_space(10.0);
+    ui.add_space(16.0);
     view_changes_button(ui, palette).clicked()
 }
 
-fn view_changes_button(ui: &mut Ui, palette: &Palette) -> egui::Response {
-    let button = Button::new(RichText::new("View changes").color(palette.text))
-        .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(widgets::CORNER_RADIUS);
-    ui.add(button).on_hover_cursor(CursorIcon::PointingHand)
+/// How much the commit changed, with a row for each count.
+fn change_counts(ui: &mut Ui, stats: CommitStats, palette: &Palette) {
+    ui.label(RichText::new("Changes").small().color(palette.text_muted));
+    ui.add_space(2.0);
+    let width = ui.available_width().min(CHANGES_MAX_WIDTH);
+    for (name, count, sign, color) in [
+        ("Files changed", stats.files, "", palette.text),
+        ("Insertions", stats.insertions, "+", palette.diff_added),
+        ("Deletions", stats.deletions, "-", palette.diff_removed),
+    ] {
+        let count = if count == 0 {
+            RichText::new("0").color(palette.text_muted)
+        } else {
+            RichText::new(format!("{sign}{count}")).color(color)
+        };
+        ui.horizontal(|ui| {
+            ui.set_width(width);
+            ui.label(RichText::new(name).color(palette.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(count));
+        });
+    }
+}
+
+/// As wide as the counts above it.
+fn view_changes_button(ui: &mut Ui, palette: &Palette) -> Response {
+    let size = Vec2::new(
+        ui.available_width().min(CHANGES_MAX_WIDTH),
+        VIEW_CHANGES_HEIGHT,
+    );
+    let icon = icons::tinted(ui, Icon::FileText, palette.accent);
+    let label = RichText::new("View changes").color(palette.text);
+    let button = Button::image_and_text(icon, label)
+        .corner_radius(widgets::CORNER_RADIUS)
+        .min_size(size);
+    // A button lines up what it holds as the layout around it does.
+    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Center), |ui| ui.add(button))
+        .inner
+        .on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn hash_block(ui: &mut Ui, palette: &Palette, oid: &str, place: Option<&CommitPlace>) {
