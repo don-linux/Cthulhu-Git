@@ -135,6 +135,13 @@ pub struct PathRow {
     pub commit: PathCommit,
 }
 
+impl PathRow {
+    /// The branch has a stroke or a commit on this row.
+    pub fn is_lit(&self) -> bool {
+        self.commit != PathCommit::Elsewhere || !self.strokes.is_empty()
+    }
+}
+
 /// What the commit of a row is to a branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PathCommit {

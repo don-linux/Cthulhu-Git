@@ -1,7 +1,7 @@
 //! Kittest coverage for the commit-history table: titles and their columns,
 //! horizontal scroll, divider drag and reset, virtualization, long cells,
 //! the empty and loading lines, choosing a commit (click, Up and Down,
-//! reloads), branch tags and the lit lane, the author card, View changes,
+//! reloads), branch tags and the lit branch, the author card, View changes,
 //! copying the hash, and every interface face.
 
 use std::sync::{Arc, Mutex, mpsc};
@@ -1742,8 +1742,22 @@ fn tag_fill(harness: &Harness<'_, Screen>, name: &str) -> egui::Color32 {
 fn click_branch(harness: &mut Harness<'_, Screen>, name: &str) {
     let at = history_chip_center(harness, name);
     click_at(harness, at);
-    // The click lands after the lanes are painted, so the halo shows on the next frame.
-    harness.step();
+    fade(harness);
+}
+
+/// A click lands after the lanes are painted, and the branches that are not
+/// lit take a third of a second to fade.
+fn fade(harness: &mut Harness<'_, Screen>) {
+    harness.run_steps(25);
+}
+
+/// The light of a branch is over the graph.
+fn glowing(harness: &Harness<'_, Screen>) -> bool {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .any(|clipped| matches!(clipped.shape, egui::Shape::Callback(_)))
 }
 
 /// What the graph column paints on one row.
@@ -1752,8 +1766,12 @@ struct LaneRow {
     /// Centers and fills in paint order: the ring around the dot, then the dot.
     circles: Vec<(Pos2, egui::Color32)>,
     lines: Vec<egui::Color32>,
-    /// Meshes: the halo and the spark of a lit branch.
-    glows: usize,
+}
+
+impl LaneRow {
+    fn dot(&self) -> Option<egui::Color32> {
+        self.circles.last().map(|(_, fill)| *fill)
+    }
 }
 
 /// The graph column's shapes, top row first. Each row's lanes are clipped
@@ -1776,7 +1794,6 @@ fn lane_rows(harness: &Harness<'_, Screen>) -> Vec<LaneRow> {
                     clip,
                     circles: Vec::new(),
                     lines: Vec::new(),
-                    glows: 0,
                 });
                 rows.len() - 1
             });
@@ -1784,7 +1801,12 @@ fn lane_rows(harness: &Harness<'_, Screen>) -> Vec<LaneRow> {
         match &clipped.shape {
             egui::Shape::Circle(circle) => row.circles.push((circle.center, circle.fill)),
             egui::Shape::LineSegment { stroke, .. } => row.lines.push(stroke.color),
-            egui::Shape::Mesh(_) => row.glows += 1,
+            egui::Shape::Path(path) => {
+                let egui::epaint::ColorMode::Solid(color) = path.stroke.color else {
+                    panic!("a line of the graph has more than one color");
+                };
+                row.lines.push(color);
+            }
             _ => {}
         }
     }
@@ -1799,12 +1821,13 @@ fn the_graph_draws_each_commit_and_line_in_its_branch_color() {
     let palette = theme::DEFAULT_THEME.palette;
     let rows = fork_graph().rows;
     let harness = history_window(opened_graph("lane-colors", fork_graph()), false);
+    assert!(!glowing(&harness), "a branch is lit before any click");
     let painted = lane_rows(&harness);
     assert_eq!(painted.len(), rows.len(), "rows with lanes");
     for (row, lanes) in rows.iter().zip(&painted) {
         let case = &row.summary;
         assert_eq!(
-            lanes.circles.last().map(|(_, fill)| *fill),
+            lanes.dot(),
             Some(palette.graph_color(row.commit_color)),
             "{case:?}: the dot's color"
         );
@@ -1826,7 +1849,6 @@ fn the_graph_draws_each_commit_and_line_in_its_branch_color() {
         lines.sort_unstable();
         drawn.sort_unstable();
         assert_eq!(drawn, lines, "{case:?}: the lines' colors");
-        assert_eq!(lanes.glows, 0, "{case:?}: glows with nothing lit");
     }
 }
 
@@ -1834,18 +1856,25 @@ fn the_graph_draws_each_commit_and_line_in_its_branch_color() {
 /// is lit at a time.
 #[test]
 fn clicking_a_branch_tag_lights_only_that_branch() {
+    let palette = theme::DEFAULT_THEME.palette;
     let repo = opened_graph("lane-glow", fork_graph());
     let mut harness = history_window(repo, false);
     assert!(lit_tags(&harness).is_empty(), "lit before any click");
     let tags = ["main", "feature"];
     let out = tags.map(|name| tag_fill(&harness, name));
     // The rows, top first, are on main, on feature, mid main and base. The
-    // feature line crosses mid main and ends on base.
-    for (click, lit, glowing) in [
-        ("main", Some("main"), [true; 4]),
-        ("main", None, [false; 4]),
-        ("feature", Some("feature"), [false, true, true, true]),
-        ("main", Some("main"), [true; 4]),
+    // feature line crosses mid main and ends on base. The last two are where
+    // the lines of main and of feature keep their color.
+    for (click, lit, on_main, on_feature) in [
+        ("main", Some("main"), [true; 4], [false; 4]),
+        ("main", None, [true; 4], [false, true, true, true]),
+        (
+            "feature",
+            Some("feature"),
+            [false; 4],
+            [false, true, true, true],
+        ),
+        ("main", Some("main"), [true; 4], [false; 4]),
     ] {
         click_branch(&mut harness, click);
         assert_eq!(
@@ -1853,14 +1882,20 @@ fn clicking_a_branch_tag_lights_only_that_branch() {
             Vec::from_iter(lit.map(str::to_owned)),
             "after a click on {click}"
         );
-        let glows: Vec<bool> = lane_rows(&harness)
-            .iter()
-            .map(|row| row.glows > 0)
-            .collect();
         assert_eq!(
-            glows, glowing,
-            "after a click on {click}: the rows that glow"
+            glowing(&harness),
+            lit.is_some(),
+            "after a click on {click}: the light"
         );
+        let rows = lane_rows(&harness);
+        for (branch, color, bright) in [("main", 0, on_main), ("feature", 3, on_feature)] {
+            let color = palette.graph_color(color);
+            assert_eq!(
+                Vec::from_iter(rows.iter().map(|row| row.lines.contains(&color))),
+                bright,
+                "after a click on {click}: the rows where {branch} keeps its color"
+            );
+        }
         for (name, unlit) in tags.into_iter().zip(out) {
             let fill = tag_fill(&harness, name);
             if lit == Some(name) {
@@ -1922,10 +1957,10 @@ fn a_lit_lane_asks_for_frames_only_while_it_is_visible_and_focused() {
 
     click_branch(&mut harness, "feature");
     // A hover read finishing in the same frame asks for a frame immediately,
-    // which is sooner than the crest's 16 ms.
+    // which is sooner than the light's 16 ms.
     assert!(
         repaint_delay(&harness) <= Duration::from_millis(16),
-        "the crest should keep moving, delay {:?}",
+        "the light should keep moving, delay {:?}",
         repaint_delay(&harness)
     );
 
@@ -2260,18 +2295,67 @@ fn arrow_keys_walk_the_selection_past_the_visible_rows() {
     }
 }
 
+/// `topic` was merged and is not checked, so it has the color of main, and
+/// still only its own part of the graph shines.
 #[test]
-fn clicking_the_graph_leaves_the_selected_commit() {
-    let mut harness = history_window(two_commits(), true);
-    let hash = select_newer(&mut harness);
-    let graph = graph_point(&harness, hash.y);
-    click_at(&mut harness, graph);
-    settle(&mut harness);
-    assert_selected(&harness, NEWER);
-    assert!(
-        lit_tags(&harness).is_empty(),
-        "clicking the graph lit a branch"
-    );
+fn clicking_a_commit_in_the_graph_chooses_it_and_lights_its_branch() {
+    let commit = |oid: u8, summary: &str, parents: &[u8]| GraphCommit {
+        oid: format!("{oid:040x}"),
+        summary: summary.to_owned(),
+        parents: parents
+            .iter()
+            .map(|parent| format!("{parent:040x}"))
+            .collect(),
+        author: person("Ada Lovelace", "ada@example.invalid"),
+        co_authors: Vec::new(),
+    };
+    let summaries = ["Merge branch 'topic'", "on topic", "mid main", "base"];
+    let commits = [
+        commit(1, summaries[0], &[2, 3]),
+        commit(3, summaries[1], &[4]),
+        commit(2, summaries[2], &[4]),
+        commit(4, summaries[3], &[]),
+    ];
+    let [main, _] = main_and_feature(1);
+    let repo = opened_graph("graph-click", layout_graph(&commits, &[main]));
+    let mut harness = history_window(repo, true);
+    let blue = theme::DEFAULT_THEME.palette.graph_color(0);
+    // A lit branch also shines on the commit it left and the one that merged
+    // it. The rest of the dots fade.
+    let topic = Some([true, true, false, true]);
+    let main = Some([true, false, true, true]);
+    for (step, (row, lit)) in [
+        (1, topic),
+        (1, None),
+        (1, topic),
+        (2, main),
+        // Another commit of the branch that is lit: it stays lit.
+        (0, main),
+        (0, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("step {step}, a click on {:?}", summaries[row]);
+        let message = header_title(&harness, "Commit Message");
+        let y = content_rect(&harness, summaries[row], message, None)
+            .center()
+            .y;
+        let at = graph_point(&harness, y);
+        click_at(&mut harness, at);
+        fade(&mut harness);
+        assert_selected(&harness, &commits[row].oid);
+        assert_eq!(glowing(&harness), lit.is_some(), "{case}: the light");
+        let bright: Vec<bool> = lane_rows(&harness)
+            .iter()
+            .map(|row| row.dot() == Some(blue))
+            .collect();
+        assert_eq!(
+            bright,
+            lit.unwrap_or([true; 4]),
+            "{case}: the dots that keep their color"
+        );
+    }
 }
 
 #[test]
@@ -2324,7 +2408,7 @@ fn clicking_the_branch_tag_returns_to_the_latest_commit() {
 /// A reload keeps the chosen commit while it still lists it, or while its
 /// table is empty because it has not landed yet. Any other reload sends the
 /// sidebar back to the latest commit, even once the commit is listed again,
-/// and closes the changes open for the chosen one.
+/// closes the changes open for the chosen one and puts its branch out.
 #[test]
 fn a_reload_keeps_the_chosen_commit_and_its_changes_only_while_it_can_still_come_back() {
     type Reload = fn(&mut Vec<GraphRow>);
@@ -2344,7 +2428,9 @@ fn a_reload_keeps_the_chosen_commit_and_its_changes_only_while_it_can_still_come
     ];
     for (case, reload, loading, kept) in cases {
         let mut harness = history_window(two_commits(), true);
-        select_older(&mut harness);
+        let older = select_older(&mut harness);
+        let on_graph = graph_point(&harness, older.y);
+        click_at(&mut harness, on_graph);
         open_planted_changes(&mut harness.state_mut().repo, OLDER);
         let listed = harness.state().repo.graph.rows.clone();
         reload(&mut harness.state_mut().repo.graph.rows);
@@ -2374,6 +2460,7 @@ fn a_reload_keeps_the_chosen_commit_and_its_changes_only_while_it_can_still_come
             kept,
             "{case:?}: the changes of the chosen commit stay open"
         );
+        assert_eq!(glowing(&harness), kept, "{case:?}: its branch stays lit");
     }
 }
 
@@ -2395,24 +2482,44 @@ fn open_planted_changes(repo: &mut OpenedRepo, oid: &str) {
 /// closed by hand closed, and stays chosen.
 #[test]
 fn selecting_a_commit_opens_a_closed_detail_sidebar() {
-    let mut harness = history_window(two_commits(), false);
-    assert!(harness.query_by_label("Latest commit").is_none());
-    let at = hash_padding(&harness, NEWER);
-    let before = harness.state().actions.len();
-    click_at(&mut harness, at);
-    assert_eq!(detail_toggles(&harness.state().actions[before..]), 1);
-    settle(&mut harness);
-    assert_selected(&harness, NEWER);
+    type Cell = fn(&Harness<'_, Screen>) -> Pos2;
+    let cells: [(&str, Cell); 2] = [
+        ("its hash", |harness| hash_padding(harness, NEWER)),
+        ("the graph", |harness| {
+            graph_point(harness, hash_padding(harness, NEWER).y)
+        }),
+    ];
+    for (case, cell) in cells {
+        let mut harness = history_window(two_commits(), false);
+        assert!(
+            harness.query_by_label("Latest commit").is_none(),
+            "{case:?}: the sidebar starts closed"
+        );
+        let at = cell(&harness);
+        let before = harness.state().actions.len();
+        click_at(&mut harness, at);
+        assert_eq!(
+            detail_toggles(&harness.state().actions[before..]),
+            1,
+            "{case:?}: the first click"
+        );
+        settle(&mut harness);
+        assert_selected(&harness, NEWER);
 
-    harness.state_mut().detail_open = false;
-    let before = harness.state().actions.len();
-    click_at(&mut harness, at);
-    settle(&mut harness);
-    assert_eq!(detail_toggles(&harness.state().actions[before..]), 0);
-    assert!(
-        !selection_rows(&harness).is_empty(),
-        "the commit was released"
-    );
+        harness.state_mut().detail_open = false;
+        let before = harness.state().actions.len();
+        click_at(&mut harness, at);
+        settle(&mut harness);
+        assert_eq!(
+            detail_toggles(&harness.state().actions[before..]),
+            0,
+            "{case:?}: a click on the commit already chosen"
+        );
+        assert!(
+            !selection_rows(&harness).is_empty(),
+            "{case:?}: the commit was released"
+        );
+    }
 }
 
 /// GitHub's API with one commit, by Ada, and her picture. Gravatar has

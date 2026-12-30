@@ -12,6 +12,7 @@
 #[cfg(test)]
 mod app_tests;
 mod avatars;
+mod branch_glow;
 mod changes;
 mod commit;
 mod diff_view;
@@ -57,6 +58,7 @@ use cthulhu_git::settings::{HistoryColumns, Settings, SettingsError};
 use eframe::egui;
 
 pub use avatars::AvatarService;
+pub use branch_glow::install as install_branch_glow;
 use folder_picker::FolderPicker;
 pub use github_auth::GitHubAuth;
 use intro::Exit;

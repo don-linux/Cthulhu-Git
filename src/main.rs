@@ -45,6 +45,9 @@ fn main() -> eframe::Result {
         "Cthulhu Git",
         options,
         Box::new(move |cc| {
+            if let Some(state) = &cc.wgpu_render_state {
+                ui::install_branch_glow(state);
+            }
             Ok(Box::new(ui::CthulhuApp::new(
                 &cc.egui_ctx,
                 command_line,
