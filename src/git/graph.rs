@@ -7,7 +7,7 @@
 //! its commits are not on that chain. The lanes meet on the commit where they
 //! join.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use super::exec::{Git, GitError};
@@ -84,6 +84,11 @@ pub struct GraphRow {
     pub co_authors: Vec<Person>,
     /// Branch tips that point at this commit, in sidebar order.
     pub branches: Vec<GraphBranch>,
+    /// Branch the commit was made on, checked or not, when the history tells
+    /// (see [`commit_branches`]).
+    pub made_on: Option<String>,
+    /// Branches this merge brought in, as its subject names them.
+    pub merged: Vec<String>,
     /// Lane of the dot, in this row's top index space.
     pub commit_lane: usize,
     /// Color of the dot, as in [`GraphTip::color`].
@@ -410,6 +415,7 @@ pub fn layout_graph(commits: &[GraphCommit], tips: &[GraphTip]) -> HistoryGraph 
         .find(|tip| tip.principal)
         .map_or(0, |tip| tip.color);
     let colors = commit_colors(commits, &by_oid, tips, &trunk, spine_color);
+    let made_on = commit_branches(commits, &by_oid, tips);
     let mut remaining: HashSet<String> = commits.iter().map(|commit| commit.oid.clone()).collect();
     let mut lanes: Vec<Lane> = Vec::new();
     let mut rows = Vec::with_capacity(commits.len());
@@ -432,6 +438,7 @@ pub fn layout_graph(commits: &[GraphCommit], tips: &[GraphTip]) -> HistoryGraph 
                 trunk: &trunk,
                 spine_color,
                 colors: &colors,
+                made_on: &made_on,
             },
         ));
     }
@@ -521,6 +528,7 @@ struct RowCtx<'a> {
     trunk: &'a HashSet<String>,
     spine_color: usize,
     colors: &'a HashMap<String, usize>,
+    made_on: &'a HashMap<&'a str, Option<&'a str>>,
 }
 
 /// Lane already expecting `oid`, if joining it would not hide a second branch
@@ -676,6 +684,16 @@ fn layout_row(commit: &GraphCommit, lanes: &mut Vec<Lane>, ctx: &RowCtx<'_>) -> 
         author: commit.author.clone(),
         co_authors: commit.co_authors.clone(),
         branches: tip_labels(ctx.tips, &commit.oid),
+        made_on: ctx
+            .made_on
+            .get(commit.oid.as_str())
+            .copied()
+            .flatten()
+            .map(str::to_owned),
+        merged: merged_branches(commit)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         commit_lane: lane_idx,
         commit_color,
         traces,
@@ -705,6 +723,117 @@ fn tip_labels(tips: &[GraphTip], oid: &str) -> Vec<GraphBranch> {
         .collect()
 }
 
+/// `tips` in the order they claim commits: the principal, then the oldest
+/// tip first, so a branch grown from another keeps only the commits that are
+/// its alone.
+fn claim_order<'a>(commits: &[GraphCommit], tips: &'a [GraphTip]) -> Vec<&'a GraphTip> {
+    let mut claim: Vec<&GraphTip> = tips.iter().collect();
+    claim.sort_by_key(|tip| {
+        let at = commits
+            .iter()
+            .position(|commit| commit.oid == tip.oid)
+            .unwrap_or(0);
+        (!tip.principal, std::cmp::Reverse(at))
+    });
+    claim
+}
+
+/// Branch each commit was made on, or `None` for one no branch is known for.
+///
+/// Git does not record it. A checked branch names its own first-parent chain,
+/// the commits [`commit_colors`] paints in its color. Any other branch,
+/// deleted ones included, is named by the merge that brought it in. The
+/// merges of a line wait until every line found before it has its commits, so
+/// a branch merged into another does not take the other's; within a line the
+/// oldest merge goes first, for a branch grown from one already merged.
+fn commit_branches<'a>(
+    commits: &'a [GraphCommit],
+    by_oid: &HashMap<&str, &'a GraphCommit>,
+    tips: &'a [GraphTip],
+) -> HashMap<&'a str, Option<&'a str>> {
+    let mut made_on = HashMap::new();
+    let mut lines: VecDeque<(&str, Option<&str>)> = claim_order(commits, tips)
+        .into_iter()
+        .map(|tip| (tip.oid.as_str(), Some(tip.name.as_str())))
+        .collect();
+    while let Some((start, name)) = lines.pop_front() {
+        let mut merges = Vec::new();
+        let mut cursor = Some(start);
+        while let Some(commit) = cursor.and_then(|oid| by_oid.get(oid).copied()) {
+            // A line nobody names keeps its commits too: they are not of the
+            // branches merged into it.
+            if made_on.contains_key(commit.oid.as_str()) {
+                break;
+            }
+            made_on.insert(commit.oid.as_str(), name);
+            merges.push(commit);
+            cursor = commit.parents.first().map(String::as_str);
+        }
+        for merge in merges.into_iter().rev() {
+            let names = merged_branches(merge);
+            for (index, parent) in merge.parents.iter().skip(1).enumerate() {
+                lines.push_back((parent, names.get(index).copied()));
+            }
+        }
+    }
+    made_on
+}
+
+/// Branches a merge brought in, one for each parent after the first, from
+/// the subject that git or the site that merged it wrote. Empty when the
+/// subject names another number of them: nothing says which parent is whose.
+fn merged_branches(commit: &GraphCommit) -> Vec<&str> {
+    let names = named_in_subject(&commit.summary).unwrap_or_default();
+    if names.len() + 1 == commit.parents.len() {
+        names
+    } else {
+        Vec::new()
+    }
+}
+
+/// A branch name holds no space, so a word is a whole name.
+fn named_in_subject(subject: &str) -> Option<Vec<&str>> {
+    // GitHub: `Merge pull request #12 from owner/branch`.
+    if let Some(rest) = subject.strip_prefix("Merge pull request #") {
+        let (_, from) = rest.split_once(' ')?;
+        let (_, branch) = first_word(from.strip_prefix("from ")?).split_once('/')?;
+        return Some(vec![branch]);
+    }
+    // Gitea and Forgejo: `Merge pull request 'Title' (#12) from branch into
+    // main`, with `owner/repo:` before the branch of a fork.
+    if let Some(rest) = subject.strip_prefix("Merge pull request '") {
+        let (from, _) = rest.rsplit_once(" into ")?;
+        let (_, source) = from.rsplit_once(" from ")?;
+        return source.rsplit(':').next().map(|branch| vec![branch]);
+    }
+    // Bitbucket: `Merged in branch (pull request #12)`.
+    if let Some(rest) = subject.strip_prefix("Merged in ") {
+        return rest
+            .contains(" (pull request #")
+            .then(|| vec![first_word(rest)]);
+    }
+    // Git and GitLab: `Merge branch 'a' into b`, `Merge branches 'a', 'b' and
+    // 'c'`, `Merge remote-tracking branch 'origin/a'`.
+    let rest = subject.strip_prefix("Merge ")?;
+    let rest = rest.strip_prefix("remote-tracking ").unwrap_or(rest);
+    let list = rest
+        .strip_prefix("branch ")
+        .or_else(|| rest.strip_prefix("branches "))?;
+    let names = list
+        .split(' ')
+        .filter(|word| *word != "and")
+        .map_while(|word| {
+            let word = word.strip_suffix(',').unwrap_or(word);
+            word.strip_prefix('\'')?.strip_suffix('\'')
+        })
+        .collect();
+    Some(names)
+}
+
+fn first_word(text: &str) -> &str {
+    text.split(' ').next().unwrap_or(text)
+}
+
 /// Color of every commit in `commits`.
 ///
 /// The principal first-parent chain is the spine color. Other selected
@@ -726,15 +855,10 @@ fn commit_colors(
         colors.insert(oid.clone(), spine_color);
     }
 
-    let mut claim: Vec<&GraphTip> = tips.iter().filter(|tip| !tip.principal).collect();
-    claim.sort_by_key(|tip| {
-        let at = commits
-            .iter()
-            .position(|commit| commit.oid == tip.oid)
-            .unwrap_or(0);
-        std::cmp::Reverse(at)
-    });
-    for tip in claim {
+    for tip in claim_order(commits, tips)
+        .into_iter()
+        .filter(|tip| !tip.principal)
+    {
         let mut cursor = Some(tip.oid.as_str());
         while let Some(oid) = cursor {
             if colors.contains_key(oid) || !by_oid.contains_key(oid) {
@@ -1235,6 +1359,202 @@ mod tests {
                     "{what}: {oid} lacks {trace:?} in {:?}",
                     row.traces
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_merge_names_the_branches_its_subject_says_it_brought_in() {
+        // (subject, parents, branches brought in)
+        const CASES: [(&str, usize, &[&str]); 27] = [
+            ("Merge branch 'topic'", 2, &["topic"]),
+            ("Merge branch 'fix/a-b' into develop", 2, &["fix/a-b"]),
+            ("Merge branch 'topic' into 'main'", 2, &["topic"]),
+            (
+                "Merge branch 'topic' of github.com:ada/notes",
+                2,
+                &["topic"],
+            ),
+            ("Merge branch 'topic' (early part)", 2, &["topic"]),
+            ("Merge branch 'it's'", 2, &["it's"]),
+            ("Merge branch 'comma,'", 2, &["comma,"]),
+            (
+                "Merge remote-tracking branch 'origin/topic'",
+                2,
+                &["origin/topic"],
+            ),
+            ("Merge branches 'a', 'b' and 'c'", 4, &["a", "b", "c"]),
+            ("Merge branches 'a' and 'b' into develop", 3, &["a", "b"]),
+            (
+                "Merge pull request #86 from don-linux/crisper-text",
+                2,
+                &["crisper-text"],
+            ),
+            (
+                "Merge pull request #84 from ada/dependabot/cargo/patches",
+                2,
+                &["dependabot/cargo/patches"],
+            ),
+            (
+                "Merge pull request 'Read from a file into memory' (#3) from topic into main",
+                2,
+                &["topic"],
+            ),
+            (
+                "Merge pull request 'Notes' (#3) from ada/notes:topic into main",
+                2,
+                &["topic"],
+            ),
+            (
+                "Merged in fix/vcxproj (pull request #11)",
+                2,
+                &["fix/vcxproj"],
+            ),
+            // Nothing says which parent is whose.
+            ("Merge branches 'a', 'b' and 'c'", 3, &[]),
+            (
+                "Merge branch 'a', remote-tracking branch 'origin/b'",
+                3,
+                &[],
+            ),
+            // The subject of a merge on a commit that is not one, such as a
+            // squash or a cherry-pick.
+            ("Merge branch 'topic'", 1, &[]),
+            // No branch in it.
+            ("Merge tag 'v1.0'", 2, &[]),
+            ("Merge commit '4b825dc642cb'", 2, &[]),
+            ("Merge the notes from the estuary", 2, &[]),
+            ("Merged in the notes", 2, &[]),
+            ("Merged PR 12: Notes", 2, &[]),
+            ("Merge pull request #12", 2, &[]),
+            ("Merge pull request #12 in P/r from a/b to main", 2, &[]),
+            ("Rise from the sea", 2, &[]),
+            ("", 2, &[]),
+        ];
+        for case @ (subject, parents, names) in CASES {
+            let merge = commit("m", subject, &["a", "b", "c", "d"][..parents]);
+            assert_eq!(merged_branches(&merge), names, "{case:?}");
+        }
+    }
+
+    /// One history with `main` at `m`, and the branch each commit was made on.
+    struct Lines {
+        what: &'static str,
+        /// Checked besides `main`: (branch name, tip oid).
+        tips: &'static [(&'static str, &'static str)],
+        /// Newest first: (oid, subject, parents, branch).
+        rows: &'static [(
+            &'static str,
+            &'static str,
+            &'static [&'static str],
+            Option<&'static str>,
+        )],
+    }
+
+    /// Only `main` has to be checked, or to exist: a merge names the branch
+    /// it brought in.
+    #[test]
+    fn every_commit_keeps_the_name_of_the_branch_it_was_made_on() {
+        let cases = [
+            Lines {
+                what: "a merged branch, down to where it left main",
+                tips: &[],
+                rows: &[
+                    ("m", "Merge branch 'topic'", &["a", "t2"], Some("main")),
+                    ("t2", "two", &["t1"], Some("topic")),
+                    ("a", "on main", &["base"], Some("main")),
+                    ("t1", "one", &["base"], Some("topic")),
+                    ("base", "base", &[], Some("main")),
+                ],
+            },
+            Lines {
+                what: "a branch merged into another does not take its commits",
+                tips: &[],
+                rows: &[
+                    ("m", "Merge branch 'outer'", &["base", "o2"], Some("main")),
+                    ("o2", "Merge branch 'inner'", &["o1", "i"], Some("outer")),
+                    ("i", "inside", &["o1"], Some("inner")),
+                    ("o1", "outside", &["base"], Some("outer")),
+                    ("base", "base", &[], Some("main")),
+                ],
+            },
+            Lines {
+                what: "a branch grown from one merged before it",
+                tips: &[],
+                rows: &[
+                    ("m", "Merge branch 'second'", &["m1", "s"], Some("main")),
+                    ("s", "later", &["f"], Some("second")),
+                    ("m1", "Merge branch 'first'", &["base", "f"], Some("main")),
+                    ("f", "earlier", &["base"], Some("first")),
+                    ("base", "base", &[], Some("main")),
+                ],
+            },
+            Lines {
+                what: "a branch grown from one merged later, and merged into another",
+                tips: &[],
+                rows: &[
+                    ("m", "Merge branch 'x'", &["m1", "x2"], Some("main")),
+                    ("x2", "two", &["x1"], Some("x")),
+                    ("m1", "Merge branch 'y'", &["base", "y2"], Some("main")),
+                    ("y2", "Merge branch 'z' into y", &["y1", "z"], Some("y")),
+                    ("z", "from x", &["x1"], Some("z")),
+                    ("y1", "one", &["base"], Some("y")),
+                    ("x1", "one", &["base"], Some("x")),
+                    ("base", "base", &[], Some("main")),
+                ],
+            },
+            Lines {
+                what: "main merged back into a branch",
+                tips: &[],
+                rows: &[
+                    ("m", "Merge branch 'topic'", &["a", "t2"], Some("main")),
+                    (
+                        "t2",
+                        "Merge branch 'main' into topic",
+                        &["t1", "a"],
+                        Some("topic"),
+                    ),
+                    ("t1", "one", &["base"], Some("topic")),
+                    ("a", "on main", &["base"], Some("main")),
+                    ("base", "base", &[], Some("main")),
+                ],
+            },
+            Lines {
+                what: "a merge that names no branch, and one inside that does",
+                tips: &[],
+                rows: &[
+                    ("m", "Bring the notes in", &["base", "u2"], Some("main")),
+                    ("u2", "Merge branch 'inner'", &["u1", "i"], None),
+                    ("i", "inside", &["u1"], Some("inner")),
+                    ("u1", "outside", &["base"], None),
+                    ("base", "base", &[], Some("main")),
+                ],
+            },
+            Lines {
+                what: "a checked branch names the commits in its color",
+                tips: &[("topic", "t2")],
+                rows: &[
+                    ("t2", "not merged", &["t1"], Some("topic")),
+                    (
+                        "m",
+                        "Merge branch 'old-name'",
+                        &["base", "t1"],
+                        Some("main"),
+                    ),
+                    ("t1", "merged", &["base"], Some("topic")),
+                    ("base", "base", &[], Some("main")),
+                ],
+            },
+        ];
+        for Lines { what, tips, rows } in cases {
+            let commits: Vec<GraphCommit> = rows
+                .iter()
+                .map(|(oid, subject, parents, _)| commit(oid, subject, parents))
+                .collect();
+            let others: Vec<GraphTip> = tips.iter().map(|(name, oid)| tip(name, oid, 1)).collect();
+            let graph = on_main(&commits, "m", &others);
+            for (row, (oid, .., branch)) in graph.rows.iter().zip(rows) {
+                assert_eq!(row.made_on.as_deref(), *branch, "{what}: {oid}");
             }
         }
     }

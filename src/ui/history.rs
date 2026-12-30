@@ -691,6 +691,10 @@ fn history_row(
         let lit = cx.lit.as_ref().is_some_and(|lit| lit.name == chip.name);
         paint_branch_chip(ui, chip, palette, lit, cx.view_id);
     }
+    if let Some(branch) = branch_hover(row) {
+        ui.interact(graph, row_id.with("graph"), Sense::hover())
+            .on_hover_text(branch);
+    }
 
     text_cell(
         ui,
@@ -975,6 +979,19 @@ fn author_cell(
     }
     ui.interact(rect, id, Sense::hover())
         .widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, names.as_str()));
+}
+
+/// What pointing at a commit in the graph says: its branch and, on a merge,
+/// the ones it brought in. They need not exist any more, so this is the only
+/// place that names them. `None` when neither is known.
+fn branch_hover(row: &GraphRow) -> Option<String> {
+    let merged = row.merged.join(", ");
+    match &row.made_on {
+        Some(branch) if merged.is_empty() => Some(branch.clone()),
+        Some(branch) => Some(format!("Merged {merged} into {branch}")),
+        None if merged.is_empty() => None,
+        None => Some(format!("Merged {merged}")),
+    }
 }
 
 /// The lit branch still has a stroke or a dot on this row.
@@ -1698,6 +1715,8 @@ mod tests {
             author: Person::new("Ada", "ada@example.invalid"),
             co_authors: Vec::new(),
             branches: Vec::new(),
+            made_on: None,
+            merged: Vec::new(),
             commit_lane: 0,
             commit_color,
             traces,

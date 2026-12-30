@@ -1097,6 +1097,8 @@ fn long_cells_stay_inside_their_columns() {
             author: author.clone(),
             co_authors: co_authors.clone(),
             branches,
+            made_on: None,
+            merged: Vec::new(),
             commit_lane: 0,
             commit_color: 0,
             traces: Vec::new(),
@@ -1317,6 +1319,8 @@ fn a_tag_name_that_fits_is_painted_whole() {
                 author: person("Ada Lovelace", "ada@example.invalid"),
                 co_authors: Vec::new(),
                 branches,
+                made_on: None,
+                merged: Vec::new(),
                 commit_lane: 0,
                 commit_color: 0,
                 traces: Vec::new(),
@@ -1986,6 +1990,63 @@ fn ada_notes() -> GitHubRepo {
     GitHubRepo {
         owner: "ada".to_owned(),
         name: "notes".to_owned(),
+    }
+}
+
+/// `main` is the only branch left. The merges say which ones the other
+/// commits came from, or do not.
+#[test]
+fn pointing_at_the_graph_names_the_branch_a_commit_came_from() {
+    let commit = |oid: u8, summary: &str, parents: &[u8]| GraphCommit {
+        oid: format!("{oid:040x}"),
+        summary: summary.to_owned(),
+        parents: parents
+            .iter()
+            .map(|parent| format!("{parent:040x}"))
+            .collect(),
+        author: person("Ada Lovelace", "ada@example.invalid"),
+        co_authors: Vec::new(),
+    };
+    let named = "Merge pull request #86 from ada/tide-tables";
+    let unnamed = "Bring the soundings in";
+    let commits = [
+        commit(1, named, &[2, 3]),
+        commit(3, "field notes", &[2]),
+        commit(2, unnamed, &[5, 4]),
+        commit(4, "soundings", &[5]),
+        commit(5, "base", &[]),
+    ];
+    let [main, _] = main_and_feature(1);
+    // (summary of the commit pointed at, what shows)
+    let cases = [
+        (named, Some("Merged tide-tables into main")),
+        ("field notes", Some("tide-tables")),
+        (unnamed, Some("main")),
+        ("soundings", None),
+    ];
+    for case @ (summary, branch) in cases {
+        let graph = layout_graph(&commits, std::slice::from_ref(&main));
+        let mut harness = history_window(opened_graph("came-from", graph), false);
+        let message = header_title(&harness, "Commit Message");
+        let row = content_rect(&harness, summary, message, None);
+        let labels_shown = |harness: &Harness<'_, Screen>| -> Vec<String> {
+            harness
+                .query_all_by_role(Role::Label)
+                .filter_map(|node| node.value())
+                .collect()
+        };
+        let before = labels_shown(&harness);
+        let at = graph_point(&harness, row.center().y);
+        move_pointer(&mut harness, at);
+        // Longer than egui's 0.5s tooltip delay at the harness step of 1/60s.
+        harness.run_steps(45);
+        let mut tips = labels_shown(&harness);
+        for label in &before {
+            if let Some(index) = tips.iter().position(|tip| tip == label) {
+                tips.remove(index);
+            }
+        }
+        assert_eq!(tips, Vec::from_iter(branch), "{case:?}");
     }
 }
 

@@ -163,6 +163,11 @@ shows; clicking an Author cell goes back to the latest. **View changes** opens
 the commit's files with the diff of each. Clicking a branch's label in
 the Branch column lights that branch's lane.
 
+Pointing at a commit's Graph cell names the branch it was made on, even one
+that is not checked, was deleted or was never here: `tide-tables`. On a merge
+it says what came in and where: `Merged tide-tables into main`. Nothing shows
+when the history does not tell ([limits](LIMITS.md)).
+
 Hashes show 12 hex digits, the Linux kernel convention: short, yet unique
 in practice even in very large histories. The history lists the latest 1000
 commits and says so when there are more.
