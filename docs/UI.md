@@ -172,7 +172,7 @@ color of `main`, and only its own part shines. Another click on the same commit
 puts it out. The branch's label in the Branch column lights and puts out the
 same branch, and goes back to the latest commit. The light moves only while it
 is in view and the window has the keyboard: each of its frames draws the whole
-window.
+window ([what that costs](LIMITS.md)).
 
 Pointing at a commit's Graph cell names the branch it was made on, even one
 that is not checked, was deleted or was never here: `tide-tables`. On a merge

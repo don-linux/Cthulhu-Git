@@ -66,6 +66,14 @@ file when a limit changes. What waits for a release of a dependency is in
   request. A squash, a rebase or a fast-forward leaves no merge: those commits
   count as made on the branch that got them. Commits that two merged branches
   share go to the one merged first.
+- The moving light of a branch needs a graphics card to be cheap. Each of its
+  frames draws the whole window, about 60 times a second, because eframe cannot
+  repaint a part of it. With a card that is 12 to 18 % of one processor core,
+  measured on the integrated Radeon of a Ryzen 3 4300U at 1920×1080 and 60 Hz.
+  Without one, as in many virtual machines, the processor draws every pixel:
+  the same computer then takes about 175 % of a core and gets to 30 frames a
+  second. That is expected, and the light is not slowed down for it. With no
+  branch lit, or in the background, the window takes next to nothing.
 - A file is compared whole up to 50,000 lines, 8 MiB of patch and 16 KiB in one
   line. Past that, the diff has three lines around each change and no line
   numbers, shows its first 50,000 lines, cuts each at 16 KiB, and shows an
