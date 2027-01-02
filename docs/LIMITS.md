@@ -54,8 +54,12 @@ file when a limit changes. What waits for a release of a dependency is in
   the list takes all of them. A file whose name is not valid Unicode has no
   box of its own.
 - Leaving the commit window puts back what was staged before it opened. Closing
-  the app does the same and waits up to 5 seconds for it; if the app is killed,
-  what was checked stays staged.
+  the app does the same; if the app is killed, what was checked stays staged.
+- Closing the window does not stop a git command that writes. The window waits
+  up to 5 seconds for a commit or for the staged files. Past that, and for a
+  fetch, a pull, a switch or a deletion, the app goes on without a window
+  until the command ends or reaches its time limit, and then puts back what a
+  refused commit had staged. Nobody sees why it was refused.
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, and a commit

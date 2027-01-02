@@ -274,6 +274,11 @@ it; opening another one or going Home drops the pending history. Dropping a
 `Task` drops its result, so whoever owns the task decides where a late answer
 may land.
 
+When the window closes, `on_exit` waits up to 5 seconds for a commit and for
+what it staged to go back. A write still running is handed to `main`
+(`Unfinished`), which waits for it after eframe returns, so git keeps its
+output and its time limit.
+
 ### How a repository opens
 
 1. A folder from the command line, the folder dialog or a Home card reaches

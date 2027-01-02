@@ -36,7 +36,7 @@ one from the [releases page](https://github.com/don-linux/Cthulhu-Git/releases).
   keychain, or for that session only when no keychain answers.
 - **Every git child is contained**: inherited `GIT_*` variables are removed
   (except the SSH and askpass ones), its output is capped, and it is killed
-  when its time runs out.
+  when its time runs out, also after the window was closed on a write.
 - **The settings file** is never corrupted, never overwritten after a failed
   load, and never written through a symlink.
 

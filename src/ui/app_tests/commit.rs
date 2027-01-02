@@ -261,6 +261,54 @@ fn a_refused_commit_stays_in_the_modal() {
     assert_eq!(index(&repo), before);
 }
 
+/// A commit that outlasts the window is waited for without it, so its hook
+/// can still write and refuse. What was staged then goes back, unless the
+/// commit took it.
+#[test]
+fn a_commit_that_outlasts_the_window_is_waited_for() {
+    // (what the hook exits with, the last commit afterwards)
+    for (code, last) in [(1, "Awaken"), (0, "Open the gate")] {
+        let config = AppSettings::new();
+        let repo = repo_with("slow", &[("kept.txt", "1\n")]);
+        let hook = format!(
+            "#!/bin/sh\ni=0\nwhile [ ! -f .git/go ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n\
+             echo 'the hook is done'\necho done > .git/done\nexit {code}\n"
+        );
+        harness::write_executable(&repo.root.join(".git/hooks/pre-commit"), &hook);
+        fs::write(repo.root.join("new.txt"), "1\n").expect("write");
+        let before = index(&repo);
+        let mut harness = window(&config, &repo);
+        let unfinished = crate::ui::Unfinished::default();
+        harness.state_mut().leave_unfinished_in(unfinished.clone());
+        open_modal(&mut harness);
+        click_box(&mut harness, "Stage new.txt");
+        settle_work(&mut harness);
+        write_message(&mut harness, "Open the gate");
+        harness.key_press(Key::Enter);
+        harness.step();
+
+        harness.state_mut().leave_within(Duration::ZERO);
+        drop(harness);
+        fs::write(repo.root.join(".git/go"), "").expect("let the hook go");
+        unfinished.finish();
+
+        assert!(
+            repo.root.join(".git/done").exists(),
+            "{code}: not waited for"
+        );
+        assert_eq!(
+            ask_git(&repo, &["log", "-1", "--format=%s"]),
+            last,
+            "{code}"
+        );
+        if code == 1 {
+            assert_eq!(index(&repo), before, "{code}: the staged file stayed");
+        } else {
+            assert_eq!(index(&repo).1, "", "{code}: the commit was undone");
+        }
+    }
+}
+
 /// A new commit has no page on GitHub until it is pushed. The push happens in
 /// a terminal: in the window's own, which reads the repository again when it
 /// is left, or in another one, which gives the window the focus back. The

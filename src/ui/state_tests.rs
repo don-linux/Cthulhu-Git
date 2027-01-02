@@ -565,6 +565,34 @@ fn run_job(app: &mut CthulhuApp, kind: Option<SyncKind>) -> mpsc::Sender<SyncOut
     sender
 }
 
+/// Closing the window leaves a write that still runs to be waited for, and
+/// does not wait for a read.
+#[test]
+fn a_write_that_outlasts_the_window_is_left_to_finish() {
+    for (kind, left) in [
+        (Some(SyncKind::Fetch), true),
+        (Some(SyncKind::Checkout), true),
+        (Some(SyncKind::Commit), true),
+        (None, false),
+    ] {
+        let mut app = app_for_save(Settings::default(), None, None);
+        app.screen = Screen::Repo(Box::new(opened("closing", &[], false)));
+        let sender = run_job(&mut app, kind);
+        let unfinished = super::Unfinished::default();
+        app.leave_unfinished_in(unfinished.clone());
+        app.leave_within(Duration::ZERO);
+        drop(app);
+        let outcome = SyncOutcome {
+            command: Ok(None),
+            refreshed: None,
+        };
+        let case = kind.map(SyncKind::wait);
+        assert_eq!(sender.send(outcome).is_ok(), left, "{case:?}");
+        unfinished.finish();
+        assert!(unfinished.0.borrow().is_none(), "{case:?}: left over");
+    }
+}
+
 /// A history load of the branches checked on screen; the sender answers
 /// for it.
 fn load_history(app: &mut CthulhuApp) -> mpsc::Sender<Result<HistoryGraph, GitError>> {
