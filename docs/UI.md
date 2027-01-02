@@ -83,7 +83,8 @@ another program, and other programs paste what was selected here. The shell
 does not see the app's `GH_TOKEN` or `GITHUB_TOKEN`, nor, on Linux and macOS,
 the `GIT_*` variables the app inherited. Leaving the terminal, for another
 control or another window, reads the repository again, and so does ending its
-shell: a branch switch or a commit typed there shows up.
+shell: a branch switch or a commit typed there shows up. On Windows, leaving
+the repository ends only what runs inside the terminal ([limits](LIMITS.md)).
 
 It has two places, with the same shell in both: the strip under the commit
 details and, with Ctrl+Shift+J, the whole window but the bars and the branches.

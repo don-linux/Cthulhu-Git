@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use polling::os::iocp::{CompletionPacket, PollerIocpExt};
 use polling::{Event, Poller};
 
-use windows_sys::Win32::Foundation::{BOOLEAN, FALSE, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{BOOLEAN, FALSE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessId, INFINITE, RegisterWaitForSingleObject, UnregisterWaitEx,
+    GetExitCodeProcess, GetProcessId, INFINITE, RegisterWaitForSingleObject, TerminateProcess, UnregisterWaitEx, WaitForSingleObject,
     WT_EXECUTEINWAITTHREAD, WT_EXECUTEONLYONCE,
 };
 
@@ -128,6 +128,19 @@ impl ChildExitWatcher {
     /// timeout error, and the child watcher will emit an `Exited` event.
     pub fn raw_handle(&self) -> HANDLE {
         self.child_handle.as_raw_handle() as HANDLE
+    }
+
+    /// Waits up to `grace` for the child to end, then ends that one process. Since
+    /// Windows 11 24H2 closing a pseudoconsole does not wait for its clients.
+    pub(super) fn end_within(&self, grace: std::time::Duration) {
+        let millis = u32::try_from(grace.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: the handle is open for as long as `self` lives.
+        unsafe {
+            if WaitForSingleObject(self.raw_handle(), millis) != WAIT_OBJECT_0 {
+                TerminateProcess(self.raw_handle(), 1);
+                WaitForSingleObject(self.raw_handle(), millis);
+            }
+        }
     }
 
     /// Retrieve the Process ID associated to the underlying child process.

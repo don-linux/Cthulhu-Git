@@ -33,8 +33,8 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `src/ui/diff_view.rs` | The diff viewer: both modes, the folded lines, the colors that come after the text and when they stop, its keys and Escape, links that do not open, and the excerpt of a long file. |
 | `src/ui/github_auth.rs` | The GitHub token's states: typed, taken from the environment, saved, verified, removed, and a keychain or a settings file that fails. |
 | `src/windows_start.rs` | What wgpu may load on Windows: no `dxcompiler.dll`, and Vulkan only from `System32`. That a relative `CTHULHU_GIT` survives leaving the start directory is in `tests/discover.rs`. |
-| `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the view scrolled up, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
-| `src/ui/terminal_windows_tests.rs` | A real shell on Windows: a `conpty.dll` planted in the working directory and on `PATH` is not loaded, and closed sessions leave no thread or handle. |
+| `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the view scrolled up, the shell's environment and its shutdown. Linux also sweeps the shell's session, macOS does not. |
+| `src/ui/terminal_windows_tests.rs` | A real shell on Windows: a `conpty.dll` planted in the working directory and on `PATH` is not loaded, closed sessions leave no thread or handle, and closing one ends what runs inside it and nothing else. |
 
 ## What only a person can check
 

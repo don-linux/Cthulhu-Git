@@ -121,6 +121,11 @@ file when a limit changes. What waits for a release of a dependency is in
   waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
   and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load
   the key into the agent, or use a key without a passphrase.
+- On Windows, closing the terminal, going Home, opening another repository
+  and `exit` all do the same: they close its console, as Windows Terminal
+  does. The shell and the programs running inside that console end. A
+  program started from it with a window or a console of its own, such as an
+  editor or what `Start-Process` or `start` opened, keeps running.
 - On some versions of Windows, Server 2022 among them, the system itself
   keeps one handle for each terminal that was closed.
 - On macOS the terminal does not sweep the shell's session. A job that

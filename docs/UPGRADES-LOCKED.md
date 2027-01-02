@@ -114,7 +114,7 @@ with a fix for each:
 | With the view scrolled up, a program that scrolls a region below the first line moves the view past the end of the history. Drawing it panics and the window closes | `src/grid/mod.rs`, `scroll_up`: only lines that go to the history move the view, never past its end | Fixed by `32edde84f`, not released |
 | Marks that combine with a character pile up in its cell, so a program that never stops writing them takes all the memory | `src/term/cell.rs`, `push_zerowidth`: a cell keeps nine | Fixed by `ede2ac144`, not released |
 | On Windows it loads `conpty.dll` by name, so one in the working directory or in a folder of `PATH` runs inside the app | `src/tty/windows/conpty.rs`: always the API of Windows | Not fixed yet |
-| On Windows each closed terminal leaves a thread, its megabyte of buffer and five handles: the pipe ends given to the pseudoconsole and the handles of the shell stay open | `src/tty/windows/`: closes them, and keeps emptying the output while the pseudoconsole closes | Not fixed yet |
+| On Windows each closed terminal leaves a thread, its megabyte of buffer and five handles: the pipe ends given to the pseudoconsole and the handles of the shell stay open | `src/tty/windows/`: closes them, keeps emptying the output while the pseudoconsole closes, and waits up to a second for the shell before ending it | Not fixed yet |
 
 **Unlocks when** a release has all five. The next one brings the second and the
 third; copy it into `vendor/` with only the fixes it lacks.

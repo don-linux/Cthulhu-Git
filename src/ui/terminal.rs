@@ -8,11 +8,12 @@
 //! `GIT_*` are inherited. It is given `TERM` and `COLORTERM` so `clear` and
 //! Ctrl+L erase the screen, and `LANG` when no locale is set. It starts the
 //! first time the strip is shown. Closing the [`OpenedRepo`](super::OpenedRepo)
-//! or the app ([`close_all`]) stops the shell and its descendants, and on
-//! Linux what is left in its session. After the shell exits on its own, Unix
-//! stops nothing: its jobs live or die by the shell's rules, as in any
-//! terminal, and its pid may already name another process. Windows, where
-//! the PTY keeps the pid, still runs `taskkill` on it.
+//! or the app ([`close_all`]) stops the shell and, on Unix, its descendants,
+//! and on Linux what is left in its session. After the shell exits on its
+//! own, Unix stops nothing: its jobs live or die by the shell's rules, as in
+//! any terminal, and its pid may already name another process. Windows only
+//! closes the pseudoconsole, however the session ends: what is attached to
+//! it ends, and a program with a window or a console of its own goes on.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -493,7 +494,9 @@ pub struct ShellSession {
 /// on `Msg::Shutdown` when the session is dropped.
 struct Closer {
     join: JoinHandle<(EventLoop<Pty, Bridge>, State)>,
+    #[cfg(unix)]
     pid: u32,
+    #[cfg(unix)]
     reaped: Arc<AtomicBool>,
     /// Dropped when [`Closer::run`] returns, so [`close_all`] can wait.
     stopped: mpsc::Sender<()>,
@@ -584,12 +587,17 @@ impl Closer {
     /// Wait for the event loop, then stop the shell unless alacritty reaped
     /// it. The loop is the only one that reaps it until the PTY is dropped, so
     /// once it has ended, whether it did cannot change. A reaped shell's pid
-    /// may name another process. Windows keeps the pid while the PTY holds
-    /// the child's handle.
+    /// may name another process.
+    ///
+    /// Windows stops nothing here. Closing the pseudoconsole ends the shell
+    /// and what runs inside it, as in any terminal there. Killing the whole
+    /// tree would also end an editor opened from the shell, with what its
+    /// user has not saved.
     fn run(self) {
         if let Ok((event_loop, _)) = self.join.join() {
             // `join` orders the loop's last store before this load.
-            if cfg!(windows) || !self.reaped.load(Ordering::Relaxed) {
+            #[cfg(unix)]
+            if !self.reaped.load(Ordering::Relaxed) {
                 stop_session(self.pid);
             }
             // Stop the session before the PTY is closed. Dropping the PTY
@@ -641,6 +649,7 @@ impl ShellSession {
         };
         let size = window_size(metrics, ctx.pixels_per_point());
         let pty = tty::new(&options, size, 0).map_err(TerminalError::Spawn)?;
+        #[cfg(unix)]
         let pid = pty_pid(&pty);
         let notices_tx = bridge.tx.clone();
         let event_loop = EventLoop::new(Arc::clone(&term), bridge, pty, false, false)
@@ -660,7 +669,9 @@ impl ShellSession {
             session,
             Closer {
                 join,
+                #[cfg(unix)]
                 pid,
+                #[cfg(unix)]
                 reaped,
                 stopped: stopped_tx,
                 ctx: ctx.clone(),
@@ -754,17 +765,9 @@ fn same_window_size(left: WindowSize, right: WindowSize) -> bool {
         && left.cell_height == right.cell_height
 }
 
+#[cfg(unix)]
 fn pty_pid(pty: &Pty) -> u32 {
-    #[cfg(unix)]
-    {
-        pty.child().id()
-    }
-    #[cfg(windows)]
-    {
-        pty.child_watcher()
-            .pid()
-            .map_or(0, std::num::NonZeroU32::get)
-    }
+    pty.child().id()
 }
 
 /// `true` when `pid` is a live process we are allowed to signal.
@@ -787,6 +790,7 @@ fn should_signal(pid: u32) -> bool {
 /// pid cannot be recycled into an unrelated process. The caller's own session
 /// is never signaled. Descendants are still reaped when the leader shares
 /// that session, including a child that called `setsid`.
+#[cfg(unix)]
 fn stop_session(leader: u32) {
     #[cfg(unix)]
     {
@@ -808,10 +812,6 @@ fn stop_session(leader: u32) {
                 signal_pid(pid, rustix::process::Signal::KILL);
             }
         }
-    }
-    #[cfg(windows)]
-    {
-        cthulhu_git::git::reap_process_tree(leader);
     }
 }
 

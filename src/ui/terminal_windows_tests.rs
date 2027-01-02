@@ -217,3 +217,123 @@ fn child_a_closed_session_leaves_no_thread_or_handle() {
         thread::sleep(Duration::from_millis(200));
     }
 }
+
+const ROLE_FILE: &str = "cthulhu-terminal-role";
+const ROLE: &str = "CTHULHU_TERMINAL_ROLE";
+
+/// Holds a lock on the file `name` until this process ends, and says so.
+fn hold(dir: &Path, name: &str) -> fs::File {
+    let file = fs::File::create(dir.join(name)).expect("lock file");
+    file.lock().expect("lock");
+    fs::write(dir.join(format!("{name}.held")), "").expect("held");
+    file
+}
+
+fn holds(dir: &Path, name: &str) -> bool {
+    let file = fs::File::open(dir.join(name)).expect("lock file");
+    matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} did not come");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Stands in for a shell and for what it starts. A shell gets no variable of
+/// its own from a test, so a file in its folder says it is one.
+#[test]
+#[ignore = "helper run by closing_ends_what_runs_in_the_terminal_and_nothing_else"]
+fn child_role() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    let dir = std::env::current_dir().expect("working directory");
+    if !dir.join(ROLE_FILE).exists() {
+        return;
+    }
+    let name = std::env::var(ROLE).unwrap_or_else(|_| "shell".to_owned());
+    let _held = hold(&dir, &name);
+    let mut children = Vec::new();
+    if name == "shell" {
+        for (child, flags) in [("inside", 0), ("outside", DETACHED_PROCESS)] {
+            let mut command = helper("child_role");
+            command.env(ROLE, child).creation_flags(flags);
+            if flags != 0 {
+                command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+            }
+            children.push(command.spawn().expect("start a child of the shell"));
+        }
+    }
+    let deadline = Instant::now() + PATIENCE * 2;
+    while Instant::now() < deadline && dir.join(ROLE_FILE).exists() && !dir.join("stop").exists() {
+        if name == "shell" && dir.join("exit").exists() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Ends the helpers however the test ends, and waits for them: Windows
+/// cannot replace a test binary that still runs.
+struct Stop(PathBuf);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0.join("stop"), "");
+        let deadline = Instant::now() + PATIENCE;
+        for name in ["shell", "inside", "outside"] {
+            while self.0.join(name).exists() && holds(&self.0, name) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// An editor opened from the shell is a child outside its console. However
+/// the session ends, that one goes on and the ones inside end.
+#[test]
+fn closing_ends_what_runs_in_the_terminal_and_nothing_else() {
+    for case in ["closed", "the app closes", "the shell exits"] {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let dir = dir.path();
+        let _stop = Stop(dir.to_path_buf());
+        fs::write(dir.join(ROLE_FILE), "").expect("role");
+        let command = helper("child_role");
+        let argv = ShellArgv {
+            program: command.get_program().to_string_lossy().into_owned(),
+            args: command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+        };
+        let running = start(dir, argv);
+        for name in ["shell", "inside", "outside"] {
+            wait_until(&format!("{case}: {name}"), || {
+                dir.join(format!("{name}.held")).exists()
+            });
+        }
+        match case {
+            "closed" => running.close(),
+            "the app closes" => close_all([Terminal::Live(running.session)], PATIENCE),
+            _ => {
+                fs::write(dir.join("exit"), "").expect("exit");
+                running.closed.recv_timeout(PATIENCE).expect(case);
+            }
+        }
+        assert!(!holds(dir, "shell"), "{case:?}: the shell is still running");
+        wait_until(&format!("{case}: the end of the child inside"), || {
+            !holds(dir, "inside")
+        });
+        assert!(
+            holds(dir, "outside"),
+            "{case:?}: the child outside the console was ended"
+        );
+    }
+}
