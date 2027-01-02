@@ -285,6 +285,8 @@ pub struct CthulhuApp {
     was_home: bool,
     /// The startup animation, until it ends.
     intro: Option<Intro>,
+    /// The window lost the focus since the repository on screen was opened.
+    left_window: bool,
 }
 
 /// Seconds since the Unix epoch, or 0 on a clock set before it.
@@ -385,6 +387,7 @@ impl CthulhuApp {
             glance_git_error: None,
             was_home: false,
             intro: None,
+            left_window: false,
         }
     }
 
@@ -561,6 +564,9 @@ impl CthulhuApp {
                 let root = refreshed.info.root.clone();
                 self.update_settings(move |settings| settings.remember_repository(&root));
                 self.opened_count += 1;
+                // Just read: the focus that comes back from the folder dialog
+                // has nothing new to read.
+                self.left_window = false;
                 self.screen = Screen::Repo(Box::new(OpenedRepo {
                     last_branch: refreshed.info.head.branch().map(str::to_owned),
                     info: refreshed.info,
@@ -1416,10 +1422,19 @@ impl CthulhuApp {
 
     /// Reads the repository again when the user comes back to the window: they
     /// may have edited a file, committed or pushed in another program meanwhile.
+    /// The focus a new window gets is no return.
     fn poll_work(&mut self, ctx: &egui::Context) {
-        let returned = ctx.input(|input| {
-            let back = |event: &egui::Event| matches!(event, egui::Event::WindowFocused(true));
-            input.events.iter().any(back)
+        let mut returned = false;
+        ctx.input(|input| {
+            for event in &input.events {
+                match event {
+                    egui::Event::WindowFocused(false) => self.left_window = true,
+                    egui::Event::WindowFocused(true) => {
+                        returned |= std::mem::take(&mut self.left_window);
+                    }
+                    _ => {}
+                }
+            }
         });
         if returned {
             self.start_sync(ctx, SyncCommand::Reload);

@@ -292,7 +292,8 @@ may land.
 Changing which branches are checked asks for a new graph the same way.
 Leaving the terminal or ending its shell reads the repository again
 (`Action::Reload`), so what was typed there shows up. `poll_work` starts the
-same read when the window gets the focus back, and `poll_watch` when `.git`
+same read when the window gets the focus back after losing it with that
+repository open, and `poll_watch` when `.git`
 changed: 200 ms after the last write, or a second after the first one when
 they do not stop, as in a rebase. Nothing is read while a command of the
 window runs. It takes what is `Unread` before it reads the repository, so its
