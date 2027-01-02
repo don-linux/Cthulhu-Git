@@ -102,6 +102,10 @@ file when a limit changes. What waits for a release of a dependency is in
   numbers, shows its first 50,000 lines, cuts each at 16 KiB, and shows an
   error when even that is over 8 MiB. The colors of a long file come after its
   text, from the first line down.
+- **View changes** and the commit window each keep the last 32 diffs read, up
+  to about 64 MiB of memory: two colored files of 40,000 lines fill that.
+  The one on screen stays whatever it takes; an older one that was dropped is
+  read again.
 - Open on GitHub goes by the remote-tracking branches, as the last push or
   fetch left them, and asks GitHub nothing. A commit that is there but on none
   of them has no link, and the right sidebar says In local Git: one of a branch

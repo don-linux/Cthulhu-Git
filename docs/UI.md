@@ -85,7 +85,8 @@ words that changed are marked, unchanged stretches fold, and the code has the
 colors of its language. In a long file the text comes first and the colors
 follow, from its first line down. Ctrl+F searches the side that has the
 keyboard; Escape closes that search first, and the window after it. Links do not
-open: they come from the repository.
+open: they come from the repository. The diffs read last are kept, within a
+limit of number and memory ([limits](LIMITS.md)).
 
 ### Terminal
 
