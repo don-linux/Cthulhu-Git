@@ -35,6 +35,13 @@ While a fetch or a pull runs, **Cancel** takes the place of its button and
 stops it. The commit window has the same button while a commit runs. Closing the window meanwhile asks whether to
 **Wait** or to **Stop and quit**.
 
+The sidebars get narrower before they leave the history less than 280 points,
+and have their width back in a wider window. Below 720 points only one of them
+fits. With both open, the right one shows, and the button or shortcut of the
+other shows that one in its place; the terminal button and choosing a commit
+bring the right one back. Nothing of that is saved, hiding the one on screen
+included: a wider window shows both again.
+
 ### A branch's menu
 
 A right click anywhere on a branch of the left sidebar offers **Switch to this
@@ -147,7 +154,9 @@ column has its own width, saved as a share of the history panel, and its own
 minimum; drag the divider at a column's right edge to resize only that column,
 and double-click it to restore that column; Settings → History → *Reset all
 column widths* restores them all. A column dragged down to its minimum stays
-at its minimum when the window grows. When the columns are wider than the
+at its minimum when the window grows. Columns at their default width give up
+some of it to fit the panel together, and in a narrow panel the minimums are
+lower. When the columns are wider than the
 panel, the table scrolls sideways. The Author column shows the author's
 avatar, then up to two co-authors from `Co-authored-by:` trailers stacked
 beside it (`+N` for more), then the names. Pointing at a commit's Author cell

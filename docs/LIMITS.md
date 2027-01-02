@@ -110,6 +110,10 @@ file when a limit changes. What waits for a release of a dependency is in
   as Chinese or Japanese. On macOS it does, and dead keys work there. The
   middle button pastes nothing on a Wayland desktop that keeps no primary
   selection, not even what was selected in the terminal.
+- A window narrower than 720 points shows one sidebar at a time beside the
+  history. The default columns fit a history about 590 points wide with one
+  lane in the graph, 14 more for each other lane; in a narrower one, or once
+  a column was widened, the table scrolls sideways.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 1 second). Fetch, pull, a switch and staging are killed after 3

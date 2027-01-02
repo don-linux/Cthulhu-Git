@@ -55,6 +55,8 @@ impl WithShell {
         };
         settings.save_to(&config.path).expect("seed");
         let mut harness = config.harness(Some(repo.root.clone()));
+        // Room for both sidebars.
+        harness.set_size(egui::vec2(1000.0, 600.0));
         settle_open(&mut harness);
         let ui = egui::Ui::new(
             harness.ctx.clone(),
@@ -186,6 +188,65 @@ fn the_full_terminal_covers_the_history_and_the_details() {
                 assert!(!window.typing(), "{case:?}: a hidden terminal is typed in");
             }
         }
+    }
+}
+
+/// Where one sidebar fits, the shortcuts do what the buttons do: they choose
+/// which one shows and save nothing.
+#[test]
+fn shortcuts_choose_the_one_sidebar_a_narrow_window_shows() {
+    const SHIFTED: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+    const BRANCHES: (Modifiers, Key) = (Modifiers::COMMAND, Key::B);
+    const DETAIL: (Modifiers, Key) = (SHIFTED, Key::B);
+    const STRIP: (Modifiers, Key) = (Modifiers::COMMAND, Key::J);
+    const FULL: (Modifiers, Key) = (SHIFTED, Key::J);
+    type Keys = (Modifiers, Key);
+    let config = AppSettings::new();
+    let repo = GitRepo::init("narrow-repo");
+    repo.empty_commit("Awaken");
+    let mut harness = config.harness(Some(repo.root.clone()));
+    settle_open(&mut harness);
+    harness.state_mut().settings.terminal_hidden = false;
+    let Screen::Repo(opened) = &mut harness.state_mut().screen else {
+        panic!("the repository closed");
+    };
+    // A shell that has exited keeps the strip up without starting another.
+    opened.terminal = Some(super::super::terminal::Terminal::Exited {
+        message: "exit 0".to_owned(),
+    });
+    let before = config.bytes();
+    // Each row goes on from the one before. (case, keys, the button of the
+    // sidebar on screen afterwards)
+    let cases: [(&str, &[Keys], &str); 7] = [
+        ("as it opens", &[], "Hide commit details"),
+        ("the branches", &[BRANCHES], "Hide branches"),
+        ("the details", &[DETAIL], "Hide commit details"),
+        ("the strip", &[BRANCHES, STRIP], "Hide terminal"),
+        (
+            "back from the full terminal",
+            &[BRANCHES, FULL, FULL],
+            "Hide branches",
+        ),
+        ("the strip from there", &[FULL, STRIP], "Hide terminal"),
+        (
+            "the details from there",
+            &[BRANCHES, FULL, DETAIL],
+            "Hide commit details",
+        ),
+    ];
+    for case @ (_, keys, button) in cases {
+        for &(modifiers, key) in keys {
+            press(&mut harness, modifiers, key);
+        }
+        harness.run_steps(3);
+        assert_button(&harness, button, &case);
+        let shown = ["Hide branches", "Hide commit details"]
+            .iter()
+            .filter(|label| !buttons_labeled(&harness, label).is_empty())
+            .count();
+        assert_eq!(shown, 1, "{case:?}: sidebars on screen");
+        assert!(!harness.state().settings.terminal_hidden, "{case:?}");
+        assert_eq!(config.bytes(), before, "{case:?}: saved");
     }
 }
 

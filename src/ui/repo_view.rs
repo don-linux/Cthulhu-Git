@@ -13,7 +13,7 @@ use cthulhu_git::git::{
     Person, Upstream,
 };
 use cthulhu_git::github::{GitHubRepo, RepoContext};
-use cthulhu_git::settings::HistoryColumns;
+use cthulhu_git::settings::{HistoryColumns, Settings};
 use eframe::egui::{
     self, Align, Button, Color32, CursorIcon, Frame, Label, Layout, Margin, Pos2, Rect, Response,
     RichText, ScrollArea, Sense, Stroke, Ui, Vec2, WidgetText, containers::menu::MenuButton,
@@ -26,6 +26,7 @@ use super::history;
 use super::home;
 use super::hover::{self, CachedCommit, CommitPlace};
 use super::icons::{self, Icon};
+use super::shortcuts::Command;
 use super::terminal::{self, Terminal};
 use super::theme::{self, Palette};
 use super::widgets;
@@ -37,6 +38,11 @@ const LANE_DOT: f32 = 8.0;
 const SIDEBAR_DEFAULT_SHARE: f32 = 0.22;
 const SIDEBAR_MIN_WIDTH: f32 = 220.0;
 const SIDEBAR_MAX_WIDTH: f32 = 560.0;
+/// What the sidebars leave the history, margins included. About what one of
+/// them leaves in the smallest window.
+const HISTORY_MIN_WIDTH: f32 = 280.0;
+const BRANCHES_SIDEBAR: &str = "repo-branches-sidebar";
+const DETAIL_SIDEBAR: &str = "repo-detail-sidebar";
 const DETAIL_AVATAR: f32 = 28.0;
 /// Widest the counts of a commit's changes and the button under them get. In a
 /// wide sidebar a count at the far edge would be hard to match to its name.
@@ -66,12 +72,12 @@ pub fn show(
     let palette = theme::current(ui.ctx()).palette;
     let mut actions = Vec::new();
     // The toggle buttons and dragging a sidebar edge past its minimum width
-    // both flip these; the app saves the change.
+    // both flip these; the app saves the change, unless `Sidebars` keeps it.
     let branches_were_open = state.branches_open;
     let detail_was_open = state.detail_open;
     let terminal_was_open = state.terminal_open;
-    let mut branches_open = state.branches_open;
-    let mut detail_open = state.detail_open;
+    let mut sidebars = Sidebars::new(ui, repo, state);
+    let (mut branches_open, mut detail_open) = sidebars.shown();
     let mut terminal_open = state.terminal_open;
     let syncing = state.syncing;
     // Why the branch menus, fetch, pull and commit all wait.
@@ -201,27 +207,40 @@ pub fn show(
             });
         });
 
+    sidebars.follow(repo.full_terminal, &mut branches_open, &mut detail_open);
     let side = side_frame(&palette);
-    egui::Panel::left("repo-branches-sidebar")
-        .resizable(true)
-        .default_size(sidebar_default)
-        .size_range(SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH)
-        .frame(side)
-        .show_collapsible(ui, &mut branches_open, |ui| {
-            actions.extend(branches_panel(ui, repo, &palette, blocked));
-        });
+    let width = ui.available_width();
+    let room = width - HISTORY_MIN_WIDTH;
+    // Each of two sidebars is sure of half the room, and takes what the other
+    // leaves of its own half.
+    let beside = if detail_open && !repo.full_terminal {
+        sidebar_width(ui, DETAIL_SIDEBAR, sidebar_default)
+            .min((room - sidebar_width(ui, BRANCHES_SIDEBAR, sidebar_default)).max(room / 2.0))
+    } else {
+        0.0
+    };
+    show_sidebar(
+        ui,
+        BRANCHES_SIDEBAR,
+        sidebar_default,
+        room - beside,
+        side,
+        &mut branches_open,
+        |ui| actions.extend(branches_panel(ui, repo, &palette, blocked)),
+    );
 
     // Left out instead of collapsed: sliding away, it would resize the shell
     // on every frame.
     if !repo.full_terminal {
-        egui::Panel::right("repo-detail-sidebar")
-            .resizable(true)
-            .default_size(sidebar_default)
-            .size_range(SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH)
-            .frame(side)
-            .show_collapsible(ui, &mut detail_open, |ui| {
-                left_terminal |= detail_column(ui, repo, &palette, terminal_open, avatars);
-            });
+        show_sidebar(
+            ui,
+            DETAIL_SIDEBAR,
+            sidebar_default,
+            ui.available_width() - HISTORY_MIN_WIDTH,
+            side,
+            &mut detail_open,
+            |ui| left_terminal |= detail_column(ui, repo, &palette, terminal_open, avatars),
+        );
     }
 
     egui::CentralPanel::default()
@@ -253,10 +272,12 @@ pub fn show(
             }
         });
 
-    if branches_open != branches_were_open {
+    sidebars.follow(repo.full_terminal, &mut branches_open, &mut detail_open);
+    let (save_branches, save_detail) = sidebars.finish(ui.ctx());
+    if save_branches != branches_were_open {
         actions.push(Action::ToggleBranchesSidebar);
     }
-    if detail_open != detail_was_open && (!terminal_open || terminal_was_open) {
+    if save_detail != detail_was_open && (!terminal_open || terminal_was_open) {
         actions.push(Action::ToggleDetailSidebar);
     }
     close_changes_for_other_commit(ui.ctx(), repo);
@@ -290,6 +311,199 @@ pub fn show(
     }
     widgets::paint_notice(ui.ctx());
     actions
+}
+
+/// The sidebar on screen while both are open and the window has room for one.
+/// Not saved: a wider window shows both again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Lone {
+    /// The commit details come first: the terminal lives there.
+    #[default]
+    Detail,
+    Branches,
+    Neither,
+}
+
+impl Lone {
+    fn id(view_id: egui::Id) -> egui::Id {
+        view_id.with("lone-sidebar")
+    }
+
+    /// `None` in a window with room for both.
+    fn load(ctx: &egui::Context, view_id: egui::Id) -> Option<Self> {
+        ctx.data(|data| data.get_temp(Self::id(view_id)))
+    }
+
+    fn store(self, ctx: &egui::Context, view_id: egui::Id) {
+        ctx.data_mut(|data| data.insert_temp(Self::id(view_id), self));
+    }
+
+    fn toggled(self, sidebar: Self) -> Self {
+        if self == sidebar {
+            Self::Neither
+        } else {
+            sidebar
+        }
+    }
+}
+
+/// Which sidebars are saved open and which are on screen, as (branches,
+/// details). They differ only in a window with room for one.
+struct Sidebars {
+    view_id: egui::Id,
+    saved: (bool, bool),
+    lone: Option<Lone>,
+    full_terminal: bool,
+}
+
+impl Sidebars {
+    fn new(ui: &Ui, repo: &OpenedRepo, state: &ViewState<'_>) -> Self {
+        let narrow = ui.available_width() < 2.0 * SIDEBAR_MIN_WIDTH + HISTORY_MIN_WIDTH;
+        Self {
+            view_id: repo.view_id,
+            saved: (state.branches_open, state.detail_open),
+            lone: narrow.then(|| Lone::load(ui.ctx(), repo.view_id).unwrap_or_default()),
+            full_terminal: repo.full_terminal,
+        }
+    }
+
+    fn shared(&self) -> Option<Lone> {
+        self.lone.filter(|_| self.saved == (true, true))
+    }
+
+    /// The full terminal covers the details, so there they count as closed:
+    /// whatever asks for them opens them.
+    fn shown(&self) -> (bool, bool) {
+        match self.shared() {
+            Some(lone) => (
+                lone == Lone::Branches,
+                lone == Lone::Detail && !self.full_terminal,
+            ),
+            None => self.saved,
+        }
+    }
+
+    /// Takes what the user did to the sidebars on screen. While both are saved
+    /// open and one fits, that changes which one shows and saves nothing.
+    fn follow(&mut self, full_terminal: bool, branches: &mut bool, detail: &mut bool) {
+        let (had_branches, had_detail) = self.shown();
+        self.full_terminal = full_terminal;
+        if let Some(lone) = self.shared() {
+            let next = if *detail && !had_detail {
+                Lone::Detail
+            } else if *branches != had_branches {
+                lone.toggled(Lone::Branches)
+            } else if had_detail && !*detail {
+                Lone::Neither
+            } else {
+                lone
+            };
+            self.lone = Some(next);
+        } else {
+            if self.lone.is_some() {
+                if *detail && !had_detail {
+                    self.lone = Some(Lone::Detail);
+                } else if *branches && !had_branches {
+                    self.lone = Some(Lone::Branches);
+                }
+            }
+            self.saved = (*branches, *detail);
+        }
+        (*branches, *detail) = self.shown();
+    }
+
+    /// The sidebars to save open.
+    fn finish(self, ctx: &egui::Context) -> (bool, bool) {
+        match self.lone {
+            Some(lone) => lone.store(ctx, self.view_id),
+            None => ctx.data_mut(|data| data.remove::<Lone>(Lone::id(self.view_id))),
+        }
+        self.saved
+    }
+}
+
+/// Does what a shortcut of the sidebars asks in a window with room for one,
+/// as their buttons do. `true` when nothing is left to save.
+pub fn lone_shortcut(
+    ctx: &egui::Context,
+    repo: &mut OpenedRepo,
+    command: Command,
+    settings: &Settings,
+) -> bool {
+    let Some(lone) = Lone::load(ctx, repo.view_id) else {
+        return false;
+    };
+    let shared = !settings.history_sidebar_hidden && !settings.detail_sidebar_hidden;
+    let (next, done) = match command {
+        Command::ToggleBranches if shared => (lone.toggled(Lone::Branches), true),
+        Command::ToggleBranches if settings.history_sidebar_hidden => (Lone::Branches, false),
+        Command::ToggleDetail if shared => {
+            let next = if std::mem::take(&mut repo.full_terminal) {
+                Lone::Detail
+            } else {
+                lone.toggled(Lone::Detail)
+            };
+            (next, true)
+        }
+        Command::ToggleDetail => (Lone::Detail, false),
+        Command::ToggleTerminal => {
+            let hidden = shared && lone != Lone::Detail && !repo.full_terminal;
+            if hidden && !settings.terminal_hidden {
+                repo.focus_terminal = true;
+                (Lone::Detail, true)
+            } else {
+                (Lone::Detail, false)
+            }
+        }
+        _ => return false,
+    };
+    next.store(ctx, repo.view_id);
+    done
+}
+
+/// The key egui keeps a panel's width under.
+fn sidebar_id(ui: &Ui, name: &str) -> egui::Id {
+    ui.scope_id().with_salt(egui::IdSalt::new(name))
+}
+
+/// The width a sidebar was given, or its default.
+fn sidebar_width(ui: &Ui, name: &str, default: f32) -> f32 {
+    egui::PanelState::load(ui.ctx(), sidebar_id(ui, name))
+        .map_or(default, |saved| saved.size().x)
+        .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+/// A sidebar no wider than `room`. egui saves the width it draws, so one held
+/// narrower than it was given gets its own back for a wider window.
+fn show_sidebar(
+    ui: &mut Ui,
+    name: &str,
+    default: f32,
+    room: f32,
+    frame: Frame,
+    open: &mut bool,
+    add: impl FnOnce(&mut Ui),
+) {
+    let id = sidebar_id(ui, name);
+    let saved = egui::PanelState::load(ui.ctx(), id);
+    let widest = room.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+    let panel = if name == BRANCHES_SIDEBAR {
+        egui::Panel::left(name)
+    } else {
+        egui::Panel::right(name)
+    };
+    panel
+        .resizable(true)
+        .default_size(default)
+        .size_range(SIDEBAR_MIN_WIDTH..=widest)
+        .frame(frame)
+        .show_collapsible(ui, open, add);
+    if let Some(saved) = saved
+        && saved.size().x > widest
+        && egui::PanelState::load(ui.ctx(), id).is_some_and(|now| now.size().x > widest - 1.0)
+    {
+        ui.data_mut(|data| data.insert_persisted(id, saved));
+    }
 }
 
 /// Whether the Commit button can be clicked, and its hover text. `None` when

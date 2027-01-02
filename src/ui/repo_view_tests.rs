@@ -464,6 +464,15 @@ fn every_control_has_an_accessible_name() {
     shortcut.run_steps(3);
     let new_keys: Names = &[(HOME_ROW, None), ("Save", None), ("Cancel", None)];
     let shortcut = ("the new keys of a shortcut", shortcut, new_keys);
+    // The smallest window has room for one sidebar at a time.
+    let mut branches = full_repository(WINDOW_SIZE);
+    click_labeled(&branches, "Show branches");
+    branches.run_steps(4);
+    let branches = (
+        "the branches at the smallest window",
+        branches,
+        &[("feature", None), ("Show commit details", None)][..],
+    );
     let cases: [(&str, Harness<'_, ()>, Names); 11] = [
         (
             "the repository at the smallest window",
@@ -472,7 +481,7 @@ fn every_control_has_an_accessible_name() {
                 ("Settings", None),
                 ("Open another repository", None),
                 ("main", None),
-                ("feature", None),
+                ("Show branches", None),
             ],
         ),
         (
@@ -547,7 +556,7 @@ fn every_control_has_an_accessible_name() {
             ],
         ),
     ];
-    for (case, mut harness, expected) in cases.into_iter().chain([shortcut]) {
+    for (case, mut harness, expected) in cases.into_iter().chain([shortcut, branches]) {
         harness.step();
         // egui's own scroll bars carry no name, and the app cannot give them one.
         let controls = harness.query_all(kittest::by().predicate(|node| {
@@ -870,6 +879,229 @@ fn the_terminal_button_shows_the_terminal_in_one_click() {
         harness.step();
         let got: Vec<String> = actions.borrow().iter().map(describe_action).collect();
         assert_eq!(got, expected, "{case:?}");
+    }
+}
+
+/// The repository screen as the app drives it: the sidebars saved open follow
+/// its actions, and `saved` lists them.
+struct Driven {
+    repo: OpenedRepo,
+    open: [bool; 3],
+    saved: Vec<String>,
+}
+
+fn saved_window(width: f32, open: [bool; 3]) -> Harness<'static, Driven> {
+    let commits = [("a", "newer"), ("b", "older")].map(|(digit, summary)| FixtureCommit {
+        oid: digit.repeat(40),
+        summary: summary.to_owned(),
+    });
+    let mut repo = opened("sidebars", &commits, false);
+    seed_latest_hover(&mut repo);
+    repo.terminal = Some(Terminal::Exited {
+        message: "exit 0".to_owned(),
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(width, 600.0))
+        .build_ui_state(
+            |ui, window: &mut Driven| {
+                let [branches, detail, terminal] = window.open;
+                for action in show_repo(ui, &mut window.repo, branches, detail, terminal) {
+                    match action {
+                        Action::ToggleBranchesSidebar => window.open[0] = !branches,
+                        Action::ToggleDetailSidebar => window.open[1] = !detail,
+                        Action::ToggleTerminal => {
+                            window.open[2] = !terminal;
+                            window.open[1] |= !terminal;
+                        }
+                        _ => continue,
+                    }
+                    window.saved.push(describe_action(&action));
+                }
+            },
+            Driven {
+                repo,
+                open,
+                saved: Vec::new(),
+            },
+        );
+    harness.run_steps(3);
+    harness
+}
+
+/// Whether the branches, the details and the terminal are on screen, by what
+/// their buttons offer.
+fn sidebars_shown(harness: &Harness<'_, Driven>) -> [bool; 3] {
+    ["Hide branches", "Hide commit details", "Hide terminal"]
+        .map(|label| !buttons_labeled(harness, label).is_empty())
+}
+
+/// Both sidebars at their narrowest would leave the history a few points.
+#[test]
+fn a_narrow_window_shows_one_sidebar_at_a_time_and_saves_nothing() {
+    const WIDE: f32 = 1280.0;
+    const NARROW: f32 = WINDOW_SIZE.x;
+    // (case, terminal open, buttons clicked, what shows after: branches,
+    // details, terminal)
+    type Case = (&'static str, bool, &'static [&'static str], [bool; 3]);
+    const CASES: [Case; 7] = [
+        ("as it opens", false, &[], [false, true, false]),
+        ("with the terminal", true, &[], [false, true, true]),
+        (
+            "the branches asked for",
+            true,
+            &["Show branches"],
+            [true, false, false],
+        ),
+        (
+            "the details asked for again",
+            false,
+            &["Show branches", "Show commit details"],
+            [false, true, false],
+        ),
+        (
+            "the terminal asked for again",
+            true,
+            &["Show branches", "Show terminal"],
+            [false, true, true],
+        ),
+        (
+            "the one on screen hidden",
+            false,
+            &["Hide commit details"],
+            [false, false, false],
+        ),
+        (
+            "a commit chosen beside the branches",
+            false,
+            &["Show branches", "bbbbbbbbbbbb"],
+            [false, true, false],
+        ),
+    ];
+    for case @ (_, terminal, clicks, shown) in CASES {
+        let mut harness = saved_window(WIDE, [true, true, terminal]);
+        assert_eq!(
+            sidebars_shown(&harness),
+            [true, true, terminal],
+            "{case:?}: wide"
+        );
+        harness.set_size(egui::vec2(NARROW, 600.0));
+        harness.run_steps(4);
+        for click in clicks {
+            harness.get_by_label(click).click();
+            harness.run_steps(4);
+        }
+        assert_eq!(sidebars_shown(&harness), shown, "{case:?}");
+        let title = painted_texts(&harness)
+            .into_iter()
+            .find(|painted| painted.text == "Commit history (2)");
+        assert!(
+            title.is_some_and(|title| !title.elided),
+            "{case:?}: the history's title is cut"
+        );
+        assert_eq!(
+            harness
+                .query_by_role_and_label(Role::Splitter, "Resize the terminal")
+                .is_some(),
+            shown[2],
+            "{case:?}: the terminal's strip"
+        );
+
+        harness.set_size(egui::vec2(WIDE, 600.0));
+        harness.run_steps(4);
+        assert_eq!(
+            sidebars_shown(&harness),
+            [true, true, terminal],
+            "{case:?}: wide again"
+        );
+        assert!(
+            harness.state().saved.is_empty(),
+            "{case:?}: saved {:?}",
+            harness.state().saved
+        );
+    }
+}
+
+/// A sidebar the user had closed opens for good, also where it takes the
+/// other's place.
+#[test]
+fn a_closed_sidebar_opened_in_a_narrow_window_is_the_one_shown() {
+    // (saved open, button, what shows after, what is saved)
+    let cases = [
+        (
+            [false, true, false],
+            "Show branches",
+            [true, false, false],
+            "ToggleBranchesSidebar",
+        ),
+        (
+            [true, false, false],
+            "Show commit details",
+            [false, true, false],
+            "ToggleDetailSidebar",
+        ),
+        (
+            [true, false, false],
+            "Show terminal",
+            [false, true, true],
+            "ToggleTerminal",
+        ),
+        (
+            [true, false, true],
+            "Show terminal",
+            [false, true, true],
+            "ToggleDetailSidebar",
+        ),
+    ];
+    for case @ (open, button, shown, saved) in cases {
+        let mut harness = saved_window(WINDOW_SIZE.x, open);
+        click_labeled(&harness, button);
+        harness.run_steps(4);
+        assert_eq!(sidebars_shown(&harness), shown, "{case:?}");
+        assert_eq!(harness.state().saved, [saved], "{case:?}");
+    }
+}
+
+/// How wide the branches and the details are, from their edges.
+fn sidebar_widths(harness: &Harness<'_, Driven>) -> [f32; 2] {
+    let mut edges: Vec<f32> = harness
+        .query_all_by_role_and_label(Role::Splitter, "Resize panel")
+        .map(|node| node.rect().center().x)
+        .collect();
+    edges.sort_by(f32::total_cmp);
+    let window = harness.ctx.content_rect();
+    [edges[0] - window.left(), window.right() - edges[1]]
+}
+
+/// Sidebars as wide as a large screen makes them leave the history its room
+/// in a smaller window, and have their width back in a large one.
+#[test]
+fn wide_sidebars_give_way_to_the_history_and_come_back() {
+    // (case, saved open, width of the smaller window)
+    const CASES: [(&str, [bool; 3], f32); 3] = [
+        ("both", [true, true, false], 1000.0),
+        ("the branches", [true, false, false], 600.0),
+        ("the details", [false, true, false], 600.0),
+    ];
+    for case @ (_, open, smaller) in CASES {
+        let mut harness = saved_window(2400.0, open);
+        let before = sidebar_widths(&harness);
+        harness.set_size(egui::vec2(smaller, 600.0));
+        harness.run_steps(3);
+        let [left, right] = sidebar_widths(&harness);
+        let history = smaller - left - right;
+        assert!(
+            history > 250.0,
+            "{case:?}: the history has {history} points"
+        );
+        harness.set_size(egui::vec2(2400.0, 600.0));
+        harness.run_steps(3);
+        let after = sidebar_widths(&harness);
+        for (before, after) in before.into_iter().zip(after) {
+            assert!(
+                (before - after).abs() < 1.0,
+                "{case:?}: a sidebar of {before} came back {after} wide"
+            );
+        }
     }
 }
 

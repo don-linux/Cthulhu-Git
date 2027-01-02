@@ -771,7 +771,15 @@ impl CthulhuApp {
         }
         shortcuts::take(ctx, &self.settings.shortcuts)
             .into_iter()
-            .filter_map(|command| self.shortcut_action(command))
+            .filter_map(|command| {
+                if let Screen::Repo(repo) = &mut self.screen
+                    && !self.settings_open
+                    && repo_view::lone_shortcut(ctx, repo, command, &self.settings)
+                {
+                    return None;
+                }
+                self.shortcut_action(command)
+            })
             .collect()
     }
 

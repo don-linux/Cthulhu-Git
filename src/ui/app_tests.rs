@@ -622,6 +622,8 @@ fn hiding_a_sidebar_is_saved() {
         let repo = GitRepo::init("sidebar-repo");
         repo.empty_commit("Awaken");
         let mut harness = config.harness(Some(repo.root.clone()));
+        // Room for both sidebars.
+        harness.set_size(eframe::egui::vec2(1000.0, 600.0));
         settle_open(&mut harness);
         assert_repo(&harness, "sidebar-repo");
         for (_, _, title) in cases {
@@ -972,6 +974,8 @@ fn a_branch_is_deleted_only_after_asking() {
     settle_open(&mut harness);
     harness.set_size(eframe::egui::vec2(1280.0, 900.0));
     stop_watching(&mut harness);
+    // The branches slide in now that they fit.
+    harness.run_steps(4);
 
     let has = |harness: &Harness<'_, CthulhuApp>, name: &str| {
         let Screen::Repo(opened) = &harness.state().screen else {
