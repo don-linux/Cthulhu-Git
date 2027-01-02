@@ -13,6 +13,17 @@ const COMMAND: &str = if cfg!(target_os = "macos") {
     "Ctrl"
 };
 
+/// The default keys that go Home, and how Settings writes them.
+const HOME: (Modifiers, Key, &str) = if cfg!(target_os = "macos") {
+    (
+        Modifiers::COMMAND.plus(Modifiers::SHIFT),
+        Key::H,
+        "Shift + Cmd + H",
+    )
+} else {
+    (Modifiers::CTRL, Key::Space, "Ctrl + Space")
+};
+
 fn press(harness: &mut Harness<'_, CthulhuApp>, modifiers: Modifiers, key: Key) {
     harness.key_press_modifiers(modifiers, key);
     harness.run_steps(3);
@@ -215,6 +226,7 @@ fn a_shortcut_is_changed_in_settings_and_reset() {
 
     // (keys, what the dialog shows for them, why they cannot be saved)
     let taken = format!("{COMMAND} + O is taken: Open a folder.");
+    let home_taken = format!("{} is taken: Go to the home screen.", HOME.2);
     let command_o = format!("{COMMAND} + O");
     let command_e = format!("{COMMAND} + E");
     let command_enter = format!("{COMMAND} + Enter");
@@ -225,12 +237,7 @@ fn a_shortcut_is_changed_in_settings_and_reset() {
             command_o.as_str(),
             Some(&*taken),
         ),
-        (
-            Modifiers::CTRL,
-            Key::Space,
-            "Ctrl + Space",
-            Some("Ctrl + Space is taken: Go to the home screen."),
-        ),
+        (HOME.0, HOME.1, HOME.2, Some(&*home_taken)),
         (NONE, Key::F5, "F5", None),
         (
             Modifiers::SHIFT,
@@ -303,10 +310,10 @@ fn a_shortcut_is_changed_in_settings_and_reset() {
     // Going Home would leave the list of typefaces open behind it.
     click(&mut harness, "Appearance");
     open_typefaces(&mut harness);
-    press(&mut harness, Modifiers::CTRL, Key::Space);
+    press(&mut harness, HOME.0, HOME.1);
     assert!(harness.state().settings_open, "went Home under a modal");
     press(&mut harness, NONE, Key::Escape);
-    press(&mut harness, Modifiers::CTRL, Key::Space);
+    press(&mut harness, HOME.0, HOME.1);
     assert!(!harness.state().settings_open, "did not go Home");
 }
 

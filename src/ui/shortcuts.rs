@@ -68,8 +68,7 @@ pub static SHORTCUTS: [Shortcut; 7] = [
         command: Command::Home,
         id: "go_home",
         label: "Go to the home screen",
-        // Ctrl on macOS too: Cmd+Space opens Spotlight there.
-        default: keys(Modifiers::CTRL, Key::Space),
+        default: home_keys(MAC),
     },
     Shortcut {
         command: Command::Browse,
@@ -78,6 +77,16 @@ pub static SHORTCUTS: [Shortcut; 7] = [
         default: keys(Modifiers::COMMAND, Key::O),
     },
 ];
+
+/// macOS keeps Cmd+Space for Spotlight and Ctrl+Space to change the input
+/// source, so there it is Cmd+Shift+H, which goes Home in Finder too.
+const fn home_keys(mac: bool) -> KeyboardShortcut {
+    if mac {
+        keys(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::H)
+    } else {
+        keys(Modifiers::CTRL, Key::Space)
+    }
+}
 
 /// `key` and the modifiers held with it, written one way, so that two of them
 /// can be compared. Ctrl arrives as `ctrl` and `command`, and Cmd on macOS as
@@ -329,6 +338,34 @@ mod tests {
         }
     }
 
+    /// Keys that macOS takes for itself never reach the window.
+    #[test]
+    fn no_default_on_macos_is_one_the_system_keeps() {
+        let command = Modifiers::COMMAND;
+        // (case, the keys macOS keeps)
+        let kept = [
+            ("Spotlight", keys(command, Key::Space)),
+            (
+                "the previous input source",
+                keys(Modifiers::CTRL, Key::Space),
+            ),
+            ("hide the app", keys(command, Key::H)),
+            ("minimize", keys(command, Key::M)),
+            ("quit", keys(command, Key::Q)),
+            ("close the window", keys(command, Key::W)),
+        ];
+        let defaults = SHORTCUTS.iter().map(|shortcut| match shortcut.command {
+            Command::Home => home_keys(true),
+            _ => shortcut.default,
+        });
+        for default in defaults {
+            for (case, system) in kept {
+                assert_ne!(default, system, "{case:?}");
+            }
+        }
+        assert_eq!(home_keys(false), keys(Modifiers::CTRL, Key::Space));
+    }
+
     /// Whatever Settings accepts is there again on the next launch.
     #[test]
     fn every_shortcut_that_can_be_chosen_is_read_back() {
@@ -390,7 +427,10 @@ mod tests {
             ),
             (
                 "the default keys of one that was changed",
-                vec![vec![press(Modifiers::CTRL, Key::Space)]],
+                vec![vec![press(
+                    home_keys(MAC).modifiers,
+                    home_keys(MAC).logical_key,
+                )]],
                 vec![],
                 1,
             ),

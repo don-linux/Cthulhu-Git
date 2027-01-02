@@ -414,6 +414,11 @@ fn tab_passes_by_what_repeats_another_control() {
 /// checkboxes, the history cells and the token field.
 #[test]
 fn every_control_has_an_accessible_name() {
+    const HOME_ROW: &str = if cfg!(target_os = "macos") {
+        "Go to the home screen: Shift + Cmd + H"
+    } else {
+        "Go to the home screen: Ctrl + Space"
+    };
     /// Each name to find, and whether it reads as selected: `None` for a
     /// control that is not one of several choices.
     type Names = &'static [(&'static str, Option<bool>)];
@@ -453,15 +458,11 @@ fn every_control_has_an_accessible_name() {
         let _ = super::commit::show(ui.ctx(), &mut repo, None, &palette);
     });
     let mut shortcut = settings("Shortcuts");
-    let row = buttons_labeled(&shortcut, "Go to the home screen: Ctrl + Space");
+    let row = buttons_labeled(&shortcut, HOME_ROW);
     // Out of view at this size, where a pointer would not reach it.
     row[0].click_accesskit();
     shortcut.run_steps(3);
-    let new_keys: Names = &[
-        ("Go to the home screen: Ctrl + Space", None),
-        ("Save", None),
-        ("Cancel", None),
-    ];
+    let new_keys: Names = &[(HOME_ROW, None), ("Save", None), ("Cancel", None)];
     let shortcut = ("the new keys of a shortcut", shortcut, new_keys);
     let cases: [(&str, Harness<'_, ()>, Names); 11] = [
         (

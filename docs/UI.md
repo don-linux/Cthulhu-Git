@@ -103,8 +103,9 @@ remembered: a repository opens on its history.
 ### Shortcuts
 
 These work anywhere in the window. Settings → **Shortcuts** lists them and
-resets them all. On macOS Ctrl is Cmd, except to go Home: Cmd+Space opens
-Spotlight there.
+resets them all. On macOS Ctrl is Cmd, except to go Home, which is
+Cmd+Shift+H there: Cmd+Space opens Spotlight and Ctrl+Space changes the input
+source.
 
 | Keys | What they do |
 | ---- | ------------ |
