@@ -164,6 +164,10 @@ file when a limit changes. What waits for a release of a dependency is in
   default collection (GNOME Keyring, KWallet). A session with no Secret
   Service daemon, or a daemon that has only a session collection, keeps the
   token until the window closes and does not save it.
+- When a GitHub token is removed in one window, another window that is open
+  drops it when the user comes back to it, when it saves a setting and before
+  **Verify**. Until then it can still send it to look up avatars. A token
+  saved or replaced in another window is picked up at the next launch.
 - Settings → GitHub Auth → Verify asks GitHub who the token belongs to
   (`GET /user`). A GitHub App installation token (`ghs_`) is refused there,
   even though Import from GitHub CLI can fill the field with one.

@@ -323,6 +323,7 @@ fn the_keychain_flag_follows_the_token_into_the_settings_file() {
             app.poll_github(&ctx);
         }
         let saved = Settings::load_from(&path).expect("reload");
+        assert_eq!(app.github.has_token(), after, "{case:?}");
         let notice = app.github.notice();
         assert_eq!(saved.github_token_in_keyring, after, "{case:?}: {notice:?}");
         let text = std::fs::read_to_string(&path).expect("read the settings file");
@@ -330,6 +331,76 @@ fn the_keychain_flag_follows_the_token_into_the_settings_file() {
             !text.contains("ghp_abcdefghijklmnopqrstuvwxyz"),
             "{case:?}: the token reached settings.json"
         );
+    }
+}
+
+/// A token removed in another window is not used here once the user comes
+/// back, saves a setting or asks to verify it. One that is still saved stays.
+#[test]
+fn a_token_removed_in_another_window_is_dropped() {
+    let ctx = egui::Context::default();
+    let settle = |app: &mut CthulhuApp| {
+        let start = Instant::now();
+        app.poll_github(&ctx);
+        while app.github.busy() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+            app.poll_github(&ctx);
+        }
+    };
+    let come_back = |app: &mut CthulhuApp| {
+        let input = egui::RawInput {
+            events: vec![egui::Event::WindowFocused(true)],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.poll_github(ui.ctx()))
+            .textures_delta
+            .clear();
+    };
+    // (case, another window removed the token)
+    for case @ (moment, removed) in [
+        ("coming back", true),
+        ("saving a setting", true),
+        ("verifying", true),
+        ("coming back", false),
+        ("saving a setting", false),
+        ("verifying", false),
+    ] {
+        let with_flag = |stored| Settings {
+            github_token_in_keyring: stored,
+            ..Settings::default()
+        };
+        let (_dir, path, mut app) = app_saving(with_flag(true));
+        let (sender, asked) = mpsc::channel();
+        let keychain = keychain_that_answers(Ok(Some("ghp_abcdefghijklmnopqrstuvwxyz")), Ok(()));
+        app.github = GitHubAuth::new(Arc::new(Asked(Mutex::new(sender))), |_| None, keychain);
+        app.github.load(&ctx);
+        settle(&mut app);
+        assert!(
+            app.github.has_token() && app.avatars.has_token(),
+            "{case:?}"
+        );
+
+        with_flag(!removed).save_to(&path).expect("other window");
+        match moment {
+            "coming back" => come_back(&mut app),
+            "saving a setting" => app.update_settings(|settings| settings.theme = None),
+            _ => app.github.verify(&ctx),
+        }
+        settle(&mut app);
+        assert_eq!(
+            asked.try_recv().is_ok(),
+            moment == "verifying" && !removed,
+            "{case:?}: sent to GitHub"
+        );
+        assert_eq!(app.github.has_token(), !removed, "{case:?}");
+        assert_eq!(app.avatars.has_token(), !removed, "{case:?}: avatars");
+        if removed {
+            assert_eq!(
+                app.github.stored(),
+                super::github_auth::Stored::None,
+                "{case:?}"
+            );
+        }
     }
 }
 

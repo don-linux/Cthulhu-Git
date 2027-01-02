@@ -42,6 +42,8 @@ token form with `contents=read`, which GitHub fills in as *Contents:
 read-only* plus *Metadata: read-only*. The token is stored in Keychain
 (macOS), Credential Manager (Windows) or the Secret Service (Linux), never in
 `settings.json`; when no keychain answers it is used for that session only.
+A token removed in one window is dropped by the others before they verify it
+or once the user comes back to them ([`SETTINGS.md`](SETTINGS.md#github-token)).
 It can be imported from GitHub CLI (`gh auth token`) or from `GH_TOKEN` or
 `GITHUB_TOKEN`. The page also lists read-only features the same token could
 enable later.

@@ -543,9 +543,37 @@ impl CthulhuApp {
     }
 
     fn poll_github(&mut self, ctx: &egui::Context) {
+        let asked = self.github.busy();
         for change in self.github.poll(ctx) {
             self.apply_github_change(change);
         }
+        self.follow_token_flag();
+        let returned = ctx.input(|input| {
+            let back = |event: &egui::Event| matches!(event, egui::Event::WindowFocused(true));
+            input.events.iter().any(back)
+        });
+        // Also after a task, which may have been running when the user came
+        // back.
+        if returned || (asked && !self.github.busy()) {
+            for change in self.github.drop_if_removed_elsewhere() {
+                self.apply_github_change(change);
+            }
+        }
+    }
+
+    /// Lets the token follow what another window does with it, unless the
+    /// settings file missed that this window saved one.
+    fn follow_token_flag(&mut self) {
+        let missed = !self.unsaved.is_empty() && {
+            let mut unsaved = Settings::default();
+            for (change, _) in &self.unsaved {
+                change(&mut unsaved);
+            }
+            unsaved.github_token_in_keyring
+        };
+        let known = !missed && self.settings_unread.is_none();
+        self.github
+            .follow(self.settings_path.as_deref().filter(|_| known));
     }
 
     fn apply_github_change(&mut self, change: github_auth::Change) {
@@ -713,6 +741,11 @@ impl CthulhuApp {
                 self.settings = current;
                 // Another window may have turned avatars off in the file.
                 self.avatars.set_enabled(self.settings.author_avatars);
+                if !self.settings.github_token_in_keyring {
+                    for change in self.github.drop_if_removed_elsewhere() {
+                        self.apply_github_change(change);
+                    }
+                }
                 for (_, message) in std::mem::take(&mut self.unsaved) {
                     self.drop_error(&message);
                 }

@@ -157,6 +157,11 @@ on macOS, Credential Manager on Windows, the Secret Service (GNOME Keyring,
 KWallet) on Linux. When no keychain answers, the token is used for that
 session only and the page says so. It is sent only to `api.github.com`.
 
+When **Remove token** clears `github_token_in_keyring` in one window, the
+other windows drop the token too: when the user comes back to them, when they
+save a setting, and before **Verify** sends it. They read only that flag, not
+the keychain. A token kept for one session stays in its window.
+
 On Windows the entry is `github.com.io.github.don-linux.cthulhu-git`. The
 uninstaller deletes it (`packaging/windows/cthulhu-git.iss`); an update keeps
 it. `settings.json`, `app.ron` and the avatar cache

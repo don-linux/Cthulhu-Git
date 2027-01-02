@@ -4,6 +4,7 @@
 //! run on a worker thread: each can block, and a keychain may show a prompt.
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -11,6 +12,7 @@ use std::thread;
 use cthulhu_git::github::{
     self, ApiError, GitHubUser, Keychain, RateLimit, Token, TokenError, Transport,
 };
+use cthulhu_git::settings::Settings;
 use eframe::egui::{Context, Id, TextEdit};
 use zeroize::Zeroize;
 
@@ -49,6 +51,15 @@ enum Outcome {
     Removed(Option<Result<(), TokenError>>),
     Verified(Result<(GitHubUser, RateLimit), ApiError>),
     Imported(Result<Token, TokenError>),
+    /// Verify found that another window had removed the token, and sent
+    /// nothing.
+    RemovedElsewhere,
+}
+
+/// Whether the settings in `file` say that no token is in the keychain any
+/// more. A file that cannot be read says nothing.
+fn cleared_in(file: &Path) -> bool {
+    Settings::load_from(file).is_ok_and(|settings| !settings.github_token_in_keyring)
 }
 
 /// What the app must do after [`GitHubAuth::poll`].
@@ -73,6 +84,9 @@ pub struct GitHubAuth {
     transport: Arc<dyn Transport>,
     env: Arc<Env>,
     keychain: Arc<Keychain>,
+    /// The settings file that says the keychain holds a token. Another window
+    /// that removes the token clears that there.
+    flag_file: Option<PathBuf>,
 }
 
 /// Reads `GH_TOKEN` and `GITHUB_TOKEN`, and the variables that say where
@@ -98,6 +112,7 @@ impl GitHubAuth {
             transport,
             env: Arc::new(env),
             keychain: Arc::new(keychain),
+            flag_file: None,
         }
     }
 
@@ -188,18 +203,70 @@ impl GitHubAuth {
         }
     }
 
+    /// `file` is the settings file, which says that the keychain holds a
+    /// token for as long as one is there. `None` when it may not say so.
+    pub fn follow(&mut self, file: Option<&Path>) {
+        let shared = !matches!(self.stored, Stored::None | Stored::Session { older: false });
+        let file = file.filter(|_| shared);
+        if self.flag_file.as_deref() != file {
+            self.flag_file = file.map(Path::to_path_buf);
+        }
+    }
+
+    /// Stops using a token that another window removed. A running task is
+    /// left to end: the caller asks again then.
+    pub fn drop_if_removed_elsewhere(&mut self) -> Vec<Change> {
+        if self.busy() || !self.flag_file.as_deref().is_some_and(cleared_in) {
+            return Vec::new();
+        }
+        self.removed_elsewhere()
+    }
+
+    fn removed_elsewhere(&mut self) -> Vec<Change> {
+        self.flag_file = None;
+        match self.stored {
+            Stored::None | Stored::Session { older: false } => Vec::new(),
+            Stored::Session { older: true } => {
+                self.stored = Stored::Session { older: false };
+                Vec::new()
+            }
+            Stored::Unread | Stored::Keychain => {
+                self.token = None;
+                self.user = None;
+                self.rate = None;
+                self.stored = Stored::None;
+                self.notice = Some(Notice::Info(
+                    "The token was removed in another window.".to_owned(),
+                ));
+                vec![Change::Token(None)]
+            }
+        }
+    }
+
     /// Without the token in hand, asks the keychain for it again: its prompt
     /// may have been dismissed.
     pub fn verify(&mut self, ctx: &Context) {
+        let flag_file = self
+            .flag_file
+            .clone()
+            .filter(|_| matches!(self.stored, Stored::Unread | Stored::Keychain));
+        let gone = move || flag_file.as_deref().is_some_and(cleared_in);
         let Some(token) = self.token.clone() else {
             if self.stored == Stored::Unread {
-                self.load(ctx);
+                if gone() {
+                    self.run(ctx, || Outcome::RemovedElsewhere);
+                } else {
+                    self.load(ctx);
+                }
             }
             return;
         };
         self.notice = Some(Notice::Info("Checking the token with GitHub…".to_owned()));
         let transport = Arc::clone(&self.transport);
         self.run(ctx, move || {
+            if gone() {
+                return Outcome::RemovedElsewhere;
+            }
             let now = super::now_unix();
             Outcome::Verified(github::authenticated_user(&*transport, &token, now))
         });
@@ -280,6 +347,8 @@ impl GitHubAuth {
                     Some(Ok(())) => {
                         self.stored = Stored::Keychain;
                         changes.push(Change::InKeychain(true));
+                        // The file learns of this token only after this.
+                        self.flag_file = None;
                         self.verify(ctx);
                     }
                     // The flag is left alone: a token saved earlier may
@@ -344,6 +413,7 @@ impl GitHubAuth {
                     other => format!("Could not check the token: {other}."),
                 }));
             }
+            Outcome::RemovedElsewhere => changes.extend(self.removed_elsewhere()),
             Outcome::Imported(Ok(token)) => {
                 self.fill_draft(&token);
                 self.notice = Some(Notice::Info(
