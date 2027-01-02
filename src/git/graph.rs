@@ -11,7 +11,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use super::exec::{Git, GitError};
-use super::log::{Person, UTF8_OUTPUT, author_and_co_authors, is_oid, single_value};
+use super::log::{
+    Person, Printed, UTF8_OUTPUT, author_and_co_authors, is_oid, read_within_cap, single_value,
+};
 
 /// Between the subject and the trailer block: a different byte from the
 /// field separator, so a unit separator in either one stays put.
@@ -21,6 +23,18 @@ const TRAILERS_START: u8 = 0x1e;
 /// trailer block. `%(trailers)` with `only` and `unfold` exists since Git
 /// 2.15, the minimum this app accepts.
 const GRAPH_FORMAT: &str = "--format=%H%x1f%P%x1f%aN<%aE>%an<%ae>%x1f%s%x1e%(trailers:only,unfold)";
+
+/// [`GRAPH_FORMAT`] for a history whose subjects and trailers are too long
+/// to print whole (see [`read_within_cap`]). Git pads each field to its
+/// width, so 1000 commits take about 2 MiB, and the 1 KiB kept of a subject
+/// is more than a row shows.
+const SMALLER_GRAPH_FORMATS: [(&str, Printed); 2] = [
+    (
+        "--format=%H%x1f%P%x1f%aN<%aE>%an<%ae>%x1f%<(1026,trunc)%s%x1e%<(1026,trunc)%(trailers:only,unfold)",
+        Printed::Cut(1026),
+    ),
+    ("--format=%H%x1f%P%x1f<><>%x1f%x1e", Printed::Nothing),
+];
 
 /// How many lane colors the history view cycles. The theme paints
 /// `color % LANE_COLORS`, so this is the palette length too.
@@ -349,8 +363,8 @@ pub fn branch_graph(
     args.extend(oids);
     args.push("--");
 
-    let output = git.require_ok(root, &args)?;
-    let mut commits = parse_graph_log(&output.stdout).ok_or_else(|| {
+    let (stdout, printed) = read_within_cap(git, root, &mut args, &SMALLER_GRAPH_FORMATS)?;
+    let mut commits = parse_graph(&stdout, printed).ok_or_else(|| {
         super::exec::rejected(
             &format!("git {}", args.join(" ")),
             "unrecognized log output",
@@ -387,21 +401,27 @@ pub(super) fn oids_to_follow(tips: &[GraphTip]) -> (Vec<&str>, usize) {
     (asked, left_out)
 }
 
-/// Parses `git log -z` records written with [`GRAPH_FORMAT`].
+#[cfg(test)]
+pub(crate) fn parse_graph_log(stdout: &[u8]) -> Option<Vec<GraphCommit>> {
+    parse_graph(stdout, Printed::Whole)
+}
+
+/// Parses `git log -z` records written with [`GRAPH_FORMAT`] or one of
+/// [`SMALLER_GRAPH_FORMATS`].
 ///
 /// Parents are space-separated. The oid, the parents and the author block
 /// ([`super::log::split_idents`]) come first, and the last record separator
 /// starts the trailer block, so a unit separator inside the summary stays in
 /// the summary.
-pub(crate) fn parse_graph_log(stdout: &[u8]) -> Option<Vec<GraphCommit>> {
+fn parse_graph(stdout: &[u8], printed: Printed) -> Option<Vec<GraphCommit>> {
     stdout
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty())
-        .map(parse_graph_record)
+        .map(|record| parse_graph_record(record, printed))
         .collect()
 }
 
-fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
+fn parse_graph_record(record: &[u8], printed: Printed) -> Option<GraphCommit> {
     let parts = super::log::split_fields(record, 3)?;
     let oid = parts[0];
     let parents = parts[1];
@@ -410,10 +430,10 @@ fn parse_graph_record(record: &[u8]) -> Option<GraphCommit> {
     if !is_oid(oid) {
         return None;
     }
-    let (author, co_authors) = author_and_co_authors(identity, &String::from_utf8_lossy(trailers));
+    let (author, co_authors) = author_and_co_authors(identity, &printed.trailers(trailers));
     Some(GraphCommit {
         oid: String::from_utf8_lossy(oid).into_owned(),
-        summary: super::log::cut_message(String::from_utf8_lossy(summary).into_owned()),
+        summary: printed.message(summary),
         parents: parse_parents(parents)?,
         author,
         co_authors,

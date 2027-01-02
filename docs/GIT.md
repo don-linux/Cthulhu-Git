@@ -192,6 +192,16 @@ and then one `git for-each-ref --points-at=<oid>` for the tags on that
 commit, the first time a commit's card opens or the right sidebar shows it.
 An unborn branch skips the calls.
 
+When one of these reads, the `git log -1` of the latest commit or that of a
+Home card prints more than 8 MiB, it runs again with `%<(N,trunc)` before the
+message or subject and before the trailers. N is 16384 for one commit, the
+most git takes, and 1026 for the history, because git pads every field to N.
+The padding is dropped and the text is cut two bytes before N, ahead of the
+`..` git writes and of what older versions leave after it. Of the trailers
+only whole lines stay. `%<(N,trunc)` does not shorten a text that is not
+UTF-8, nor characters without a width, so a third read asks for the hash, the
+parents and the dates alone, and the message is `…`.
+
 The link to GitHub is a read of its own, because `git show` fails in a partial
 clone for a file that was never downloaded, and that commit is on GitHub. For
 each GitHub remote, until one has the commit:

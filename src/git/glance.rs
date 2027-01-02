@@ -47,7 +47,8 @@ pub fn glance(git: &Git, root: &Path) -> Result<RepoGlance, GitError> {
         &info.root,
         &info.head,
         GLANCE_FORMAT,
-        parse_commit_glance,
+        &SMALLER_GLANCE_FORMATS,
+        parse_glance,
     )?;
     let upstream = match info.head {
         Head::Branch(_) => upstream_divergence(git, &info.root)?,
@@ -87,7 +88,17 @@ fn upstream_divergence(git: &Git, root: &Path) -> Result<Option<Divergence>, Git
 /// Date first, so a unit separator inside the subject stays in the subject.
 const GLANCE_FORMAT: &str = "--format=%ad%x1f%s";
 
-fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
+/// [`GLANCE_FORMAT`] for a subject too long to print whole (see
+/// [`log::read_within_cap`]).
+const SMALLER_GLANCE_FORMATS: [(&str, log::Printed); 2] = [
+    (
+        "--format=%ad%x1f%<(16384,trunc)%s",
+        log::Printed::Cut(log::MAX_COLUMNS),
+    ),
+    ("--format=%ad%x1f", log::Printed::Nothing),
+];
+
+fn parse_glance(stdout: &[u8], printed: log::Printed) -> Option<CommitGlance> {
     let parts = log::split_fields(log::trim_record_end(stdout), 2)?;
     let when = parts[0];
     let subject = parts[1];
@@ -96,7 +107,7 @@ fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
     }
     Some(CommitGlance {
         when: String::from_utf8_lossy(when).into_owned(),
-        subject: log::cut_message(String::from_utf8_lossy(subject).into_owned()),
+        subject: printed.message(subject),
     })
 }
 
@@ -130,6 +141,10 @@ fn parse_divergence(stdout: &[u8]) -> Option<Divergence> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_commit_glance(stdout: &[u8]) -> Option<CommitGlance> {
+        parse_glance(stdout, log::Printed::Whole)
+    }
 
     /// (`git log -1` output, the date and subject Home's card shows, or `None`).
     #[test]

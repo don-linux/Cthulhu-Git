@@ -62,6 +62,13 @@ file when a limit changes. What waits for a release of a dependency is in
   tips (checked branches on one commit count once) and says so, and a commit
   message is cut at 16 KiB. Checked branches past those tips show no number
   of commits, unless it was counted before.
+- When git would print more than 8 MiB of commit messages at once, they are
+  asked for again already cut. The history then keeps every commit, with the
+  first 1 KiB of each subject and of its trailers, where co-authors are named.
+  One commit's message keeps nearly 16 KiB. Git cannot cut a text that is not
+  UTF-8, or megabytes of characters without a width: such a commit, and the
+  history that holds it, shows `…` for the message and no author. The hover
+  card of each other commit still shows it whole.
 - Git does not record the branch a commit was made on. The graph takes the name
   of a branch that is not checked from the subject of its merge, so it has none
   after a merge with a subject of its own, such as the title of the pull
