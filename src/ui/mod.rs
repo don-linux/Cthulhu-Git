@@ -77,8 +77,59 @@ const HISTORY_LIMIT: usize = 1000;
 /// launch that failed: it shows Home opening the folder instead.
 const STARTUP_OPEN_WAIT: Duration = Duration::from_secs(1);
 
-/// How long the window waits for git when it closes.
+/// How long the window waits for git when it closes. What takes longer is
+/// waited for once the window is gone ([`Unfinished`]).
 const EXIT_WAIT: Duration = Duration::from_secs(5);
+
+/// Longer than any command of git may take: each one ends by its own limit.
+const NO_LIMIT: Duration = Duration::from_hours(24);
+
+/// The git commands still running when the window closed. Ending the process
+/// under them would close their output, which kills a hook that writes to it
+/// and can turn its refusal into a commit, and nothing would enforce their
+/// time limit.
+#[derive(Clone, Default)]
+pub struct Unfinished(std::rc::Rc<std::cell::RefCell<Option<Leftover>>>);
+
+impl Unfinished {
+    /// Waits until those commands end. Call it once the window is gone.
+    pub fn finish(&self) {
+        if let Some(leftover) = self.0.borrow_mut().take() {
+            let _ = leftover.finish(NO_LIMIT);
+        }
+    }
+}
+
+/// What a closing window leaves to git.
+struct Leftover {
+    /// The command under way, and whether it is a commit.
+    job: Option<(SyncKind, Task<SyncOutcome>)>,
+    work: commit::WorkTree,
+    root: PathBuf,
+    unread: Unread,
+}
+
+impl Leftover {
+    /// Waits for the command, then puts back what Commit staged unless it
+    /// was committed. Gives back what is left after `limit`.
+    fn finish(mut self, limit: Duration) -> Option<Self> {
+        if let Some((kind, task)) = self.job.take() {
+            let Some(outcome) = task.wait(limit) else {
+                self.job = Some((kind, task));
+                return Some(self);
+            };
+            if kind == SyncKind::Commit
+                && let Ok(outcome) = outcome
+            {
+                let _ = self
+                    .work
+                    .commit_ended(outcome.command.map_err(|error| error.to_string()));
+            }
+        }
+        self.work.leave_now(&self.root, &self.unread, limit);
+        self.work.is_restoring().then_some(self)
+    }
+}
 
 pub struct OpenedRepo {
     pub info: RepoInfo,
@@ -285,6 +336,7 @@ pub struct CthulhuApp {
     was_home: bool,
     /// The startup animation, until it ends.
     intro: Option<Intro>,
+    unfinished: Unfinished,
 }
 
 /// Seconds since the Unix epoch, or 0 on a clock set before it.
@@ -385,6 +437,7 @@ impl CthulhuApp {
             glance_git_error: None,
             was_home: false,
             intro: None,
+            unfinished: Unfinished::default(),
         }
     }
 
@@ -1179,9 +1232,21 @@ fn run_sync(root: &Path, command: &SyncCommand, unread: &Unread) -> SyncOutcome 
         SyncCommand::Reload => Ok(None),
     };
     unread.read_all();
+    let refreshed = git::inspect_root(&git, root).and_then(|info| read_repo(&git, info));
+    let result = match (command, &refreshed, result) {
+        (SyncCommand::Checkout(name), Ok(now), Ok(said)) => {
+            let names = now.branches.iter().map(|branch| branch.name.as_str());
+            let twin = git::twin_warning(&git, root, name, names);
+            Ok(match (said, twin) {
+                (Some(said), Some(twin)) => Some(format!("{said}\n{twin}")),
+                (said, twin) => said.or(twin),
+            })
+        }
+        (_, _, result) => result,
+    };
     SyncOutcome {
         command: result.map_err(JobError::from),
-        refreshed: Some(git::inspect_root(&git, root).and_then(|info| read_repo(&git, info))),
+        refreshed: Some(refreshed),
     }
 }
 
@@ -1438,21 +1503,38 @@ impl CthulhuApp {
         }
     }
 
+    /// Where to leave the commands that outlast the window.
+    pub fn leave_unfinished_in(&mut self, unfinished: Unfinished) {
+        self.unfinished = unfinished;
+    }
+
     /// The window closes: what Commit staged goes back, unless it was
-    /// committed. A commit that outlasts the wait keeps running without the
-    /// window, and takes what is staged.
+    /// committed. A command that outlasts the wait is left in [`Unfinished`].
     fn leave_commit(&mut self) {
+        self.leave_within(EXIT_WAIT);
+    }
+
+    fn leave_within(&mut self, limit: Duration) {
         let Screen::Repo(repo) = &mut self.screen else {
             return;
         };
-        if let Some(job) = &self.sync_job
-            && job.kind == Some(SyncKind::Commit)
-            && job.task.wait(EXIT_WAIT).is_none()
-        {
-            return;
-        }
-        repo.work
-            .leave_now(&repo.info.root, &repo.watched.unread, EXIT_WAIT);
+        let job = self
+            .sync_job
+            .take_if(|job| job.kind.is_some())
+            .and_then(|job| Some((job.kind?, job.task)));
+        let job_kind = job.as_ref().map(|(kind, _)| *kind);
+        let leftover = Leftover {
+            job,
+            work: std::mem::take(&mut repo.work),
+            root: repo.info.root.clone(),
+            unread: repo.watched.unread.clone(),
+        };
+        // Only a commit decides what happens to the staged files.
+        let limit = match &job_kind {
+            Some(SyncKind::Commit) | None => limit,
+            Some(_) => Duration::ZERO,
+        };
+        *self.unfinished.0.borrow_mut() = leftover.finish(limit);
     }
 
     fn poll_graph(&mut self) {

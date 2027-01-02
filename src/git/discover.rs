@@ -1,7 +1,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use super::exec::{Git, GitError};
@@ -159,11 +159,37 @@ pub fn discover_with(inputs: &DiscoverInputs) -> Result<Git, GitError> {
     })
 }
 
+/// The directory the process was started in, once [`leave_start_directory`]
+/// moved it elsewhere.
+static START_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+
+/// Moves this process to the first of `folders` it can enter. A relative
+/// `CTHULHU_GIT` still names what it named where the process started.
+/// `false` when it could enter none and stays where it was.
+///
+/// Windows looks for a library asked for by name in the working directory,
+/// and the graphics libraries ask for some that way. Started from a console
+/// inside a repository, that directory is the repository.
+pub fn leave_start_directory(folders: &[PathBuf]) -> bool {
+    if let Ok(start) = env::current_dir() {
+        let _ = START_DIRECTORY.set(start);
+    }
+    folders
+        .iter()
+        .any(|folder| folder.is_absolute() && env::set_current_dir(folder).is_ok())
+}
+
 /// The override as an absolute path, or [`GitError::BadOverride`] with the
 /// path the user set. A relative override is resolved against the directory
 /// the process was started in, not against a repository opened later.
 fn anchored_override(requested: &Path) -> Result<PathBuf, GitError> {
-    match std::path::absolute(requested) {
+    let anchored = match START_DIRECTORY.get() {
+        Some(start) if !requested.as_os_str().is_empty() => {
+            std::path::absolute(start.join(requested))
+        }
+        _ => std::path::absolute(requested),
+    };
+    match anchored {
         Ok(path) if is_executable(&path) => Ok(path),
         _ => Err(GitError::BadOverride(requested.to_path_buf())),
     }

@@ -554,11 +554,125 @@ fn leaving_after_a_commit_changes_nothing() {
     stage_all(&repo.git, &repo.root).expect("stage all");
     repo.git(&["commit", "-m", "from a terminal"]);
     let after = repo.index();
-    snapshot
-        .restore(&repo.git, &repo.root, &touched)
-        .expect("restore");
+    let left = snapshot.restore(&repo.git, &repo.root, &touched);
+    assert!(
+        matches!(&left, Err(GitError::NotPutBack(paths)) if paths == &["a"]),
+        "{left:?}"
+    );
     assert_eq!(repo.index(), after);
     assert_eq!(repo.status(), []);
+}
+
+/// What another program's commit did not change goes back, and what it did
+/// change is named.
+#[test]
+fn leaving_after_a_commit_puts_back_what_it_did_not_change() {
+    // (case, the box over the list, what the other program commits, the
+    // files left as they are)
+    const CASES: [(&str, bool, &str, &[&str]); 5] = [
+        ("nothing", false, "", &[]),
+        ("nothing, every file", true, "", &[]),
+        ("a file not touched here", false, "theirs", &[]),
+        ("a file touched here", false, "taken", &["taken"]),
+        (
+            "a file touched with every other",
+            true,
+            "theirs",
+            &["theirs"],
+        ),
+    ];
+    for case @ (_, all, committed, left) in CASES {
+        let repo = Repo::with_files(&[
+            ("mine", "1\n"),
+            ("taken", "1\n"),
+            ("theirs", "1\n"),
+            ("folder/deep", "1\n"),
+        ]);
+        repo.write("mine", "2\n");
+        repo.git(&["add", "mine"]);
+        for path in ["mine", "taken", "theirs", "folder/deep", "new"] {
+            repo.write(path, "3\n");
+        }
+        repo.write("announced", "nothing like the others\n");
+        repo.git(&["add", "-N", "announced"]);
+        let paths = ["mine", "taken", "theirs", "folder/deep", "new", "announced"];
+        let entry = |path: &str| repo.git(&["ls-files", "--stage", "--", path]);
+        let before = paths.map(entry);
+
+        let snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+        let changes = repo.status();
+        let mut touched = Touched::default();
+        if all {
+            touched.add_all(&changes);
+            stage_all(&repo.git, &repo.root).expect("stage all");
+        } else {
+            for change in changes.iter().filter(|change| change.path != "theirs") {
+                touched.add(change, &changes);
+                stage(&repo.git, &repo.root, change).expect("stage");
+            }
+        }
+        if committed.is_empty() {
+            repo.git(&["commit", "--allow-empty", "--only", "-m", "other"]);
+        } else {
+            repo.git(&["commit", "--only", "-m", "other", "--", committed]);
+        }
+        let after = paths.map(entry);
+
+        let result = snapshot.restore(&repo.git, &repo.root, &touched);
+        if left.is_empty() {
+            assert!(result.is_ok(), "{case:?}: {result:?}");
+        } else {
+            assert!(
+                matches!(&result, Err(GitError::NotPutBack(named)) if named == left),
+                "{case:?}: {result:?}"
+            );
+            let said = result.expect_err("left").to_string();
+            assert!(said.ends_with(committed), "{case:?}: {said}");
+        }
+        for (index, path) in paths.into_iter().enumerate() {
+            let expected = if path == committed { &after } else { &before };
+            assert_eq!(entry(path), expected[index], "{case:?}: {path}");
+        }
+    }
+}
+
+/// The first commit of a branch, made elsewhere, and a commit that put a
+/// folder where a touched file was.
+#[test]
+fn leaving_after_a_first_commit_or_a_swap_keeps_what_was_committed() {
+    let repo = Repo::init();
+    repo.write("mine", "1\n");
+    repo.write("taken", "1\n");
+    let snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+    let mut touched = Touched::default();
+    touched.add_all(&repo.status());
+    stage_all(&repo.git, &repo.root).expect("stage all");
+    repo.git(&["commit", "--only", "-m", "other", "--", "taken"]);
+    let result = snapshot.restore(&repo.git, &repo.root, &touched);
+    assert!(
+        matches!(&result, Err(GitError::NotPutBack(named)) if named == &["taken"]),
+        "{result:?}"
+    );
+    assert_eq!(repo.git(&["ls-files"]), "taken");
+
+    repo.remove("mine");
+    repo.write("taken", "2\n");
+    let snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+    let changes = repo.status();
+    let mut touched = Touched::default();
+    touched.add(&changes[0], &changes);
+    stage(&repo.git, &repo.root, &changes[0]).expect("stage");
+    repo.git(&["rm", "-q", "-f", "taken"]);
+    repo.write("taken/inside", "3\n");
+    repo.git(&["add", "taken/inside"]);
+    repo.git(&["commit", "-m", "swap"]);
+    let after = repo.index();
+    let result = snapshot.restore(&repo.git, &repo.root, &touched);
+    assert!(
+        matches!(&result, Err(GitError::NotPutBack(named)) if named == &["taken"]),
+        "{result:?}"
+    );
+    assert_eq!(repo.index(), after);
 }
 
 /// The commit holds what is staged and nothing else, with the message as it

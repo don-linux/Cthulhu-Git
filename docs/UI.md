@@ -42,7 +42,9 @@ the ones on no other branch, remote or tag, or that none is; the button is then
 **Delete anyway** or **Delete**. If the branch, or what would be lost with it,
 changes meanwhile, it asks again. Once deleted, a notice says which commit the
 branch was on. A branch open in another worktree is not asked about: the red
-panel says where it is open.
+panel says where it is open. The same panel refuses a branch whose name
+differs from another's only in case, on a disk that ignores case, and warns
+after a switch to one.
 
 ### Commit
 
@@ -58,7 +60,8 @@ button at the top.
   Enter in the message commits too.
 - Leaving without a commit (Escape, a click outside, or closing the app) puts
   back what was staged before, a file staged in part included. The message
-  stays for the next time.
+  stays for the next time. A file that another program committed meanwhile
+  stays as it is, and the red panel names it.
 - When git refuses the commit, a hook for example, the reason shows in the
   window, which stays open as it was.
 
@@ -83,7 +86,8 @@ another program, and other programs paste what was selected here. The shell
 does not see the app's `GH_TOKEN` or `GITHUB_TOKEN`, nor, on Linux and macOS,
 the `GIT_*` variables the app inherited. Leaving the terminal, for another
 control or another window, reads the repository again, and so does ending its
-shell: a branch switch or a commit typed there shows up.
+shell: a branch switch or a commit typed there shows up. On Windows, leaving
+the repository ends only what runs inside the terminal ([limits](LIMITS.md)).
 
 It has two places, with the same shell in both: the strip under the commit
 details and, with Ctrl+Shift+J, the whole window but the bars and the branches.
@@ -213,6 +217,13 @@ through the lib (`cthulhu_git::git`, `cthulhu_git::github`,
 
 ### One owner, screens that return actions
 
+On Windows, `windows_start.rs` runs before eframe. Windows looks for a library
+asked for by name in the working directory, which may be a repository, so the
+process moves to the folder of its executable. wgpu compiles with FXC, which
+Windows ships, and tries Vulkan only when `vulkan-1.dll` is in `System32`:
+otherwise it would look for `dxcompiler.dll` and `vulkan-1.dll` along `PATH`.
+`WGPU_DX12_COMPILER` and `WGPU_BACKEND` still choose.
+
 `main.rs` handles `--version`, picks the startup folder, builds what reaches
 the network and the keychain (`AvatarService` and `GitHubAuth`) and starts
 eframe. `CthulhuApp::new` (`src/ui/mod.rs`) loads the settings, applies the
@@ -253,18 +264,23 @@ that repaint even when its worker panics.
 | What changed in the work tree; each box of the commit window, one at a time; and putting back what was staged | `WorkTree::poll` (`commit.rs`) | `WorkTree::poll`, on a later frame |
 | Branch and latest commit of each Home card | `start_glance` → `scan_glances` | `poll_glances` |
 | `git --version` for the About page | `ensure_git_version` | `poll_git_version` |
-| The folder dialog | `FolderPicker::open` (`folder_picker.rs`) | `poll_picker` |
+| The folder dialog, and on Windows and Linux whether the folder it starts in is there, for half a second at most | `FolderPicker::open` (`folder_picker.rs`) | `poll_picker` |
 | A commit's details, and a file's change, compared | `Reads` (`hover.rs`), one for the cards, one for **View changes** and one for the commit window | that cache, on the next frame that asks |
 | The colors of the change on screen, one worker for each side, in parts | `Coloring` (`diff_view.rs`), which the window that shows the change owns: closing it or choosing another file stops them | that change, on the next frame |
 | Avatars: a few download threads and a disk cache | `AvatarService` (`avatars.rs`) | `AvatarService::poll` |
 | Keychain, `gh auth token`, `GET /user` | `GitHubAuth` (`github_auth.rs`) | `poll_github` |
-| The shell | `terminal.rs`, on a PTY from `alacritty_terminal` | `terminal::service` |
+| The shell, and whether its folder can be entered | `terminal.rs`, on a PTY from `alacritty_terminal` | `terminal::service` |
 
 Two rules keep a late answer harmless. A job for the repository on screen
 carries that view's id, and its result lands only on the repository that ran
 it; opening another one or going Home drops the pending history. Dropping a
 `Task` drops its result, so whoever owns the task decides where a late answer
 may land.
+
+When the window closes, `on_exit` waits up to 5 seconds for a commit and for
+what it staged to go back. A write still running is handed to `main`
+(`Unfinished`), which waits for it after eframe returns, so git keeps its
+output and its time limit.
 
 ### How a repository opens
 

@@ -25,12 +25,25 @@ type ReadPipe = UnblockedReader<AnonRead>;
 type WritePipe = UnblockedWriter<AnonWrite>;
 
 pub struct Pty {
-    // XXX: Backend is required to be the first field, to ensure correct drop order. Dropping
-    // `conout` before `backend` will cause a deadlock (with Conpty).
-    backend: Backend,
+    // `None` only while dropping. `conout` outlives it: closing the backend waits for
+    // its output to be read.
+    backend: Option<Backend>,
     conout: ReadPipe,
     conin: WritePipe,
     child_watcher: ChildExitWatcher,
+}
+
+/// How long the shell has to end once its pseudoconsole is closed.
+const SHELL_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        self.conout.discard_rest();
+        // Ends what is attached to the pseudoconsole. A program the shell started
+        // with a window or a console of its own is not, and goes on.
+        self.backend = None;
+        self.child_watcher.end_within(SHELL_GRACE);
+    }
 }
 
 pub fn new(config: &Options, window_size: WindowSize, _window_id: u64) -> Result<Pty> {
@@ -44,7 +57,7 @@ impl Pty {
         conin: impl Into<WritePipe>,
         child_watcher: ChildExitWatcher,
     ) -> Self {
-        Self { backend: backend.into(), conout: conout.into(), conin: conin.into(), child_watcher }
+        Self { backend: Some(backend.into()), conout: conout.into(), conin: conin.into(), child_watcher }
     }
 
     pub fn child_watcher(&self) -> &ChildExitWatcher {
@@ -121,7 +134,9 @@ impl EventedPty for Pty {
 
 impl OnResize for Pty {
     fn on_resize(&mut self, window_size: WindowSize) {
-        self.backend.on_resize(window_size)
+        if let Some(backend) = &mut self.backend {
+            backend.on_resize(window_size);
+        }
     }
 }
 

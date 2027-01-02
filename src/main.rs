@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ui;
+mod windows_start;
 
 use std::env;
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ fn main() -> eframe::Result {
     // `-psn_…`, which is not a folder.
     let command_line = startup_folder(first_argument);
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cthulhu Git")
             .with_app_id("cthulhu-git")
@@ -40,15 +41,21 @@ fn main() -> eframe::Result {
             .with_maximized(true),
         ..Default::default()
     };
+    // After `startup_folder`, which reads the working directory.
+    if cfg!(windows) {
+        windows_start::harden(&mut options.wgpu_options);
+    }
 
-    eframe::run_native(
+    let unfinished = ui::Unfinished::default();
+    let left = unfinished.clone();
+    let closed = eframe::run_native(
         "Cthulhu Git",
         options,
         Box::new(move |cc| {
             if let Some(state) = &cc.wgpu_render_state {
                 ui::install_branch_glow(state);
             }
-            Ok(Box::new(ui::CthulhuApp::new(
+            let mut app = ui::CthulhuApp::new(
                 &cc.egui_ctx,
                 command_line,
                 Settings::default_path(),
@@ -59,9 +66,13 @@ fn main() -> eframe::Result {
                     Keychain::new(SystemKeychain),
                 ),
                 Some(ui::Intro::new()),
-            )))
+            );
+            app.leave_unfinished_in(left);
+            Ok(Box::new(app))
         }),
-    )
+    );
+    unfinished.finish();
+    closed
 }
 
 /// Downloaded avatars, in the per-user cache folder.

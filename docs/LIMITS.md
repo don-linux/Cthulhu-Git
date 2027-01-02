@@ -23,6 +23,10 @@ file when a limit changes. What waits for a release of a dependency is in
   last fetch left them; a stash does not count. There is no undo: the notice
   says which commit the branch was on, and `git branch <name> <commit>` in the
   terminal brings it back.
+- Two branches whose names differ only in case, such as `Feature` and
+  `feature`, can come from a repository made on Linux. On a disk that ignores
+  case, as Windows and macOS usually do, git mixes them up. Neither is deleted
+  here, and switching to one warns about it. Rename one in a terminal.
 - Every write runs what the repository's config names (its ssh command,
   credential helper, hooks, filters and `gpg.program`), as it does in a
   terminal: open a folder you did not create only if you would run `git` in
@@ -54,8 +58,15 @@ file when a limit changes. What waits for a release of a dependency is in
   the list takes all of them. A file whose name is not valid Unicode has no
   box of its own.
 - Leaving the commit window puts back what was staged before it opened. Closing
-  the app does the same and waits up to 5 seconds for it; if the app is killed,
-  what was checked stays staged.
+  the app does the same; if the app is killed, what was checked stays staged.
+  If another program committed or moved `HEAD` meanwhile, the files that
+  differ between the two commits keep the staging they have, and the red
+  panel names them.
+- Closing the window does not stop a git command that writes. The window waits
+  up to 5 seconds for a commit or for the staged files. Past that, and for a
+  fetch, a pull, a switch or a deletion, the app goes on without a window
+  until the command ends or reaches its time limit, and then puts back what a
+  refused commit had staged. Nobody sees why it was refused.
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, and a commit
@@ -121,6 +132,13 @@ file when a limit changes. What waits for a release of a dependency is in
   waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
   and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load
   the key into the agent, or use a key without a passphrase.
+- On Windows, closing the terminal, going Home, opening another repository
+  and `exit` all do the same: they close its console, as Windows Terminal
+  does. The shell and the programs running inside that console end. A
+  program started from it with a window or a console of its own, such as an
+  editor or what `Start-Process` or `start` opened, keeps running.
+- On some versions of Windows, Server 2022 among them, the system itself
+  keeps one handle for each terminal that was closed.
 - On macOS the terminal does not sweep the shell's session. A job that
   leaves the session can keep running after the terminal closes.
 - The Mac app is signed ad hoc. Keychain can ask again when that signature

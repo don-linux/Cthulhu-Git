@@ -1,4 +1,4 @@
-//! Stop a process (a git child, or the terminal's shell) together with
+//! Stop a process (a git child, or on Unix the terminal's shell) together with
 //! grandchildren that have left its group.
 //!
 //! `exec::command` starts git with `process_group(0)`. A grandchild that calls

@@ -159,6 +159,23 @@ pub enum GitError {
     /// The window asks instead of showing this.
     #[error("{} was not deleted: nobody agreed to it yet.", .0.name)]
     NotAgreed(Deletion),
+    /// The files whose staging was left as it is, because another program
+    /// committed them meanwhile.
+    #[error(
+        "Another program moved to a different commit meanwhile and changed these files, so their staging was not put back: {}",
+        some_names(.0)
+    )]
+    NotPutBack(Vec<String>),
+}
+
+/// The first few of `names`, and how many more there are.
+fn some_names(names: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let first = names[..names.len().min(SHOWN)].join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => first,
+        more => format!("{first} and {more} more"),
+    }
 }
 
 fn path_list(paths: &[PathBuf]) -> String {

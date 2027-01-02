@@ -1162,6 +1162,66 @@ fn a_checked_out_branch_is_not_deleted() {
     }
 }
 
+/// Where the disk ignores case, git deletes the file of one branch for the
+/// other when their names differ only in case. Neither is deleted, nor asked
+/// about. `core.ignorecase` stands for such a disk where there is none.
+#[test]
+fn a_branch_with_a_twin_in_another_case_is_not_deleted() {
+    // (case, the branch to delete, its twin, whether HEAD is on the twin)
+    const CASES: [(&str, &str, &str, bool); 4] = [
+        ("HEAD on the twin", "Feature", "feature", true),
+        ("HEAD elsewhere", "feature", "Feature", false),
+        ("a folder of the twin", "Topic", "topic/one", true),
+        (
+            "in a folder named like the twin",
+            "topic/one",
+            "Topic",
+            false,
+        ),
+    ];
+    for case @ (_, name, twin, on_twin) in CASES {
+        let repo = Repo::with_commit();
+        repo.git(&["config", "core.ignorecase", "true"]);
+        let base = repo.git(&["rev-parse", "HEAD"]);
+        repo.commit("newer");
+        let newer = repo.git(&["rev-parse", "HEAD"]);
+        let mut refs = [
+            (format!("refs/heads/{name}"), &base),
+            (format!("refs/heads/{twin}"), &base),
+        ];
+        refs.sort();
+        let mut packed = String::from("# pack-refs with: peeled fully-peeled sorted \n");
+        for (branch, oid) in refs {
+            packed.push_str(oid);
+            packed.push(' ');
+            packed.push_str(&branch);
+            packed.push('\n');
+        }
+        fs::write(repo.root.join(".git/packed-refs"), packed).expect("packed-refs");
+        if on_twin {
+            repo.git(&["symbolic-ref", "HEAD", &format!("refs/heads/{twin}")]);
+            repo.commit("only on the twin");
+        }
+        let listed = || repo.git(&["for-each-ref", "refs/heads"]);
+        let before = listed();
+        assert!(before.contains(&newer), "{case:?}: {before}");
+
+        let agreed = Deletion {
+            name: name.to_owned(),
+            tip: base.clone(),
+            lost: 0,
+        };
+        for agreed in [None, Some(&agreed)] {
+            let error = delete_branch(&repo.git, &repo.root, name, agreed).expect_err(name);
+            assert!(
+                matches!(&error, GitError::Rejected { stderr, .. } if stderr.contains(twin)),
+                "{case:?}: {error:?}"
+            );
+            assert_eq!(listed(), before, "{case:?}");
+        }
+    }
+}
+
 /// The detached tip still verifies, so `inspect` returns the repository.
 /// The parent object is gone, and that failure belongs to the history calls.
 #[test]

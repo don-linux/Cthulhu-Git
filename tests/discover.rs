@@ -345,6 +345,18 @@ fn child_relative_override_runs_the_git_in_the_start_directory() {
     let path_dir = env::var_os(CHILD_PATH_GIT_VAR).expect("PATH git dir");
     let relative = env::var_os(CHILD_OVERRIDE_VAR).expect("relative override");
     env::set_current_dir(&cwd).expect("chdir");
+    let expected = dunce::canonicalize(Path::new(&relative)).expect("canon cwd git");
+    // The window leaves that directory on Windows, here for the one with
+    // the other git. A folder that is gone is passed over.
+    let gone = Path::new(&cwd).join("gone");
+    assert!(
+        cthulhu_git::git::leave_start_directory(&[gone, PathBuf::from(&path_dir)]),
+        "no folder was entered"
+    );
+    assert_eq!(
+        dunce::canonicalize(".").expect("canon cwd"),
+        dunce::canonicalize(&path_dir).expect("canon PATH git dir")
+    );
 
     let mut inputs = inputs(&[], Vec::new());
     inputs.override_path = Some(relative.clone());
@@ -358,7 +370,7 @@ fn child_relative_override_runs_the_git_in_the_start_directory() {
     );
     assert_eq!(
         dunce::canonicalize(&git.path).expect("canon stored"),
-        dunce::canonicalize(Path::new(&relative)).expect("canon cwd git")
+        expected
     );
     assert_eq!(
         git.version.raw,

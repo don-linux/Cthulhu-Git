@@ -19,6 +19,8 @@ answer in time, or names the Git that failed. A pre-release such as
    point to an executable file, or that git does not answer in time, that is
    reported as an error instead of silently falling back. A bare name such as
    `git` is run from the working directory (`./git`), not looked up on `PATH`.
+   On Windows the app then leaves that directory
+   ([`UI.md`](UI.md#how-it-is-built)), and a relative path still starts there.
 2. Every absolute directory in `PATH`, looking for `git` (`git.exe` on
    Windows; `git.cmd`/`git.bat` are never used because they need a shell).
    Relative and empty `PATH` entries are skipped so a repository cannot plant
@@ -115,7 +117,10 @@ The second one brings them back. They are read again each time, and if they are
 no longer the same it is a new question.
 
 1. `git worktree list --porcelain`: a branch that is checked out, here or in
-   another worktree, is refused before there is a question.
+   another worktree, is refused before there is a question. So is one that
+   has a twin whose name differs only in case, where the disk ignores case or
+   `core.ignorecase` says it does (`twins.rs`): `packed-refs` holds both, but
+   they share one file, and git can delete the other one's.
 2. `git rev-list --count <tip> --not --exclude=refs/heads/<name> --exclude=refs/stash --all --`
    counts the commits that only this branch reaches. `--all` is every ref and
    the `HEAD` of every worktree.
@@ -213,7 +218,7 @@ from running inside a submodule, with that one's config.
 | Stage every file | `add --all` |
 | Unstage | `reset -q -- <path>`, or `-- .` for all. Never without a path: that would end a merge under way |
 | Remember what is staged | `write-tree`, with the commit `HEAD` is on |
-| Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` for the files that had it. Nothing, when `HEAD` has moved |
+| Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` for the files that had it. When `HEAD` has moved, `diff-tree` lists what differs between the two commits: those paths stay as they are and the error names them |
 | Commit | `commit --cleanup=whitespace --message=<message>`, which keeps a line that starts with `#` |
 
 Every path is a `:(literal)` pathspec. The commands that write run the

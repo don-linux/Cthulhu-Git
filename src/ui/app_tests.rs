@@ -889,6 +889,7 @@ fn a_switch_shows_where_head_landed_and_what_git_said() {
     for (case, target, banner) in [
         ("hook", "other", "lfs hook failed"),
         ("stray", "main", "you are leaving 1 commit behind"),
+        ("twin", "other", "other and Other differ only in"),
     ] {
         let repo = GitRepo::init(&format!("switch-{case}"));
         repo.empty_commit("Awaken");
@@ -896,6 +897,15 @@ fn a_switch_shows_where_head_landed_and_what_git_said() {
         if case == "hook" {
             let hook = repo.root.join(".git/hooks/post-checkout");
             harness::write_executable(&hook, "#!/bin/sh\necho 'lfs hook failed' >&2\nexit 1\n");
+        } else if case == "twin" {
+            run_git(&repo.root, &["config", "core.ignorecase", "true"]);
+            run_git(&repo.root, &["pack-refs", "--all"]);
+            let path = repo.root.join(".git/packed-refs");
+            let packed = std::fs::read_to_string(&path).expect("packed-refs");
+            let line = packed.lines().find(|line| line.ends_with("/other"));
+            let twin = line.expect("other").replace("/other", "/Other");
+            let packed = packed.replacen('\n', &format!("\n{twin}\n"), 1);
+            std::fs::write(&path, packed).expect("write packed-refs");
         } else {
             run_git(&repo.root, &["checkout", "--detach", "HEAD"]);
             repo.empty_commit("stray");

@@ -429,11 +429,19 @@ impl Snapshot {
     }
 
     /// Stages again what was staged when this was taken, for the paths in
-    /// `touched`. Does nothing when the last commit is another one by now: the
-    /// changes went into it, and going back would stage their removal.
+    /// `touched`.
+    ///
+    /// When the last commit is another one by now, the paths that differ
+    /// between the two commits are left as they are: going back would stage
+    /// the removal of what was committed. The others go back, and
+    /// [`GitError::NotPutBack`] names the ones left.
     pub fn restore(&self, git: &Git, root: &Path, touched: &Touched) -> Result<(), GitError> {
-        if touched.is_empty() || head(git, root)? != self.head {
+        if touched.is_empty() {
             return Ok(());
+        }
+        let now = head(git, root)?;
+        if now != self.head && has_git_folder(root) {
+            return self.restore_beside(git, root, touched, now.as_deref());
         }
         let bytes: usize = touched.paths.iter().map(String::len).sum();
         let specs: Vec<String> = if touched.everything || bytes > MAX_PATH_BYTES {
@@ -442,14 +450,146 @@ impl Snapshot {
             touched.paths.iter().map(|path| literal(path)).collect()
         };
         reset(git, root, Some(&self.tree), &specs)?;
-        for path in &touched.intent_to_add {
-            if root.join(path).symlink_metadata().is_ok() {
-                let args = ["add", "-N", "--", &literal(path)];
-                git.require_ok_staging(root, &args, WRITE_TIMEOUT)?;
+        announce_again(git, root, &touched.intent_to_add)
+    }
+
+    /// [`Self::restore`] once `HEAD` is on `now`.
+    fn restore_beside(
+        &self,
+        git: &Git,
+        root: &Path,
+        touched: &Touched,
+        now: Option<&str>,
+    ) -> Result<(), GitError> {
+        let moved = match (self.head.as_deref(), now) {
+            (Some(before), Some(now)) => names(
+                git,
+                root,
+                &[
+                    "diff-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    "--no-renames",
+                    before,
+                    now,
+                    "--",
+                ],
+            )?,
+            (Some(only), None) | (None, Some(only)) => names(
+                git,
+                root,
+                &["ls-tree", "-r", "-z", "--name-only", only, "--"],
+            )?,
+            (None, None) => BTreeSet::new(),
+        };
+        let differs = names(
+            git,
+            root,
+            &[
+                "diff-index",
+                "--cached",
+                "-z",
+                "--name-only",
+                "--no-renames",
+                &self.tree,
+                "--",
+            ],
+        )?;
+        let noted: BTreeSet<String> = touched
+            .paths
+            .iter()
+            .map(|path| bare(path).to_owned())
+            .collect();
+        let mut candidates: BTreeSet<&str> = noted.iter().map(String::as_str).collect();
+        if touched.everything {
+            candidates.extend(differs.iter().map(String::as_str));
+        }
+        let mut back = Vec::new();
+        let mut left = Vec::new();
+        for path in candidates {
+            if !related_to_any(&differs, path) {
+                continue;
+            }
+            if !related_to_any(&moved, path) && !path.contains(char::REPLACEMENT_CHARACTER) {
+                back.push(path);
+            } else if related_to_any(&noted, path) {
+                // What only the other commit changed was never touched here.
+                left.push(path.to_owned());
             }
         }
-        Ok(())
+        for specs in batches(&back) {
+            reset(git, root, Some(&self.tree), &specs)?;
+        }
+        let announced = touched
+            .intent_to_add
+            .iter()
+            .filter(|path| !related_to_any(&moved, bare(path)))
+            .cloned()
+            .collect();
+        announce_again(git, root, &announced)?;
+        if left.is_empty() {
+            Ok(())
+        } else {
+            Err(GitError::NotPutBack(left))
+        }
     }
+}
+
+fn announce_again(git: &Git, root: &Path, paths: &BTreeSet<String>) -> Result<(), GitError> {
+    for path in paths {
+        if root.join(path).symlink_metadata().is_ok() {
+            let args = ["add", "-N", "--", &literal(path)];
+            git.require_ok_staging(root, &args, WRITE_TIMEOUT)?;
+        }
+    }
+    Ok(())
+}
+
+/// The paths a plumbing command prints with `-z --name-only`.
+fn names(git: &Git, root: &Path, args: &[&str]) -> Result<BTreeSet<String>, GitError> {
+    let output = git.require_ok(root, args)?;
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect())
+}
+
+fn bare(path: &str) -> &str {
+    path.trim_end_matches('/')
+}
+
+/// Whether `paths` holds `path`, a file where one of its folders is, or
+/// something inside it: git cannot hold a file and a folder of one name.
+fn related_to_any(paths: &BTreeSet<String>, path: &str) -> bool {
+    let mut above = path.match_indices('/').map(|(end, _)| &path[..end]);
+    let folder = format!("{path}/");
+    paths.contains(path)
+        || above.any(|outer| paths.contains(outer))
+        || paths
+            .range(folder.clone()..)
+            .next()
+            .is_some_and(|next| next.starts_with(&folder))
+}
+
+/// `paths` as pathspecs, in groups one command line takes.
+fn batches(paths: &[&str]) -> Vec<Vec<String>> {
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut bytes = 0;
+    for path in paths {
+        let spec = literal(path);
+        bytes += spec.len();
+        match groups.last_mut() {
+            Some(group) if bytes <= MAX_PATH_BYTES => group.push(spec),
+            _ => {
+                bytes = spec.len();
+                groups.push(vec![spec]);
+            }
+        }
+    }
+    groups
 }
 
 /// The last commit, or `None` on a branch with no commits.
