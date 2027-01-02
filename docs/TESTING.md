@@ -34,7 +34,7 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `src/ui/github_auth.rs` | The GitHub token's states: typed, taken from the environment, saved, verified, removed, and a keychain or a settings file that fails. |
 | `src/windows_start.rs` | What wgpu may load on Windows: no `dxcompiler.dll`, and Vulkan only from `System32`. That a relative `CTHULHU_GIT` survives leaving the start directory is in `tests/discover.rs`. |
 | `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the view scrolled up, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
-| `src/ui/terminal_windows_tests.rs` | A real shell on Windows: a `conpty.dll` planted in the working directory and on `PATH` is not loaded. |
+| `src/ui/terminal_windows_tests.rs` | A real shell on Windows: a `conpty.dll` planted in the working directory and on `PATH` is not loaded, and closed sessions leave no thread or handle. |
 
 ## What only a person can check
 

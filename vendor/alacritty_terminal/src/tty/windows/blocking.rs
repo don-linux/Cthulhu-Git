@@ -2,6 +2,7 @@
 
 use std::io::prelude::*;
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::{io, thread};
@@ -45,6 +46,10 @@ pub struct UnblockedReader<R> {
     /// Is this the first time registering?
     first_register: bool,
 
+    /// Set once nobody reads any more, so the thread throws away what comes.
+    discard: Arc<AtomicBool>,
+    thread: thread::Thread,
+
     /// We logically own the reader, but we don't actually use it.
     _reader: PhantomData<R>,
 }
@@ -59,12 +64,20 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
             end: PipeEnd::Reader,
         });
 
+        let discard = Arc::new(AtomicBool::new(false));
+        let discarding = discard.clone();
+
         // Spawn the reader thread.
-        spawn_named("alacritty-tty-reader-thread", move || {
+        let reader_thread = spawn_named("alacritty-tty-reader-thread", move || {
             let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
             let mut context = Context::from_waker(&waker);
 
             loop {
+                if discarding.load(Ordering::Relaxed) {
+                    let _ = io::copy(&mut source, &mut io::sink());
+                    return;
+                }
+
                 // Read from the reader into the pipe.
                 match writer.poll_fill(&mut context, &mut source) {
                     Poll::Ready(Ok(0)) => {
@@ -97,7 +110,21 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
             }
         });
 
-        Self { interest, pipe: reader, first_register: true, _reader: PhantomData }
+        Self {
+            interest,
+            pipe: reader,
+            first_register: true,
+            discard,
+            thread: reader_thread.thread().clone(),
+            _reader: PhantomData,
+        }
+    }
+
+    /// Keeps emptying the source until its end and throws the bytes away. Closing a
+    /// pseudoconsole waits for its output to be read, and a full pipe would stop that.
+    pub fn discard_rest(&self) {
+        self.discard.store(true, Ordering::Relaxed);
+        self.thread.unpark();
     }
 
     /// Register interest in the reader.

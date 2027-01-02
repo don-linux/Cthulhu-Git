@@ -141,3 +141,79 @@ fn child_a_planted_conpty_library_is_not_loaded() {
     };
     start(Path::new(&dir), plain_cmd(&[])).close();
 }
+
+/// Threads and handles this process has.
+fn resources() -> (usize, usize) {
+    let ask = format!(
+        "$p = Get-Process -Id {}; \"$($p.Threads.Count) $($p.HandleCount)\"",
+        std::process::id()
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; it counts the threads of this process"
+    )]
+    let output = Command::new(system32().join(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ask])
+        .output()
+        .expect("start PowerShell");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut counts = text
+        .split_whitespace()
+        .map(|count| count.parse().expect("a count"));
+    (
+        counts.next().expect("threads"),
+        counts.next().expect("handles"),
+    )
+}
+
+const COUNTED: &str = "CTHULHU_COUNTED_SESSIONS";
+
+/// In a process of its own, where no other test starts threads.
+#[test]
+fn a_closed_session_leaves_no_thread_or_handle() {
+    let output = helper("child_a_closed_session_leaves_no_thread_or_handle")
+        .env(COUNTED, "1")
+        .output()
+        .expect("spawn child test");
+    crate::ui::test_support::harness::child::assert_child_ok(&output, "counted sessions");
+}
+
+#[test]
+#[ignore = "helper run by a_closed_session_leaves_no_thread_or_handle"]
+fn child_a_closed_session_leaves_no_thread_or_handle() {
+    const SESSIONS: usize = 12;
+    if std::env::var_os(COUNTED).is_none() {
+        return;
+    }
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    // Closed by the window, and ended by the shell itself.
+    let cycle = |turn: usize| {
+        if turn.is_multiple_of(2) {
+            start(dir.path(), plain_cmd(&[])).close();
+        } else {
+            let running = start(dir.path(), plain_cmd(&["/C", "exit"]));
+            running
+                .closed
+                .recv_timeout(PATIENCE)
+                .expect("the shell did not exit");
+        }
+    };
+    // What the first sessions set up for the whole process stays.
+    (0..2).for_each(cycle);
+    let (threads, handles) = resources();
+    (0..SESSIONS).for_each(cycle);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let (threads_now, handles_now) = resources();
+        // Some versions of Windows keep one handle of each pseudoconsole
+        // they close. One more for each session is a leak of this code.
+        if threads_now < threads + SESSIONS / 2 && handles_now < handles + SESSIONS * 3 / 2 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{SESSIONS} sessions took the threads from {threads} to {threads_now} and the handles from {handles} to {handles_now}"
+        );
+        thread::sleep(Duration::from_millis(200));
+    }
+}

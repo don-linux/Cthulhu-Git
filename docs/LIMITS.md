@@ -121,6 +121,8 @@ file when a limit changes. What waits for a release of a dependency is in
   waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
   and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load
   the key into the agent, or use a key without a passphrase.
+- On some versions of Windows, Server 2022 among them, the system itself
+  keeps one handle for each terminal that was closed.
 - On macOS the terminal does not sweep the shell's session. A job that
   leaves the session can keep running after the terminal closes.
 - The Mac app is signed ad hoc. Keychain can ask again when that signature

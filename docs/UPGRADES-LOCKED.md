@@ -104,7 +104,7 @@ single version, 0.20 or later.
 ## `vendor/alacritty_terminal`
 
 [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal) runs the
-terminal's shell and keeps its screen. The latest release, 0.26.0, has four
+terminal's shell and keeps its screen. The latest release, 0.26.0, has five
 bugs that this app would show, so it waits for a new one. The copy is 0.26.0
 with a fix for each:
 
@@ -114,17 +114,19 @@ with a fix for each:
 | With the view scrolled up, a program that scrolls a region below the first line moves the view past the end of the history. Drawing it panics and the window closes | `src/grid/mod.rs`, `scroll_up`: only lines that go to the history move the view, never past its end | Fixed by `32edde84f`, not released |
 | Marks that combine with a character pile up in its cell, so a program that never stops writing them takes all the memory | `src/term/cell.rs`, `push_zerowidth`: a cell keeps nine | Fixed by `ede2ac144`, not released |
 | On Windows it loads `conpty.dll` by name, so one in the working directory or in a folder of `PATH` runs inside the app | `src/tty/windows/conpty.rs`: always the API of Windows | Not fixed yet |
+| On Windows each closed terminal leaves a thread, its megabyte of buffer and five handles: the pipe ends given to the pseudoconsole and the handles of the shell stay open | `src/tty/windows/`: closes them, and keeps emptying the output while the pseudoconsole closes | Not fixed yet |
 
-**Unlocks when** a release has all four. The next one brings the second and the
+**Unlocks when** a release has all five. The next one brings the second and the
 third; copy it into `vendor/` with only the fixes it lacks.
 
 **How.** Delete `vendor/alacritty_terminal` and its line under
 `[patch.crates-io]`, then `cargo update -p alacritty_terminal`. Two tests in
 `src/ui/terminal_tests.rs` fail if a release lacks the second or the third fix:
 `output_does_not_move_a_view_that_is_scrolled_up` and
-`a_cell_keeps_the_marks_of_its_character_up_to_a_limit`. One in
-`src/ui/terminal_windows_tests.rs` fails without the fourth:
-`a_planted_conpty_library_is_not_loaded`. The first bug may hang
+`a_cell_keeps_the_marks_of_its_character_up_to_a_limit`. Two in
+`src/ui/terminal_windows_tests.rs` fail without the last two:
+`a_planted_conpty_library_is_not_loaded` and
+`a_closed_session_leaves_no_thread_or_handle`. The first bug may hang
 the shutdown tests on macOS, but not every time, so read `impl Drop for Pty`
 too, and look at the two guards below.
 

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{Error, Result};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::IntoRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::{mem, ptr};
 
 use windows_sys::Win32::Foundation::{HANDLE, S_OK};
@@ -13,7 +13,8 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::core::PWSTR;
 
 use windows_sys::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT,
     InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
 };
@@ -61,14 +62,20 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
     let result = unsafe {
         CreatePseudoConsole(
             window_size.into(),
-            conin_pty_handle.into_raw_handle() as HANDLE,
-            conout_pty_handle.into_raw_handle() as HANDLE,
+            conin_pty_handle.as_raw_handle() as HANDLE,
+            conout_pty_handle.as_raw_handle() as HANDLE,
             0,
             &mut pty_handle as *mut _,
         )
     };
 
     assert_eq!(result, S_OK);
+
+    // The pseudoconsole holds copies of its own. While these stay open the reader
+    // never sees the end of its pipe, and its thread outlives the terminal.
+    drop(conin_pty_handle);
+    drop(conout_pty_handle);
+    let conpty = Conpty { handle: pty_handle as HPCON };
 
     let mut success;
 
@@ -167,17 +174,22 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
             &mut startup_info_ex.StartupInfo as *mut STARTUPINFOW,
             &mut proc_info as *mut PROCESS_INFORMATION,
         ) > 0;
+        let error = Error::last_os_error();
+        DeleteProcThreadAttributeList(startup_info_ex.lpAttributeList);
 
         if !success {
-            return Err(Error::last_os_error());
+            return Err(error);
         }
     }
+
+    // SAFETY: `CreateProcessW` succeeded, so both handles are open and owned here.
+    let child = unsafe { OwnedHandle::from_raw_handle(proc_info.hProcess as _) };
+    drop(unsafe { OwnedHandle::from_raw_handle(proc_info.hThread as _) });
 
     let conin = UnblockedWriter::new(conin, PIPE_CAPACITY);
     let conout = UnblockedReader::new(conout, PIPE_CAPACITY);
 
-    let child_watcher = ChildExitWatcher::new(proc_info.hProcess)?;
-    let conpty = Conpty { handle: pty_handle as HPCON };
+    let child_watcher = ChildExitWatcher::new(child)?;
 
     Ok(Pty::new(conpty, conout, conin, child_watcher))
 }

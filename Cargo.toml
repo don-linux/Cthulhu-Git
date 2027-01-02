@@ -270,9 +270,9 @@ string_add = "warn"
 # Published crates with a small patch each. docs/UPGRADES-LOCKED.md says why
 # and when each copy goes.
 [patch.crates-io]
-# Four bugs of 0.26.0: a hang on macOS when the terminal closes, a crash when
+# Five bugs of 0.26.0: a hang on macOS when the terminal closes, a crash when
 # it is scrolled up, a cell that grows without a limit, and on Windows a
-# `conpty.dll` loaded from anywhere.
+# `conpty.dll` loaded from anywhere and a thread left by each closed terminal.
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
 # Colors a diff with fancy-regex 0.21, three times faster than the 0.16 that
 # syntect 5.3.0 asks for.

@@ -33,6 +33,12 @@ pub struct Pty {
     child_watcher: ChildExitWatcher,
 }
 
+impl Drop for Pty {
+    fn drop(&mut self) {
+        self.conout.discard_rest();
+    }
+}
+
 pub fn new(config: &Options, window_size: WindowSize, _window_id: u64) -> Result<Pty> {
     conpty::new(config, window_size)
 }
