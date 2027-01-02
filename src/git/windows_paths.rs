@@ -41,8 +41,82 @@ pub(super) fn without_prefix_mark(hint: PathBuf) -> PathBuf {
 }
 
 fn strip_prefix_mark(hint: &str) -> Option<&str> {
-    hint.strip_prefix("%(prefix)/")
+    hint.strip_prefix(PREFIX_MARK)
         .filter(|path| path.starts_with("//"))
+}
+
+const PREFIX_MARK: &str = "%(prefix)/";
+
+/// How to trust the folder `path` from a shell on Windows, where the command
+/// may be pasted into PowerShell, `cmd.exe` or Git Bash.
+///
+/// Each of them quotes in its own way, so the command is offered only in a
+/// form that none of them reads as anything but that folder.
+pub(super) fn trust_advice(path: &str) -> String {
+    const COMMAND: &str = "git config --global --add safe.directory";
+    let (mark, folder) = config_value(path);
+    let value = format!("{mark}{folder}");
+    let plain = !folder.is_empty() && folder.chars().all(is_plain);
+    if plain && mark.is_empty() && folder.chars().all(is_bare) {
+        format!("If you trust it, run: {COMMAND} {value}")
+    } else if plain && !folder.contains(['$', '`', '%', '!']) {
+        format!("If you trust it, run: {COMMAND} \"{value}\"")
+    } else if plain && !folder.contains(breaks_single_quotes) {
+        // Pasted into `cmd.exe` all the same, it only adds a wrong entry.
+        format!("If you trust it, run in PowerShell or Git Bash: {COMMAND} '{value}'")
+    } else {
+        "If you trust it, add this folder as safe.directory to your global Git configuration."
+            .to_owned()
+    }
+}
+
+/// PowerShell also closes a single quote with the typographic ones. The rest
+/// mean something to `cmd.exe`, which ignores single quotes.
+fn breaks_single_quotes(ch: char) -> bool {
+    matches!(ch, '\'' | '\u{2018}'..='\u{201B}' | '&' | '^' | '%' | '!')
+}
+
+/// `path` as Git for Windows writes it in its hint, after the mark a network
+/// path takes there, which older versions of Git need.
+fn config_value(path: &str) -> (&'static str, String) {
+    let path = path.replace('\\', "/");
+    let path = if let Some(share) = path.strip_prefix("//?/UNC/") {
+        format!("//{share}")
+    } else {
+        path.trim_prefix("//?/").to_owned()
+    };
+    let mark = if path.starts_with("//") {
+        PREFIX_MARK
+    } else {
+        ""
+    };
+    (mark, path)
+}
+
+/// `,` splits a word in PowerShell and `^` escapes in `cmd.exe`.
+fn is_bare(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || "-._/:~".contains(ch)
+}
+
+/// A character that a Windows path can have and that shows as itself.
+fn is_plain(ch: char) -> bool {
+    if ch.is_ascii() {
+        return ch == ' ' || (ch.is_ascii_graphic() && !"\"<>|?*\\".contains(ch));
+    }
+    !(ch.is_control()
+        || ch.is_whitespace()
+        || matches!(
+            ch,
+            // PowerShell closes a double quote with these.
+            '\u{201C}'..='\u{201E}'
+                | '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFFD}'
+        ))
 }
 
 #[cfg(test)]
@@ -69,6 +143,58 @@ mod tests {
         ];
         for case @ (path, plain) in cases {
             assert_eq!(plain_share(path).as_deref(), plain, "{case:?}");
+        }
+    }
+
+    #[test]
+    fn the_command_to_trust_a_folder_means_one_thing_in_every_shell() {
+        const ANY: &str = "run: git config --global --add safe.directory ";
+        const SOME: &str =
+            "run in PowerShell or Git Bash: git config --global --add safe.directory ";
+        // (the folder, how the advice starts and the word it ends with)
+        const CASES: [(&str, Option<(&str, &str)>); 20] = [
+            ("C:/src/repo", Some((ANY, "C:/src/repo"))),
+            (r"C:\src\REPO~1", Some((ANY, "C:/src/REPO~1"))),
+            (r"\\?\C:\src\repo", Some((ANY, "C:/src/repo"))),
+            ("C:/my repo", Some((ANY, "\"C:/my repo\""))),
+            ("C:/o'brien", Some((ANY, "\"C:/o'brien\""))),
+            (
+                "C:/x\u{2019};calc;\u{2019}y",
+                Some((ANY, "\"C:/x\u{2019};calc;\u{2019}y\"")),
+            ),
+            ("C:/a&b", Some((ANY, "\"C:/a&b\""))),
+            ("C:/a,b", Some((ANY, "\"C:/a,b\""))),
+            ("C:/a^b", Some((ANY, "\"C:/a^b\""))),
+            ("C:/café", Some((ANY, "\"C:/café\""))),
+            (
+                r"\\server\share\repo",
+                Some((ANY, "\"%(prefix)///server/share/repo\"")),
+            ),
+            (
+                r"\\?\UNC\server\c$\repo",
+                Some((SOME, "'%(prefix)///server/c$/repo'")),
+            ),
+            ("C:/$(calc)", Some((SOME, "'C:/$(calc)'"))),
+            ("C:/`calc`", Some((SOME, "'C:/`calc`'"))),
+            ("C:/$(calc)';calc;'", None),
+            ("C:/$x&calc", None),
+            ("C:/%PATH%", None),
+            ("C:/a\u{201D};calc", None),
+            ("C:/a\nb", None),
+            ("C:/a\u{202E}b", None),
+        ];
+        for case @ (folder, offered) in CASES {
+            let advice = trust_advice(folder);
+            match offered {
+                Some((start, word)) => {
+                    assert_eq!(
+                        advice,
+                        format!("If you trust it, {start}{word}"),
+                        "{case:?}"
+                    );
+                }
+                None => assert!(!advice.contains("git config"), "{case:?}: {advice}"),
+            }
         }
     }
 

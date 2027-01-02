@@ -130,6 +130,10 @@ file when a limit changes. What waits for a release of a dependency is in
   `LongPathsEnabled` is 1. The resource compiler rejects a long-path
   manifest, and without that compile the executable loses its icon and
   version.
+- On Windows, the command offered to trust a repository of another user is
+  left out when its path mixes characters that PowerShell, `cmd.exe` and Git
+  Bash read differently, such as `$` with `'` or `&`, or has `%` or `!`. Add
+  the folder as `safe.directory` to the global Git configuration by hand.
 - On Windows, Fetch with a passphrase-protected SSH key and no `ssh-agent`
   waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
   and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load

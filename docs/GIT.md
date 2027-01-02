@@ -90,6 +90,12 @@ user produces an error that includes a shell-quoted
 `git config --global --add safe.directory <root>` command to trust it. The
 root is the one in Git's hint, also behind the `%(prefix)/` that Git for
 Windows puts before a network path.
+
+On Windows that command may be pasted into PowerShell, `cmd.exe` or Git Bash,
+which quote differently. It is offered bare or in double quotes when all three
+read it alike, in single quotes and marked for PowerShell or Git Bash when
+only those two do and `cmd.exe` would run nothing from it, and not at all
+otherwise (`windows_paths.rs`).
 "not a git repository" is matched only when it is the primary fatal, so a
 path that merely contains those words is not mistyped. Git 2.15's capital
 "Not a git repository" counts too.

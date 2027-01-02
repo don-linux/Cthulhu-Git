@@ -198,6 +198,17 @@ fn format_not_found(tried: &[PathBuf]) -> String {
 }
 
 fn format_unsafe(path: &Path) -> String {
+    if cfg!(windows) {
+        return format!(
+            "Git refuses to open {} because it is owned by another user. {}",
+            path.display(),
+            super::windows_paths::trust_advice(&path.to_string_lossy())
+        );
+    }
+    format_unsafe_posix(path)
+}
+
+fn format_unsafe_posix(path: &Path) -> String {
     format!(
         "Git refuses to open {0} because it is owned by another user. \
          If you trust it, run: git config --global --add safe.directory {1}",
@@ -1302,7 +1313,8 @@ pub(super) mod tests {
                 panic!("{root}: expected UnsafeRepository, got {error:?}");
             };
             assert_eq!(path, Path::new(&root), "{root}");
-            assert!(error.to_string().contains(&suggested), "{root}: {error}");
+            let shown = format_unsafe_posix(path);
+            assert!(shown.contains(&suggested), "{root}: {shown}");
         }
     }
 
@@ -1419,10 +1431,12 @@ pub(super) mod tests {
             status_raw(128),
             "fatal: detected dubious ownership in repository at '/srv/café'",
         );
-        assert!(
-            quoted.to_string().contains("safe.directory '/srv/café'"),
-            "{quoted}"
-        );
+        let expected = if cfg!(windows) {
+            "safe.directory \"/srv/café\""
+        } else {
+            "safe.directory '/srv/café'"
+        };
+        assert!(quoted.to_string().contains(expected), "{quoted}");
     }
 
     #[test]

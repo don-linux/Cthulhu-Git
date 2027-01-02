@@ -686,6 +686,122 @@ fn unsafe_repository_suggestion_pastes_as_one_shell_word() {
     assert_dubious_path_is_quoted(&path, &marker, tmp.path());
 }
 
+/// Each shell of Windows stores exactly the folder that was offered, and runs
+/// nothing that its name holds.
+#[cfg(windows)]
+#[test]
+fn unsafe_repository_suggestion_pastes_as_one_word_on_windows() {
+    use std::os::windows::process::CommandExt;
+
+    const ANY: &str = "If you trust it, run: ";
+    const SOME: &str = "If you trust it, run in PowerShell or Git Bash: ";
+    // (the folder, the value stored)
+    const CASES: [(&str, &str); 9] = [
+        (r"C:\src\repo", "C:/src/repo"),
+        ("C:/src/o'brien", "C:/src/o'brien"),
+        (
+            "C:/src/x\u{2019};mkdir pwned;\u{2019}y",
+            "C:/src/x\u{2019};mkdir pwned;\u{2019}y",
+        ),
+        ("C:/src/x';mkdir pwned;'y", "C:/src/x';mkdir pwned;'y"),
+        ("C:/src/a&mkdir pwned&b", "C:/src/a&mkdir pwned&b"),
+        (
+            "C:/src/(1) [2] {3} #4,5;6=7+8@9^0~",
+            "C:/src/(1) [2] {3} #4,5;6=7+8@9^0~",
+        ),
+        ("C:/src/café", "C:/src/café"),
+        (
+            r"\\server\share\my repo",
+            "%(prefix)///server/share/my repo",
+        ),
+        (
+            r"\\server\c$\$(mkdir pwned) `mkdir pwned`",
+            "%(prefix)///server/c$/$(mkdir pwned) `mkdir pwned`",
+        ),
+    ];
+    let git = Git::discover().expect("system git");
+    // `safe.directory` and `GIT_CONFIG_GLOBAL` came with these.
+    if git.version.numbers() < (2, 36, 0) {
+        return;
+    }
+    let tmp = TempDir::with_prefix("cthulhu-git-security-quote-").expect("temp dir");
+    let system32 = PathBuf::from(env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+    let bash = git
+        .path
+        .ancestors()
+        .map(|folder| folder.join(r"bin\bash.exe"))
+        .find(|bash| bash.is_file());
+    let path = env::join_paths(
+        git.path
+            .parent()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )
+    .expect("PATH");
+
+    let shells = [
+        (
+            "PowerShell",
+            Some(system32.join(r"WindowsPowerShell\v1.0\powershell.exe")),
+        ),
+        ("cmd", Some(system32.join("cmd.exe"))),
+        ("Git Bash", bash),
+    ];
+    for (shell, program) in shells {
+        let Some(program) = program else { continue };
+        let config = tmp.path().join("global.gitconfig");
+        fs::write(&config, "").expect("empty config");
+        let mut script = String::new();
+        let mut expected = Vec::new();
+        for (folder, value) in CASES {
+            let message = GitError::UnsafeRepository(PathBuf::from(folder)).to_string();
+            let command = match (message.split_once(ANY), message.split_once(SOME)) {
+                (Some((_, command)), _) => command,
+                (None, Some((_, command))) if shell != "cmd" => command,
+                (None, Some(_)) => continue,
+                (None, None) => panic!("{folder:?}: no command in {message}"),
+            };
+            script.push_str(command);
+            script.push('\n');
+            expected.push(value);
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this program is not git; it is the shell the command is pasted into"
+        )]
+        let mut command = Command::new(program);
+        match shell {
+            "PowerShell" => command.args(["-NoProfile", "-NonInteractive", "-Command", &script]),
+            // One line, as pasted. `/S` keeps the quotes inside.
+            "cmd" => command.raw_arg(format!(
+                "/D /S /C \"{}\"",
+                script.trim_end().replace('\n', " & ")
+            )),
+            _ => command.args(["--noprofile", "--norc", "-c", &script]),
+        };
+        let output = command
+            .current_dir(tmp.path())
+            .env("PATH", &path)
+            .env("HOME", tmp.path())
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_CONFIG_COUNT")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run the shell");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!tmp.path().join("pwned").exists(), "{shell}: {script}");
+        let args = ["config", "--file", "global.gitconfig", "-z", "--get-all"];
+        let mut read = common::git_command(&git.path, tmp.path(), tmp.path());
+        let stored = common::git_output(read.args(args).arg("safe.directory"), &args).stdout;
+        let stored = String::from_utf8(stored).expect("UTF-8");
+        let stored: Vec<&str> = stored.split_terminator('\0').collect();
+        assert_eq!(stored, expected, "{shell}: {said}\n{script}");
+    }
+}
+
 #[test]
 fn a_huge_rev_parse_output_is_refused_not_used_as_a_root() {
     let tmp = TempDir::with_prefix("cthulhu-git-security-bomb-").expect("temp dir");
