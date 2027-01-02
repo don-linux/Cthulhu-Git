@@ -31,6 +31,10 @@ remembered.
 | Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only). **Commit** follows them while there is something to commit | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
 | Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
 
+While a fetch or a pull runs, **Cancel** takes the place of its button and
+stops it. The commit window has the same button while a commit runs. Closing the window meanwhile asks whether to
+**Wait** or to **Stop and quit**.
+
 ### A branch's menu
 
 A right click anywhere on a branch of the left sidebar offers **Switch to this

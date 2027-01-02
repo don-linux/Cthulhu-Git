@@ -82,6 +82,9 @@ Every invocation goes through one helper:
   locks; SIGKILL follows for what is left. When git ends by itself, what it leaves
   running with its output closed goes on, as in a terminal: a job that a hook
   put in the background, or the credential cache's daemon;
+- a write run inside `Cancel::scope` is stopped the same way when another
+  thread cancels it, and later writes in that scope do not start. Reads go
+  on, so a commit cancelled after it was made still counts as made;
 - on Windows the process is created with `CREATE_NO_WINDOW` so no console
   flashes.
 

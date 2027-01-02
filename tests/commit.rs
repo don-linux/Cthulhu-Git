@@ -668,6 +668,56 @@ fn a_git_killed_after_the_commit_still_committed() {
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Open the gate");
 }
 
+/// Cancelling stops the commit under way and refuses the writes after it.
+/// One cancelled once the commit is there still counts as made.
+#[test]
+fn a_cancelled_commit_stops_and_says_whether_it_was_made() {
+    use cthulhu_git::git::Cancel;
+    use std::time::{Duration, Instant};
+
+    // (case, the hook that waits, whether the commit is made)
+    const CASES: [(&str, &str, bool); 2] = [
+        ("before the commit", "pre-commit", false),
+        ("after the commit", "post-commit", true),
+    ];
+    for case @ (_, hook, made) in CASES {
+        let repo = Repo::with_files(&[("a", "1\n")]);
+        common::write_executable(
+            &repo.root.join(".git/hooks").join(hook),
+            "#!/bin/sh\n: > .git/waiting\nsleep 30\n",
+        );
+        repo.write("a", "2\n");
+        stage_all(&repo.git, &repo.root).expect("stage");
+        let cancel = Cancel::default();
+        let (result, later) = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                cancel.scope(|| {
+                    let result = commit(&repo.git, &repo.root, "Open the gate");
+                    (result, unstage_all(&repo.git, &repo.root))
+                })
+            });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !repo.root.join(".git/waiting").exists() {
+                assert!(Instant::now() < deadline, "{case:?}: the hook never ran");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            cancel.cancel();
+            worker.join().expect(case.0)
+        });
+        match result {
+            Ok(Some(warning)) if made => assert!(warning.contains("cancelled"), "{case:?}"),
+            Err(GitError::Cancelled { .. }) if !made => {}
+            other => panic!("{case:?}: {other:?}"),
+        }
+        assert!(
+            matches!(later, Err(GitError::Cancelled { .. })),
+            "{case:?}: {later:?}"
+        );
+        let subject = repo.git(&["log", "-1", "--format=%s"]);
+        assert_eq!(subject == "Open the gate", made, "{case:?}");
+    }
+}
+
 /// A write cut short by its time limit gets to remove `.git/index.lock`,
 /// which would fail every later write. Git waits for a pipe nobody writes
 /// to: killing a filter or a hook first can let git clean up by itself.

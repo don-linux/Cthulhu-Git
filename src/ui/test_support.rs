@@ -498,6 +498,7 @@ pub(super) fn describe_action(action: &Action) -> String {
         Action::Checkout(name) => format!("Checkout({name})"),
         Action::DeleteBranch { name, agreed } => format!("DeleteBranch({name}, {agreed:?})"),
         Action::Commit(message) => format!("Commit({message})"),
+        Action::CancelSync => "CancelSync".to_owned(),
         Action::Reload => "Reload".to_owned(),
         Action::SetHistoryColumns(columns) => format!("SetHistoryColumns({columns:?})"),
         Action::SetShortcut(id, keys) => format!("SetShortcut({id}, {keys:?})"),

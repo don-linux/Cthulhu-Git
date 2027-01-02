@@ -81,6 +81,9 @@ const STARTUP_OPEN_WAIT: Duration = Duration::from_secs(1);
 /// How long the window waits for git when it closes.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a command that was told to stop has before the window closes.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
 pub struct OpenedRepo {
     pub info: RepoInfo,
     pub graph: HistoryGraph,
@@ -169,6 +172,8 @@ pub enum Action {
     },
     /// Commit what is staged, with this message.
     Commit(String),
+    /// Stop the fetch, pull or commit under way.
+    CancelSync,
     /// Read the repository again without running a command: the user left the
     /// terminal, where a command may have changed it. Coming back to the
     /// window does the same, without an action.
@@ -186,7 +191,7 @@ pub enum Action {
 const FOLDER_BUSY: &str = "A folder is already being opened.";
 
 /// What is running against the open repository.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncKind {
     Fetch,
     Pull,
@@ -1009,6 +1014,11 @@ impl eframe::App for CthulhuApp {
                 Action::Commit(message) => {
                     self.start_sync(ui.ctx(), SyncCommand::Commit(message));
                 }
+                Action::CancelSync => {
+                    if let Some(job) = &self.sync_job {
+                        job.cancel.cancel();
+                    }
+                }
                 Action::Reload => {
                     self.start_sync(ui.ctx(), SyncCommand::Reload);
                 }
@@ -1150,6 +1160,7 @@ struct SyncJob {
     /// A reload was asked for while this job ran. The shell may have changed
     /// the repository after the job read it, so one more starts when it lands.
     reread: bool,
+    cancel: git::Cancel,
 }
 
 /// The command's own result and the repository as it is afterwards.
@@ -1308,7 +1319,11 @@ impl CthulhuApp {
         let view_id = repo.view_id;
         let root = repo.info.root.clone();
         let unread = repo.watched.unread.clone();
-        let task = Task::spawn(ctx, move || run_sync(&root, &command, &unread));
+        let cancel = git::Cancel::default();
+        let handle = cancel.clone();
+        let task = Task::spawn(ctx, move || {
+            handle.scope(|| run_sync(&root, &command, &unread))
+        });
         // A reload is not something the user asked for: the banner stays.
         if kind.is_some() {
             self.clear_error();
@@ -1318,6 +1333,7 @@ impl CthulhuApp {
             kind,
             task,
             reread: false,
+            cancel,
         });
     }
 
@@ -1457,18 +1473,32 @@ impl CthulhuApp {
         }
     }
 
-    /// The window closes: what Commit staged goes back, unless it was
-    /// committed. A commit that outlasts the wait keeps running without the
-    /// window, and takes what is staged.
+    /// The window closes: a command under way gets a moment to end and is
+    /// then stopped, since nobody would be left to enforce its time limit.
+    /// What Commit staged goes back, unless it was committed.
     fn leave_commit(&mut self) {
+        self.leave_commit_within(EXIT_WAIT);
+    }
+
+    fn leave_commit_within(&mut self, grace: Duration) {
         let Screen::Repo(repo) = &mut self.screen else {
             return;
         };
         if let Some(job) = &self.sync_job
-            && job.kind == Some(SyncKind::Commit)
-            && job.task.wait(EXIT_WAIT).is_none()
+            && let Some(kind) = job.kind
         {
-            return;
+            let wait = if job.cancel.is_cancelled() {
+                Duration::ZERO
+            } else {
+                grace
+            };
+            if job.task.wait(wait).is_none() {
+                job.cancel.cancel();
+                // Still running: it may be taking what is staged.
+                if job.task.wait(STOP_WAIT).is_none() && kind == SyncKind::Commit {
+                    return;
+                }
+            }
         }
         repo.work
             .leave_now(&repo.info.root, &repo.watched.unread, EXIT_WAIT);

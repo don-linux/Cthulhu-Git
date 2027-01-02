@@ -24,7 +24,6 @@ fn sent(harness: &Harness<'_, CthulhuApp>, command: &ViewportCommand) -> bool {
 }
 
 /// Clicks `label` and says whether that asked to close the window.
-#[cfg(unix)]
 fn click_closes(harness: &mut Harness<'_, CthulhuApp>, label: &str) -> bool {
     click_labeled(harness, label);
     let mut closes = false;
@@ -98,4 +97,152 @@ fn leaving_a_busy_terminal_asks_first() {
     step_until_text(&mut harness, "Leave this repository?");
     click_closes(&mut harness, "Leave anyway");
     assert!(at_home(&harness), "did not leave");
+}
+
+/// A repository whose fetch waits until the returned file is removed, or
+/// half a minute. The second file appears once it waits.
+fn slow_fetch(name: &str) -> (GitRepo, PathBuf, PathBuf) {
+    let repo = commit::repo_with(name, &[]);
+    let scratch = repo.root.parent().expect("scratch").to_path_buf();
+    let (hold, waiting) = (scratch.join("hold"), scratch.join("waiting"));
+    fs::write(&hold, "").expect("hold");
+    let script = scratch.join("slow.sh");
+    fs::write(
+        &script,
+        format!(
+            "cd '{}' || exit 1\n: > ../waiting\ni=0\nwhile [ -e ../hold ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\nexit 1\n",
+            slashes(&repo.root)
+        ),
+    )
+    .expect("script");
+    let root = slashes(&repo.root);
+    run_git(&repo.root, &["remote", "add", "origin", &root]);
+    let upload = format!("sh '{}'", slashes(&script));
+    for (key, value) in [
+        ("remote.origin.uploadpack", upload.as_str()),
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/main"),
+    ] {
+        run_git(&repo.root, &["config", key, value]);
+    }
+    run_git(
+        &repo.root,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    (repo, hold, waiting)
+}
+
+fn slashes(path: &Path) -> String {
+    path.to_str().expect("UTF-8 path").replace('\\', "/")
+}
+
+fn start_fetch(
+    config: &AppSettings,
+    repo: &GitRepo,
+    waiting: &Path,
+) -> Harness<'static, CthulhuApp> {
+    let mut harness = commit::window(config, repo);
+    let _ = fs::remove_file(waiting);
+    harness.run_steps(2);
+    click_labeled(&harness, "Fetch");
+    step_until(&mut harness, "the fetch", |_| waiting.exists());
+    harness
+}
+
+#[test]
+fn cancel_stops_a_fetch_and_a_commit() {
+    let config = AppSettings::new();
+    let (repo, _hold, waiting) = slow_fetch("cancel");
+    let mut harness = start_fetch(&config, &repo, &waiting);
+    click_labeled(&harness, "Cancel");
+    commit::settle_work(&mut harness);
+    let said = harness.state().error.clone().unwrap_or_default();
+    assert!(said.contains("was cancelled"), "fetch: {said:?}");
+    assert!(
+        buttons_labeled(&harness, "Cancel").is_empty(),
+        "still offered"
+    );
+
+    harness::write_executable(
+        &repo.root.join(".git/hooks/pre-commit"),
+        "#!/bin/sh\n: > .git/hooked\nsleep 30\n",
+    );
+    fs::write(repo.root.join("new.txt"), "1\n").expect("write");
+    run_git(&repo.root, &["add", "new.txt"]);
+    let ctx = harness.ctx.clone();
+    harness
+        .state_mut()
+        .start_sync(&ctx, crate::ui::SyncCommand::Reload);
+    commit::open_modal(&mut harness);
+    commit::settle_work(&mut harness);
+    harness
+        .state_mut()
+        .start_sync(&ctx, crate::ui::SyncCommand::Commit("Open".to_owned()));
+    step_until(&mut harness, "the hook", |_| {
+        repo.root.join(".git/hooked").exists()
+    });
+    harness.run_steps(2);
+    click_labeled(&harness, "Cancel");
+    step_until_text(&mut harness, "git commit was cancelled");
+    assert_eq!(
+        commit::ask_git(&repo, &["log", "-1", "--format=%s"]),
+        "Awaken"
+    );
+}
+
+#[test]
+fn quitting_during_a_fetch_asks_and_stops_it() {
+    let config = AppSettings::new();
+    let (repo, hold, waiting) = slow_fetch("quit");
+    let mut harness = start_fetch(&config, &repo, &waiting);
+
+    assert!(close_is_held(&mut harness), "not held");
+    step_until_text(&mut harness, "A fetch is still running.");
+    assert!(!click_closes(&mut harness, "Wait"), "closed");
+    assert!(harness.state().sync_job.is_some(), "stopped");
+
+    // It ends while the question is up: the window stays to show how.
+    assert!(close_is_held(&mut harness), "not held again");
+    step_until_text(&mut harness, "A fetch is still running.");
+    fs::remove_file(&hold).expect("release");
+    commit::settle_work(&mut harness);
+    harness.run_steps(2);
+    assert_eq!(count_text(&harness, "is still running"), 0, "still asking");
+
+    fs::write(&hold, "").expect("hold");
+    fs::remove_file(&waiting).expect("reset");
+    click_labeled(&harness, "Fetch");
+    step_until(&mut harness, "the fetch", |_| waiting.exists());
+    let cancel = harness
+        .state()
+        .sync_job
+        .as_ref()
+        .expect("a fetch")
+        .cancel
+        .clone();
+    assert!(close_is_held(&mut harness), "not held a third time");
+    step_until_text(&mut harness, "A fetch is still running.");
+    assert!(click_closes(&mut harness, "Stop and quit"), "did not quit");
+    assert!(cancel.is_cancelled(), "the fetch goes on");
+    assert!(!close_is_held(&mut harness), "held after agreeing");
+    eframe::App::on_exit(harness.state_mut());
+}
+
+/// Cmd+Q on macOS closes without a request the window could hold back.
+#[test]
+fn a_command_that_outlasts_the_exit_is_stopped() {
+    let config = AppSettings::new();
+    let (repo, _hold, waiting) = slow_fetch("exit");
+    let mut harness = start_fetch(&config, &repo, &waiting);
+    let cancel = harness
+        .state()
+        .sync_job
+        .as_ref()
+        .expect("a fetch")
+        .cancel
+        .clone();
+    harness
+        .state_mut()
+        .leave_commit_within(Duration::from_millis(100));
+    assert!(cancel.is_cancelled(), "the fetch outlives the window");
 }

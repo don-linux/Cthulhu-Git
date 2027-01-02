@@ -111,6 +111,12 @@ file when a limit changes. What waits for a release of a dependency is in
   git is asked to end and has a second to remove its locks. A write that does
   not end in that second, or one stopped on Windows, can leave
   `.git/index.lock` behind; delete that file once no git is running there.
+- Fetch, pull and a commit can be cancelled; a branch switch and deleting a
+  branch cannot, and a pull cancelled while it writes files can leave some of
+  them updated. Closing the window during a command asks whether to wait or
+  to stop it. When the app ends without that question, as with Cmd+Q on
+  macOS, the command gets 5 seconds and is then stopped. If the app is
+  killed, the command runs on with no time limit.
 - A deleted repository stays in the recent list until the × on its card takes
   it off: a disk that is not mounted is not a deleted repository. Opening it
   fails meanwhile.

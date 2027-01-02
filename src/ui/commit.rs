@@ -499,6 +499,7 @@ fn header(
 ) -> Option<Action> {
     let missing = work.missing();
     let mut asked = false;
+    let mut stop = false;
     ui.horizontal(|ui| {
         let width = ui.available_width();
         ui.scope(|ui| {
@@ -520,6 +521,12 @@ fn header(
                 .add_enabled(ready, button)
                 .on_disabled_hover_text(missing.unwrap_or(name));
             asked |= button.clicked();
+            if committing {
+                stop = ui
+                    .button("Cancel")
+                    .on_hover_text("Stop the commit")
+                    .clicked();
+            }
 
             let field = TextEdit::singleline(&mut work.message)
                 .hint_text("Commit message")
@@ -539,6 +546,9 @@ fn header(
             }
         });
     });
+    if stop {
+        return Some(Action::CancelSync);
+    }
     // Enter reaches here with nothing checked, too.
     if !asked || committing || work.missing().is_some() {
         return None;

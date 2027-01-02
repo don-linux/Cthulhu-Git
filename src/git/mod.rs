@@ -34,7 +34,7 @@ pub use diff::FileView;
 pub(crate) use discover::is_executable;
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
 pub(crate) use exec::has_exited;
-pub use exec::{Git, GitError, GitVersion, env_names_match, inherited_git_var_is_cleared};
+pub use exec::{Cancel, Git, GitError, GitVersion, env_names_match, inherited_git_var_is_cleared};
 pub use glance::{CommitGlance, Divergence, RepoGlance, glance};
 pub use graph::{
     GraphBranch, GraphCandidate, GraphCommit, GraphRow, GraphTip, GraphTrace, HistoryGraph,

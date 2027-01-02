@@ -561,6 +561,7 @@ fn run_job(app: &mut CthulhuApp, kind: Option<SyncKind>) -> mpsc::Sender<SyncOut
         kind,
         task: Task::from_receiver(receiver),
         reread: false,
+        cancel: cthulhu_git::git::Cancel::default(),
     });
     sender
 }
@@ -1078,6 +1079,7 @@ fn a_failed_history_is_read_again_after_a_sync_that_worked() {
             kind: None,
             task: Task::from_receiver(receiver),
             reread: false,
+            cancel: cthulhu_git::git::Cancel::default(),
         });
         app.screen = Screen::Repo(Box::new(repo));
         sender
@@ -1129,6 +1131,7 @@ fn the_bar_waits_only_for_this_repositorys_command() {
             kind,
             task: Task::from_receiver(mpsc::channel().1),
             reread: false,
+            cancel: cthulhu_git::git::Cancel::default(),
         });
         // `SyncKind` has no `Debug`: the case names the row.
         assert!(app.sync_for_open_repo() == waits, "{case:?}");
