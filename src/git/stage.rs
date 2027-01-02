@@ -363,6 +363,9 @@ pub struct Snapshot {
     /// `None` on a branch with no commits.
     head: Option<String>,
     tree: String,
+    /// Files marked `assume-unchanged`, which a tree cannot hold and
+    /// `git reset` drops.
+    assumed: BTreeSet<String>,
 }
 
 /// The paths staged or unstaged since a [`Snapshot`].
@@ -425,6 +428,15 @@ impl Snapshot {
         Ok(Self {
             head: head(git, root)?,
             tree,
+            assumed: match listed_files(git, root) {
+                Ok(listed) => listed
+                    .into_iter()
+                    .filter_map(|(assumed, path)| assumed.then_some(path))
+                    .collect(),
+                // Too many files to list. Staging them matters more.
+                Err(GitError::OutputLimit { .. }) => BTreeSet::new(),
+                Err(error) => return Err(error),
+            },
         })
     }
 
@@ -450,7 +462,36 @@ impl Snapshot {
             touched.paths.iter().map(|path| literal(path)).collect()
         };
         reset(git, root, Some(&self.tree), &specs)?;
-        announce_again(git, root, &touched.intent_to_add)
+        announce_again(git, root, &touched.intent_to_add)?;
+        let everything = specs == [EVERYTHING];
+        self.assume_again(git, root, |path| {
+            everything || related_to_any(&touched.paths, path)
+        })
+    }
+
+    /// Marks again the `restored` files that lost the mark. Only those still
+    /// in the index: `update-index` stops at one that is not.
+    fn assume_again(
+        &self,
+        git: &Git,
+        root: &Path,
+        restored: impl Fn(&str) -> bool,
+    ) -> Result<(), GitError> {
+        if !self.assumed.iter().any(|path| restored(path)) {
+            return Ok(());
+        }
+        let listed = listed_files(git, root)?;
+        let lost: Vec<&str> = listed
+            .iter()
+            .filter(|(assumed, path)| !assumed && self.assumed.contains(path) && restored(path))
+            .map(|(_, path)| path.as_str())
+            .collect();
+        for group in groups(&lost, ToOwned::to_owned) {
+            let mut args = vec!["update-index", "--assume-unchanged", "--"];
+            args.extend(group.iter().map(String::as_str));
+            git.require_ok_staging(root, &args, WRITE_TIMEOUT)?;
+        }
+        Ok(())
     }
 
     /// [`Self::restore`] once `HEAD` is on `now`.
@@ -528,6 +569,8 @@ impl Snapshot {
             .cloned()
             .collect();
         announce_again(git, root, &announced)?;
+        let back: BTreeSet<String> = back.into_iter().map(str::to_owned).collect();
+        self.assume_again(git, root, |path| related_to_any(&back, path))?;
         if left.is_empty() {
             Ok(())
         } else {
@@ -574,12 +617,34 @@ fn related_to_any(paths: &BTreeSet<String>, path: &str) -> bool {
             .is_some_and(|next| next.starts_with(&folder))
 }
 
+/// Every file of the index, and whether it is marked `assume-unchanged`:
+/// `git ls-files -v` gives those a lowercase letter.
+fn listed_files(git: &Git, root: &Path) -> Result<Vec<(bool, String)>, GitError> {
+    let output = git.require_ok(root, &["ls-files", "-v", "-z"])?;
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| match entry {
+            // A name that is not Unicode could not be given back.
+            [mark, b' ', path @ ..] => Some((
+                mark.is_ascii_lowercase(),
+                std::str::from_utf8(path).ok()?.to_owned(),
+            )),
+            _ => None,
+        })
+        .collect())
+}
+
 /// `paths` as pathspecs, in groups one command line takes.
 fn batches(paths: &[&str]) -> Vec<Vec<String>> {
+    groups(paths, literal)
+}
+
+fn groups(paths: &[&str], spec: impl Fn(&str) -> String) -> Vec<Vec<String>> {
     let mut groups: Vec<Vec<String>> = Vec::new();
     let mut bytes = 0;
     for path in paths {
-        let spec = literal(path);
+        let spec = spec(path);
         bytes += spec.len();
         match groups.last_mut() {
             Some(group) if bytes <= MAX_PATH_BYTES => group.push(spec),

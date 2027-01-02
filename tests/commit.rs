@@ -77,7 +77,7 @@ impl Repo {
     /// around it.
     fn index(&self) -> (String, String) {
         (
-            self.git(&["ls-files", "--stage"]),
+            self.git(&["ls-files", "--stage", "-v"]),
             self.git(&["status", "--porcelain", "--untracked-files=all"]),
         )
     }
@@ -480,7 +480,28 @@ fn leaving_puts_back_what_was_staged() {
         }
         repo
     };
-    let cases: [Case<'_>; 13] = [
+    let marked = || {
+        let repo = Repo::with_files(&[("assumed", "1\n"), ("dir/second", "1\n"), ("other", "1\n")]);
+        for path in ["assumed", "dir/second", "other"] {
+            repo.write(path, "2\n");
+        }
+        repo.git(&["add", "--all"]);
+        repo.git(&[
+            "update-index",
+            "--assume-unchanged",
+            "assumed",
+            "dir/second",
+        ]);
+        repo
+    };
+    let cases: [Case<'_>; 15] = [
+        (
+            "assume-unchanged",
+            &marked,
+            None,
+            &["assumed", "dir/second"],
+        ),
+        ("assume-unchanged, no file", &marked, Some(false), &[]),
         ("nothing touched", &mixed, None, &[]),
         ("staged in part", &mixed, None, &["partial"]),
         ("staged, cleared", &mixed, None, &["staged", "removed"]),
