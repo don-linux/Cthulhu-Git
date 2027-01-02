@@ -129,6 +129,11 @@ impl AvatarService {
         Self::with_transport(Arc::new(super::test_support::Offline), None, false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_token(&self) -> bool {
+        lock(&self.latest).1.is_some()
+    }
+
     /// [`Self::new`] with the transport given.
     pub(crate) fn with_transport(
         transport: Arc<dyn Transport>,

@@ -318,6 +318,35 @@ jobs:
           iscc "/DAppVersion=$version" "/DPayload=$PWD\dist\cthulhu-git-windows-portable" packaging\windows\cthulhu-git.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
 
+      # iscc compiles the installer's [Code] without running it: a missing
+      # Windows function or a runtime error only shows when Setup runs.
+      - name: Installer smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:RUNNER_TEMP) { throw "RUNNER_TEMP is not set" }
+          $setup = (Resolve-Path "dist\cthulhu-git-windows-setup.exe").Path
+          $dir = Join-Path $env:RUNNER_TEMP "cthulhu install"
+          $exe = Join-Path $dir "cthulhu-git.exe"
+          function Invoke-Setup($file, $step, $extra) {
+            $log = Join-Path $env:RUNNER_TEMP "cthulhu-$step.log"
+            $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`" $extra"
+            $proc = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+            $exited = $proc.WaitForExit(120000)
+            if (-not $exited -or $proc.ExitCode -ne 0) {
+              if (-not $exited) { try { $proc.Kill() } catch { } }
+              if (Test-Path $log) { Get-Content $log }
+              throw "$step failed (exited: $exited, exit code: $($proc.ExitCode))"
+            }
+            "$step succeeded"
+          }
+          foreach ($step in "install", "reinstall") {
+            Invoke-Setup $setup $step "/DIR=`"$dir`""
+            if (-not (Test-Path $exe)) { throw "$step left no $exe" }
+          }
+          Invoke-Setup (Join-Path $dir "unins000.exe") "uninstall" ""
+          if (Test-Path $exe) { throw "uninstall left $exe behind" }
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.TARGET }}

@@ -94,6 +94,17 @@ impl Change {
         self.path.contains(char::REPLACEMENT_CHARACTER)
     }
 
+    /// A name Git for Windows refuses to put in the index. Taking it out
+    /// works, and nothing could put it back.
+    pub fn is_refused_here(&self) -> bool {
+        cfg!(windows) && super::windows_names::refused(&self.path)
+    }
+
+    /// Whether this file can be staged or unstaged by itself and put back.
+    pub fn can_stage(&self) -> bool {
+        !self.is_unnameable() && !self.is_refused_here()
+    }
+
     /// `git add -N`: git knows the file and has none of its content.
     fn is_intent_to_add(&self) -> bool {
         self.index == b' ' && self.work_tree == b'A'
@@ -320,6 +331,7 @@ const NOTICE_ONE_SIDED: &str = "Changed on one side of the merge and deleted on 
 /// `git add` of one path, or `git rm --cached` of one that is gone: `git add`
 /// of a file that a folder replaced would take the folder too.
 pub fn stage(git: &Git, root: &Path, change: &Change) -> Result<(), GitError> {
+    stageable(change)?;
     let path = literal(&change.path);
     let args: &[&str] = if change.work_tree == b'D' {
         // Without `-f` git refuses a file staged and deleted afterwards.
@@ -330,19 +342,61 @@ pub fn stage(git: &Git, root: &Path, change: &Change) -> Result<(), GitError> {
     git.require_ok_staging(root, args, WRITE_TIMEOUT).map(drop)
 }
 
+fn stageable(change: &Change) -> Result<(), GitError> {
+    if change.is_refused_here() {
+        return Err(rejected(
+            "git add",
+            "Git for Windows refuses this file name, so its staging could not be put back",
+        ));
+    }
+    Ok(())
+}
+
 /// `git add .` from the root: every change, deletions included.
 pub fn stage_all(git: &Git, root: &Path) -> Result<(), GitError> {
-    git.require_ok_staging(root, &["add", "--all"], WRITE_TIMEOUT)
-        .map(drop)
+    stage_all_but(git, root, &[])
+}
+
+/// [`stage_all`], leaving out the files of `changes` that
+/// [`Change::is_refused_here`].
+pub fn stage_all_but(git: &Git, root: &Path, changes: &[Change]) -> Result<(), GitError> {
+    let left_out = left_out(changes);
+    let mut args = vec!["add", "--all"];
+    if !left_out.is_empty() {
+        args.extend(["--", EVERYTHING]);
+        args.extend(left_out.iter().map(String::as_str));
+    }
+    git.require_ok_staging(root, &args, WRITE_TIMEOUT).map(drop)
+}
+
+/// Pathspecs that keep a command for every file off the refused ones.
+fn left_out(changes: &[Change]) -> Vec<String> {
+    changes
+        .iter()
+        .filter(|change| change.is_refused_here())
+        .map(|change| excluded(&change.path))
+        .collect()
+}
+
+fn excluded(path: &str) -> String {
+    format!(":(exclude,literal){}", bare(path))
 }
 
 /// Takes one path out of the next commit. The file itself is not touched.
 pub fn unstage(git: &Git, root: &Path, change: &Change) -> Result<(), GitError> {
+    stageable(change)?;
     reset(git, root, None, &[literal(&change.path)])
 }
 
 pub fn unstage_all(git: &Git, root: &Path) -> Result<(), GitError> {
-    reset(git, root, None, &[EVERYTHING.to_owned()])
+    unstage_all_but(git, root, &[])
+}
+
+/// [`unstage_all`], leaving out what [`stage_all_but`] does.
+pub fn unstage_all_but(git: &Git, root: &Path, changes: &[Change]) -> Result<(), GitError> {
+    let mut specs = vec![EVERYTHING.to_owned()];
+    specs.extend(left_out(changes));
+    reset(git, root, None, &specs)
 }
 
 const EVERYTHING: &str = ".";
@@ -363,6 +417,9 @@ pub struct Snapshot {
     /// `None` on a branch with no commits.
     head: Option<String>,
     tree: String,
+    /// Files marked `assume-unchanged`, which a tree cannot hold and
+    /// `git reset` drops.
+    assumed: BTreeSet<String>,
 }
 
 /// The paths staged or unstaged since a [`Snapshot`].
@@ -372,6 +429,8 @@ pub struct Touched {
     paths: BTreeSet<String>,
     /// Files that were `git add -N`, which a tree cannot hold.
     intent_to_add: BTreeSet<String>,
+    /// Files [`stage_all_but`] left out.
+    left_out: BTreeSet<String>,
 }
 
 /// The most bytes of paths given to one git. Windows takes 32,767 characters
@@ -391,14 +450,22 @@ impl Touched {
         for related in changes.iter().filter(|other| {
             other.path == path || inside(&other.path, path) || inside(path, &other.path)
         }) {
-            self.note(related);
+            if related.is_refused_here() {
+                self.left_out.insert(related.path.clone());
+            } else {
+                self.note(related);
+            }
         }
     }
 
     pub fn add_all(&mut self, changes: &[Change]) {
         self.everything = true;
         for change in changes {
-            self.note(change);
+            if change.is_refused_here() {
+                self.left_out.insert(change.path.clone());
+            } else {
+                self.note(change);
+            }
         }
     }
 
@@ -425,6 +492,15 @@ impl Snapshot {
         Ok(Self {
             head: head(git, root)?,
             tree,
+            assumed: match listed_files(git, root) {
+                Ok(listed) => listed
+                    .into_iter()
+                    .filter_map(|(assumed, path)| assumed.then_some(path))
+                    .collect(),
+                // Too many files to list. Staging them matters more.
+                Err(GitError::OutputLimit { .. }) => BTreeSet::new(),
+                Err(error) => return Err(error),
+            },
         })
     }
 
@@ -444,13 +520,43 @@ impl Snapshot {
             return self.restore_beside(git, root, touched, now.as_deref());
         }
         let bytes: usize = touched.paths.iter().map(String::len).sum();
-        let specs: Vec<String> = if touched.everything || bytes > MAX_PATH_BYTES {
+        let everything = touched.everything || bytes > MAX_PATH_BYTES;
+        let mut specs: Vec<String> = if everything {
             vec![EVERYTHING.to_owned()]
         } else {
             touched.paths.iter().map(|path| literal(path)).collect()
         };
+        specs.extend(touched.left_out.iter().map(|path| excluded(path)));
         reset(git, root, Some(&self.tree), &specs)?;
-        announce_again(git, root, &touched.intent_to_add)
+        announce_again(git, root, &touched.intent_to_add)?;
+        self.assume_again(git, root, |path| {
+            everything || related_to_any(&touched.paths, path)
+        })
+    }
+
+    /// Marks again the `restored` files that lost the mark. Only those still
+    /// in the index: `update-index` stops at one that is not.
+    fn assume_again(
+        &self,
+        git: &Git,
+        root: &Path,
+        restored: impl Fn(&str) -> bool,
+    ) -> Result<(), GitError> {
+        if !self.assumed.iter().any(|path| restored(path)) {
+            return Ok(());
+        }
+        let listed = listed_files(git, root)?;
+        let lost: Vec<&str> = listed
+            .iter()
+            .filter(|(assumed, path)| !assumed && self.assumed.contains(path) && restored(path))
+            .map(|(_, path)| path.as_str())
+            .collect();
+        for group in groups(&lost, ToOwned::to_owned) {
+            let mut args = vec!["update-index", "--assume-unchanged", "--"];
+            args.extend(group.iter().map(String::as_str));
+            git.require_ok_staging(root, &args, WRITE_TIMEOUT)?;
+        }
+        Ok(())
     }
 
     /// [`Self::restore`] once `HEAD` is on `now`.
@@ -508,7 +614,7 @@ impl Snapshot {
         let mut back = Vec::new();
         let mut left = Vec::new();
         for path in candidates {
-            if !related_to_any(&differs, path) {
+            if !related_to_any(&differs, path) || touched.left_out.contains(path) {
                 continue;
             }
             if !related_to_any(&moved, path) && !path.contains(char::REPLACEMENT_CHARACTER) {
@@ -528,6 +634,8 @@ impl Snapshot {
             .cloned()
             .collect();
         announce_again(git, root, &announced)?;
+        let back: BTreeSet<String> = back.into_iter().map(str::to_owned).collect();
+        self.assume_again(git, root, |path| related_to_any(&back, path))?;
         if left.is_empty() {
             Ok(())
         } else {
@@ -574,12 +682,34 @@ fn related_to_any(paths: &BTreeSet<String>, path: &str) -> bool {
             .is_some_and(|next| next.starts_with(&folder))
 }
 
+/// Every file of the index, and whether it is marked `assume-unchanged`:
+/// `git ls-files -v` gives those a lowercase letter.
+fn listed_files(git: &Git, root: &Path) -> Result<Vec<(bool, String)>, GitError> {
+    let output = git.require_ok(root, &["ls-files", "-v", "-z"])?;
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| match entry {
+            // A name that is not Unicode could not be given back.
+            [mark, b' ', path @ ..] => Some((
+                mark.is_ascii_lowercase(),
+                std::str::from_utf8(path).ok()?.to_owned(),
+            )),
+            _ => None,
+        })
+        .collect())
+}
+
 /// `paths` as pathspecs, in groups one command line takes.
 fn batches(paths: &[&str]) -> Vec<Vec<String>> {
+    groups(paths, literal)
+}
+
+fn groups(paths: &[&str], spec: impl Fn(&str) -> String) -> Vec<Vec<String>> {
     let mut groups: Vec<Vec<String>> = Vec::new();
     let mut bytes = 0;
     for path in paths {
-        let spec = literal(path);
+        let spec = spec(path);
         bytes += spec.len();
         match groups.last_mut() {
             Some(group) if bytes <= MAX_PATH_BYTES => group.push(spec),

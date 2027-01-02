@@ -337,3 +337,30 @@ fn closing_ends_what_runs_in_the_terminal_and_nothing_else() {
         );
     }
 }
+
+/// The shell that comes with Windows, without the profile of whoever runs
+/// the tests.
+#[test]
+fn windows_powershell_starts_in_a_folder_with_brackets() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let folder = dir.path().join("repo [1]");
+    fs::create_dir(&folder).expect("folder");
+    let root = std::env::var("SystemRoot").expect("SystemRoot");
+    let mut argv = windows_shell_argv(None, Some(&root), |path| Path::new(path).is_file())
+        .expect("Windows PowerShell");
+    argv.args.insert(0, "-NoProfile".to_owned());
+    let running = start(&folder, argv);
+    // The console keeps what is typed before the prompt. `Set-Content` would
+    // read the brackets as a pattern too.
+    running
+        .session
+        .write("[IO.File]::WriteAllText((Get-Location).ProviderPath + '\\here.txt', '1'); exit\r");
+    running
+        .closed
+        .recv_timeout(PATIENCE)
+        .expect("the shell did not exit");
+    assert!(
+        folder.join("here.txt").exists(),
+        "the shell started elsewhere"
+    );
+}

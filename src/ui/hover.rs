@@ -365,7 +365,11 @@ fn card(
                 ui.vertical(|ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(RichText::new(&author.name).strong().color(palette.text));
+                        ui.label(
+                            RichText::new(super::shown_name::shown(&author.name))
+                                .strong()
+                                .color(palette.text),
+                        );
                         email_link(ui, &author.email, palette);
                     });
                     if let Some(hover) = detail {
@@ -384,7 +388,11 @@ fn card(
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space((AUTHOR_AVATAR - CO_AUTHOR_AVATAR) / 2.0);
                     avatar(ui, avatars, person, CO_AUTHOR_AVATAR, context, None);
-                    ui.label(RichText::new(&person.name).strong().color(palette.text));
+                    ui.label(
+                        RichText::new(super::shown_name::shown(&person.name))
+                            .strong()
+                            .color(palette.text),
+                    );
                     email_link(ui, &person.email, palette);
                     ui.label(
                         RichText::new("Co-author")
@@ -471,7 +479,7 @@ pub(super) fn email_link(ui: &mut Ui, email: &str, palette: &Palette) {
     if email.is_empty() {
         return;
     }
-    let text = format!("<{email}>");
+    let text = format!("<{}>", super::shown_name::shown(email));
     match mailto_url(email) {
         Some(url) => fitting_link(ui, RichText::new(text).color(palette.accent), &url),
         None => fitting_label(ui, RichText::new(text).color(palette.text_muted)),
@@ -511,7 +519,7 @@ pub(super) fn fitting_galley(
 pub(super) fn branch_chips(ui: &mut Ui, branches: &[GraphBranch], palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
         for branch in branches {
-            let name = RichText::new(&branch.name);
+            let name = RichText::new(super::shown_name::shown(&branch.name));
             let name = if branch.current { name.strong() } else { name };
             let color = palette.graph_color(branch.color);
             let fill = palette.graph_chip(branch.color, branch.current);
@@ -525,7 +533,13 @@ pub(super) fn tag_chips(ui: &mut Ui, tags: &[String], palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
         for tag in tags {
             let (color, fill) = (palette.warning, palette.tag_chip());
-            chip(ui, Icon::Tag, RichText::new(tag), color, fill);
+            chip(
+                ui,
+                Icon::Tag,
+                RichText::new(super::shown_name::shown(tag)),
+                color,
+                fill,
+            );
         }
     });
 }

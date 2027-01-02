@@ -1,4 +1,5 @@
 // Release builds on Windows must not open a console window next to the GUI.
+// `--version` then reaches only a pipe or a file (docs/LIMITS.md).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ui;

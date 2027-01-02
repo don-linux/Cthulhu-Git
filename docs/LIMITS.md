@@ -27,6 +27,12 @@ file when a limit changes. What waits for a release of a dependency is in
   `feature`, can come from a repository made on Linux. On a disk that ignores
   case, as Windows and macOS usually do, git mixes them up. Neither is deleted
   here, and switching to one warns about it. Rename one in a terminal.
+- Git checks no name. Hidden characters in the names of branches, tags, files
+  and authors are written out, but a name can still imitate another: with
+  letters of an alphabet other than Cyrillic or Greek, with a whole word in
+  one of those two (only the question before a branch is deleted compares
+  that), or by being the same. Commit messages and error messages show names
+  as they are.
 - Every write runs what the repository's config names (its ssh command,
   credential helper, hooks, filters and `gpg.program`), as it does in a
   terminal: open a folder you did not create only if you would run `git` in
@@ -56,7 +62,9 @@ file when a limit changes. What waits for a release of a dependency is in
   and the Commit button says why.
 - The commit window lists the first 5,000 files that changed; the box above
   the list takes all of them. A file whose name is not valid Unicode has no
-  box of its own.
+  box of its own. On Windows neither has one whose name Git for Windows
+  refuses, such as `aux.txt` or `CON`, and the box above the list leaves it
+  out: once out of the index, git would not put it back.
 - Leaving the commit window puts back what was staged before it opened. Closing
   the app does the same; if the app is killed, what was checked stays staged.
   If another program committed or moved `HEAD` meanwhile, the files that
@@ -128,6 +136,10 @@ file when a limit changes. What waits for a release of a dependency is in
   `LongPathsEnabled` is 1. The resource compiler rejects a long-path
   manifest, and without that compile the executable loses its icon and
   version.
+- On Windows, the command offered to trust a repository of another user is
+  left out when its path mixes characters that PowerShell, `cmd.exe` and Git
+  Bash read differently, such as `$` with `'` or `&`, or has `%` or `!`. Add
+  the folder as `safe.directory` to the global Git configuration by hand.
 - On Windows, Fetch with a passphrase-protected SSH key and no `ssh-agent`
   waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
   and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load
@@ -143,8 +155,20 @@ file when a limit changes. What waits for a release of a dependency is in
   leaves the session can keep running after the terminal closes.
 - The Mac app is signed ad hoc. Keychain can ask again when that signature
   changes. Avoiding the prompt needs a Developer ID.
+- On Windows, `cthulhu-git --version` prints nothing in a console, because a
+  windowed program has none of its own. `cthulhu-git --version | more` shows
+  it in `cmd.exe` and in PowerShell, and so does redirecting it to a file.
+  Attaching to the console would take `unsafe` code or another dependency.
 - The Windows installer and the portable zip are not signed. The Mac app is
   not signed or notarized by Apple.
+- Before it updates or uninstalls, the Windows installer closes the app that
+  runs from its folder, as closing the window does. It asks first, unless it
+  runs silently. It never kills the app: if the app is still running after
+  15 seconds, for example while a Git command finishes without a window, the
+  installer stops and changes nothing.
+- Uninstalling on Windows removes the GitHub token from Credential Manager.
+  Settings, the window layout and the avatar cache stay
+  ([`SETTINGS.md`](SETTINGS.md#github-token)).
 - Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak
   yet. The Ubuntu 24.04.5 virtual machine that ran this tree used X11;
   Wayland was not tried. The `.rpm` was installed from a signed local DNF
@@ -154,6 +178,10 @@ file when a limit changes. What waits for a release of a dependency is in
   default collection (GNOME Keyring, KWallet). A session with no Secret
   Service daemon, or a daemon that has only a session collection, keeps the
   token until the window closes and does not save it.
+- When a GitHub token is removed in one window, another window that is open
+  drops it when the user comes back to it, when it saves a setting and before
+  **Verify**. Until then it can still send it to look up avatars. A token
+  saved or replaced in another window is picked up at the next launch.
 - Settings → GitHub Auth → Verify asks GitHub who the token belongs to
   (`GET /user`). A GitHub App installation token (`ghs_`) is refused there,
   even though Import from GitHub CLI can fill the field with one.

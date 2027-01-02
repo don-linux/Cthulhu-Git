@@ -87,7 +87,15 @@ Every invocation goes through one helper:
 
 Git's `safe.directory` protection is respected: a repository owned by another
 user produces an error that includes a shell-quoted
-`git config --global --add safe.directory <root>` command to trust it.
+`git config --global --add safe.directory <root>` command to trust it. The
+root is the one in Git's hint, also behind the `%(prefix)/` that Git for
+Windows puts before a network path.
+
+On Windows that command may be pasted into PowerShell, `cmd.exe` or Git Bash,
+which quote differently. It is offered bare or in double quotes when all three
+read it alike, in single quotes and marked for PowerShell or Git Bash when
+only those two do and `cmd.exe` would run nothing from it, and not at all
+otherwise (`windows_paths.rs`).
 "not a git repository" is matched only when it is the primary fatal, so a
 path that merely contains those words is not mistyped. Git 2.15's capital
 "Not a git repository" counts too.
@@ -95,7 +103,9 @@ path that merely contains those words is not mistyped. Git 2.15's capital
 ## Reading the repository (`repo.rs`)
 
 `git rev-parse --show-toplevel` gives the root (normalized with `dunce`,
-which also removes Windows `\\?\` prefixes and converts `C:/...` paths). Only
+which also removes Windows `\\?\` prefixes and converts `C:/...` paths). A
+network path loses that prefix too (`windows_paths.rs`): `\\?\UNC\server\share`
+becomes `\\server\share`, unless it is too long or has a name that needs it. Only
 the newline Git itself added is stripped, so a directory whose name ends in
 CR or LF keeps that byte. A bare repository uses `--absolute-git-dir`
 instead. The branch, detached HEAD or unborn branch comes from
@@ -215,10 +225,10 @@ from running inside a submodule, with that one's config.
 | What a commit takes of a file | `diff --cached` |
 | What it leaves out | `diff`, with `diff.autoRefreshIndex` off, which would write the index. `diff --ours` for a conflict, and `diff --no-index /dev/null ./<path>` for a file git does not track |
 | Stage a file | `add -- <path>`, or `rm --cached -f -q -- <path>` when it is gone: `add` would also take a folder that has its name now |
-| Stage every file | `add --all` |
+| Stage every file | `add --all`. On Windows, `-- . :(exclude,literal)<path>` leaves out the names git refuses there; unstaging and putting back do the same |
 | Unstage | `reset -q -- <path>`, or `-- .` for all. Never without a path: that would end a merge under way |
-| Remember what is staged | `write-tree`, with the commit `HEAD` is on |
-| Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` for the files that had it. When `HEAD` has moved, `diff-tree` lists what differs between the two commits: those paths stay as they are and the error names them |
+| Remember what is staged | `write-tree`, with the commit `HEAD` is on and the `assume-unchanged` marks `ls-files -v` shows |
+| Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` and `update-index --assume-unchanged` for the files that had those marks. When `HEAD` has moved, `diff-tree` lists what differs between the two commits: those paths stay as they are and the error names them |
 | Commit | `commit --cleanup=whitespace --message=<message>`, which keeps a line that starts with `#` |
 
 Every path is a `:(literal)` pathspec. The commands that write run the

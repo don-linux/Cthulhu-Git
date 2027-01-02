@@ -26,6 +26,7 @@ use super::history;
 use super::home;
 use super::hover::{self, CachedCommit, CommitPlace};
 use super::icons::{self, Icon};
+use super::shown_name::{self, shown};
 use super::terminal::{self, Terminal};
 use super::theme::{self, Palette};
 use super::widgets;
@@ -264,7 +265,12 @@ pub fn show(
     }
 
     actions.extend(commit::show(ui.ctx(), repo, syncing, &palette));
-    actions.extend(ask_to_delete(ui.ctx(), &mut repo.deletion, &palette));
+    actions.extend(ask_to_delete(
+        ui.ctx(),
+        &mut repo.deletion,
+        &repo.branches,
+        &palette,
+    ));
 
     if terminal_open != terminal_was_open {
         actions.push(Action::ToggleTerminal);
@@ -518,19 +524,31 @@ fn branch_actions(
 
 /// Room for the question on three lines, in the widest bundled face.
 const ASK_SIZE: Vec2 = Vec2::new(440.0, 120.0);
+/// Two more lines, for a name that misleads.
+const ASK_WARNING_HEIGHT: f32 = 50.0;
 
 /// Asks before a branch is deleted. `Some` once the user agrees.
 fn ask_to_delete(
     ctx: &egui::Context,
     asked: &mut Option<Deletion>,
+    branches: &[ListedBranch],
     palette: &Palette,
 ) -> Option<Action> {
     let deletion = asked.as_ref()?;
     let (loss, answer) = loss(deletion.lost);
+    let others = branches.iter().map(|listed| listed.branch.name.as_str());
+    let warning = shown_name::warning(&deletion.name, others);
+    let mut size = ASK_SIZE;
+    if warning.is_some() {
+        size.y += ASK_WARNING_HEIGHT;
+    }
     let (mut agreed, mut cancelled) = (false, false);
-    let response = widgets::modal(ctx, "delete-branch", palette, ASK_SIZE, |ui| {
-        let title = RichText::new(format!("Delete {}?", deletion.name));
+    let response = widgets::modal(ctx, "delete-branch", palette, size, |ui| {
+        let title = RichText::new(format!("Delete {}?", shown(&deletion.name)));
         ui.add(Label::new(title.strong().size(18.0).color(palette.text)).truncate());
+        if let Some(warning) = warning {
+            ui.label(RichText::new(warning).color(palette.warning));
+        }
         ui.label(RichText::new(loss).color(palette.text));
         ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
             ui.horizontal(|ui| {
@@ -587,7 +605,10 @@ fn every_branch_box(ui: &mut Ui, branches: &mut [ListedBranch]) {
     let check = checked != Some(true);
     let hint = match kept {
         _ if check => "Check every branch".to_owned(),
-        Some(kept) => format!("Uncheck every branch but {}", branches[kept].branch.name),
+        Some(kept) => format!(
+            "Uncheck every branch but {}",
+            shown(&branches[kept].branch.name)
+        ),
         None => "Uncheck every branch".to_owned(),
     };
     if widgets::mixed_checkbox(ui, checked, true, "Every branch")
@@ -622,7 +643,7 @@ fn branch_row(
                     palette.graph_color(color),
                 );
             }
-            let mut name = RichText::new(&listed.branch.name).color(palette.text);
+            let mut name = RichText::new(shown(&listed.branch.name)).color(palette.text);
             if listed.branch.current {
                 name = name.strong();
             }
@@ -671,7 +692,7 @@ fn branch_metrics(count: Option<u64>, upstream: &Upstream) -> String {
     match upstream {
         Upstream::None => format!("{commits}no upstream"),
         Upstream::Gone { name, .. } if name.is_empty() => format!("{commits}upstream gone"),
-        Upstream::Gone { name, .. } => format!("{commits}{name} · upstream gone"),
+        Upstream::Gone { name, .. } => format!("{commits}{} · upstream gone", shown(name)),
         Upstream::Tracking {
             name,
             ahead,
@@ -685,7 +706,7 @@ fn branch_metrics(count: Option<u64>, upstream: &Upstream) -> String {
             if name.is_empty() {
                 format!("{commits}{relation}")
             } else {
-                format!("{commits}{name} · {relation}")
+                format!("{commits}{} · {relation}", shown(name))
             }
         }
     }
@@ -1044,7 +1065,7 @@ fn person_line(
         );
         ui.vertical(|ui| {
             if !person.name.trim().is_empty() {
-                sidebar_text(ui, RichText::new(&person.name).color(palette.text));
+                sidebar_text(ui, RichText::new(shown(&person.name)).color(palette.text));
             }
             hover::email_link(ui, &person.email, palette);
         });
@@ -1201,7 +1222,10 @@ fn pick_branch(ui: &mut Ui, repo: &OpenedRepo) -> Option<String> {
         .show(ui, |ui| {
             for listed in &repo.branches {
                 let current = listed.branch.current;
-                if ui.selectable_label(current, &listed.branch.name).clicked() {
+                if ui
+                    .selectable_label(current, shown(&listed.branch.name))
+                    .clicked()
+                {
                     // egui closes the menu for a click of the pointer, not for
                     // one from the keyboard.
                     ui.close();
@@ -1217,7 +1241,7 @@ fn pick_branch(ui: &mut Ui, repo: &OpenedRepo) -> Option<String> {
 
 /// The branch name, and the color its icon shares with it.
 fn branch_text(head: &Head, palette: &Palette) -> (RichText, Color32) {
-    let text = RichText::new(head.to_string());
+    let text = RichText::new(shown(&head.to_string()));
     match head {
         Head::Branch(_) => (text.strong().color(palette.text), palette.text),
         Head::Unborn(_) => (text.italics().color(palette.text_muted), palette.text_muted),

@@ -46,6 +46,16 @@ panel says where it is open. The same panel refuses a branch whose name
 differs from another's only in case, on a disk that ignores case, and warns
 after a switch to one.
 
+### Names that mislead
+
+Whoever made a repository chose the names of its branches, tags, files and
+authors. One that hides an invisible character or a change of text direction,
+or puts a Cyrillic or Greek letter that looks Latin inside a Latin word, shows
+that character as `<U+200B>` (`shown_name.rs`). The question before such a
+branch is deleted also says which other branch it looks like. **Copy name**
+copies the name itself. In the history table, an author's name that holds
+another address is followed by the real one.
+
 ### Commit
 
 The bottom bar has a **Commit** button while a file is modified, new, deleted
@@ -197,7 +207,8 @@ off.
 
 1. A folder passed on the command line (the Linux desktop entry passes one
    with `%f`). An argument that starts with `-`, such as Finder's `-psn_…`,
-   is ignored, except `--version` and `-V`, which print the version and exit.
+   is ignored, except `--version` and `-V`, which print the version and exit
+   (on Windows, through a pipe: [limits](LIMITS.md)).
 2. Otherwise, the last repository opened. Going Home does not forget it.
 3. Otherwise (first launch, or the last repository was moved or deleted),
    the home screen. A failed reopen is shown as an error. The folder stops

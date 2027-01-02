@@ -11,8 +11,9 @@ startup   Settings::default_path() -> Settings::load_from(path)
           that session, so the file is left as it is; Home and every Settings page
           say why on a line nothing clears (CthulhuApp::settings_unread)
 decide    command-line folder > settings.last_repository > home screen
-change    CthulhuApp::update_settings(change): load_from(path) -> change -> save_to(path) -> adopt
-          the change lands on the file as it is now, so what another window saved is kept;
+change    CthulhuApp::update_settings(change): update_at(path, change) -> adopt
+          the change lands on the file as it is now, so what another window saved is kept,
+          also when both save at once;
           this window adopts the result, avatars switch included
 token     github_token_in_keyring -> GitHubAuth::load reads the keychain on a worker thread
 columns   history_columns is read every frame; a divider release or Reset all column widths
@@ -32,6 +33,13 @@ Saved right away on every change (no timer, no save-on-exit). The write is
 atomic: a temp file next to `settings.json` is renamed over it
 (`std::fs::rename` replaces the file on Linux, macOS and Windows).
 
+`Settings::update_at` holds a lock of the operating system on the empty file
+`settings.json.lock` from the read to the save, so two windows take turns.
+The lock goes with the process that held it; the file stays. A window waits
+up to 2 seconds for its turn, then reports that the change was not saved and
+keeps it for the next save. Without a lock to take, on a disk that has none
+or with something other than a plain file in its place, the save goes ahead.
+
 ## Where things are
 
 | File | Symbol | What it controls |
@@ -40,6 +48,7 @@ atomic: a temp file next to `settings.json` is renamed over it
 | `src/settings.rs` | `Settings::default_path` | Per-OS location (via `directories::ProjectDirs`) |
 | `src/settings.rs` | `Settings::load_from` | Read + parse; dedupes and caps recents |
 | `src/settings.rs` | `Settings::save_to` | Atomic write, one save at a time per process |
+| `src/settings/update.rs` | `Settings::update_at` | Read, change and write as one step across processes |
 | `src/settings.rs` | `write_atomically` | The temp-file-and-rename write (`{name}.{pid}.tmp`), shared with the avatar cache: a planted temp symlink is removed, the temp file is created with `create_new` and synced before the rename |
 | `src/settings.rs` | `remember_repository`, `forget_last_repository`, `forget_recent` | Last and recent repositories. `forget_recent` is the × on a Home card; it also stops reopening that repository on launch |
 | `src/settings.rs` | `set_ui_font` | Stores the sanitized interface face id (trimmed, hidden characters stripped, at most 128 bytes); a blank name or one with an interior newline clears it |
@@ -147,6 +156,19 @@ service `io.github.don-linux.cthulhu-git` and the user `github.com`: Keychain
 on macOS, Credential Manager on Windows, the Secret Service (GNOME Keyring,
 KWallet) on Linux. When no keychain answers, the token is used for that
 session only and the page says so. It is sent only to `api.github.com`.
+
+When **Remove token** clears `github_token_in_keyring` in one window, the
+other windows drop the token too: when the user comes back to them, when they
+save a setting, and before **Verify** sends it. They read only that flag, not
+the keychain. A token kept for one session stays in its window.
+
+On Windows the entry is `github.com.io.github.don-linux.cthulhu-git`. The
+uninstaller deletes it (`packaging/windows/cthulhu-git.iss`); an update keeps
+it. `settings.json`, `app.ron` and the avatar cache
+(`%LOCALAPPDATA%\don-linux\cthulhu-git\cache\avatars`) remain. If
+`github_token_in_keyring` was `true`, the next launch finds no token, sets it
+to `false` and says on the GitHub Auth page that the saved token is no longer
+in the keychain.
 
 ## Avatar cache
 

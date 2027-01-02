@@ -266,6 +266,25 @@ fn a_save_keeps_what_another_window_wrote() {
         None,
         "avatars are still fetched after the other window turned them off"
     );
+
+    // One that is saving right now is waited for.
+    let (inside, saving) = mpsc::channel();
+    let file = path.clone();
+    let other = std::thread::spawn(move || {
+        Settings::update_at(&file, |other| {
+            inside.send(()).expect("tell");
+            std::thread::sleep(Duration::from_millis(200));
+            other.detail_sidebar_hidden = true;
+        })
+        .expect("other saves");
+    });
+    saving
+        .recv_timeout(Duration::from_secs(20))
+        .expect("saving");
+    app.update_settings(|settings| settings.history_sidebar_hidden = true);
+    other.join().expect("other window");
+    let saved = Settings::load_from(&path).expect("reload");
+    assert!(saved.detail_sidebar_hidden && saved.history_sidebar_hidden);
 }
 
 /// The flag is what sends the next launch to the keychain: a removed
@@ -304,6 +323,7 @@ fn the_keychain_flag_follows_the_token_into_the_settings_file() {
             app.poll_github(&ctx);
         }
         let saved = Settings::load_from(&path).expect("reload");
+        assert_eq!(app.github.has_token(), after, "{case:?}");
         let notice = app.github.notice();
         assert_eq!(saved.github_token_in_keyring, after, "{case:?}: {notice:?}");
         let text = std::fs::read_to_string(&path).expect("read the settings file");
@@ -311,6 +331,76 @@ fn the_keychain_flag_follows_the_token_into_the_settings_file() {
             !text.contains("ghp_abcdefghijklmnopqrstuvwxyz"),
             "{case:?}: the token reached settings.json"
         );
+    }
+}
+
+/// A token removed in another window is not used here once the user comes
+/// back, saves a setting or asks to verify it. One that is still saved stays.
+#[test]
+fn a_token_removed_in_another_window_is_dropped() {
+    let ctx = egui::Context::default();
+    let settle = |app: &mut CthulhuApp| {
+        let start = Instant::now();
+        app.poll_github(&ctx);
+        while app.github.busy() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+            app.poll_github(&ctx);
+        }
+    };
+    let come_back = |app: &mut CthulhuApp| {
+        let input = egui::RawInput {
+            events: vec![egui::Event::WindowFocused(true)],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.poll_github(ui.ctx()))
+            .textures_delta
+            .clear();
+    };
+    // (case, another window removed the token)
+    for case @ (moment, removed) in [
+        ("coming back", true),
+        ("saving a setting", true),
+        ("verifying", true),
+        ("coming back", false),
+        ("saving a setting", false),
+        ("verifying", false),
+    ] {
+        let with_flag = |stored| Settings {
+            github_token_in_keyring: stored,
+            ..Settings::default()
+        };
+        let (_dir, path, mut app) = app_saving(with_flag(true));
+        let (sender, asked) = mpsc::channel();
+        let keychain = keychain_that_answers(Ok(Some("ghp_abcdefghijklmnopqrstuvwxyz")), Ok(()));
+        app.github = GitHubAuth::new(Arc::new(Asked(Mutex::new(sender))), |_| None, keychain);
+        app.github.load(&ctx);
+        settle(&mut app);
+        assert!(
+            app.github.has_token() && app.avatars.has_token(),
+            "{case:?}"
+        );
+
+        with_flag(!removed).save_to(&path).expect("other window");
+        match moment {
+            "coming back" => come_back(&mut app),
+            "saving a setting" => app.update_settings(|settings| settings.theme = None),
+            _ => app.github.verify(&ctx),
+        }
+        settle(&mut app);
+        assert_eq!(
+            asked.try_recv().is_ok(),
+            moment == "verifying" && !removed,
+            "{case:?}: sent to GitHub"
+        );
+        assert_eq!(app.github.has_token(), !removed, "{case:?}");
+        assert_eq!(app.avatars.has_token(), !removed, "{case:?}: avatars");
+        if removed {
+            assert_eq!(
+                app.github.stored(),
+                super::github_auth::Stored::None,
+                "{case:?}"
+            );
+        }
     }
 }
 

@@ -33,6 +33,7 @@ mod repo_view;
 mod repo_view_tests;
 mod settings;
 mod shortcuts;
+mod shown_name;
 #[cfg(test)]
 mod state_tests;
 mod task;
@@ -543,9 +544,37 @@ impl CthulhuApp {
     }
 
     fn poll_github(&mut self, ctx: &egui::Context) {
+        let asked = self.github.busy();
         for change in self.github.poll(ctx) {
             self.apply_github_change(change);
         }
+        self.follow_token_flag();
+        let returned = ctx.input(|input| {
+            let back = |event: &egui::Event| matches!(event, egui::Event::WindowFocused(true));
+            input.events.iter().any(back)
+        });
+        // Also after a task, which may have been running when the user came
+        // back.
+        if returned || (asked && !self.github.busy()) {
+            for change in self.github.drop_if_removed_elsewhere() {
+                self.apply_github_change(change);
+            }
+        }
+    }
+
+    /// Lets the token follow what another window does with it, unless the
+    /// settings file missed that this window saved one.
+    fn follow_token_flag(&mut self) {
+        let missed = !self.unsaved.is_empty() && {
+            let mut unsaved = Settings::default();
+            for (change, _) in &self.unsaved {
+                change(&mut unsaved);
+            }
+            unsaved.github_token_in_keyring
+        };
+        let known = !missed && self.settings_unread.is_none();
+        self.github
+            .follow(self.settings_path.as_deref().filter(|_| known));
     }
 
     fn apply_github_change(&mut self, change: github_auth::Change) {
@@ -702,19 +731,22 @@ impl CthulhuApp {
             change(&mut self.settings);
             return;
         };
-        let saved = Settings::load_from(path).and_then(|mut current| {
+        let saved = Settings::update_at(path, |current| {
             for (earlier, _) in &self.unsaved {
-                earlier(&mut current);
+                earlier(current);
             }
-            change(&mut current);
-            current.save_to(path)?;
-            Ok(current)
+            change(current);
         });
         match saved {
             Ok(current) => {
                 self.settings = current;
                 // Another window may have turned avatars off in the file.
                 self.avatars.set_enabled(self.settings.author_avatars);
+                if !self.settings.github_token_in_keyring {
+                    for change in self.github.drop_if_removed_elsewhere() {
+                        self.apply_github_change(change);
+                    }
+                }
                 for (_, message) in std::mem::take(&mut self.unsaved) {
                     self.drop_error(&message);
                 }
@@ -1225,8 +1257,13 @@ fn run_sync(root: &Path, command: &SyncCommand, unread: &Unread) -> SyncOutcome 
             git::switch_branch(&git, root, name).map(|stderr| left_behind(&stderr))
         }
         SyncCommand::DeleteBranch { name, agreed } => {
-            git::delete_branch(&git, root, name, agreed.as_ref())
-                .map(|tip| Some(format!("Deleted {name} (was {})", git::short_oid(&tip))))
+            git::delete_branch(&git, root, name, agreed.as_ref()).map(|tip| {
+                Some(format!(
+                    "Deleted {} (was {})",
+                    shown_name::shown(name),
+                    git::short_oid(&tip)
+                ))
+            })
         }
         SyncCommand::Commit(message) => git::commit(&git, root, message),
         SyncCommand::Reload => Ok(None),

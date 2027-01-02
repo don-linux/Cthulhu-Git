@@ -198,6 +198,17 @@ fn format_not_found(tried: &[PathBuf]) -> String {
 }
 
 fn format_unsafe(path: &Path) -> String {
+    if cfg!(windows) {
+        return format!(
+            "Git refuses to open {} because it is owned by another user. {}",
+            path.display(),
+            super::windows_paths::trust_advice(&path.to_string_lossy())
+        );
+    }
+    format_unsafe_posix(path)
+}
+
+fn format_unsafe_posix(path: &Path) -> String {
     format!(
         "Git refuses to open {0} because it is owned by another user. \
          If you trust it, run: git config --global --add safe.directory {1}",
@@ -1003,7 +1014,7 @@ fn dubious_ownership_path(stderr: &str) -> Option<PathBuf> {
     if let Some(path) = safe_directory_suggestion(stderr)
         && !path.as_os_str().is_empty()
     {
-        return Some(path);
+        return Some(super::windows_paths::without_prefix_mark(path));
     }
 
     let (_, rest) = stderr.split_once("repository at '")?;
@@ -1302,8 +1313,24 @@ pub(super) mod tests {
                 panic!("{root}: expected UnsafeRepository, got {error:?}");
             };
             assert_eq!(path, Path::new(&root), "{root}");
-            assert!(error.to_string().contains(&suggested), "{root}: {error}");
+            let shown = format_unsafe_posix(path);
+            assert!(shown.contains(&suggested), "{root}: {shown}");
         }
+    }
+
+    /// Git for Windows marks a network path in its hint.
+    #[cfg(windows)]
+    #[test]
+    fn dubious_ownership_reports_the_root_on_a_network_share() {
+        let stderr = "fatal: detected dubious ownership in repository at '//server/share/repo'\n\
+                      To add an exception for this directory, call:\n\n\
+                      \tgit config --global --add safe.directory '%(prefix)///server/share/repo'";
+        let cwd = Path::new(r"\\server\share\repo\sub");
+        let error = classify_failure(cwd, &["rev-parse"], status_raw(128), stderr);
+        let GitError::UnsafeRepository(path) = &error else {
+            panic!("expected UnsafeRepository, got {error:?}");
+        };
+        assert_eq!(path, Path::new("//server/share/repo"));
     }
 
     #[test]
@@ -1404,10 +1431,12 @@ pub(super) mod tests {
             status_raw(128),
             "fatal: detected dubious ownership in repository at '/srv/café'",
         );
-        assert!(
-            quoted.to_string().contains("safe.directory '/srv/café'"),
-            "{quoted}"
-        );
+        let expected = if cfg!(windows) {
+            "safe.directory \"/srv/café\""
+        } else {
+            "safe.directory '/srv/café'"
+        };
+        assert!(quoted.to_string().contains(expected), "{quoted}");
     }
 
     #[test]
