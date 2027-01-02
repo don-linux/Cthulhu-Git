@@ -668,6 +668,40 @@ fn a_git_killed_after_the_commit_still_committed() {
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Open the gate");
 }
 
+/// A write cut short by its time limit gets to remove `.git/index.lock`,
+/// which would fail every later write. Git waits for a pipe nobody writes
+/// to: killing a filter or a hook first can let git clean up by itself.
+#[cfg(unix)]
+#[test]
+fn a_write_out_of_time_leaves_no_lock() {
+    let repo = Repo::with_files(&[("a", "1\n")]);
+    repo.write("a", "changed\n");
+    let pipe = repo.tmp.path().join("pipe");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; it makes the pipe git waits on"
+    )]
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success(), "mkfifo: {made}");
+    let message = format!("--file={}", pipe.display());
+    let limit = std::time::Duration::from_millis(1500);
+    let result = repo
+        .git
+        .run_for(&repo.root, &["commit", "--all", &message], limit);
+    assert!(
+        matches!(result, Err(GitError::TimedOut { .. })),
+        "{result:?}"
+    );
+    assert!(
+        !repo.root.join(".git/index.lock").exists(),
+        "the lock stayed"
+    );
+    repo.git(&["add", "a"]);
+}
+
 #[test]
 fn a_long_file_shows_what_changed() {
     let before = "short\n".repeat(50_001);

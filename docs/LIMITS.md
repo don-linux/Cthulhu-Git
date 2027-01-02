@@ -107,7 +107,10 @@ file when a limit changes. What waits for a release of a dependency is in
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 1 second). Fetch, pull, a switch and staging are killed after 3
   minutes, and a commit after 10, because its hooks may build or test. The
-  window stays responsive, but that command still fails.
+  window stays responsive, but that command still fails. On Linux and macOS
+  git is asked to end and has a second to remove its locks. A write that does
+  not end in that second, or one stopped on Windows, can leave
+  `.git/index.lock` behind; delete that file once no git is running there.
 - A deleted repository stays in the recent list until the × on its card takes
   it off: a disk that is not mounted is not a deleted repository. Opening it
   fails meanwhile.

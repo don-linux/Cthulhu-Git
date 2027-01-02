@@ -64,6 +64,11 @@ pub(super) const WRITE_TIMEOUT: Duration = Duration::from_mins(3);
 /// writes nothing until they end.
 pub(super) const COMMIT_TIMEOUT: Duration = Duration::from_mins(10);
 
+/// How long a git that is stopped has to remove its locks, such as
+/// `.git/index.lock`, before it is killed.
+#[cfg(unix)]
+const STOP_GRACE: Duration = Duration::from_secs(1);
+
 /// The first pause between two looks at whether git has ended. Most reads end
 /// within two milliseconds, and opening a repository waits for several in a
 /// row. Each pause doubles the one before, up to [`LONGEST_PAUSE`].
@@ -746,9 +751,10 @@ fn capture(
         match has_exited(&mut child) {
             Ok(true) => break,
             Ok(false) if started.elapsed() >= timeout => {
-                stop_group(
+                end_group(
                     pid,
                     &mut child,
+                    workdir.is_some(),
                     #[cfg(windows)]
                     &mut job,
                 );
@@ -909,6 +915,38 @@ fn reader_abandoned() -> CappedRead {
 
 fn abandoned_reader_error() -> io::Error {
     io::Error::other("git output reader did not finish")
+}
+
+/// [`stop_group`] for a git that is cut short. In a repository (`in_repo`)
+/// Unix first asks with SIGTERM, on which git removes its locks: killed at
+/// once, it leaves them behind and every later write fails. A version probe
+/// holds none. Windows has no such request for a process without a console.
+fn end_group(
+    pid: u32,
+    child: &mut Child,
+    in_repo: bool,
+    #[cfg(windows)] job: &mut super::reap::GitJob,
+) {
+    #[cfg(unix)]
+    if in_repo {
+        super::reap::end_tree(
+            pid,
+            Vec::new(),
+            rustix::process::Signal::TERM,
+            STOP_GRACE,
+            || {},
+        );
+        reap(child, Duration::from_millis(50));
+        return;
+    }
+    #[cfg(not(unix))]
+    let _ = in_repo;
+    stop_group(
+        pid,
+        child,
+        #[cfg(windows)]
+        job,
+    );
 }
 
 /// Kill the child with what it started, then briefly `try_wait` the direct

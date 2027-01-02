@@ -145,8 +145,119 @@ fn reap_unix(pid: u32) {
     kill_group_of(leader);
 }
 
+/// Asks `pid`'s descendants, its process group and `others` to end with
+/// `signal`, gives them up to `grace` to clean up, and then kills what is
+/// left as [`reap_process_tree`] does. `pid` is a child of this process that
+/// has not been reaped.
+///
+/// The descendants are listed before the first signal: once `pid` ends they
+/// belong to init, and one outside its group would be out of reach. `idle`
+/// runs while waiting.
+#[cfg(unix)]
+pub(super) fn end_tree(
+    pid: u32,
+    others: Vec<u32>,
+    signal: rustix::process::Signal,
+    grace: std::time::Duration,
+    mut idle: impl FnMut(),
+) {
+    use rustix::process::{Signal, getpgid, kill_process};
+    use std::time::{Duration, Instant};
+
+    let Some(leader) = group_leader(pid) else {
+        return;
+    };
+    let mut members: Vec<(u32, rustix::process::Pid)> = descendant_pids(pid)
+        .into_iter()
+        .chain(others)
+        .filter(|&member| member != pid)
+        .filter_map(|member| Some((member, group_leader(member)?)))
+        .collect();
+    members.sort_unstable_by_key(|&(member, _)| member);
+    members.dedup_by_key(|&mut (member, _)| member);
+
+    // SIGCONT lets a stopped process take the signal.
+    for &(_, member) in &members {
+        if getpgid(Some(member)).is_ok_and(|group| group != leader) {
+            let _ = kill_process(member, signal);
+            let _ = kill_process(member, Signal::CONT);
+        }
+    }
+    signal_group_of(leader, signal);
+    signal_group_of(leader, Signal::CONT);
+
+    let started = Instant::now();
+    loop {
+        idle();
+        members.retain(|&(member, parsed)| is_running(member, parsed));
+        if (members.is_empty() && child_has_ended(leader)) || started.elapsed() >= grace {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    if !members.is_empty() {
+        let ppids = snapshot_ppids();
+        for &(member, parsed) in &members {
+            for (&late, _) in ppids
+                .iter()
+                .filter(|&(&late, _)| is_descendant(late, member, &ppids))
+            {
+                if let Some(late) = group_leader(late) {
+                    let _ = kill_process(late, Signal::KILL);
+                }
+            }
+            let _ = kill_process(parsed, Signal::KILL);
+        }
+    }
+    reap_unix(pid);
+}
+
+/// Whether `child`, a child of this process, has exited. It stays unreaped.
+#[cfg(unix)]
+fn child_has_ended(child: rustix::process::Pid) -> bool {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    !matches!(
+        rustix::io::retry_on_intr(|| waitid(WaitId::Pid(child), options)),
+        Ok(None)
+    )
+}
+
+/// Whether a process that is not our child still runs. A zombie still takes
+/// signals, so `kill(pid, 0)` does not tell.
+#[cfg(unix)]
+fn is_running(pid: u32, parsed: rustix::process::Pid) -> bool {
+    if rustix::process::test_kill_process(parsed).is_err() {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        // `comm` may hold any byte, so the state is after the last `)`.
+        let state = stat
+            .rsplit(|&byte| byte == b')')
+            .next()
+            .and_then(|rest| rest.get(1));
+        !matches!(state, Some(b'Z' | b'X'))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        // macOS finds no group for a zombie.
+        rustix::process::getpgid(Some(parsed)).is_ok()
+    }
+}
+
 #[cfg(unix)]
 fn kill_group_of(leader: rustix::process::Pid) {
+    signal_group_of(leader, rustix::process::Signal::KILL);
+}
+
+#[cfg(unix)]
+fn signal_group_of(leader: rustix::process::Pid, signal: rustix::process::Signal) {
     // `group_leader` already rejected our group. Check again at the signal:
     // this call must not kill the caller's group.
     if leader == rustix::process::getpgrp() {
@@ -162,7 +273,7 @@ fn kill_group_of(leader: rustix::process::Pid) {
     {
         return;
     }
-    let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+    let _ = rustix::process::kill_process_group(leader, signal);
 }
 
 #[cfg(unix)]
