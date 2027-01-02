@@ -100,6 +100,12 @@ file when a limit changes. What waits for a release of a dependency is in
   read never connects to get it, because that would run the repository's
   `core.sshCommand`. Starting the app with `GIT_NO_LAZY_FETCH=0` allows those
   downloads.
+- Text that reads from right to left, such as Arabic and Hebrew, is not laid
+  out as it should be. Usually each word is right and the words run from left
+  to right; with Cascadia Code NF a whole line can be backwards
+  ([details](FONTS.md#right-to-left-text)). This waits for egui
+  ([UPGRADES-LOCKED.md](UPGRADES-LOCKED.md#right-to-left-text)). The invisible
+  marks that force a direction, such as U+202E, reorder nothing today.
 - On Linux and Windows the terminal takes no text from an input method, such
   as Chinese or Japanese. On macOS it does, and dead keys work there. The
   middle button pastes nothing on a Wayland desktop that keeps no primary
