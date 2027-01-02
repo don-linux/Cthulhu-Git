@@ -133,6 +133,7 @@ pub fn delete_branch(
             format!("{name} is checked out at {path}"),
         ));
     }
+    super::twins::refuse_twin(git, root, name, &worktrees)?;
     let deletion = Deletion {
         name: name.to_owned(),
         tip: tip.to_owned(),

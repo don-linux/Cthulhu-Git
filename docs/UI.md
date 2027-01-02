@@ -42,7 +42,9 @@ the ones on no other branch, remote or tag, or that none is; the button is then
 **Delete anyway** or **Delete**. If the branch, or what would be lost with it,
 changes meanwhile, it asks again. Once deleted, a notice says which commit the
 branch was on. A branch open in another worktree is not asked about: the red
-panel says where it is open.
+panel says where it is open. The same panel refuses a branch whose name
+differs from another's only in case, on a disk that ignores case, and warns
+after a switch to one.
 
 ### Commit
 

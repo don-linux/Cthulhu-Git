@@ -117,7 +117,10 @@ The second one brings them back. They are read again each time, and if they are
 no longer the same it is a new question.
 
 1. `git worktree list --porcelain`: a branch that is checked out, here or in
-   another worktree, is refused before there is a question.
+   another worktree, is refused before there is a question. So is one that
+   has a twin whose name differs only in case, where the disk ignores case or
+   `core.ignorecase` says it does (`twins.rs`): `packed-refs` holds both, but
+   they share one file, and git can delete the other one's.
 2. `git rev-list --count <tip> --not --exclude=refs/heads/<name> --exclude=refs/stash --all --`
    counts the commits that only this branch reaches. `--all` is every ref and
    the `HEAD` of every worktree.

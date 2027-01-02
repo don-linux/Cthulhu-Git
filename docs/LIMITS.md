@@ -23,6 +23,10 @@ file when a limit changes. What waits for a release of a dependency is in
   last fetch left them; a stash does not count. There is no undo: the notice
   says which commit the branch was on, and `git branch <name> <commit>` in the
   terminal brings it back.
+- Two branches whose names differ only in case, such as `Feature` and
+  `feature`, can come from a repository made on Linux. On a disk that ignores
+  case, as Windows and macOS usually do, git mixes them up. Neither is deleted
+  here, and switching to one warns about it. Rename one in a terminal.
 - Every write runs what the repository's config names (its ssh command,
   credential helper, hooks, filters and `gpg.program`), as it does in a
   terminal: open a folder you did not create only if you would run `git` in

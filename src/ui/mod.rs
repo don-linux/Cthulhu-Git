@@ -1232,9 +1232,21 @@ fn run_sync(root: &Path, command: &SyncCommand, unread: &Unread) -> SyncOutcome 
         SyncCommand::Reload => Ok(None),
     };
     unread.read_all();
+    let refreshed = git::inspect_root(&git, root).and_then(|info| read_repo(&git, info));
+    let result = match (command, &refreshed, result) {
+        (SyncCommand::Checkout(name), Ok(now), Ok(said)) => {
+            let names = now.branches.iter().map(|branch| branch.name.as_str());
+            let twin = git::twin_warning(&git, root, name, names);
+            Ok(match (said, twin) {
+                (Some(said), Some(twin)) => Some(format!("{said}\n{twin}")),
+                (said, twin) => said.or(twin),
+            })
+        }
+        (_, _, result) => result,
+    };
     SyncOutcome {
         command: result.map_err(JobError::from),
-        refreshed: Some(git::inspect_root(&git, root).and_then(|info| read_repo(&git, info))),
+        refreshed: Some(refreshed),
     }
 }
 

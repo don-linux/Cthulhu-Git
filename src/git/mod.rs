@@ -19,6 +19,7 @@ mod remotes;
 mod repo;
 mod stage;
 mod sync;
+mod twins;
 mod watch;
 
 #[cfg(test)]
@@ -55,4 +56,5 @@ pub use stage::{
     unstage_all, work_diff, work_status,
 };
 pub use sync::{fetch, pull_ff_only, switch_branch};
+pub use twins::twin_warning;
 pub use watch::{Moved, Watch, WatchError};
