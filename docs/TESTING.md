@@ -32,7 +32,7 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `src/ui/commit.rs` | The commit window without git: what Commit waits for, what a box shows before git answers, what cannot be checked, how a commit ends, and that it all fits the smallest window. |
 | `src/ui/diff_view.rs` | The diff viewer: both modes, the folded lines, the colors that come after the text and when they stop, its keys and Escape, links that do not open, and the excerpt of a long file. |
 | `src/ui/github_auth.rs` | The GitHub token's states: typed, taken from the environment, saved, verified, removed, and a keychain or a settings file that fails. |
-| `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the view scrolled up, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux also sweeps the shell's session, macOS does not. |
+| `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the view scrolled up, the shell's environment and its shutdown. Windows stops the shell's tree with `taskkill`; Linux and macOS also sweep the shell's session. |
 
 ## What only a person can check
 

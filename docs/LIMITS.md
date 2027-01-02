@@ -139,9 +139,10 @@ file when a limit changes. What waits for a release of a dependency is in
   winit gives no way to hold them back; the window's close button asks.
 - Closing the terminal on Linux or macOS sends SIGHUP, as any terminal does,
   so an editor can keep a recovery file and git can remove its lock, and
-  kills what still runs half a second later.
-- On macOS the terminal does not sweep the shell's session. A job that
-  leaves the session can keep running after the terminal closes.
+  kills what still runs half a second later. It stops what the shell started and
+  what is left in its session, `nohup` jobs included. A job that left the
+  session after its parent ended, as a daemon does, keeps running. After
+  `exit` nothing is stopped: jobs live or die by the shell's rules.
 - The Mac app is signed ad hoc. Keychain can ask again when that signature
   changes. Avoiding the prompt needs a Developer ID.
 - The Windows installer and the portable zip are not signed. The Mac app is

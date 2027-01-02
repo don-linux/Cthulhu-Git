@@ -654,6 +654,34 @@ fn the_terminal_is_busy_while_a_program_has_the_foreground() {
     let _ = closed.join();
 }
 
+/// `(sleep 30 &)`: the job's parent has ended, so only the sweep of the
+/// session reaches it. One that ignores SIGHUP is killed all the same.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn closing_the_terminal_stops_orphans_in_its_session() {
+    // (case, what runs before the job)
+    for case @ (_, before) in [
+        ("a plain job", ":"),
+        ("a job that ignores SIGHUP", "trap '' HUP"),
+    ] {
+        let (dir, _ctx, session, closer) = plain_sh_in_temp();
+        let closed = thread::spawn(move || closer.run());
+        wait_for_shell_output(&session);
+        let record = dir.path().join("job");
+        session.write(format!(
+            "({before}; sleep 30 >/dev/null 2>&1 & echo $! > '{}')\r",
+            record.display()
+        ));
+        let job = wait_for_pid(&record);
+        assert!(process_is_running(job), "{case:?}: the job did not start");
+        drop(session);
+        let _ = closed.join();
+        wait_for(&format!("{case:?}: the end of the job"), || {
+            !process_is_running(job)
+        });
+    }
+}
+
 /// The pid a shell writes to `path`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn wait_for_pid(path: &Path) -> u32 {

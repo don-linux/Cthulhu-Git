@@ -9,9 +9,9 @@
 //! Ctrl+L erase the screen, and `LANG` when no locale is set. It starts the
 //! first time the strip is shown. Closing the [`OpenedRepo`](super::OpenedRepo)
 //! or the app ([`close_all`]) stops the shell and its descendants, and on
-//! Linux what is left in its session. After the shell exits on its own, Unix
-//! stops nothing: its jobs live or die by the shell's rules, as in any
-//! terminal, and its pid may already name another process. Windows, where
+//! Linux and macOS what is left in its session. After the shell exits on its
+//! own, Unix stops nothing: its jobs live or die by the shell's rules, as in
+//! any terminal, and its pid may already name another process. Windows, where
 //! the PTY keeps the pid, still runs `taskkill` on it.
 
 use std::borrow::Cow;
@@ -925,24 +925,30 @@ fn session_of(pid: u32) -> Option<i32> {
         let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         session_from_stat(&text)
     }
-    // No session sweep off Linux. On macOS `ps -o sess` prints a kernel
-    // pointer that XNU leaves at 0 for every process, so it tells no session
-    // apart, and a sweep of that 0 would reach every process.
-    #[cfg(not(target_os = "linux"))]
+    // `getsid`, not `ps -o sess`: that prints a kernel pointer that XNU
+    // leaves at 0 for every process, and a sweep of that 0 would reach them
+    // all.
+    #[cfg(target_os = "macos")]
+    {
+        let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
+        let session = rustix::process::getsid(Some(pid)).ok()?;
+        Some(session.as_raw_nonzero().get())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = pid;
         None
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn processes_in_session(session: i32) -> Vec<u32> {
     cthulhu_git::git::proc_pids()
         .filter(|&pid| session_of(pid) == Some(session))
         .collect()
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn processes_in_session(_session: i32) -> Vec<u32> {
     Vec::new()
 }

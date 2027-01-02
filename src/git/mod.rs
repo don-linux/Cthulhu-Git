@@ -49,7 +49,7 @@ pub use log::{
 };
 #[cfg(unix)]
 pub use reap::hang_up_tree;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use reap::proc_pids;
 pub use reap::reap_process_tree;
 pub use remotes::{Remote, is_on_remote, remotes};
