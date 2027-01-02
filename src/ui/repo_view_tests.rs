@@ -1170,6 +1170,7 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
     const RESTORE_WAIT: &str = "Wait for the staged files to be put back.";
     const RESTORING: &str = "Putting back the staged files…";
     // Controls: 0 Home, 1 folder, 3 branch menu, 4 Fetch, 5 Pull, 6 Commit.
+    // Cancel takes the place of the Fetch or Pull that runs.
     // Home and the folder would leave the repository; the others say what
     // runs. Home stays while a folder opens: that open lands on Home as well.
     /// The controls that wait, each with its tip.
@@ -1183,7 +1184,6 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
                 (0, FETCH_WAIT),
                 (1, FETCH_WAIT),
                 (3, "Fetching…"),
-                (4, "Fetching…"),
                 (5, "Fetching…"),
                 (6, "Fetching…"),
             ],
@@ -1197,7 +1197,6 @@ fn the_bar_waits_while_a_command_runs_or_a_folder_opens() {
                 (1, PULL_WAIT),
                 (3, "Pulling…"),
                 (4, "Pulling…"),
-                (5, "Pulling…"),
                 (6, "Pulling…"),
             ],
         ),

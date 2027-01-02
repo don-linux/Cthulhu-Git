@@ -46,8 +46,35 @@ pub(super) fn has_button(harness: &Harness<'_, CthulhuApp>) -> bool {
 }
 
 fn come_back(harness: &mut Harness<'_, CthulhuApp>) {
+    harness.event(Event::WindowFocused(false));
+    harness.step();
     harness.event(Event::WindowFocused(true));
     harness.step();
+}
+
+/// A window gets the focus as it opens, right after its repository was read.
+#[test]
+fn only_coming_back_to_the_window_reads_again() {
+    // (case, the focus events, whether it reads again)
+    const CASES: [(&str, &[bool], bool); 4] = [
+        ("the first focus", &[true], false),
+        ("leaving", &[false], false),
+        ("coming back", &[true], true),
+        ("the focus once more", &[true], false),
+    ];
+    let config = AppSettings::new();
+    let repo = repo_with("focus", &[]);
+    let mut harness = window(&config, &repo);
+    stop_watching(&mut harness);
+    settle_work(&mut harness);
+    for case @ (_, events, reads) in CASES {
+        for &focused in events {
+            harness.event(Event::WindowFocused(focused));
+        }
+        harness.step();
+        assert_eq!(harness.state().sync_job.is_some(), reads, "{case:?}");
+        settle_work(&mut harness);
+    }
 }
 
 pub(super) fn window(config: &AppSettings, repo: &GitRepo) -> Harness<'static, CthulhuApp> {

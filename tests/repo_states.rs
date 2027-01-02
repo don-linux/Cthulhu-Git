@@ -1050,12 +1050,18 @@ fn switch_to_a_dash_named_branch_attaches_head_or_is_refused_on_old_git() {
 #[test]
 fn a_branch_is_deleted_only_after_agreeing_to_what_is_lost() {
     // (case, the branch, git commands run on main, commits that would be lost)
-    const CASES: [(&str, &str, &[&[&str]], u64); 10] = [
+    const CASES: [(&str, &str, &[&[&str]], u64); 17] = [
         ("merged", "topic", &[&["merge", "topic"]], 0),
         (
             "in another branch",
             "topic",
             &[&["branch", "topic-2", "topic"]],
+            0,
+        ),
+        (
+            "in a branch inside a folder",
+            "topic",
+            &[&["branch", "kept/topic", "topic"]],
             0,
         ),
         ("tagged", "topic", &[&["tag", "keep", "topic"]], 0),
@@ -1076,6 +1082,42 @@ fn a_branch_is_deleted_only_after_agreeing_to_what_is_lost() {
             "only in a stash",
             "topic",
             &[&["update-ref", "refs/stash", "topic"]],
+            2,
+        ),
+        (
+            "only in a bisect",
+            "topic",
+            &[&["update-ref", "refs/bisect/bad", "topic"]],
+            2,
+        ),
+        (
+            "only in the backup of filter-branch",
+            "topic",
+            &[&["update-ref", "refs/original/refs/heads/topic", "topic"]],
+            2,
+        ),
+        (
+            "only in a prefetch",
+            "topic",
+            &[&["update-ref", "refs/prefetch/remotes/origin/topic", "topic"]],
+            2,
+        ),
+        (
+            "only in another tool's ref",
+            "topic",
+            &[&["update-ref", "refs/jj/keep/topic", "topic"]],
+            2,
+        ),
+        (
+            "only in ORIG_HEAD",
+            "topic",
+            &[&["update-ref", "ORIG_HEAD", "topic"]],
+            2,
+        ),
+        (
+            "only under a detached HEAD",
+            "topic",
+            &[&["checkout", "--detach", "topic"]],
             2,
         ),
         (

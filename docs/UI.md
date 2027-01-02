@@ -24,12 +24,16 @@ remembered.
 | Top bar, left | Panel button that hides or shows the branches sidebar; the choice is remembered | |
 | Top bar, centered | Repository name (name of the root folder; hover for the full path) | `cthulhu-demo` |
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
-| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. With more than one, the box above them checks every branch, or unchecks all but `main` (without one, `master`, then `trunk`, then the current branch). The current branch and the checked ones say how many commits they have. A right click on one opens [its menu](#a-branchs-menu) | `main · 12 commits · origin/main · in sync` |
+| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. With more than one, the box above them checks every branch, or unchecks all but `main` (without one, `master`, then `trunk`, then the current branch). The current branch and the checked ones say how many commits they have; past 300 tips, only those the graph follows. A right click on one opens [its menu](#a-branchs-menu) | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
 | Right sidebar | The latest commit, or the one whose hash, message or place in the graph was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date beside a calendar, message, branches and tags with an icon each, and under **Changes** the files changed, insertions and deletions, one to a row, with **View changes** below them; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
 | Bottom bar | Current branch, as a menu that switches to another local branch, with Fetch (the current branch's upstream) and Pull (fast-forward only). **Commit** follows them while there is something to commit | `main`, `main (no commits yet)` or `Detached HEAD at 21de8d4a3b7c` |
 | Bottom bar, right | Terminal button. Showing the terminal also opens the right sidebar | |
+
+While a fetch or a pull runs, **Cancel** takes the place of its button and
+stops it. The commit window has the same button while a commit runs. Closing the window meanwhile asks whether to
+**Wait** or to **Stop and quit**.
 
 ### A branch's menu
 
@@ -84,6 +88,10 @@ does not see the app's `GH_TOKEN` or `GITHUB_TOKEN`, nor, on Linux and macOS,
 the `GIT_*` variables the app inherited. Leaving the terminal, for another
 control or another window, reads the repository again, and so does ending its
 shell: a branch switch or a commit typed there shows up.
+
+On Linux and macOS, going Home, opening another repository or closing the
+window while a program runs in the foreground of the terminal asks first
+(`leave.rs`). **Stay** keeps everything as it is.
 
 It has two places, with the same shell in both: the strip under the commit
 details and, with Ctrl+Shift+J, the whole window but the bars and the branches.
@@ -233,7 +241,7 @@ changes the app or the settings by itself.
 | Repository | `repo_view.rs`; the table in `history.rs`, the author card and detail reads in `hover.rs`, **View changes** in `changes.rs`, the commit window in `commit.rs`, the diff both show in `diff_view.rs`, the shell in `terminal.rs` |
 | Settings | `settings.rs`; the GitHub Auth page's state in `github_auth.rs` |
 | Startup animation | `intro.rs`, over either screen; the figure in color in `intro/creature.rs`; `home.rs` says where the logo lands and brings its parts in |
-| Shared | `shortcuts.rs`, `watch.rs`, `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
+| Shared | `shortcuts.rs`, `leave.rs`, `watch.rs`, `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
 
 ### Workers
 
@@ -247,7 +255,7 @@ that repaint even when its worker panics.
 | --- | ---------- | -------- |
 | Open a repository: discover git, read root, head, branches, latest commit, remotes | `open` → `load` | `poll_opening` → `finish_open` |
 | The history graph of the checked branches | `sync_graph` | `poll_graph` |
-| The number of commits of the current branch and of each checked one, one branch at a time | `sync_counts` | `sync_counts`, on the next frame |
+| The number of commits of the current branch and of the checked ones the graph follows, all that are missing in one worker | `sync_counts` | `sync_counts`, on the next frame, every count that came |
 | Fetch, pull, a branch switch, deleting a branch, a commit, or a reload | `start_sync` | `poll_sync` |
 | The watch of `.git`, for as long as the repository is on screen | `load` → `Watched::start` (`watch.rs`) | `poll_watch`, which starts a reload, or reads only what is not committed when just the index changed |
 | What changed in the work tree; each box of the commit window, one at a time; and putting back what was staged | `WorkTree::poll` (`commit.rs`) | `WorkTree::poll`, on a later frame |
@@ -287,12 +295,14 @@ may land.
 5. `sync_graph` starts the history worker for the checked branches. Until it
    answers, the table says the history is loading; its failure stays on the
    repository screen and does not undo the open. `sync_counts` counts the
-   commits of those branches beside it, once per tip.
+   commits of those branches beside it, once per tip. Unchecking one that is
+   still to be counted stops that worker after the count under way.
 
 Changing which branches are checked asks for a new graph the same way.
 Leaving the terminal or ending its shell reads the repository again
 (`Action::Reload`), so what was typed there shows up. `poll_work` starts the
-same read when the window gets the focus back, and `poll_watch` when `.git`
+same read when the window gets the focus back after losing it with that
+repository open, and `poll_watch` when `.git`
 changed: 200 ms after the last write, or a second after the first one when
 they do not stop, as in a rebase. Nothing is read while a command of the
 window runs. It takes what is `Unread` before it reads the repository, so its

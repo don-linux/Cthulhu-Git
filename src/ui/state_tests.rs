@@ -561,6 +561,7 @@ fn run_job(app: &mut CthulhuApp, kind: Option<SyncKind>) -> mpsc::Sender<SyncOut
         kind,
         task: Task::from_receiver(receiver),
         reread: false,
+        cancel: cthulhu_git::git::Cancel::default(),
     });
     sender
 }
@@ -583,26 +584,37 @@ fn repo_on_screen(app: &CthulhuApp) -> &OpenedRepo {
     }
 }
 
+/// Takes the place of the worker that counts, and returns the tips it was
+/// started for with the sender that answers for it.
+fn counting_worker(app: &mut CthulhuApp) -> Option<(Vec<String>, mpsc::Sender<CountAnswer>)> {
+    let ctx = egui::Context::default();
+    app.sync_counts(&ctx);
+    let Screen::Repo(repo) = &mut app.screen else {
+        panic!("no repository on screen");
+    };
+    let counting = repo.counting.as_mut()?;
+    let (sender, receiver) = mpsc::channel();
+    counting.task = Task::from_receiver(receiver);
+    let tips = counting.tips.clone();
+    // While it runs, no other starts.
+    app.sync_counts(&ctx);
+    let running = repo_on_screen(app).counting.as_ref();
+    assert_eq!(running.map(|counting| &counting.tips), Some(&tips));
+    Some((tips, sender))
+}
+
+type CountAnswer = (String, Option<u64>);
+
 /// The current branch and the checked ones are counted, each tip once, and
-/// one at a time. A count that failed is asked for again after a read that
-/// worked.
+/// by one worker at a time. A count that failed is asked for again after a
+/// read that worked.
 #[test]
 fn only_the_current_and_the_checked_branches_are_counted() {
     /// The tip being counted, whose count this answers with `answer`.
     fn count(app: &mut CthulhuApp, answer: Option<u64>) -> Option<String> {
-        let ctx = egui::Context::default();
-        app.sync_counts(&ctx);
-        let Screen::Repo(repo) = &mut app.screen else {
-            panic!("no repository on screen");
-        };
-        let (tip, _) = repo.counting.take()?;
-        let (sender, receiver) = mpsc::channel();
-        repo.counting = Some((tip.clone(), Task::from_receiver(receiver)));
-        // While it runs, no other starts.
-        app.sync_counts(&ctx);
-        let running = repo_on_screen(app).counting.as_ref();
-        assert_eq!(running.map(|(tip, _)| tip), Some(&tip));
-        sender.send(answer).expect("send");
+        let (tips, sender) = counting_worker(app)?;
+        let [tip] = <[String; 1]>::try_from(tips).expect("one tip");
+        sender.send((tip.clone(), answer)).expect("send");
         Some(tip)
     }
     let check = |app: &mut CthulhuApp, name: &str, on: bool| {
@@ -649,6 +661,128 @@ fn only_the_current_and_the_checked_branches_are_counted() {
     reread(&mut app, ["e", "b", "d"]);
     assert_eq!(count(&mut app, Some(13)), tip("e"), "a new commit");
     assert_eq!(count(&mut app, None), None, "topic is not checked");
+}
+
+/// An app on a repository of `branches` branches on commits of their own,
+/// all checked. The first is the current one, and `main` is the last.
+fn app_with_every_branch_checked(branches: usize) -> CthulhuApp {
+    let names: Vec<String> = (0..branches)
+        .map(|n| match n {
+            0 => "current".to_owned(),
+            n if n + 1 == branches => "main".to_owned(),
+            n => format!("b{n:03}"),
+        })
+        .collect();
+    let listed: Vec<(&str, bool)> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| (name.as_str(), n == 0))
+        .collect();
+    let mut read = refreshed("lanterns", &listed);
+    for (n, branch) in read.branches.iter_mut().enumerate() {
+        branch.oid = Some(format!("{n:040x}"));
+    }
+    let mut app = app_for_save(Settings::default(), None, None);
+    app.finish_open(Path::new("/repos/lanterns"), Ok((read, Watched::default())));
+    check_every_branch(&mut app, true);
+    app
+}
+
+fn check_every_branch(app: &mut CthulhuApp, on: bool) {
+    let Screen::Repo(repo) = &mut app.screen else {
+        panic!("no repository on screen");
+    };
+    for listed in &mut repo.branches {
+        listed.checked = on;
+    }
+}
+
+/// One worker counts every missing tip, and one frame takes all it counted.
+/// Past the tips the graph follows, only the current branch is counted.
+#[test]
+fn the_tips_the_graph_follows_are_counted_together() {
+    use cthulhu_git::git::MAX_TIPS;
+    // (case, branches, the current one is checked, HEAD is detached on a
+    // commit of its own, tips counted)
+    const CASES: [(&str, usize, bool, bool, usize); 5] = [
+        ("a few", 5, true, false, 5),
+        ("a few, the current one unchecked", 5, false, false, 5),
+        ("many", MAX_TIPS + 50, true, false, MAX_TIPS),
+        (
+            "many, the current one unchecked",
+            MAX_TIPS + 50,
+            false,
+            false,
+            MAX_TIPS + 1,
+        ),
+        ("many, detached", MAX_TIPS + 50, true, true, MAX_TIPS - 1),
+    ];
+    for case @ (_, branches, current_checked, detached, expected) in CASES {
+        let mut app = app_with_every_branch_checked(branches);
+        let Screen::Repo(repo) = &mut app.screen else {
+            panic!("no repository on screen");
+        };
+        repo.branches[0].checked = current_checked;
+        if detached {
+            repo.branches[0].branch.current = false;
+            repo.detached_oid = Some("f".repeat(40));
+        }
+        let (tips, sender) = counting_worker(&mut app).expect("a worker");
+        assert_eq!(tips.len(), expected, "{case:?}");
+        assert!(tips.contains(&format!("{:040x}", 0)), "{case:?}: the first");
+        assert!(
+            tips.contains(&format!("{:040x}", branches - 1)),
+            "{case:?}: main"
+        );
+        for tip in tips {
+            sender.send((tip, Some(3))).expect("send");
+        }
+        drop(sender);
+        app.sync_counts(&egui::Context::default());
+        let repo = repo_on_screen(&app);
+        assert_eq!(repo.counts.len(), expected, "{case:?}");
+        assert!(repo.counting.is_none(), "{case:?}: nothing is left");
+    }
+}
+
+/// A worker that ends early fails the tips it left. One whose tips were
+/// unchecked is told to stop, and what it left is counted when wanted again.
+#[test]
+fn tips_left_uncounted_fail_unless_they_were_unchecked() {
+    use std::sync::atomic::Ordering;
+    // (case, the branches are unchecked meanwhile, a tip left counts as failed)
+    const CASES: [(&str, bool, bool); 2] =
+        [("the worker died", false, true), ("unchecked", true, false)];
+    let ctx = egui::Context::default();
+    for case @ (_, unchecked, failed) in CASES {
+        let mut app = app_with_every_branch_checked(3);
+        let (tips, sender) = counting_worker(&mut app).expect("a worker");
+        sender.send((tips[0].clone(), Some(3))).expect("send");
+        if unchecked {
+            check_every_branch(&mut app, false);
+        }
+        app.sync_counts(&ctx);
+        let counting = repo_on_screen(&app).counting.as_ref().expect("it runs on");
+        assert_eq!(
+            counting.unwanted.load(Ordering::Relaxed),
+            unchecked,
+            "{case:?}"
+        );
+        drop(sender);
+        app.sync_counts(&ctx);
+        let repo = repo_on_screen(&app);
+        assert_eq!(repo.counts.get(&tips[0]), Some(&Some(3)), "{case:?}");
+        assert_eq!(
+            repo.counts.get(&tips[1]),
+            failed.then_some(&None),
+            "{case:?}"
+        );
+        assert!(repo.counting.is_none(), "{case:?}");
+
+        check_every_branch(&mut app, true);
+        let again = counting_worker(&mut app).map(|(tips, _)| tips);
+        assert_eq!(again, unchecked.then(|| tips[1..].to_vec()), "{case:?}");
+    }
 }
 
 /// A reload still running when another repository opens answers for the
@@ -1078,6 +1212,7 @@ fn a_failed_history_is_read_again_after_a_sync_that_worked() {
             kind: None,
             task: Task::from_receiver(receiver),
             reread: false,
+            cancel: cthulhu_git::git::Cancel::default(),
         });
         app.screen = Screen::Repo(Box::new(repo));
         sender
@@ -1129,6 +1264,7 @@ fn the_bar_waits_only_for_this_repositorys_command() {
             kind,
             task: Task::from_receiver(mpsc::channel().1),
             reread: false,
+            cancel: cthulhu_git::git::Cancel::default(),
         });
         // `SyncKind` has no `Debug`: the case names the row.
         assert!(app.sync_for_open_repo() == waits, "{case:?}");

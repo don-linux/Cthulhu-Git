@@ -139,6 +139,76 @@ fn a_job_git_leaves_in_the_background_is_not_stopped() {
     }
 }
 
+/// A git out of time is asked to end first, with what it started, and what
+/// ignores that is killed, also outside git's group.
+#[cfg(unix)]
+#[test]
+fn a_git_out_of_time_is_asked_to_end_before_it_is_killed() {
+    let exe = std::env::current_exe().expect("test binary");
+    let exe = exe.to_str().expect("UTF-8 path");
+    let polite = r#"trap 'echo asked > "$0.asked"; exit 0' TERM"#;
+    // (case, script, whether git had time to clean up)
+    let cases = [
+        (
+            "git cleans up",
+            format!("{polite}\nsleep 30 & echo $! > \"$0.pid\"\nwait"),
+            true,
+        ),
+        (
+            "git ignores the request",
+            "trap '' TERM\nsleep 30 & echo $! > \"$0.pid\"\nwait".to_owned(),
+            false,
+        ),
+        (
+            "a helper outside the group ignores it",
+            format!(
+                "CTHULHU_STUBBORN=\"$0.pid\" '{exe}' --exact stubborn_helper --include-ignored >/dev/null 2>&1 &\nwait"
+            ),
+            false,
+        ),
+    ];
+    for (case, body, asked) in cases {
+        let tmp = TempDir::with_prefix("cthulhu-asked-").expect("temp dir");
+        let git = fake_git(tmp.path(), &body);
+        let result = git.run_for(tmp.path(), &["add"], Duration::from_millis(1500));
+        assert!(
+            matches!(result, Err(GitError::TimedOut { .. })),
+            "{case:?}: {result:?}"
+        );
+        assert_eq!(tmp.path().join("git.asked").exists(), asked, "{case:?}");
+        let pid = fs::read_to_string(tmp.path().join("git.pid")).expect(case);
+        let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect(case)).expect(case);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rustix::process::test_kill_process(pid).is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "{case:?}: the helper outlived git"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "helper run by a_git_out_of_time_is_asked_to_end_before_it_is_killed"]
+fn stubborn_helper() {
+    use std::os::unix::process::CommandExt;
+    let Some(record) = std::env::var_os("CTHULHU_STUBBORN") else {
+        return;
+    };
+    rustix::process::setsid().expect("setsid");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this program is not git; it is a helper that ignores SIGTERM"
+    )]
+    let error = Command::new("/bin/sh")
+        .args(["-c", r#"trap '' TERM; echo $$ > "$0"; exec sleep 30"#])
+        .arg(record)
+        .exec();
+    panic!("{error}");
+}
+
 #[test]
 fn missing_workdir_is_not_a_spawn_error() {
     let tmp = TempDir::with_prefix("cthulhu-missing-cwd-").expect("temp dir");

@@ -8,6 +8,7 @@
 //! How git is found, run and read: `docs/GIT.md`.
 
 mod branches;
+mod counts;
 mod diff;
 mod discover;
 mod exec;
@@ -30,11 +31,12 @@ mod proptest_tests;
 pub(crate) mod test_executable;
 
 pub use branches::{Branch, Deletion, Upstream, branches, count_commits, delete_branch};
+pub use counts::{count_each, followed_tips};
 pub use diff::FileView;
 pub(crate) use discover::is_executable;
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
 pub(crate) use exec::has_exited;
-pub use exec::{Git, GitError, GitVersion, env_names_match, inherited_git_var_is_cleared};
+pub use exec::{Cancel, Git, GitError, GitVersion, env_names_match, inherited_git_var_is_cleared};
 pub use glance::{CommitGlance, Divergence, RepoGlance, glance};
 pub use graph::{
     GraphBranch, GraphCandidate, GraphCommit, GraphRow, GraphTip, GraphTrace, HistoryGraph,
@@ -45,6 +47,8 @@ pub use log::{
     CommitDetail, CommitFile, CommitHover, CommitStats, Person, SHORT_OID_LEN, commit_hover,
     email_key, file_diff, latest_commit, parse_co_authors, short_oid,
 };
+#[cfg(unix)]
+pub use reap::hang_up_tree;
 #[cfg(target_os = "linux")]
 pub use reap::proc_pids;
 pub use reap::reap_process_tree;

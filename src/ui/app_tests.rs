@@ -792,6 +792,7 @@ fn a_running_job_holds_every_screen() {
                 kind: Some(super::SyncKind::Fetch),
                 task: Task::from_receiver(fetch),
                 reread: false,
+                cancel: cthulhu_git::git::Cancel::default(),
             });
         }
         harness.run_steps(2);
@@ -1079,6 +1080,7 @@ fn settle_sync(harness: &mut Harness<'_, CthulhuApp>) {
 }
 
 mod commit;
+mod leave;
 mod shortcuts;
 mod watch;
 mod workers;

@@ -468,6 +468,65 @@ fn branches_report_their_tips_and_ahead_behind() {
     assert_eq!(detail.authored_at, expected_date);
 }
 
+/// Many tips counted together have the counts git gives each one alone.
+#[test]
+fn tips_counted_together_match_git_rev_list_count() {
+    // (parents by number, from 1; seconds after the first). Commit 6 is
+    // dated before its parents, 7 joins three, 8 starts another history.
+    const HISTORY: [(&[usize], u32); 10] = [
+        (&[], 100),
+        (&[1], 200),
+        (&[1], 300),
+        (&[2, 3], 400),
+        (&[3], 500),
+        (&[4, 5], 50),
+        (&[6, 5, 2], 600),
+        (&[], 700),
+        (&[7, 8], 800),
+        (&[8], 900),
+    ];
+    let fixture = Fixture::init();
+    let mut stream = Vec::new();
+    for (index, (parents, seconds)) in HISTORY.iter().enumerate() {
+        let mark = index + 1;
+        stream.push(format!(
+            "commit refs/heads/c{mark}\nmark :{mark}\ncommitter cthulhu <c@example.invalid> {} +0000\ndata 1\nc",
+            1_700_000_000 + seconds
+        ));
+        for (nth, parent) in parents.iter().enumerate() {
+            let how = if nth == 0 { "from" } else { "merge" };
+            stream.push(format!("{how} :{parent}"));
+        }
+    }
+    stream.push(String::new());
+    fixture.fast_import(stream.join("\n").as_bytes());
+    let tips: Vec<String> = fixture
+        .git(&["for-each-ref", "--format=%(objectname)", "refs/heads"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(tips.len(), HISTORY.len());
+    let cut = fixture.git(&["rev-parse", "c4"]);
+
+    // (case, the commit a shallow clone stops at)
+    for case @ (_, shallow) in [("whole", None), ("shallow", Some(cut.as_str()))] {
+        if let Some(shallow) = shallow {
+            fs::write(fixture.root.join(".git/shallow"), format!("{shallow}\n"))
+                .expect("shallow file");
+        }
+        let mut counted = Vec::new();
+        cthulhu_git::git::count_each(&fixture.git, &fixture.root, &tips, |oid, count| {
+            counted.push((oid.to_owned(), count.expect("a count").to_string()));
+            true
+        });
+        let expected: Vec<(String, String)> = tips
+            .iter()
+            .map(|tip| (tip.clone(), fixture.git(&["rev-list", "--count", tip])))
+            .collect();
+        assert_eq!(counted, expected, "{case:?}");
+    }
+}
+
 #[test]
 fn graph_and_latest_commit_read_co_author_trailers() {
     let fixture = Fixture::with_commit();

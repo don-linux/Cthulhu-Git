@@ -26,6 +26,7 @@ mod home;
 mod hover;
 mod icons;
 mod intro;
+mod leave;
 #[cfg(test)]
 mod network_tests;
 mod repo_view;
@@ -43,8 +44,10 @@ mod theme;
 mod watch;
 mod widgets;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -80,6 +83,9 @@ const STARTUP_OPEN_WAIT: Duration = Duration::from_secs(1);
 /// How long the window waits for git when it closes.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a command that was told to stop has before the window closes.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
 pub struct OpenedRepo {
     pub info: RepoInfo,
     pub graph: HistoryGraph,
@@ -101,8 +107,8 @@ pub struct OpenedRepo {
     /// Commits reachable from each tip counted so far, by hash. `None` when
     /// git could not walk them.
     pub counts: HashMap<String, Option<u64>>,
-    /// The tip whose commits are being counted.
-    pub counting: Option<(String, Task<Option<u64>>)>,
+    /// The tips whose commits are being counted.
+    pub counting: Option<Counting>,
     pub latest: Option<CommitDetail>,
     /// New on every open, so the history starts scrolled to the top each time.
     pub view_id: egui::Id,
@@ -168,6 +174,8 @@ pub enum Action {
     },
     /// Commit what is staged, with this message.
     Commit(String),
+    /// Stop the fetch, pull or commit under way.
+    CancelSync,
     /// Read the repository again without running a command: the user left the
     /// terminal, where a command may have changed it. Coming back to the
     /// window does the same, without an action.
@@ -185,7 +193,7 @@ pub enum Action {
 const FOLDER_BUSY: &str = "A folder is already being opened.";
 
 /// What is running against the open repository.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncKind {
     Fetch,
     Pull,
@@ -285,6 +293,9 @@ pub struct CthulhuApp {
     was_home: bool,
     /// The startup animation, until it ends.
     intro: Option<Intro>,
+    /// The window lost the focus since the repository on screen was opened.
+    left_window: bool,
+    leaving: leave::Leaving,
 }
 
 /// Seconds since the Unix epoch, or 0 on a clock set before it.
@@ -385,6 +396,8 @@ impl CthulhuApp {
             glance_git_error: None,
             was_home: false,
             intro: None,
+            left_window: false,
+            leaving: leave::Leaving::default(),
         }
     }
 
@@ -561,6 +574,9 @@ impl CthulhuApp {
                 let root = refreshed.info.root.clone();
                 self.update_settings(move |settings| settings.remember_repository(&root));
                 self.opened_count += 1;
+                // Just read: the focus that comes back from the folder dialog
+                // has nothing new to read.
+                self.left_window = false;
                 self.screen = Screen::Repo(Box::new(OpenedRepo {
                     last_branch: refreshed.info.head.branch().map(str::to_owned),
                     info: refreshed.info,
@@ -631,7 +647,7 @@ impl CthulhuApp {
         };
         self.picker = None;
         if let Some(path) = choice {
-            self.open(ctx, path, false);
+            self.leave(ctx, leave::Leave::Open(path));
         }
     }
 
@@ -954,7 +970,7 @@ impl eframe::App for CthulhuApp {
                 Action::ForgetRecent(path) => {
                     self.update_settings(move |settings| settings.forget_recent(&path));
                 }
-                Action::Home => self.go_home(),
+                Action::Home => self.leave(ui.ctx(), leave::Leave::Home),
                 Action::OpenSettings => {
                     self.settings_open = true;
                     if matches!(self.git_version, Some(Err(_))) {
@@ -1000,6 +1016,11 @@ impl eframe::App for CthulhuApp {
                 Action::Commit(message) => {
                     self.start_sync(ui.ctx(), SyncCommand::Commit(message));
                 }
+                Action::CancelSync => {
+                    if let Some(job) = &self.sync_job {
+                        job.cancel.cancel();
+                    }
+                }
                 Action::Reload => {
                     self.start_sync(ui.ctx(), SyncCommand::Reload);
                 }
@@ -1029,6 +1050,7 @@ impl eframe::App for CthulhuApp {
                 }
             }
         }
+        self.poll_leaving(ui.ctx());
         self.sync_graph(ui.ctx());
         self.sync_counts(ui.ctx());
     }
@@ -1140,6 +1162,7 @@ struct SyncJob {
     /// A reload was asked for while this job ran. The shell may have changed
     /// the repository after the job read it, so one more starts when it lands.
     reread: bool,
+    cancel: git::Cancel,
 }
 
 /// The command's own result and the repository as it is afterwards.
@@ -1298,7 +1321,11 @@ impl CthulhuApp {
         let view_id = repo.view_id;
         let root = repo.info.root.clone();
         let unread = repo.watched.unread.clone();
-        let task = Task::spawn(ctx, move || run_sync(&root, &command, &unread));
+        let cancel = git::Cancel::default();
+        let handle = cancel.clone();
+        let task = Task::spawn(ctx, move || {
+            handle.scope(|| run_sync(&root, &command, &unread))
+        });
         // A reload is not something the user asked for: the banner stays.
         if kind.is_some() {
             self.clear_error();
@@ -1308,6 +1335,7 @@ impl CthulhuApp {
             kind,
             task,
             reread: false,
+            cancel,
         });
     }
 
@@ -1416,10 +1444,19 @@ impl CthulhuApp {
 
     /// Reads the repository again when the user comes back to the window: they
     /// may have edited a file, committed or pushed in another program meanwhile.
+    /// The focus a new window gets is no return.
     fn poll_work(&mut self, ctx: &egui::Context) {
-        let returned = ctx.input(|input| {
-            let back = |event: &egui::Event| matches!(event, egui::Event::WindowFocused(true));
-            input.events.iter().any(back)
+        let mut returned = false;
+        ctx.input(|input| {
+            for event in &input.events {
+                match event {
+                    egui::Event::WindowFocused(false) => self.left_window = true,
+                    egui::Event::WindowFocused(true) => {
+                        returned |= std::mem::take(&mut self.left_window);
+                    }
+                    _ => {}
+                }
+            }
         });
         if returned {
             self.start_sync(ctx, SyncCommand::Reload);
@@ -1438,18 +1475,32 @@ impl CthulhuApp {
         }
     }
 
-    /// The window closes: what Commit staged goes back, unless it was
-    /// committed. A commit that outlasts the wait keeps running without the
-    /// window, and takes what is staged.
+    /// The window closes: a command under way gets a moment to end and is
+    /// then stopped, since nobody would be left to enforce its time limit.
+    /// What Commit staged goes back, unless it was committed.
     fn leave_commit(&mut self) {
+        self.leave_commit_within(EXIT_WAIT);
+    }
+
+    fn leave_commit_within(&mut self, grace: Duration) {
         let Screen::Repo(repo) = &mut self.screen else {
             return;
         };
         if let Some(job) = &self.sync_job
-            && job.kind == Some(SyncKind::Commit)
-            && job.task.wait(EXIT_WAIT).is_none()
+            && let Some(kind) = job.kind
         {
-            return;
+            let wait = if job.cancel.is_cancelled() {
+                Duration::ZERO
+            } else {
+                grace
+            };
+            if job.task.wait(wait).is_none() {
+                job.cancel.cancel();
+                // Still running: it may be taking what is staged.
+                if job.task.wait(STOP_WAIT).is_none() && kind == SyncKind::Commit {
+                    return;
+                }
+            }
         }
         repo.work
             .leave_now(&repo.info.root, &repo.watched.unread, EXIT_WAIT);
@@ -1536,35 +1587,90 @@ impl CthulhuApp {
         }
     }
 
-    /// Counts the commits of the current branch and of the checked ones. Each
-    /// tip is counted once, and one at a time: in a long history a count costs
-    /// a good part of a second, and a repository can have hundreds of branches.
+    /// Counts the commits of the current branch and of the checked ones the
+    /// graph follows. Each tip is counted once, and one worker at a time
+    /// counts all that are missing: in a long history a count costs a good
+    /// part of a second, and a repository can have hundreds of branches.
     fn sync_counts(&mut self, ctx: &egui::Context) {
         let Screen::Repo(repo) = &mut self.screen else {
             return;
         };
-        if let Some((oid, task)) = repo.counting.take() {
-            let Some(answer) = task.poll() else {
-                repo.counting = Some((oid, task));
-                return;
+        if let Some(mut counting) = repo.counting.take() {
+            let ended = loop {
+                match counting.task.poll() {
+                    Some(Ok((oid, count))) => {
+                        repo.counts.insert(oid, count);
+                    }
+                    Some(Err(Stopped)) => break true,
+                    None => break false,
+                }
             };
-            repo.counts.insert(oid, answer.ok().flatten());
+            counting.tips.retain(|tip| !repo.counts.contains_key(tip));
+            if !ended {
+                if !counting.unwanted.load(Ordering::Relaxed) {
+                    let wanted: HashSet<String> = uncounted_tips(repo).into_iter().collect();
+                    if counting.tips.iter().any(|tip| !wanted.contains(tip)) {
+                        counting.unwanted.store(true, Ordering::Relaxed);
+                    }
+                }
+                repo.counting = Some(counting);
+                return;
+            }
+            if !counting.unwanted.load(Ordering::Relaxed) {
+                repo.counts
+                    .extend(counting.tips.into_iter().map(|tip| (tip, None)));
+            }
         }
-        let next = repo
-            .branches
-            .iter()
-            .filter(|listed| listed.checked || listed.branch.current)
-            .filter_map(|listed| listed.branch.oid.as_ref())
-            .find(|oid| !repo.counts.contains_key(*oid));
-        if let Some(oid) = next {
-            let (root, tip) = (repo.info.root.clone(), oid.clone());
-            let task = Task::spawn(ctx, move || {
-                let git = Git::discover().ok()?;
-                git::count_commits(&git, &root, &tip).ok()
-            });
-            repo.counting = Some((oid.clone(), task));
+        let tips = uncounted_tips(repo);
+        if !tips.is_empty() {
+            repo.counting = Some(Counting::start(ctx, repo.info.root.clone(), tips));
         }
     }
+}
+
+/// A worker that counts the commits of several tips.
+pub struct Counting {
+    /// The tips it has not answered for yet.
+    tips: Vec<String>,
+    task: Task<(String, Option<u64>)>,
+    /// One of `tips` is no longer wanted. The worker stops after the count
+    /// under way, and another one counts what is wanted then.
+    unwanted: Arc<AtomicBool>,
+}
+
+impl Counting {
+    fn start(ctx: &egui::Context, root: PathBuf, tips: Vec<String>) -> Self {
+        let unwanted = Arc::new(AtomicBool::new(false));
+        let (asked, stop) = (tips.clone(), Arc::clone(&unwanted));
+        let task = Task::stream(ctx, move |wake| {
+            let Ok(git) = Git::discover() else {
+                return;
+            };
+            git::count_each(&git, &root, &asked, |oid, count| {
+                wake.part((oid.to_owned(), count.ok())) && !stop.load(Ordering::Relaxed)
+            });
+        });
+        Self {
+            tips,
+            task,
+            unwanted,
+        }
+    }
+}
+
+/// The tips whose commits the sidebar shows and that have no count yet.
+fn uncounted_tips(repo: &OpenedRepo) -> Vec<String> {
+    let tips = selected_tips(&repo.branches, repo.detached_oid.as_deref());
+    let followed: HashSet<&str> = git::followed_tips(&tips).into_iter().collect();
+    let mut seen = HashSet::new();
+    repo.branches
+        .iter()
+        .filter_map(|listed| Some((listed, listed.branch.oid.as_deref()?)))
+        .filter(|(listed, oid)| listed.branch.current || (listed.checked && followed.contains(oid)))
+        .map(|(_, oid)| oid)
+        .filter(|oid| !repo.counts.contains_key(*oid) && seen.insert(*oid))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn reload_graph(root: &Path, tips: &[GraphTip]) -> Result<HistoryGraph, GitError> {

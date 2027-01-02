@@ -487,6 +487,55 @@ pub struct ShellSession {
     input: InputState,
     /// Disconnects once [`Closer::run`] has stopped the shell.
     stopped: Receiver<()>,
+    #[cfg(unix)]
+    jobs: Jobs,
+}
+
+/// Tells whether the shell is running a program in the foreground.
+#[cfg(unix)]
+#[derive(Clone)]
+struct Jobs {
+    shell: u32,
+    /// A second handle on the PTY, which [`Closer::run`] takes before the
+    /// PTY closes: it hangs up only once its last handle is closed.
+    pty: Arc<std::sync::Mutex<Option<std::fs::File>>>,
+}
+
+#[cfg(unix)]
+impl Jobs {
+    fn pty(&self) -> std::sync::MutexGuard<'_, Option<std::fs::File>> {
+        self.pty
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// An interactive shell gives the terminal to the group of the program
+    /// it runs, and takes it back at the prompt.
+    fn in_foreground(&self) -> bool {
+        self.pty().as_ref().is_some_and(|pty| {
+            rustix::termios::tcgetpgrp(pty).is_ok_and(|group| {
+                u32::try_from(group.as_raw_nonzero().get()).is_ok_and(|group| group != self.shell)
+            })
+        })
+    }
+}
+
+/// Whether a program runs in the foreground of the terminal, so that closing
+/// it would stop that program. The window asks before it does. Each system
+/// answers here; one that cannot tell answers `false`.
+pub fn is_busy(terminal: Option<&Terminal>) -> bool {
+    let Some(Terminal::Live(session)) = terminal else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        session.jobs.in_foreground()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = session;
+        false
+    }
 }
 
 /// Closes the PTY once its event loop has stopped: after the shell exited, or
@@ -494,6 +543,8 @@ pub struct ShellSession {
 struct Closer {
     join: JoinHandle<(EventLoop<Pty, Bridge>, State)>,
     pid: u32,
+    #[cfg(unix)]
+    jobs: Jobs,
     reaped: Arc<AtomicBool>,
     /// Dropped when [`Closer::run`] returns, so [`close_all`] can wait.
     stopped: mpsc::Sender<()>,
@@ -589,9 +640,15 @@ impl Closer {
     fn run(self) {
         if let Ok((event_loop, _)) = self.join.join() {
             // `join` orders the loop's last store before this load.
+            #[cfg(unix)]
+            let pty = self.jobs.pty().take();
+            #[cfg(not(unix))]
+            let pty: Option<std::fs::File> = None;
             if cfg!(windows) || !self.reaped.load(Ordering::Relaxed) {
-                stop_session(self.pid);
+                stop_session(self.pid, pty.as_ref());
             }
+            // The PTY hangs up only once its last handle is closed.
+            drop(pty);
             // Stop the session before the PTY is closed. Dropping the PTY
             // SIGHUPs the leader and waits for it, which reparents a `setsid`
             // child before that child can be reaped.
@@ -642,6 +699,11 @@ impl ShellSession {
         let size = window_size(metrics, ctx.pixels_per_point());
         let pty = tty::new(&options, size, 0).map_err(TerminalError::Spawn)?;
         let pid = pty_pid(&pty);
+        #[cfg(unix)]
+        let jobs = Jobs {
+            shell: pid,
+            pty: Arc::new(std::sync::Mutex::new(pty.file().try_clone().ok())),
+        };
         let notices_tx = bridge.tx.clone();
         let event_loop = EventLoop::new(Arc::clone(&term), bridge, pty, false, false)
             .map_err(TerminalError::Spawn)?;
@@ -655,12 +717,16 @@ impl ShellSession {
             notices,
             input: InputState::default(),
             stopped,
+            #[cfg(unix)]
+            jobs: jobs.clone(),
         };
         Ok((
             session,
             Closer {
                 join,
                 pid,
+                #[cfg(unix)]
+                jobs,
                 reaped,
                 stopped: stopped_tx,
                 ctx: ctx.clone(),
@@ -783,34 +849,49 @@ fn should_signal(pid: u32) -> bool {
     rustix::process::test_kill_process(parsed).is_ok()
 }
 
+/// How long programs in the terminal have to save their work and remove
+/// their locks after SIGHUP. Well under what the app waits on exit.
+#[cfg(unix)]
+const HANG_UP_GRACE: Duration = Duration::from_millis(500);
+
 /// Stop the shell and its descendants. A reaped leader is left alone so the
 /// pid cannot be recycled into an unrelated process. The caller's own session
 /// is never signaled. Descendants are still reaped when the leader shares
 /// that session, including a child that called `setsid`.
-fn stop_session(leader: u32) {
+///
+/// Unix sends SIGHUP first, so an editor keeps a recovery file and git
+/// removes its lock, and SIGKILL to what stays. `pty` is read meanwhile.
+fn stop_session(leader: u32, pty: Option<&std::fs::File>) {
     #[cfg(unix)]
     {
+        use std::io::Read;
+
         if !should_signal(leader) {
             return;
         }
-        // Snapshot before anyone is killed. A `setsid` child is absent here
+        // Snapshot before anyone is signaled. A `setsid` child is absent here
         // and is reaped from the process tree instead. If our session cannot
         // be read, the leader's may be ours, so nothing is swept.
         let members = session_to_sweep(session_of(std::process::id()), session_of(leader))
-            .map(processes_in_session);
-        cthulhu_git::git::reap_process_tree(leader);
-        if let Some(members) = members {
-            for pid in &members {
-                signal_pid(*pid, rustix::process::Signal::HUP);
+            .map_or_default(processes_in_session);
+        // Nobody reads the PTY any more, and a program that is ending can
+        // block on output left in it. A bounded amount each time: `yes`
+        // never stops.
+        let drain = || {
+            let mut sink = [0u8; 4096];
+            if let Some(mut pty) = pty {
+                for _ in 0..16 {
+                    if !matches!(pty.read(&mut sink), Ok(read) if read > 0) {
+                        break;
+                    }
+                }
             }
-            thread::sleep(Duration::from_millis(50));
-            for pid in members {
-                signal_pid(pid, rustix::process::Signal::KILL);
-            }
-        }
+        };
+        cthulhu_git::git::hang_up_tree(leader, members, HANG_UP_GRACE, drain);
     }
     #[cfg(windows)]
     {
+        let _ = pty;
         cthulhu_git::git::reap_process_tree(leader);
     }
 }
@@ -820,17 +901,6 @@ fn stop_session(leader: u32) {
 fn session_to_sweep(mine: Option<i32>, leader: Option<i32>) -> Option<i32> {
     let (mine, leader) = (mine?, leader?);
     (leader != mine).then_some(leader)
-}
-
-#[cfg(unix)]
-fn signal_pid(pid: u32, signal: rustix::process::Signal) {
-    if !should_signal(pid) {
-        return;
-    }
-    let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
-        return;
-    };
-    let _ = rustix::process::kill_process(pid, signal);
 }
 
 /// Session id from a `/proc/<pid>/stat` line. `comm` may contain spaces and
@@ -1242,6 +1312,28 @@ pub(crate) fn begin_test_shell(ui: &Ui, cwd: &Path, prompt: &str) -> Terminal {
         args: args.map(str::to_owned).to_vec(),
     };
     begin_shell(ui.ctx(), cwd, &metrics, move || Ok(argv))
+}
+
+/// For a test of another screen: an interactive `/bin/sh` that runs
+/// `sleep 30` in the foreground.
+#[cfg(all(test, unix))]
+pub(crate) fn begin_busy_test_shell(ctx: &egui::Context, cwd: &Path) -> Terminal {
+    let metrics = Metrics {
+        cols: 80,
+        rows: 24,
+        cell_w: 8.0,
+        cell_h: 16.0,
+        font: FontId::monospace(14.0),
+    };
+    let argv = ShellArgv {
+        program: "/usr/bin/env".to_owned(),
+        args: ["-u", "ENV", "--", "/bin/sh"].map(str::to_owned).to_vec(),
+    };
+    let (session, closer) =
+        ShellSession::spawn(cwd, ctx, &metrics, argv).unwrap_or_else(|error| panic!("{error}"));
+    thread::spawn(move || closer.run());
+    session.write(b"sleep 30\r");
+    Terminal::Live(session)
 }
 
 /// Ends the shell of [`begin_test_shell`] as Ctrl+D does.

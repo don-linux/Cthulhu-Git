@@ -125,7 +125,13 @@ pub fn show(
                             icons::icon_button(ui, Icon::Terminal, terminal_tint, terminal_hover);
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             let commit = commit_offer(&repo.work);
-                            let buttons = ["Fetch", "Pull"]
+                            // Cancel takes the place of the button that
+                            // started the command: the smallest window has
+                            // no room for one more.
+                            let fetching = syncing == Some(SyncKind::Fetch);
+                            let pulling = syncing == Some(SyncKind::Pull);
+                            let word = |runs, idle| if runs { "Cancel" } else { idle };
+                            let buttons = [word(fetching, "Fetch"), word(pulling, "Pull")]
                                 .into_iter()
                                 .chain(commit.is_some().then_some("Commit"));
                             let gap = ui.spacing().item_spacing.x;
@@ -143,7 +149,9 @@ pub fn show(
                                     actions.push(Action::Checkout(name));
                                 }
                             });
-                            if sync_labeled(
+                            if fetching {
+                                actions.extend(cancel_button(ui, &palette, "Stop the fetch"));
+                            } else if sync_labeled(
                                 ui,
                                 &palette,
                                 Icon::CloudDownload,
@@ -154,7 +162,9 @@ pub fn show(
                             {
                                 actions.push(Action::Fetch(branch));
                             }
-                            if sync_labeled(
+                            if pulling {
+                                actions.extend(cancel_button(ui, &palette, "Stop the pull"));
+                            } else if sync_labeled(
                                 ui,
                                 &palette,
                                 Icon::ArrowDownToLine,
@@ -1137,6 +1147,18 @@ fn sync_offer(head: &Head, branches: &[ListedBranch]) -> SyncOffer {
             "Pull needs a branch with an upstream.",
         ),
     }
+}
+
+/// Stops the command whose button was here. The second click of a double
+/// click on that button does not.
+fn cancel_button(ui: &mut Ui, palette: &Palette, hover: &str) -> Option<Action> {
+    let clicked = sync_labeled(ui, palette, Icon::X, "Cancel", true, hover);
+    let again = ui.input(|input| {
+        input
+            .pointer
+            .button_double_clicked(egui::PointerButton::Primary)
+    });
+    (clicked && !again).then_some(Action::CancelSync)
 }
 
 /// Icon and word, one click. Dimmed, and not clickable, when the action cannot run.

@@ -14,6 +14,7 @@ Last checked against each project: 2026-12-27.
 | [`vendor/syntect`](#vendorsyntect) | A `syntect` that uses a newer `fancy-regex` | Delete the copy |
 | [`vendor/alacritty_terminal`](#vendoralacritty_terminal) | An `alacritty_terminal` after 0.26.0 that has the three fixes of the copy | Delete the copy |
 | [Terminal on Windows: inherited `GIT_*`](#the-terminal-on-windows-inherits-git_) | An `alacritty_terminal` that can remove a variable | The shell gets the same environment as on Linux and macOS |
+| [Cmd+Q on macOS](#cmdq-on-macos) | A `winit` that lets the app hold back Quit | Cmd+Q asks before it stops a program |
 | [GIF avatars](#gif-avatars) | An `image` that applies its limits while it reads a GIF | They can be shown |
 | [Long paths on Windows](#long-paths-on-windows) | A resource compiler that takes the manifest | Folders past 260 characters open |
 
@@ -142,6 +143,16 @@ clean on every system.
 **Unlocks when** a release can leave an inherited variable out. Then
 `shell_env_from` in `src/ui/terminal.rs` stops giving empty names, and the
 paragraph about the shell in [`UI.md`](UI.md) loses its exception.
+
+## Cmd+Q on macOS
+
+The close button of the window sends a request that the app can cancel to ask
+first (`src/ui/leave.rs`). Cmd+Q and the Quit item of the menu that `winit`
+0.30 creates call `terminate:`, which ends the app at once: only `on_exit`
+runs. Changing that item takes `unsafe` calls to AppKit.
+
+**Unlocks when** `winit` reports Quit as a close request, and `eframe` uses
+that `winit`. Then correct `LIMITS.md`.
 
 ## GIF avatars
 

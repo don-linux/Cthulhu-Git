@@ -64,6 +64,11 @@ pub(super) const WRITE_TIMEOUT: Duration = Duration::from_mins(3);
 /// writes nothing until they end.
 pub(super) const COMMIT_TIMEOUT: Duration = Duration::from_mins(10);
 
+/// How long a git that is stopped has to remove its locks, such as
+/// `.git/index.lock`, before it is killed.
+#[cfg(unix)]
+const STOP_GRACE: Duration = Duration::from_secs(1);
+
 /// The first pause between two looks at whether git has ended. Most reads end
 /// within two milliseconds, and opening a repository waits for several in a
 /// row. Each pause doubles the one before, up to [`LONGEST_PAUSE`].
@@ -146,6 +151,8 @@ pub enum GitError {
     Spawn(#[source] io::Error),
     #[error("{command} failed (timed out): git exceeded the time limit")]
     TimedOut { command: String },
+    #[error("{command} was cancelled")]
+    Cancelled { command: String },
     #[error("{command} failed (output limit): git output exceeded the limit")]
     OutputLimit { command: String },
     #[error("{command} failed (rejected): {stderr}")]
@@ -227,6 +234,7 @@ impl Git {
             PROBE_TIMEOUT,
             "git --version",
             None,
+            Purpose::Read,
         )?;
         if !output.status.success() {
             return Err(GitError::Command {
@@ -303,7 +311,7 @@ impl Git {
         if lazy.is_none() {
             command.env("GIT_NO_LAZY_FETCH", "1");
         }
-        capture_in(command, cwd, args, timeout, shown)
+        capture_in(command, cwd, args, timeout, shown, Purpose::Read)
     }
 
     /// Like [`Git::run`], but a non-zero exit becomes a typed [`GitError`].
@@ -362,7 +370,41 @@ impl Git {
         }
         let mut command = command(&self.path);
         command.args(["-c", "safe.bareRepository=explicit"]);
-        capture_in(command, cwd, args, timeout, shown)
+        capture_in(command, cwd, args, timeout, shown, Purpose::Write)
+    }
+}
+
+/// Stops the writes of one piece of work from another thread.
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+thread_local! {
+    /// The [`Cancel`] of the work this thread is doing.
+    static CANCEL: std::cell::RefCell<Option<Cancel>> = const { std::cell::RefCell::new(None) };
+}
+
+impl Cancel {
+    /// Stops the write under way as its time limit would, and refuses the
+    /// ones after it.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Runs `work` on this thread with its writes under this handle. Reads
+    /// go on: after a write that was stopped they tell what it left.
+    pub fn scope<T>(&self, work: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Cancel>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CANCEL.set(self.0.take());
+            }
+        }
+        let _restore = Restore(CANCEL.replace(Some(self.clone())));
+        work()
     }
 }
 
@@ -388,6 +430,7 @@ fn capture_in(
     args: &[&str],
     timeout: Duration,
     shown: &str,
+    purpose: Purpose,
 ) -> Result<GitOutput, GitError> {
     capture(
         command
@@ -407,6 +450,7 @@ fn capture_in(
         timeout,
         shown,
         Some(cwd),
+        purpose,
     )
 }
 
@@ -669,6 +713,15 @@ fn read_capped(mut reader: impl Read, limit: usize, exceeded_flag: &AtomicBool) 
     }
 }
 
+/// What a command is run for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// Its answer is data.
+    Read,
+    /// It changes the repository. A [`Cancel`] stops it.
+    Write,
+}
+
 fn output_limit(command_name: &str) -> GitError {
     GitError::OutputLimit {
         command: command_name.to_owned(),
@@ -709,7 +762,19 @@ fn capture(
     timeout: Duration,
     command_name: &str,
     workdir: Option<&Path>,
+    purpose: Purpose,
 ) -> Result<GitOutput, GitError> {
+    let cancel = match purpose {
+        Purpose::Write => CANCEL.with_borrow(Clone::clone),
+        Purpose::Read => None,
+    };
+    let cancelled = || cancel.as_ref().is_some_and(Cancel::is_cancelled);
+    let gave_up = || GitError::Cancelled {
+        command: command_name.to_owned(),
+    };
+    if cancelled() {
+        return Err(gave_up());
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Err(classify_spawn_error(command, error, workdir)),
@@ -745,15 +810,20 @@ fn capture(
         }
         match has_exited(&mut child) {
             Ok(true) => break,
-            Ok(false) if started.elapsed() >= timeout => {
-                stop_group(
+            Ok(false) if cancelled() || started.elapsed() >= timeout => {
+                end_group(
                     pid,
                     &mut child,
+                    workdir.is_some(),
                     #[cfg(windows)]
                     &mut job,
                 );
-                return Err(GitError::TimedOut {
-                    command: command_name.to_owned(),
+                return Err(if cancelled() {
+                    gave_up()
+                } else {
+                    GitError::TimedOut {
+                        command: command_name.to_owned(),
+                    }
                 });
             }
             Ok(false) => {
@@ -909,6 +979,38 @@ fn reader_abandoned() -> CappedRead {
 
 fn abandoned_reader_error() -> io::Error {
     io::Error::other("git output reader did not finish")
+}
+
+/// [`stop_group`] for a git that is cut short. In a repository (`in_repo`)
+/// Unix first asks with SIGTERM, on which git removes its locks: killed at
+/// once, it leaves them behind and every later write fails. A version probe
+/// holds none. Windows has no such request for a process without a console.
+fn end_group(
+    pid: u32,
+    child: &mut Child,
+    in_repo: bool,
+    #[cfg(windows)] job: &mut super::reap::GitJob,
+) {
+    #[cfg(unix)]
+    if in_repo {
+        super::reap::end_tree(
+            pid,
+            Vec::new(),
+            super::reap::Ending::Terminate,
+            STOP_GRACE,
+            || {},
+        );
+        reap(child, Duration::from_millis(50));
+        return;
+    }
+    #[cfg(not(unix))]
+    let _ = in_repo;
+    stop_group(
+        pid,
+        child,
+        #[cfg(windows)]
+        job,
+    );
 }
 
 /// Kill the child with what it started, then briefly `try_wait` the direct

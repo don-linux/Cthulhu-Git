@@ -77,9 +77,14 @@ Every invocation goes through one helper:
   on Windows a Job Object assigned at spawn ends git and every helper still
   in that job, including one whose parent already exited, so a helper git
   spawned does not keep the pipe open. `taskkill` is the fallback when the
-  job cannot be created or assigned. When git ends by itself, what it leaves
+  job cannot be created or assigned. On Linux and macOS a command in a
+  repository first gets SIGTERM and up to a second to end, so git removes its
+  locks; SIGKILL follows for what is left. When git ends by itself, what it leaves
   running with its output closed goes on, as in a terminal: a job that a hook
   put in the background, or the credential cache's daemon;
+- a write run inside `Cancel::scope` is stopped the same way when another
+  thread cancels it, and later writes in that scope do not start. Reads go
+  on, so a commit cancelled after it was made still counts as made;
 - on Windows the process is created with `CREATE_NO_WINDOW` so no console
   flashes.
 
@@ -102,9 +107,15 @@ every file and takes the care described
 [below](#what-is-not-committed-stagers).
 
 One `git for-each-ref` lists the branches with their upstreams. How many
-commits a branch has takes a `git rev-list --count` of its own, so the window
-asks for it after the repository opens, and only for the current branch and the
-checked ones.
+commits a branch has takes a walk of its whole history, so the window asks for
+it after the repository opens (`counts.rs`), and only for the current branch
+and the checked ones among the 300 tips the graph follows.
+
+One tip alone takes a `git rev-list --count`. Several take one
+`git rev-list --parents <tips> --`, and the commits each tip reaches are
+counted from its output, whatever order it lists them in. When that output
+passes 8 MiB, about 100,000 commits, or the walk fails, each tip takes a
+`git rev-list --count` of its own, one after another.
 
 ## Deleting a branch (`branches.rs`)
 
@@ -116,9 +127,10 @@ no longer the same it is a new question.
 
 1. `git worktree list --porcelain`: a branch that is checked out, here or in
    another worktree, is refused before there is a question.
-2. `git rev-list --count <tip> --not --exclude=refs/heads/<name> --exclude=refs/stash --all --`
-   counts the commits that only this branch reaches. `--all` is every ref and
-   the `HEAD` of every worktree.
+2. `git rev-list --count <tip> --not --exclude=refs/heads/<name> --glob=refs/heads/* --remotes --tags --`
+   counts the commits that no other branch, remote-tracking branch or tag
+   reaches. Any other ref, such as a stash or `refs/bisect/*`, and a detached
+   `HEAD` do not count.
 3. `git branch -D -- <name>`. `-d` would add nothing: it compares only with the
    upstream, or with `HEAD` when there is none, so it refuses a branch merged
    into another one or pushed without an upstream.

@@ -20,7 +20,8 @@ file when a limit changes. What waits for a release of a dependency is in
   time. The branch that is checked out, here or in another worktree, stays. No
   branch is created or renamed. The question before one is deleted counts as
   lost the commits on no other branch, remote-tracking branch or tag, as the
-  last fetch left them; a stash does not count. There is no undo: the notice
+  last fetch left them; a stash, a detached `HEAD` and any other ref, such as
+  those of a bisect, do not count. There is no undo: the notice
   says which commit the branch was on, and `git branch <name> <commit>` in the
   terminal brings it back.
 - Every write runs what the repository's config names (its ssh command,
@@ -59,7 +60,8 @@ file when a limit changes. What waits for a release of a dependency is in
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, and a commit
-  message is cut at 16 KiB.
+  message is cut at 16 KiB. Checked branches past those tips show no number
+  of commits, unless it was counted before.
 - Git does not record the branch a commit was made on. The graph takes the name
   of a branch that is not checked from the subject of its merge, so it has none
   after a merge with a subject of its own, such as the title of the pull
@@ -106,7 +108,16 @@ file when a limit changes. What waits for a release of a dependency is in
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 1 second). Fetch, pull, a switch and staging are killed after 3
   minutes, and a commit after 10, because its hooks may build or test. The
-  window stays responsive, but that command still fails.
+  window stays responsive, but that command still fails. On Linux and macOS
+  git is asked to end and has a second to remove its locks. A write that does
+  not end in that second, or one stopped on Windows, can leave
+  `.git/index.lock` behind; delete that file once no git is running there.
+- Fetch, pull and a commit can be cancelled; a branch switch and deleting a
+  branch cannot, and a pull cancelled while it writes files can leave some of
+  them updated. Closing the window during a command asks whether to wait or
+  to stop it. When the app ends without that question, as with Cmd+Q on
+  macOS, the command gets 5 seconds and is then stopped. If the app is
+  killed, the command runs on with no time limit.
 - A deleted repository stays in the recent list until the × on its card takes
   it off: a disk that is not mounted is not a deleted repository. Opening it
   fails meanwhile.
@@ -121,6 +132,14 @@ file when a limit changes. What waits for a release of a dependency is in
   waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
   and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load
   the key into the agent, or use a key without a passphrase.
+- Before the terminal closes, the window asks only about a program in its
+  foreground, and only on Linux and macOS. A job in the background, or one
+  started with `exec` in place of the shell, is stopped unasked. On macOS
+  Cmd+Q and Quit in the menu or the Dock end the app without asking, because
+  winit gives no way to hold them back; the window's close button asks.
+- Closing the terminal on Linux or macOS sends SIGHUP, as any terminal does,
+  so an editor can keep a recovery file and git can remove its lock, and
+  kills what still runs half a second later.
 - On macOS the terminal does not sweep the shell's session. A job that
   leaves the session can keep running after the terminal closes.
 - The Mac app is signed ad hoc. Keychain can ask again when that signature

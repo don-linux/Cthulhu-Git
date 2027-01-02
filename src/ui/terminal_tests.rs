@@ -237,7 +237,7 @@ fn stop_session_kills_jobs_that_ignore_hup() {
         );
         let leader = wait_for_pid(&leader_file);
         let sleep_pid = wait_for_pid(&sleeper);
-        stop_session(leader);
+        stop_session(leader, None);
         wait_for(&format!("{case:?}: the end of the job"), || {
             !process_is_running(sleep_pid)
         });
@@ -578,8 +578,84 @@ fn process_is_running(pid: u32) -> bool {
     !state.is_empty() && !state.starts_with('Z')
 }
 
+/// A program in the terminal hears SIGHUP and has time to clean up, as vim
+/// and git do. One that ignores it, or floods the screen, still ends.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn closing_the_terminal_hangs_up_before_it_kills() {
+    const SAVES: &str = r"trap 'sleep 0.1; echo saved > saved; exit 0' HUP; echo $$ > job; while :; do sleep 0.05; done";
+    // (case, the program, what follows it in the shell, whether it saves)
+    let cases = [
+        ("in the foreground", SAVES, "", true),
+        ("in the background", SAVES, " &", true),
+        ("in place of the shell", SAVES, "exec", true),
+        (
+            "ignoring SIGHUP",
+            "trap '' HUP; echo $$ > job; exec sleep 30",
+            "",
+            false,
+        ),
+        ("flooding the screen", "echo $$ > job; exec yes", "", false),
+    ];
+    for case @ (_, program, place, saves) in cases {
+        let (dir, _ctx, session, closer) = plain_sh_in_temp();
+        let closed = thread::spawn(move || closer.run());
+        wait_for_shell_output(&session);
+        std::fs::write(dir.path().join("job.sh"), program).expect("script");
+        let line = if place == "exec" {
+            "exec /bin/sh job.sh\r".to_owned()
+        } else {
+            format!("/bin/sh job.sh{place}\r")
+        };
+        session.write(line);
+        let job = wait_for_pid(&dir.path().join("job"));
+        drop(session);
+        let _ = closed.join();
+        wait_for(&format!("{case:?}: the end of the job"), || {
+            !process_is_running(job)
+        });
+        assert_eq!(dir.path().join("saved").exists(), saves, "{case:?}");
+    }
+}
+
+/// Only a program in the foreground makes the terminal busy.
+#[cfg(unix)]
+#[test]
+fn the_terminal_is_busy_while_a_program_has_the_foreground() {
+    let (dir, _ctx, session, closer) = plain_sh_in_temp();
+    let closed = thread::spawn(move || closer.run());
+    wait_for_shell_output(&session);
+    let terminal = Some(Terminal::Live(session));
+    let write = |line: &str| {
+        if let Some(Terminal::Live(session)) = &terminal {
+            session.write(line);
+        }
+    };
+    // (case, what is typed, the file it leaves, busy afterwards)
+    let cases = [
+        ("at the prompt", ": > idle\r", "idle", false),
+        ("a background job", "sleep 30 & : > back\r", "back", false),
+        (
+            "a foreground job",
+            "sh -c ': > front; exec sleep 30'\r",
+            "front",
+            true,
+        ),
+        ("interrupted", "\x03", "front", false),
+    ];
+    for case @ (_, line, file, busy) in cases {
+        write(line);
+        wait_for(&format!("{case:?}"), || {
+            dir.path().join(file).exists() && is_busy(terminal.as_ref()) == busy
+        });
+    }
+    assert!(!is_busy(None), "no terminal");
+    drop(terminal);
+    let _ = closed.join();
+}
+
 /// The pid a shell writes to `path`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn wait_for_pid(path: &Path) -> u32 {
     let mut pid = 0;
     wait_for(&format!("the pid in {}", path.display()), || {
