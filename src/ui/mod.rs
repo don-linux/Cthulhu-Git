@@ -33,6 +33,7 @@ mod repo_view;
 mod repo_view_tests;
 mod settings;
 mod shortcuts;
+mod shown_name;
 #[cfg(test)]
 mod state_tests;
 mod task;
@@ -1256,8 +1257,13 @@ fn run_sync(root: &Path, command: &SyncCommand, unread: &Unread) -> SyncOutcome 
             git::switch_branch(&git, root, name).map(|stderr| left_behind(&stderr))
         }
         SyncCommand::DeleteBranch { name, agreed } => {
-            git::delete_branch(&git, root, name, agreed.as_ref())
-                .map(|tip| Some(format!("Deleted {name} (was {})", git::short_oid(&tip))))
+            git::delete_branch(&git, root, name, agreed.as_ref()).map(|tip| {
+                Some(format!(
+                    "Deleted {} (was {})",
+                    shown_name::shown(name),
+                    git::short_oid(&tip)
+                ))
+            })
         }
         SyncCommand::Commit(message) => git::commit(&git, root, message),
         SyncCommand::Reload => Ok(None),

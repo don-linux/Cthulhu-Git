@@ -474,7 +474,9 @@ pub fn show(
         session.selected = work.changes.first().map(|change| change.path.clone());
     }
     let title = match &repo.info.head {
-        Head::Branch(name) | Head::Unborn(name) => format!("Commit to {name}"),
+        Head::Branch(name) | Head::Unborn(name) => {
+            format!("Commit to {}", super::shown_name::shown(name))
+        }
         Head::Detached { .. } => "Commit on a detached HEAD".to_owned(),
     };
     let root = &repo.info.root;
@@ -661,7 +663,7 @@ fn file_list(ui: &mut Ui, work: &mut WorkTree, palette: &Palette, height: f32) {
                         .is_some_and(|path| same_path(path, &change.path));
                     let row = Vec2::new(ui.available_width(), changes::row_height(ui));
                     ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
-                        let name = format!("Stage {}", change.path);
+                        let name = format!("Stage {}", super::shown_name::shown(&change.path));
                         if stage_box(ui, state, can_stage && change.can_stage(), &name) {
                             clicked = Some(Step::One {
                                 path: change.path.clone(),

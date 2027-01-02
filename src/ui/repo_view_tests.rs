@@ -347,6 +347,59 @@ fn a_long_name_fills_the_bar_and_a_bidi_summary_stays_inside_the_minimum_window(
     }
 }
 
+/// Every place that names a branch or an author writes out what hides in the
+/// name, and the deletion still goes to the branch itself.
+#[test]
+fn hidden_characters_in_names_are_shown() {
+    const TWIN: &str = "ma\u{200B}in";
+    const SHOWN: &str = "ma<U+200B>in";
+    let author = cthulhu_git::git::Person::new("A\u{200B}da (ada@x.org)", "eve@y.org");
+    let mut repo = opened("hidden", &[commit("one")], false);
+    repo.branches.push(listed_branch(TWIN, false));
+    repo.graph.rows[0].author = author.clone();
+    repo.graph.rows[0].branches[0].name = "to\u{200B}pic".to_owned();
+    repo.latest.as_mut().expect("latest").author = author;
+    let deletion = cthulhu_git::git::Deletion {
+        name: TWIN.to_owned(),
+        tip: "0".repeat(40),
+        lost: 0,
+    };
+    repo.deletion = Some(deletion.clone());
+    let mut drive = closed_repo(repo);
+    drive.branches_open = true;
+    drive.detail_open = true;
+    let (mut harness, _drive, actions) = drive_repo(drive);
+    harness.set_size(egui::vec2(1600.0, 900.0));
+    harness.run_steps(3);
+
+    assert!(
+        harness
+            .query_by_role_and_label(Role::CheckBox, SHOWN)
+            .is_some(),
+        "the sidebar"
+    );
+    assert_eq!(
+        super::test_support::count_text(&harness, "to<U+200B>pic"),
+        2,
+        "the history and the commit details"
+    );
+    assert_text(&harness, "A<U+200B>da (ada@x.org) <eve@y.org>");
+    assert!(
+        harness.query_by_label("A<U+200B>da (ada@x.org)").is_some(),
+        "the commit details"
+    );
+    assert_text(&harness, &format!("Delete {SHOWN}?"));
+    assert_text(&harness, "this is not main");
+
+    click_labeled(&harness, "Delete");
+    harness.step();
+    let expected = describe_action(&Action::DeleteBranch {
+        name: TWIN.to_owned(),
+        agreed: Some(deletion),
+    });
+    assert_exact(&actions.borrow(), &[&expected]);
+}
+
 /// `main` and `feature`, a commit on GitHub, and the terminal beneath it.
 fn full_repository(size: egui::Vec2) -> Harness<'static, ()> {
     let mut repo = repo_at(

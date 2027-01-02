@@ -434,7 +434,11 @@ fn card_body(ui: &mut Ui, path: &Path, facts: &Facts<'_>, hovered: bool) {
             } else {
                 palette.text_muted
             };
-            branch_line(ui, &glance.head.to_string(), branch);
+            branch_line(
+                ui,
+                &super::shown_name::shown(&glance.head.to_string()),
+                branch,
+            );
             match glance.upstream {
                 Some(divergence) => {
                     card_line(

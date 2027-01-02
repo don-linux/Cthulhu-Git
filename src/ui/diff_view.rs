@@ -393,7 +393,9 @@ pub fn pane(
                 }
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let name = RichText::new(heading).strong().color(palette.text);
+                let name = RichText::new(super::shown_name::shown(heading))
+                    .strong()
+                    .color(palette.text);
                 ui.add(Label::new(name).truncate().selectable(false));
             });
         });

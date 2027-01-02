@@ -25,6 +25,7 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `src/ui/branch_glow.rs` | The shader of a lit branch compiles, and what it is given is as long as it expects. How it looks has no test: open the app. |
 | `src/ui/home.rs`, `src/ui/settings.rs` | Home: its cards, its brand column and its banners. Settings: the folder button, the account and rate limit lines, a saved font that is not bundled, the shell preview. |
 | `src/ui/shortcuts.rs` | The shortcuts: which saved keys are used, that the ones Settings accepts are read back, and what is taken out of the input. When each one waits is in `src/ui/state_tests.rs`; the dialog that changes them, the terminal and a modal, in `src/ui/app_tests/shortcuts.rs`. |
+| `src/ui/shown_name.rs` | Which characters of a name are written out and which writing systems keep theirs, branches that look alike, and an author's name with another address in it. That the screens use it is in `src/ui/repo_view_tests.rs`. |
 | `src/ui/widgets.rs` | What the screens share: Tab on every screen and the focus outline, the notices after a copy and after a deletion, the centered column. |
 | `src/ui/icons.rs` | An interface icon is as many pixels as it is drawn on at every display scale, shrinking it skips none of its shape, and at 100 % its straight lines have no soft edge. |
 | `src/ui/theme/mod.rs` | A theme's palette reaches egui whatever the system prefers, and each letter is drawn alike wherever it falls. |

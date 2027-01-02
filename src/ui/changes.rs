@@ -173,9 +173,11 @@ pub fn path_row(
 /// A rename names where the file was: its old name when only the name
 /// changed, its old path when it moved.
 fn row_text(ui: &Ui, path: &str, previous: Option<&str>, palette: &Palette) -> LayoutJob {
+    let path = &*super::shown_name::shown(path);
+    let previous = previous.map(super::shown_name::shown);
     let (folder, name) = split_path(path);
     let mut head = name.to_owned();
-    if let Some(old) = previous {
+    if let Some(old) = previous.as_deref() {
         let (old_folder, old_name) = split_path(old);
         let was = if old_folder == folder { old_name } else { old };
         head = format!("{head} (was {was})");

@@ -27,6 +27,12 @@ file when a limit changes. What waits for a release of a dependency is in
   `feature`, can come from a repository made on Linux. On a disk that ignores
   case, as Windows and macOS usually do, git mixes them up. Neither is deleted
   here, and switching to one warns about it. Rename one in a terminal.
+- Git checks no name. Hidden characters in the names of branches, tags, files
+  and authors are written out, but a name can still imitate another: with
+  letters of an alphabet other than Cyrillic or Greek, with a whole word in
+  one of those two (only the question before a branch is deleted compares
+  that), or by being the same. Commit messages and error messages show names
+  as they are.
 - Every write runs what the repository's config names (its ssh command,
   credential helper, hooks, filters and `gpg.program`), as it does in a
   terminal: open a folder you did not create only if you would run `git` in

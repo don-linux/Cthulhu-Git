@@ -882,14 +882,6 @@ fn text_cell(ui: &mut Ui, rect: Rect, text: &str, font: FontId, color: Color32, 
         .widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, text));
 }
 
-fn display_name(person: &Person) -> &str {
-    if person.name.trim().is_empty() {
-        &person.email
-    } else {
-        &person.name
-    }
-}
-
 /// The author and co-authors: up to [`MAX_STACKED`] overlapping avatars, a
 /// `+N` for the rest, then every name the column has room for.
 fn author_cell(
@@ -953,7 +945,7 @@ fn author_cell(
     }
     let names = people
         .iter()
-        .map(|person| display_name(person))
+        .map(|person| super::shown_name::person_alone(person))
         .collect::<Vec<_>>()
         .join(", ");
     let text_rect = Rect::from_min_max(Pos2::new(text_left, rect.top()), rect.max);
@@ -979,9 +971,9 @@ fn author_cell(
 /// the ones it brought in. They need not exist any more, so this is the only
 /// place that names them. `None` when neither is known.
 fn branch_hover(row: &GraphRow) -> Option<String> {
-    let merged = row.merged.join(", ");
-    match &row.made_on {
-        Some(branch) if merged.is_empty() => Some(branch.clone()),
+    let merged = super::shown_name::shown(&row.merged.join(", ")).into_owned();
+    match row.made_on.as_deref().map(super::shown_name::shown) {
+        Some(branch) if merged.is_empty() => Some(branch.into_owned()),
         Some(branch) => Some(format!("Merged {merged} into {branch}")),
         None if merged.is_empty() => None,
         None => Some(format!("Merged {merged}")),
@@ -1329,7 +1321,7 @@ fn branch_chip(
     let chrome = CHIP_PAD + CHIP_ICON + CHIP_PAD + plus_gap + plus_width + CHIP_PAD;
     let text = elided(
         ui,
-        &primary.name,
+        &super::shown_name::shown(&primary.name),
         font.clone(),
         color,
         column.width() - chrome,
@@ -1342,7 +1334,7 @@ fn branch_chip(
     );
     let names = ordered
         .iter()
-        .map(|branch| branch.name.as_str())
+        .map(|branch| super::shown_name::shown(&branch.name))
         .collect::<Vec<_>>()
         .join("\n");
     Some(BranchChip {
