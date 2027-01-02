@@ -145,6 +145,30 @@ fn reap_unix(pid: u32) {
     kill_group_of(leader);
 }
 
+/// Hangs up on the shell `pid`, its descendants and the other `members` of
+/// its session, as closing a terminal does, and kills what still runs after
+/// `grace`. `idle` runs meanwhile.
+#[cfg(unix)]
+pub fn hang_up_tree(pid: u32, members: Vec<u32>, grace: std::time::Duration, idle: impl FnMut()) {
+    end_tree(pid, members, Ending::HangUp, grace, idle);
+}
+
+/// How [`end_tree`] asks.
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ending {
+    /// SIGTERM to all at once.
+    Terminate,
+    /// SIGHUP to the shell first, which passes it on to its jobs as when a
+    /// terminal closes, and then to what it did not reach. Signaled before
+    /// its shell, vim drops its recovery file.
+    HangUp,
+}
+
+/// How long a shell has to pass SIGHUP on.
+#[cfg(unix)]
+const PASS_ON: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Asks `pid`'s descendants, its process group and `others` to end with
 /// `signal`, gives them up to `grace` to clean up, and then kills what is
 /// left as [`reap_process_tree`] does. `pid` is a child of this process that
@@ -157,7 +181,7 @@ fn reap_unix(pid: u32) {
 pub(super) fn end_tree(
     pid: u32,
     others: Vec<u32>,
-    signal: rustix::process::Signal,
+    ending: Ending,
     grace: std::time::Duration,
     mut idle: impl FnMut(),
 ) {
@@ -176,25 +200,38 @@ pub(super) fn end_tree(
     members.sort_unstable_by_key(|&(member, _)| member);
     members.dedup_by_key(|&mut (member, _)| member);
 
+    let signal = match ending {
+        Ending::Terminate => Signal::TERM,
+        Ending::HangUp => Signal::HUP,
+    };
+    let started = Instant::now();
+    let mut wait = |members: &mut Vec<(u32, rustix::process::Pid)>, until: Duration| loop {
+        idle();
+        members.retain(|&(member, parsed)| is_running(member, parsed));
+        if (members.is_empty() && child_has_ended(leader)) || started.elapsed() >= until {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
     // SIGCONT lets a stopped process take the signal.
+    let ask_group = || {
+        signal_group_of(leader, signal);
+        signal_group_of(leader, Signal::CONT);
+    };
+    if ending == Ending::HangUp {
+        ask_group();
+        wait(&mut members, PASS_ON);
+    }
     for &(_, member) in &members {
         if getpgid(Some(member)).is_ok_and(|group| group != leader) {
             let _ = kill_process(member, signal);
             let _ = kill_process(member, Signal::CONT);
         }
     }
-    signal_group_of(leader, signal);
-    signal_group_of(leader, Signal::CONT);
-
-    let started = Instant::now();
-    loop {
-        idle();
-        members.retain(|&(member, parsed)| is_running(member, parsed));
-        if (members.is_empty() && child_has_ended(leader)) || started.elapsed() >= grace {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    if ending == Ending::Terminate {
+        ask_group();
     }
+    wait(&mut members, grace);
 
     if !members.is_empty() {
         let ppids = snapshot_ppids();

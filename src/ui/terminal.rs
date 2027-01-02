@@ -494,6 +494,9 @@ pub struct ShellSession {
 struct Closer {
     join: JoinHandle<(EventLoop<Pty, Bridge>, State)>,
     pid: u32,
+    /// A second handle on the PTY, read while programs take their time to end.
+    #[cfg(unix)]
+    pty: Option<std::fs::File>,
     reaped: Arc<AtomicBool>,
     /// Dropped when [`Closer::run`] returns, so [`close_all`] can wait.
     stopped: mpsc::Sender<()>,
@@ -589,9 +592,15 @@ impl Closer {
     fn run(self) {
         if let Ok((event_loop, _)) = self.join.join() {
             // `join` orders the loop's last store before this load.
+            #[cfg(unix)]
+            let pty = self.pty;
+            #[cfg(not(unix))]
+            let pty: Option<std::fs::File> = None;
             if cfg!(windows) || !self.reaped.load(Ordering::Relaxed) {
-                stop_session(self.pid);
+                stop_session(self.pid, pty.as_ref());
             }
+            // The PTY hangs up only once its last handle is closed.
+            drop(pty);
             // Stop the session before the PTY is closed. Dropping the PTY
             // SIGHUPs the leader and waits for it, which reparents a `setsid`
             // child before that child can be reaped.
@@ -642,6 +651,8 @@ impl ShellSession {
         let size = window_size(metrics, ctx.pixels_per_point());
         let pty = tty::new(&options, size, 0).map_err(TerminalError::Spawn)?;
         let pid = pty_pid(&pty);
+        #[cfg(unix)]
+        let drain = pty.file().try_clone().ok();
         let notices_tx = bridge.tx.clone();
         let event_loop = EventLoop::new(Arc::clone(&term), bridge, pty, false, false)
             .map_err(TerminalError::Spawn)?;
@@ -661,6 +672,8 @@ impl ShellSession {
             Closer {
                 join,
                 pid,
+                #[cfg(unix)]
+                pty: drain,
                 reaped,
                 stopped: stopped_tx,
                 ctx: ctx.clone(),
@@ -783,34 +796,49 @@ fn should_signal(pid: u32) -> bool {
     rustix::process::test_kill_process(parsed).is_ok()
 }
 
+/// How long programs in the terminal have to save their work and remove
+/// their locks after SIGHUP. Well under what the app waits on exit.
+#[cfg(unix)]
+const HANG_UP_GRACE: Duration = Duration::from_millis(500);
+
 /// Stop the shell and its descendants. A reaped leader is left alone so the
 /// pid cannot be recycled into an unrelated process. The caller's own session
 /// is never signaled. Descendants are still reaped when the leader shares
 /// that session, including a child that called `setsid`.
-fn stop_session(leader: u32) {
+///
+/// Unix sends SIGHUP first, so an editor keeps a recovery file and git
+/// removes its lock, and SIGKILL to what stays. `pty` is read meanwhile.
+fn stop_session(leader: u32, pty: Option<&std::fs::File>) {
     #[cfg(unix)]
     {
+        use std::io::Read;
+
         if !should_signal(leader) {
             return;
         }
-        // Snapshot before anyone is killed. A `setsid` child is absent here
+        // Snapshot before anyone is signaled. A `setsid` child is absent here
         // and is reaped from the process tree instead. If our session cannot
         // be read, the leader's may be ours, so nothing is swept.
         let members = session_to_sweep(session_of(std::process::id()), session_of(leader))
-            .map(processes_in_session);
-        cthulhu_git::git::reap_process_tree(leader);
-        if let Some(members) = members {
-            for pid in &members {
-                signal_pid(*pid, rustix::process::Signal::HUP);
+            .map_or_default(processes_in_session);
+        // Nobody reads the PTY any more, and a program that is ending can
+        // block on output left in it. A bounded amount each time: `yes`
+        // never stops.
+        let drain = || {
+            let mut sink = [0u8; 4096];
+            if let Some(mut pty) = pty {
+                for _ in 0..16 {
+                    if !matches!(pty.read(&mut sink), Ok(read) if read > 0) {
+                        break;
+                    }
+                }
             }
-            thread::sleep(Duration::from_millis(50));
-            for pid in members {
-                signal_pid(pid, rustix::process::Signal::KILL);
-            }
-        }
+        };
+        cthulhu_git::git::hang_up_tree(leader, members, HANG_UP_GRACE, drain);
     }
     #[cfg(windows)]
     {
+        let _ = pty;
         cthulhu_git::git::reap_process_tree(leader);
     }
 }
@@ -820,17 +848,6 @@ fn stop_session(leader: u32) {
 fn session_to_sweep(mine: Option<i32>, leader: Option<i32>) -> Option<i32> {
     let (mine, leader) = (mine?, leader?);
     (leader != mine).then_some(leader)
-}
-
-#[cfg(unix)]
-fn signal_pid(pid: u32, signal: rustix::process::Signal) {
-    if !should_signal(pid) {
-        return;
-    }
-    let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
-        return;
-    };
-    let _ = rustix::process::kill_process(pid, signal);
 }
 
 /// Session id from a `/proc/<pid>/stat` line. `comm` may contain spaces and

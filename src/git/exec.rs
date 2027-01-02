@@ -932,7 +932,7 @@ fn end_group(
         super::reap::end_tree(
             pid,
             Vec::new(),
-            rustix::process::Signal::TERM,
+            super::reap::Ending::Terminate,
             STOP_GRACE,
             || {},
         );
