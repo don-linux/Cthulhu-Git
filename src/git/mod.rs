@@ -22,6 +22,7 @@ mod sync;
 mod twins;
 mod watch;
 mod windows_names;
+mod windows_paths;
 
 #[cfg(test)]
 mod author_tests;

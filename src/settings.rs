@@ -286,7 +286,14 @@ impl Settings {
             return;
         }
         self.last_repository = Some(root.to_path_buf());
-        self.recent_repositories.retain(|recent| recent != root);
+        // A network path may have been remembered with its `\\?\UNC\` prefix.
+        let prefixed = root
+            .to_str()
+            .filter(|_| cfg!(windows))
+            .and_then(|root| root.strip_prefix(r"\\"))
+            .map(|rest| PathBuf::from(format!(r"\\?\UNC\{rest}")));
+        self.recent_repositories
+            .retain(|recent| recent != root && Some(recent) != prefixed.as_ref());
         self.recent_repositories.insert(0, root.to_path_buf());
         self.recent_repositories.truncate(MAX_RECENT_REPOSITORIES);
     }
@@ -440,6 +447,26 @@ mod tests {
     fn saved_json(settings: &Settings, path: &Path) -> serde_json::Value {
         settings.save_to(path).expect("save");
         serde_json::from_slice(&fs::read(path).expect("read")).expect("json")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_network_path_remembered_with_its_prefix_is_replaced() {
+        let mut settings = Settings {
+            recent_repositories: vec![
+                PathBuf::from(r"\\?\UNC\server\share\repo"),
+                PathBuf::from(r"\\?\UNC\server\share\other"),
+            ],
+            ..Settings::default()
+        };
+        settings.remember_repository(Path::new(r"\\server\share\repo"));
+        assert_eq!(
+            settings.recent_repositories,
+            [
+                PathBuf::from(r"\\server\share\repo"),
+                PathBuf::from(r"\\?\UNC\server\share\other"),
+            ]
+        );
     }
 
     #[test]

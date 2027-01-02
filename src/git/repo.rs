@@ -80,7 +80,7 @@ fn inspect_from(git: &Git, path: &Path, at_root: bool) -> Result<RepoInfo, GitEr
 /// Only a path that is missing, or is not a folder, is `NotADirectory`: the
 /// window forgets that one. A folder it may not enter is still there.
 fn require_directory(path: &Path) -> Result<PathBuf, GitError> {
-    let dir = dunce::canonicalize(path).map_err(|error| match error.kind() {
+    let dir = super::windows_paths::canonicalize(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
             GitError::NotADirectory(path.to_path_buf())
         }
@@ -171,7 +171,7 @@ pub(super) fn git_path(dir: &Path, stdout: Vec<u8>) -> Result<PathBuf, GitError>
 
     // Git for Windows prints `C:/...`; canonicalizing gives native separators.
     let path = dir.join(path_from_bytes(stdout));
-    Ok(dunce::canonicalize(&path).unwrap_or(path))
+    Ok(super::windows_paths::canonicalize(&path).unwrap_or(path))
 }
 
 fn read_head(git: &Git, root: &Path) -> Result<Head, GitError> {
