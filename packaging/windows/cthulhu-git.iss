@@ -56,6 +56,12 @@ const
   GWL_EXSTYLE = -20;
   WS_EX_TOOLWINDOW = $80;
 
+  // KEYRING_USER and KEYRING_SERVICE of src/github/token.rs, joined with a
+  // dot as windows-native-keyring-store names the entry.
+  TokenTarget = 'github.com.io.github.don-linux.cthulhu-git';
+  CRED_TYPE_GENERIC = 1;
+  ERROR_NOT_FOUND = 1168;
+
 type
   TAppProcess = record
     Pid: DWORD;
@@ -101,6 +107,8 @@ function GetWindow(Wnd: HWND; Command: UINT): HWND;
   external 'GetWindow@user32.dll stdcall';
 function GetWindowLongW(Wnd: HWND; Index: Integer): Integer;
   external 'GetWindowLongW@user32.dll stdcall';
+function CredDeleteW(Target: String; Kind, Flags: DWORD): BOOL;
+  external 'CredDeleteW@advapi32.dll stdcall uninstallonly';
 
 // The path with junctions, subst drives and 8.3 names resolved, or '' when
 // Windows cannot tell.
@@ -371,6 +379,25 @@ begin
     WizardForm.PreparingLabel.Visible := False;
 end;
 
+// Settings and the avatar cache stay, for a later install or a portable
+// copy. settings.json is left to the app, which clears
+// github_token_in_keyring when it next finds no token.
+procedure RemoveToken;
+var
+  Code: Integer;
+begin
+  if CredDeleteW(TokenTarget, CRED_TYPE_GENERIC, 0) then
+  begin
+    Log('Removed the GitHub token from Credential Manager.');
+    Exit;
+  end;
+  Code := DLLGetLastError;
+  if Code = ERROR_NOT_FOUND then
+    Log('No GitHub token in Credential Manager.')
+  else
+    Log('Could not remove the GitHub token from Credential Manager: ' + SysErrorMessage(Code));
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Reason, Status: String;
@@ -389,5 +416,8 @@ begin
       Abort;
     end;
     UninstallProgressForm.StatusLabel.Caption := Status;
+    // Here and not in usPostUninstall, which runs after the caller of
+    // unins000.exe has its exit code.
+    RemoveToken;
   end;
 end;

@@ -148,6 +148,14 @@ on macOS, Credential Manager on Windows, the Secret Service (GNOME Keyring,
 KWallet) on Linux. When no keychain answers, the token is used for that
 session only and the page says so. It is sent only to `api.github.com`.
 
+On Windows the entry is `github.com.io.github.don-linux.cthulhu-git`. The
+uninstaller deletes it (`packaging/windows/cthulhu-git.iss`); an update keeps
+it. `settings.json`, `app.ron` and the avatar cache
+(`%LOCALAPPDATA%\don-linux\cthulhu-git\cache\avatars`) remain. If
+`github_token_in_keyring` was `true`, the next launch finds no token, sets it
+to `false` and says on the GitHub Auth page that the saved token is no longer
+in the keychain.
+
 ## Avatar cache
 
 Pictures are cached in the per-user cache folder (`directories::ProjectDirs`

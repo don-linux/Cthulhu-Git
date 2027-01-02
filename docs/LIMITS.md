@@ -152,6 +152,9 @@ file when a limit changes. What waits for a release of a dependency is in
   runs silently. It never kills the app: if the app is still running after
   15 seconds, for example while a Git command finishes without a window, the
   installer stops and changes nothing.
+- Uninstalling on Windows removes the GitHub token from Credential Manager.
+  Settings, the window layout and the avatar cache stay
+  ([`SETTINGS.md`](SETTINGS.md#github-token)).
 - Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak
   yet. The Ubuntu 24.04.5 virtual machine that ran this tree used X11;
   Wayland was not tried. The `.rpm` was installed from a signed local DNF
