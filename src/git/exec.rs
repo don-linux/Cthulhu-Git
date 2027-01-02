@@ -147,6 +147,13 @@ pub enum GitError {
     NotADirectory(PathBuf),
     #[error("Could not open {0}: {1}")]
     UnreadableFolder(PathBuf, #[source] io::Error),
+    /// macOS keeps the app out of a folder it protects, such as Desktop or
+    /// Documents, after the user refused access.
+    #[error(
+        "macOS does not allow Cthulhu Git to open {0}. To allow it, open System Settings > \
+         Privacy & Security > Files & Folders and turn on that folder for Cthulhu Git."
+    )]
+    AccessDenied(PathBuf),
     #[error("{0} is not inside a Git repository.")]
     NotARepository(PathBuf),
     #[error("{0} cannot be read (permission denied), so Git does not see a repository there.")]
@@ -793,10 +800,26 @@ fn classify_spawn_error(command: &Command, error: io::Error, workdir: Option<&Pa
         }
         // Reaching `.` needs the same permission as entering the folder.
         io::ErrorKind::PermissionDenied if dir.join(".").metadata().is_err() => {
-            GitError::UnreadableFolder(dir.to_path_buf(), error)
+            unreadable_folder(dir, error)
         }
         _ => GitError::Spawn(error),
     }
+}
+
+/// The error for a folder that is there and cannot be opened.
+pub(super) fn unreadable_folder(dir: &Path, error: io::Error) -> GitError {
+    if is_access_denied(cfg!(target_os = "macos"), &error) {
+        GitError::AccessDenied(dir.to_path_buf())
+    } else {
+        GitError::UnreadableFolder(dir.to_path_buf(), error)
+    }
+}
+
+/// macOS answers EPERM ("Operation not permitted") for a folder its privacy
+/// settings protect. The folder's own permissions answer EACCES.
+pub(super) fn is_access_denied(mac: bool, error: &io::Error) -> bool {
+    const EPERM: i32 = 1;
+    mac && error.raw_os_error() == Some(EPERM)
 }
 
 /// How long to let a reader finish once git has exited. A ceiling, not a

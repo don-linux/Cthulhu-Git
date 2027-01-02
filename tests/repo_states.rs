@@ -699,6 +699,32 @@ fn a_folder_that_may_not_be_entered_is_not_blamed_on_git() {
     );
 }
 
+/// What git prints in a folder under Desktop after macOS was told not to
+/// allow access.
+#[cfg(unix)]
+#[test]
+fn a_folder_macos_keeps_closed_is_named() {
+    let repo = Repo::init_named("protected");
+    let fake = repo.tmp.path().join("denied-git");
+    common::write_executable(
+        &fake,
+        "#!/bin/sh\necho 'fatal: Unable to read current working directory: Operation not permitted' >&2\nexit 128\n",
+    );
+    let git = Git {
+        path: fake,
+        version: repo.git.version.clone(),
+    };
+    let error = inspect(&git, &repo.root).expect_err("denied");
+    if cfg!(target_os = "macos") {
+        assert!(
+            matches!(&error, GitError::AccessDenied(path) if path == &repo.canonical()),
+            "{error:?}"
+        );
+    } else {
+        assert!(matches!(error, GitError::Command { .. }), "{error:?}");
+    }
+}
+
 /// Git warns on stderr of an outdated setting, such as
 /// `core.fsyncObjectFiles`, in every command. A detached `HEAD` still opens.
 #[cfg(unix)]

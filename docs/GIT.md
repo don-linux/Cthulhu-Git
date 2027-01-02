@@ -95,7 +95,10 @@ user produces an error that includes a shell-quoted
 `git config --global --add safe.directory <root>` command to trust it.
 "not a git repository" is matched only when it is the primary fatal, so a
 path that merely contains those words is not mistyped. Git 2.15's capital
-"Not a git repository" counts too.
+"Not a git repository" counts too. On macOS, a folder whose access was refused
+when the system asked, such as one in Desktop or Documents, fails with
+"Operation not permitted" (EPERM): the error names the folder and says where
+in System Settings to allow it.
 
 ## Reading the repository (`repo.rs`)
 
