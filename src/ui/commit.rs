@@ -283,8 +283,16 @@ impl WorkTree {
                 };
                 let (Step::One { stage, .. } | Step::All { stage }) = step;
                 let snapshot = session.snapshot.clone();
+                let refused: Vec<Change> = if change.is_none() {
+                    let all = self.changes.iter();
+                    all.filter(|change| change.is_refused_here())
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let task = Task::spawn(ctx, move || {
-                    run_step(&root, snapshot, change.as_ref(), stage, &unread)
+                    run_step(&root, snapshot, change.as_ref(), &refused, stage, &unread)
                 });
                 // A read under way answers for before this step.
                 self.running = Some((Job::Step(step), task));
@@ -332,6 +340,7 @@ impl WorkTree {
             let stage = match step {
                 Step::One { path, stage } if same_path(path, &change.path) => stage,
                 Step::One { .. } => continue,
+                Step::All { .. } if change.is_refused_here() => continue,
                 Step::All { stage } => stage,
             };
             state = if *stage {
@@ -403,6 +412,7 @@ fn run_step(
     root: &Path,
     snapshot: Option<Snapshot>,
     change: Option<&Change>,
+    refused: &[Change],
     stage: bool,
     unread: &Unread,
 ) -> Answer {
@@ -416,8 +426,8 @@ fn run_step(
             let command = match (change, stage) {
                 (Some(change), true) => git::stage(&git, root, change),
                 (Some(change), false) => git::unstage(&git, root, change),
-                (None, true) => git::stage_all(&git, root),
-                (None, false) => git::unstage_all(&git, root),
+                (None, true) => git::stage_all_but(&git, root, refused),
+                (None, false) => git::unstage_all_but(&git, root, refused),
             };
             (Some(snapshot), command)
         }
@@ -566,6 +576,12 @@ fn notices(ui: &mut Ui, work: &WorkTree, palette: &Palette) {
             palette.warning,
         );
     }
+    if work.changes.iter().any(Change::is_refused_here) {
+        note(
+            "Git for Windows refuses some of these file names. They cannot be checked here.",
+            palette.warning,
+        );
+    }
     if work.changes.len() > MAX_ROWS {
         note(
             "Showing the first 5,000 files. The box above the list takes all of them.",
@@ -597,15 +613,26 @@ fn file_list(ui: &mut Ui, work: &mut WorkTree, palette: &Palette, height: f32) {
             .iter()
             .filter(|state| matches!(state, StageState::Staged | StageState::Partial))
             .count();
-        let all = if states.iter().all(|state| *state == StageState::Staged) {
+        // The box over the list leaves out the names git refuses here.
+        let taken: Vec<StageState> = work
+            .changes
+            .iter()
+            .zip(&states)
+            .filter(|(change, _)| !change.is_refused_here())
+            .map(|(_, state)| *state)
+            .collect();
+        let all = if !taken.is_empty() && taken.iter().all(|state| *state == StageState::Staged) {
             StageState::Staged
-        } else if staged > 0 {
+        } else if taken
+            .iter()
+            .any(|state| matches!(state, StageState::Staged | StageState::Partial))
+        {
             StageState::Partial
         } else {
             StageState::Unstaged
         };
         // No tree can hold a conflict, so there would be no way back.
-        let can_stage = !work.changes.is_empty() && !work.has_conflicts();
+        let can_stage = !taken.is_empty() && !work.has_conflicts();
         ui.horizontal(|ui| {
             if stage_box(ui, all, can_stage, "Stage every file") {
                 let stage = all != StageState::Staged;
@@ -635,7 +662,7 @@ fn file_list(ui: &mut Ui, work: &mut WorkTree, palette: &Palette, height: f32) {
                     let row = Vec2::new(ui.available_width(), changes::row_height(ui));
                     ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
                         let name = format!("Stage {}", change.path);
-                        if stage_box(ui, state, can_stage && !change.is_unnameable(), &name) {
+                        if stage_box(ui, state, can_stage && change.can_stage(), &name) {
                             clicked = Some(Step::One {
                                 path: change.path.clone(),
                                 stage: state != StageState::Staged,
@@ -997,7 +1024,28 @@ mod tests {
             &'a str,
             bool,
         );
-        let cases: [Case<'_>; 6] = [
+        let cases: [Case<'_>; 9] = [
+            (
+                "a name Windows refuses",
+                &[("aux.txt", b" D"), ("a", b" M")],
+                None,
+                "Stage aux.txt",
+                cfg!(windows),
+            ),
+            (
+                "beside a name Windows refuses",
+                &[("aux.txt", b" D"), ("a", b" M")],
+                None,
+                "Stage every file",
+                false,
+            ),
+            (
+                "only a name Windows refuses",
+                &[("aux.txt", b" D")],
+                None,
+                "Stage every file",
+                cfg!(windows),
+            ),
             ("a file", &[("a", b" M")], None, "Stage a", false),
             (
                 "beside a conflict",

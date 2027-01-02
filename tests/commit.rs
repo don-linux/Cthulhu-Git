@@ -696,6 +696,48 @@ fn leaving_after_a_first_commit_or_a_swap_keeps_what_was_committed() {
     assert_eq!(repo.index(), after);
 }
 
+/// An index made elsewhere can hold a name Git for Windows refuses. Taking
+/// that file out works and putting it back does not, so it is left alone.
+#[cfg(windows)]
+#[test]
+fn a_name_git_for_windows_refuses_is_left_alone() {
+    use cthulhu_git::git::{stage_all_but, unstage_all_but};
+
+    let repo = Repo::with_files(&[("a", "1\n")]);
+    let blob = repo.git(&["rev-parse", "HEAD:a"]);
+    let entry = format!("100644,{blob},aux.txt");
+    let loose = ["-c", "core.protectNTFS=false"];
+    repo.git(
+        &[
+            &loose[..],
+            &["update-index", "--add", "--cacheinfo", &entry],
+        ]
+        .concat(),
+    );
+    repo.git(&[&loose[..], &["commit", "-m", "from elsewhere"]].concat());
+    repo.git(&["config", "core.protectNTFS", "true"]);
+    repo.write("a", "2\n");
+    let before = repo.index();
+    let (git, root) = (&repo.git, &repo.root);
+
+    let refused = repo.change("aux.txt");
+    assert!(!refused.can_stage(), "{refused:?}");
+    assert!(stage(git, root, &refused).is_err(), "staged");
+    assert!(unstage(git, root, &refused).is_err(), "unstaged");
+    assert_eq!(repo.index(), before);
+
+    let snapshot = Snapshot::take(git, root).expect("snapshot");
+    let changes = repo.status();
+    let mut touched = Touched::default();
+    touched.add_all(&changes);
+    stage_all_but(git, root, &changes).expect("stage all");
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "a");
+    unstage_all_but(git, root, &changes).expect("unstage all");
+    stage_all_but(git, root, &changes).expect("stage all");
+    snapshot.restore(git, root, &touched).expect("restore");
+    assert_eq!(repo.index(), before);
+}
+
 /// The commit holds what is staged and nothing else, with the message as it
 /// was typed.
 #[test]

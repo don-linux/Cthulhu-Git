@@ -56,7 +56,9 @@ file when a limit changes. What waits for a release of a dependency is in
   and the Commit button says why.
 - The commit window lists the first 5,000 files that changed; the box above
   the list takes all of them. A file whose name is not valid Unicode has no
-  box of its own.
+  box of its own. On Windows neither has one whose name Git for Windows
+  refuses, such as `aux.txt` or `CON`, and the box above the list leaves it
+  out: once out of the index, git would not put it back.
 - Leaving the commit window puts back what was staged before it opened. Closing
   the app does the same; if the app is killed, what was checked stays staged.
   If another program committed or moved `HEAD` meanwhile, the files that

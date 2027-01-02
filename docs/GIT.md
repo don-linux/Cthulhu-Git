@@ -215,7 +215,7 @@ from running inside a submodule, with that one's config.
 | What a commit takes of a file | `diff --cached` |
 | What it leaves out | `diff`, with `diff.autoRefreshIndex` off, which would write the index. `diff --ours` for a conflict, and `diff --no-index /dev/null ./<path>` for a file git does not track |
 | Stage a file | `add -- <path>`, or `rm --cached -f -q -- <path>` when it is gone: `add` would also take a folder that has its name now |
-| Stage every file | `add --all` |
+| Stage every file | `add --all`. On Windows, `-- . :(exclude,literal)<path>` leaves out the names git refuses there; unstaging and putting back do the same |
 | Unstage | `reset -q -- <path>`, or `-- .` for all. Never without a path: that would end a merge under way |
 | Remember what is staged | `write-tree`, with the commit `HEAD` is on and the `assume-unchanged` marks `ls-files -v` shows |
 | Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` and `update-index --assume-unchanged` for the files that had those marks. When `HEAD` has moved, `diff-tree` lists what differs between the two commits: those paths stay as they are and the error names them |

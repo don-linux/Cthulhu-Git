@@ -94,6 +94,17 @@ impl Change {
         self.path.contains(char::REPLACEMENT_CHARACTER)
     }
 
+    /// A name Git for Windows refuses to put in the index. Taking it out
+    /// works, and nothing could put it back.
+    pub fn is_refused_here(&self) -> bool {
+        cfg!(windows) && super::windows_names::refused(&self.path)
+    }
+
+    /// Whether this file can be staged or unstaged by itself and put back.
+    pub fn can_stage(&self) -> bool {
+        !self.is_unnameable() && !self.is_refused_here()
+    }
+
     /// `git add -N`: git knows the file and has none of its content.
     fn is_intent_to_add(&self) -> bool {
         self.index == b' ' && self.work_tree == b'A'
@@ -320,6 +331,7 @@ const NOTICE_ONE_SIDED: &str = "Changed on one side of the merge and deleted on 
 /// `git add` of one path, or `git rm --cached` of one that is gone: `git add`
 /// of a file that a folder replaced would take the folder too.
 pub fn stage(git: &Git, root: &Path, change: &Change) -> Result<(), GitError> {
+    stageable(change)?;
     let path = literal(&change.path);
     let args: &[&str] = if change.work_tree == b'D' {
         // Without `-f` git refuses a file staged and deleted afterwards.
@@ -330,19 +342,61 @@ pub fn stage(git: &Git, root: &Path, change: &Change) -> Result<(), GitError> {
     git.require_ok_staging(root, args, WRITE_TIMEOUT).map(drop)
 }
 
+fn stageable(change: &Change) -> Result<(), GitError> {
+    if change.is_refused_here() {
+        return Err(rejected(
+            "git add",
+            "Git for Windows refuses this file name, so its staging could not be put back",
+        ));
+    }
+    Ok(())
+}
+
 /// `git add .` from the root: every change, deletions included.
 pub fn stage_all(git: &Git, root: &Path) -> Result<(), GitError> {
-    git.require_ok_staging(root, &["add", "--all"], WRITE_TIMEOUT)
-        .map(drop)
+    stage_all_but(git, root, &[])
+}
+
+/// [`stage_all`], leaving out the files of `changes` that
+/// [`Change::is_refused_here`].
+pub fn stage_all_but(git: &Git, root: &Path, changes: &[Change]) -> Result<(), GitError> {
+    let left_out = left_out(changes);
+    let mut args = vec!["add", "--all"];
+    if !left_out.is_empty() {
+        args.extend(["--", EVERYTHING]);
+        args.extend(left_out.iter().map(String::as_str));
+    }
+    git.require_ok_staging(root, &args, WRITE_TIMEOUT).map(drop)
+}
+
+/// Pathspecs that keep a command for every file off the refused ones.
+fn left_out(changes: &[Change]) -> Vec<String> {
+    changes
+        .iter()
+        .filter(|change| change.is_refused_here())
+        .map(|change| excluded(&change.path))
+        .collect()
+}
+
+fn excluded(path: &str) -> String {
+    format!(":(exclude,literal){}", bare(path))
 }
 
 /// Takes one path out of the next commit. The file itself is not touched.
 pub fn unstage(git: &Git, root: &Path, change: &Change) -> Result<(), GitError> {
+    stageable(change)?;
     reset(git, root, None, &[literal(&change.path)])
 }
 
 pub fn unstage_all(git: &Git, root: &Path) -> Result<(), GitError> {
-    reset(git, root, None, &[EVERYTHING.to_owned()])
+    unstage_all_but(git, root, &[])
+}
+
+/// [`unstage_all`], leaving out what [`stage_all_but`] does.
+pub fn unstage_all_but(git: &Git, root: &Path, changes: &[Change]) -> Result<(), GitError> {
+    let mut specs = vec![EVERYTHING.to_owned()];
+    specs.extend(left_out(changes));
+    reset(git, root, None, &specs)
 }
 
 const EVERYTHING: &str = ".";
@@ -375,6 +429,8 @@ pub struct Touched {
     paths: BTreeSet<String>,
     /// Files that were `git add -N`, which a tree cannot hold.
     intent_to_add: BTreeSet<String>,
+    /// Files [`stage_all_but`] left out.
+    left_out: BTreeSet<String>,
 }
 
 /// The most bytes of paths given to one git. Windows takes 32,767 characters
@@ -394,14 +450,22 @@ impl Touched {
         for related in changes.iter().filter(|other| {
             other.path == path || inside(&other.path, path) || inside(path, &other.path)
         }) {
-            self.note(related);
+            if related.is_refused_here() {
+                self.left_out.insert(related.path.clone());
+            } else {
+                self.note(related);
+            }
         }
     }
 
     pub fn add_all(&mut self, changes: &[Change]) {
         self.everything = true;
         for change in changes {
-            self.note(change);
+            if change.is_refused_here() {
+                self.left_out.insert(change.path.clone());
+            } else {
+                self.note(change);
+            }
         }
     }
 
@@ -456,14 +520,15 @@ impl Snapshot {
             return self.restore_beside(git, root, touched, now.as_deref());
         }
         let bytes: usize = touched.paths.iter().map(String::len).sum();
-        let specs: Vec<String> = if touched.everything || bytes > MAX_PATH_BYTES {
+        let everything = touched.everything || bytes > MAX_PATH_BYTES;
+        let mut specs: Vec<String> = if everything {
             vec![EVERYTHING.to_owned()]
         } else {
             touched.paths.iter().map(|path| literal(path)).collect()
         };
+        specs.extend(touched.left_out.iter().map(|path| excluded(path)));
         reset(git, root, Some(&self.tree), &specs)?;
         announce_again(git, root, &touched.intent_to_add)?;
-        let everything = specs == [EVERYTHING];
         self.assume_again(git, root, |path| {
             everything || related_to_any(&touched.paths, path)
         })
@@ -549,7 +614,7 @@ impl Snapshot {
         let mut back = Vec::new();
         let mut left = Vec::new();
         for path in candidates {
-            if !related_to_any(&differs, path) {
+            if !related_to_any(&differs, path) || touched.left_out.contains(path) {
                 continue;
             }
             if !related_to_any(&moved, path) && !path.contains(char::REPLACEMENT_CHARACTER) {
