@@ -702,13 +702,11 @@ impl CthulhuApp {
             change(&mut self.settings);
             return;
         };
-        let saved = Settings::load_from(path).and_then(|mut current| {
+        let saved = Settings::update_at(path, |current| {
             for (earlier, _) in &self.unsaved {
-                earlier(&mut current);
+                earlier(current);
             }
-            change(&mut current);
-            current.save_to(path)?;
-            Ok(current)
+            change(current);
         });
         match saved {
             Ok(current) => {

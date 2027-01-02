@@ -9,6 +9,8 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+mod update;
+
 pub const FILE_NAME: &str = "settings.json";
 pub const MAX_RECENT_REPOSITORIES: usize = 10;
 /// Saved font ids are cut here, on a char boundary. A longer name is not stored raw.

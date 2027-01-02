@@ -266,6 +266,25 @@ fn a_save_keeps_what_another_window_wrote() {
         None,
         "avatars are still fetched after the other window turned them off"
     );
+
+    // One that is saving right now is waited for.
+    let (inside, saving) = mpsc::channel();
+    let file = path.clone();
+    let other = std::thread::spawn(move || {
+        Settings::update_at(&file, |other| {
+            inside.send(()).expect("tell");
+            std::thread::sleep(Duration::from_millis(200));
+            other.detail_sidebar_hidden = true;
+        })
+        .expect("other saves");
+    });
+    saving
+        .recv_timeout(Duration::from_secs(20))
+        .expect("saving");
+    app.update_settings(|settings| settings.history_sidebar_hidden = true);
+    other.join().expect("other window");
+    let saved = Settings::load_from(&path).expect("reload");
+    assert!(saved.detail_sidebar_hidden && saved.history_sidebar_hidden);
 }
 
 /// The flag is what sends the next launch to the keychain: a removed
