@@ -58,7 +58,8 @@ button at the top.
   Enter in the message commits too.
 - Leaving without a commit (Escape, a click outside, or closing the app) puts
   back what was staged before, a file staged in part included. The message
-  stays for the next time.
+  stays for the next time. A file that another program committed meanwhile
+  stays as it is, and the red panel names it.
 - When git refuses the commit, a hook for example, the reason shows in the
   window, which stays open as it was.
 

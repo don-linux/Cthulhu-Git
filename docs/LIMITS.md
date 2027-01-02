@@ -55,6 +55,9 @@ file when a limit changes. What waits for a release of a dependency is in
   box of its own.
 - Leaving the commit window puts back what was staged before it opened. Closing
   the app does the same; if the app is killed, what was checked stays staged.
+  If another program committed or moved `HEAD` meanwhile, the files that
+  differ between the two commits keep the staging they have, and the red
+  panel names them.
 - Closing the window does not stop a git command that writes. The window waits
   up to 5 seconds for a commit or for the staged files. Past that, and for a
   fetch, a pull, a switch or a deletion, the app goes on without a window

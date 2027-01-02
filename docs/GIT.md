@@ -215,7 +215,7 @@ from running inside a submodule, with that one's config.
 | Stage every file | `add --all` |
 | Unstage | `reset -q -- <path>`, or `-- .` for all. Never without a path: that would end a merge under way |
 | Remember what is staged | `write-tree`, with the commit `HEAD` is on |
-| Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` for the files that had it. Nothing, when `HEAD` has moved |
+| Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` for the files that had it. When `HEAD` has moved, `diff-tree` lists what differs between the two commits: those paths stay as they are and the error names them |
 | Commit | `commit --cleanup=whitespace --message=<message>`, which keeps a line that starts with `#` |
 
 Every path is a `:(literal)` pathspec. The commands that write run the

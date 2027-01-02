@@ -309,6 +309,31 @@ fn a_commit_that_outlasts_the_window_is_waited_for() {
     }
 }
 
+/// A commit made elsewhere while the modal is open: the banner names the
+/// files whose staging stayed, and the rest goes back.
+#[test]
+fn leaving_after_a_commit_made_elsewhere_names_what_stayed() {
+    let config = AppSettings::new();
+    let repo = repo_with("moved", &[("mine.txt", "1\n"), ("taken.txt", "1\n")]);
+    for path in ["mine.txt", "taken.txt"] {
+        fs::write(repo.root.join(path), "2\n").expect("write");
+    }
+    let mut harness = window(&config, &repo);
+    open_modal(&mut harness);
+    click_box(&mut harness, "Stage every file");
+    settle_work(&mut harness);
+    run_git(
+        &repo.root,
+        &["commit", "--only", "-m", "other", "--", "taken.txt"],
+    );
+    harness.key_press(Key::Escape);
+    harness.step();
+    settle_work(&mut harness);
+    harness.step();
+    assert_text(&harness, "staging was not put back: taken.txt");
+    assert_eq!(ask_git(&repo, &["diff", "--cached", "--name-only"]), "");
+}
+
 /// A new commit has no page on GitHub until it is pushed. The push happens in
 /// a terminal: in the window's own, which reads the repository again when it
 /// is left, or in another one, which gives the window the focus back. The
