@@ -42,6 +42,8 @@ pub struct WorkTree {
     /// Something may have changed since the last read started.
     stale: bool,
     running: Option<(Job, Task<Answer>)>,
+    /// Stops the writes still running when the window closes.
+    cancel: git::Cancel,
     /// The commit message. It outlives the modal, so leaving to check
     /// something does not lose it.
     message: String,
@@ -98,6 +100,7 @@ impl Default for WorkTree {
             failure: None,
             stale: true,
             running: None,
+            cancel: git::Cancel::default(),
             message: String::new(),
             session: None,
             diffs: WorkDiffs::default(),
@@ -260,8 +263,10 @@ impl WorkTree {
             if session.leaving {
                 if let Some(snapshot) = session.snapshot.take() {
                     let touched = std::mem::take(&mut session.touched);
-                    let task =
-                        Task::spawn(ctx, move || restore(&root, &snapshot, &touched, &unread));
+                    let cancel = self.cancel.clone();
+                    let task = Task::spawn(ctx, move || {
+                        cancel.scope(|| restore(&root, &snapshot, &touched, &unread))
+                    });
                     self.running = Some((Job::Restore, task));
                 }
                 return;
@@ -283,8 +288,9 @@ impl WorkTree {
                 };
                 let (Step::One { stage, .. } | Step::All { stage }) = step;
                 let snapshot = session.snapshot.clone();
+                let cancel = self.cancel.clone();
                 let task = Task::spawn(ctx, move || {
-                    run_step(&root, snapshot, change.as_ref(), stage, &unread)
+                    cancel.scope(|| run_step(&root, snapshot, change.as_ref(), stage, &unread))
                 });
                 // A read under way answers for before this step.
                 self.running = Some((Job::Step(step), task));
@@ -306,13 +312,17 @@ impl WorkTree {
     }
 
     /// Puts back what the modal staged before the window closes, for as long
-    /// as `limit`.
+    /// as `limit`. A write that outlasts it is stopped.
     pub fn leave_now(&mut self, root: &Path, unread: &Unread, limit: Duration) {
         let deadline = Instant::now() + limit;
         self.leave();
         while self.is_restoring() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                self.cancel.cancel();
+                if let Some((_, task)) = &self.running {
+                    let _ = task.wait(super::STOP_WAIT);
+                }
                 return;
             }
             // No window is left to wake or to show an error.
@@ -741,6 +751,16 @@ impl WorkTree {
 
     pub(super) fn is_idle(&self) -> bool {
         self.running.is_none() && !self.stale && !self.is_staging() && !self.is_restoring()
+    }
+
+    /// Whether the writes were told to stop and the one under way ends
+    /// within `limit`.
+    pub(super) fn stopped_within(&self, limit: Duration) -> bool {
+        self.cancel.is_cancelled()
+            && self
+                .running
+                .as_ref()
+                .is_none_or(|(_, task)| task.wait(limit).is_some())
     }
 
     pub(super) fn message(&self) -> &str {

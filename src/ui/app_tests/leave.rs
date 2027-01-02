@@ -246,3 +246,43 @@ fn a_command_that_outlasts_the_exit_is_stopped() {
         .leave_commit_within(Duration::from_millis(100));
     assert!(cancel.is_cancelled(), "the fetch outlives the window");
 }
+
+#[test]
+fn staging_that_outlasts_the_exit_is_stopped() {
+    let config = AppSettings::new();
+    let repo = commit::repo_with("slow-add", &[]);
+    run_git(
+        &repo.root,
+        &[
+            "config",
+            "filter.slow.clean",
+            ": > .git/adding; sleep 60; cat",
+        ],
+    );
+    fs::create_dir_all(repo.root.join(".git/info")).expect("info");
+    fs::write(
+        repo.root.join(".git/info/attributes"),
+        "new.txt filter=slow\n",
+    )
+    .expect("write");
+    fs::write(repo.root.join("new.txt"), "1\n").expect("write");
+    let mut harness = commit::window(&config, &repo);
+    commit::open_modal(&mut harness);
+    commit::settle_work(&mut harness);
+    commit::click_box(&mut harness, "Stage new.txt");
+    step_until(&mut harness, "the filter", |_| {
+        repo.root.join(".git/adding").exists()
+    });
+    let Screen::Repo(opened) = &mut harness.state_mut().screen else {
+        panic!("the repository closed");
+    };
+    opened.work.leave_now(
+        &repo.root,
+        &opened.watched.unread,
+        Duration::from_millis(100),
+    );
+    assert!(
+        opened.work.stopped_within(Duration::from_secs(20)),
+        "git add outlives the window"
+    );
+}
