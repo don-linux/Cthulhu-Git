@@ -618,6 +618,42 @@ fn closing_the_terminal_hangs_up_before_it_kills() {
     }
 }
 
+/// Only a program in the foreground makes the terminal busy.
+#[cfg(unix)]
+#[test]
+fn the_terminal_is_busy_while_a_program_has_the_foreground() {
+    let (dir, _ctx, session, closer) = plain_sh_in_temp();
+    let closed = thread::spawn(move || closer.run());
+    wait_for_shell_output(&session);
+    let terminal = Some(Terminal::Live(session));
+    let write = |line: &str| {
+        if let Some(Terminal::Live(session)) = &terminal {
+            session.write(line);
+        }
+    };
+    // (case, what is typed, the file it leaves, busy afterwards)
+    let cases = [
+        ("at the prompt", ": > idle\r", "idle", false),
+        ("a background job", "sleep 30 & : > back\r", "back", false),
+        (
+            "a foreground job",
+            "sh -c ': > front; exec sleep 30'\r",
+            "front",
+            true,
+        ),
+        ("interrupted", "\x03", "front", false),
+    ];
+    for case @ (_, line, file, busy) in cases {
+        write(line);
+        wait_for(&format!("{case:?}"), || {
+            dir.path().join(file).exists() && is_busy(terminal.as_ref()) == busy
+        });
+    }
+    assert!(!is_busy(None), "no terminal");
+    drop(terminal);
+    let _ = closed.join();
+}
+
 /// The pid a shell writes to `path`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn wait_for_pid(path: &Path) -> u32 {

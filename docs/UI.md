@@ -85,6 +85,10 @@ the `GIT_*` variables the app inherited. Leaving the terminal, for another
 control or another window, reads the repository again, and so does ending its
 shell: a branch switch or a commit typed there shows up.
 
+On Linux and macOS, going Home, opening another repository or closing the
+window while a program runs in the foreground of the terminal asks first
+(`leave.rs`). **Stay** keeps everything as it is.
+
 It has two places, with the same shell in both: the strip under the commit
 details and, with Ctrl+Shift+J, the whole window but the bars and the branches.
 The full terminal covers the history and the commit details; the same keys
@@ -233,7 +237,7 @@ changes the app or the settings by itself.
 | Repository | `repo_view.rs`; the table in `history.rs`, the author card and detail reads in `hover.rs`, **View changes** in `changes.rs`, the commit window in `commit.rs`, the diff both show in `diff_view.rs`, the shell in `terminal.rs` |
 | Settings | `settings.rs`; the GitHub Auth page's state in `github_auth.rs` |
 | Startup animation | `intro.rs`, over either screen; the figure in color in `intro/creature.rs`; `home.rs` says where the logo lands and brings its parts in |
-| Shared | `shortcuts.rs`, `watch.rs`, `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
+| Shared | `shortcuts.rs`, `leave.rs`, `watch.rs`, `widgets.rs`, `icons.rs`, `fonts.rs`, `theme/`, `avatars.rs` |
 
 ### Workers
 

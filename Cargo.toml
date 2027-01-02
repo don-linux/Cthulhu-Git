@@ -64,7 +64,7 @@ vello_cpu = { version = "0.2.0", default-features = false, features = ["std", "u
 zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2.1.0"

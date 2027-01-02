@@ -125,6 +125,11 @@ file when a limit changes. What waits for a release of a dependency is in
   waits until the 3-minute limit: this Windows build has no `ssh-askpass`,
   and `SSH_ASKPASS_REQUIRE=force` does not fail the prompt at once. Load
   the key into the agent, or use a key without a passphrase.
+- Before the terminal closes, the window asks only about a program in its
+  foreground, and only on Linux and macOS. A job in the background, or one
+  started with `exec` in place of the shell, is stopped unasked. On macOS
+  Cmd+Q and Quit in the menu or the Dock end the app without asking, because
+  winit gives no way to hold them back; the window's close button asks.
 - Closing the terminal on Linux or macOS sends SIGHUP, as any terminal does,
   so an editor can keep a recovery file and git can remove its lock, and
   kills what still runs half a second later.

@@ -26,6 +26,7 @@ mod home;
 mod hover;
 mod icons;
 mod intro;
+mod leave;
 #[cfg(test)]
 mod network_tests;
 mod repo_view;
@@ -287,6 +288,7 @@ pub struct CthulhuApp {
     intro: Option<Intro>,
     /// The window lost the focus since the repository on screen was opened.
     left_window: bool,
+    leaving: leave::Leaving,
 }
 
 /// Seconds since the Unix epoch, or 0 on a clock set before it.
@@ -388,6 +390,7 @@ impl CthulhuApp {
             was_home: false,
             intro: None,
             left_window: false,
+            leaving: leave::Leaving::default(),
         }
     }
 
@@ -637,7 +640,7 @@ impl CthulhuApp {
         };
         self.picker = None;
         if let Some(path) = choice {
-            self.open(ctx, path, false);
+            self.leave(ctx, leave::Leave::Open(path));
         }
     }
 
@@ -960,7 +963,7 @@ impl eframe::App for CthulhuApp {
                 Action::ForgetRecent(path) => {
                     self.update_settings(move |settings| settings.forget_recent(&path));
                 }
-                Action::Home => self.go_home(),
+                Action::Home => self.leave(ui.ctx(), leave::Leave::Home),
                 Action::OpenSettings => {
                     self.settings_open = true;
                     if matches!(self.git_version, Some(Err(_))) {
@@ -1035,6 +1038,7 @@ impl eframe::App for CthulhuApp {
                 }
             }
         }
+        self.poll_leaving(ui.ctx());
         self.sync_graph(ui.ctx());
         self.sync_counts(ui.ctx());
     }
