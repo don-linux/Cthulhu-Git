@@ -55,7 +55,7 @@ pub use reap::reap_process_tree;
 pub use remotes::{Remote, is_on_remote, remotes};
 pub use repo::{Head, RepoInfo, inspect, inspect_root, still_holds_a_repository};
 pub use stage::{
-    Change, ChangeKind, Snapshot, StageState, Touched, WorkSide, commit, stage, stage_all, unstage,
+    Change, ChangeKind, Snapshot, StageState, WorkSide, commit, stage, stage_all, unstage,
     unstage_all, work_diff, work_status,
 };
 pub use sync::{fetch, pull_ff_only, switch_branch};

@@ -240,8 +240,8 @@ from running inside a submodule, with that one's config.
 | Stage a file | `add -- <path>`, or `rm --cached -f -q -- <path>` when it is gone: `add` would also take a folder that has its name now |
 | Stage every file | `add --all` |
 | Unstage | `reset -q -- <path>`, or `-- .` for all. Never without a path: that would end a merge under way |
-| Remember what is staged | `write-tree`, with the commit `HEAD` is on |
-| Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` for the files that had it. Nothing, when `HEAD` has moved |
+| Remember what is staged | `write-tree`, with the commit `HEAD` is on. `diff-index --cached --raw -z <tree>` before and after each step tells which paths it changed and what it left in them |
+| Put it back | `reset -q <tree> -- <paths>`, only the paths the steps changed that are still as they left them, then `add -N` for the files that had it. When `HEAD` has moved, `diff-tree -r` names the paths it changed: those stay. A path left alone is named in a warning, unless `HEAD` changed it and nothing of it is staged. Many paths, or a name that is not Unicode, go as `.` with the others excluded. While `index.lock` is held it tries again for about a second, and reads everything again each time |
 | Commit | `commit --cleanup=whitespace --message=<message>`, which keeps a line that starts with `#` |
 
 Every path is a `:(literal)` pathspec. The commands that write run the

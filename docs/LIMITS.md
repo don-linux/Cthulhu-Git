@@ -57,6 +57,20 @@ file when a limit changes. What waits for a release of a dependency is in
 - Leaving the commit window puts back what was staged before it opened. Closing
   the app does the same and waits up to 5 seconds for it; if the app is killed,
   what was checked stays staged.
+- Only the files that the commit window staged or unstaged go back: what
+  another program staged in other files meanwhile stays. A file goes back to
+  how it was at the first click in the window. If another program changed that
+  same file after the window did, or a new commit or a branch switch changed it
+  and something of it is still staged, it stays as it is and the red panel
+  names it. A file and a folder of the same name count as one. Git does not
+  record who staged a file, so a change made elsewhere that leaves the file
+  exactly as the window left it goes unnoticed. For the same reason, two commit
+  windows that touch the same file can leave it staged or unstaged against
+  what was there before both. When another git holds `.git/index.lock`, leaving
+  tries again for about a second, then says that it could not put the files
+  back. Closing the app shows none of these warnings. Past some tens of
+  thousands of changed files (8 MiB of git's list) the whole index goes back,
+  and nothing does if `HEAD` moved.
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, and a commit

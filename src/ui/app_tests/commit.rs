@@ -203,6 +203,113 @@ fn leaving_the_modal_puts_back_what_was_staged() {
     }
 }
 
+/// Another program works on the repository under the open modal. Leaving
+/// puts back what it can, keeps what that program staged, and says on the
+/// banner what it could not put back.
+#[test]
+fn leaving_after_another_program_says_what_was_not_put_back() {
+    // (case, box, what happens elsewhere, files staged afterwards, banner)
+    type Case<'a> = (&'a str, &'a str, &'a dyn Fn(&GitRepo), &'a str, &'a str);
+    const ONE: &str = "Stage a.txt";
+    const EMPTY: [&str; 5] = ["commit", "--allow-empty", "--only", "-m", "x"];
+    let write = |repo: &GitRepo, name: &str| {
+        fs::write(repo.root.join(name), "elsewhere\n").expect("write");
+    };
+    let cases: [Case<'_>; 4] = [
+        (
+            "an empty commit",
+            ONE,
+            &|repo| run_git(&repo.root, &EMPTY),
+            "",
+            "",
+        ),
+        (
+            "a locked index",
+            ONE,
+            &|repo| write(repo, ".git/index.lock"),
+            "a.txt",
+            "could not be put back",
+        ),
+        (
+            "another file staged",
+            "Stage every file",
+            &|repo| {
+                write(repo, "ext.txt");
+                run_git(&repo.root, &["add", "ext.txt"]);
+            },
+            "ext.txt",
+            "",
+        ),
+        (
+            "the same file staged again",
+            ONE,
+            &|repo| {
+                write(repo, "a.txt");
+                run_git(&repo.root, &["add", "a.txt"]);
+            },
+            "a.txt",
+            "for a.txt was not put back",
+        ),
+    ];
+    for (case, name, elsewhere, staged, banner) in cases {
+        let config = AppSettings::new();
+        let repo = repo_with("meanwhile", &[("a.txt", "1\n"), ("b.txt", "1\n")]);
+        for file in ["a.txt", "b.txt"] {
+            fs::write(repo.root.join(file), "2\n").expect("write");
+        }
+        let mut harness = window(&config, &repo);
+        open_modal(&mut harness);
+        settle_work(&mut harness);
+        click_box(&mut harness, name);
+        settle_work(&mut harness);
+        elsewhere(&repo);
+        harness.key_press(Key::Escape);
+        harness.step();
+        settle_work(&mut harness);
+        harness.step();
+        assert_eq!(
+            ask_git(&repo, &["diff", "--cached", "--name-only"]),
+            staged,
+            "{case:?}"
+        );
+        if banner.is_empty() {
+            assert_eq!(harness.state().error, None, "{case:?}");
+        } else {
+            assert!(
+                count_text(&harness, banner) > 0,
+                "{case:?}: {:?}",
+                harness.state().error
+            );
+        }
+    }
+}
+
+/// Closing the app while its commit runs leaves out the file that was
+/// unchecked for that commit.
+#[test]
+fn closing_during_a_commit_puts_nothing_back() {
+    let config = AppSettings::new();
+    let repo = repo_with("closing", &[("kept.txt", "1\n")]);
+    for file in ["in.txt", "out.txt"] {
+        fs::write(repo.root.join(file), "1\n").expect("write");
+    }
+    run_git(&repo.root, &["add", "--all"]);
+    let mut harness = window(&config, &repo);
+    open_modal(&mut harness);
+    settle_work(&mut harness);
+    click_box(&mut harness, "Stage out.txt");
+    settle_work(&mut harness);
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    app.start_sync(&ctx, SyncCommand::Commit("Open the gate".to_owned()));
+    eframe::App::on_exit(app);
+    assert_eq!(
+        ask_git(&repo, &["log", "-1", "--format=%s"]),
+        "Open the gate"
+    );
+    assert_eq!(ask_git(&repo, &["diff", "--cached", "--name-only"]), "");
+}
+
 /// The button takes what is checked, with the message typed beside it.
 #[test]
 fn a_commit_takes_the_checked_files_and_closes_the_modal() {

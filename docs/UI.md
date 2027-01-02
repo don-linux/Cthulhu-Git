@@ -70,6 +70,9 @@ button at the top.
 - Leaving without a commit (Escape, a click outside, or closing the app) puts
   back what was staged before, a file staged in part included. The message
   stays for the next time.
+  Files staged elsewhere meanwhile stay staged. What cannot be put back, because
+  another program changed the same file or git failed, is said in the red panel
+  ([limits](LIMITS.md)).
 - When git refuses the commit, a hook for example, the reason shows in the
   window, which stays open as it was.
 

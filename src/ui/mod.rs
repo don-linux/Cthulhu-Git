@@ -1519,11 +1519,18 @@ impl CthulhuApp {
             } else {
                 grace
             };
-            if job.task.wait(wait).is_none() {
+            let mut ended = job.task.wait(wait);
+            if ended.is_none() {
                 job.cancel.cancel();
-                // Still running: it may be taking what is staged.
-                if job.task.wait(STOP_WAIT).is_none() && kind == SyncKind::Commit {
-                    return;
+                ended = job.task.wait(STOP_WAIT);
+            }
+            if kind == SyncKind::Commit {
+                match ended {
+                    // Still running: it may be taking what is staged.
+                    None => return,
+                    // A file unchecked for this commit stays out after it.
+                    Some(Ok(outcome)) if outcome.command.is_ok() => return,
+                    Some(_) => {}
                 }
             }
         }
