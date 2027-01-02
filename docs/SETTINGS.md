@@ -7,9 +7,12 @@ Map of the settings logic. Update this file when you change it.
 ```text
 startup   Settings::default_path() -> Settings::load_from(path)
           no home folder -> defaults, never saved, and the window says so
-          missing file -> defaults; unreadable/invalid -> defaults, and nothing is saved
-          that session, so the file is left as it is; Home and every Settings page
-          say why on a line nothing clears (CthulhuApp::settings_unread)
+          a file another program holds for a moment (a sharing or lock violation on
+          Windows, a busy or interrupted read anywhere) is read again for up to 0.3 s
+          missing file -> defaults; unreadable/invalid -> defaults with avatars off,
+          since the file may turn them off, and nothing is saved
+          that session, so the file is left as it is; Home, the repository view and every
+          Settings page say why on a line nothing clears (CthulhuApp::settings_unread)
 decide    command-line folder > settings.last_repository > home screen
 change    CthulhuApp::update_settings(change): load_from(path) -> change -> save_to(path) -> adopt
           the change lands on the file as it is now, so what another window saved is kept;
@@ -38,7 +41,7 @@ atomic: a temp file next to `settings.json` is renamed over it
 | ---- | ------ | ---------------- |
 | `src/settings.rs` | `Settings` | The saved fields (serde, `#[serde(default)]`) |
 | `src/settings.rs` | `Settings::default_path` | Per-OS location (via `directories::ProjectDirs`) |
-| `src/settings.rs` | `Settings::load_from` | Read + parse; dedupes and caps recents |
+| `src/settings.rs` | `Settings::load_from` | Read, again while the file is busy, + parse; dedupes and caps recents |
 | `src/settings.rs` | `Settings::save_to` | Atomic write, one save at a time per process |
 | `src/settings.rs` | `write_atomically` | The temp-file-and-rename write (`{name}.{pid}.tmp`), shared with the avatar cache: a planted temp symlink is removed, the temp file is created with `create_new` and synced before the rename |
 | `src/settings.rs` | `remember_repository`, `forget_last_repository`, `forget_recent` | Last and recent repositories. `forget_recent` is the × on a Home card; it also stops reopening that repository on launch |
@@ -127,14 +130,14 @@ closed resets the zoom and the layout, and leaves `settings.json` alone.
 | `terminal_font` | Font drawn in the terminal. `null`, blank, or an unknown id keeps OpenMono Nerd. `builtin` keeps the monospace shipped with the app. Any other value is an id from the bundled catalog, not a file path. A name saved by an older version that scanned the system is unknown and falls back to OpenMono Nerd. A missing field keeps the default | `null` |
 | `history_columns` | Width of each commit history column (Branch, Graph, Commit Hash, Commit Message, Author), in thousandths of the history panel, so it follows the window and the open sidebars. Each column is independent: no width is derived from another and the sum need not be 1000. A column never gets narrower than its own content needs, and one dragged down to its minimum is stored as 20, so it keeps its minimum on a wider window; when the columns add up to more than the panel, the history scrolls sideways. Each field outside `20..=1000`, or not a number, falls back to its own default; a value that is not an object keeps every default | `{ "branch": 180, "graph": 140, "hash": 110, "message": 370, "author": 200 }` |
 | `shortcuts` | Keys of the shortcuts that were changed (Settings → Shortcuts), by id: `toggle_branches`, `toggle_commit_details`, `toggle_terminal`, `toggle_full_terminal`, `open_settings`, `go_home`, `open_folder`. Written as `Ctrl+Shift+E`, with `Cmd` and `Option` on macOS; the key comes last, by its English name (`Space`, `F5`, `Comma`). An empty text disables one. One that is missing, or whose keys cannot be a shortcut, keeps its default (`docs/UI.md`). With the same keys on two, the first of that list answers | `{}` |
-| `author_avatars` | Download author pictures from GitHub and Gravatar (Settings → History). Off draws initials and sends nothing | `true` |
+| `author_avatars` | Download author pictures from GitHub and Gravatar (Settings → History). Off draws initials and sends nothing. Off for the session when the file cannot be read, until turned on in Settings | `true` |
 | `startup_animation` | The logo draws itself when the app opens (Settings → Appearance). Off goes straight to the repository or the home screen | `true` |
 | `github_token_in_keyring` | A GitHub token was saved in the system keychain (Settings → GitHub Auth), so it is read at startup. The token itself is never written to this file. `false` means the keychain is never asked, so a user without a token never sees a keychain prompt | `false` |
 
 A font field that is not a string counts as `null`, `recent_repositories: null`
 as `[]`, and `history_columns` and `shortcuts` fall back as the table says;
 keys that are not a string are dropped. Any other field of the wrong type makes
-the file invalid: the app runs on the defaults, says so, and does not write the
+the file invalid: the app runs on the defaults with avatars off, says so, and does not write the
 file that session. Font ids are matched without regard to case.
 
 Only repository roots are stored, never subfolders. Paths that are not valid

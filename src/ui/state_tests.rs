@@ -200,20 +200,35 @@ impl Transport for Asked {
 
 /// The settings say at launch whether pictures are downloaded, and only a
 /// user who saved a token has the keychain read, which can ask for a password.
+/// Settings that cannot be read may have turned pictures off.
 #[test]
 fn a_launch_reaches_only_what_the_settings_allow() {
+    // (the settings file, or a folder in its place; avatars on; a token was
+    // saved)
+    const CASES: [(Option<&str>, bool, bool); 6] = [
+        (Some(r#"{"author_avatars": true}"#), true, false),
+        (
+            Some(r#"{"author_avatars": false, "github_token_in_keyring": true}"#),
+            false,
+            true,
+        ),
+        (Some("{}"), true, false),
+        (
+            Some(r#"{"author_avatars": false, "theme": 5}"#),
+            false,
+            false,
+        ),
+        (Some("{"), false, false),
+        (None, false, false),
+    ];
     let ada = Person::new("Ada", "ada@miskatonic.test");
-    // (avatars on, a token was saved)
-    for case @ (author_avatars, saved_token) in [(true, false), (false, true)] {
+    for case @ (file, author_avatars, saved_token) in CASES {
         let dir = TempDir::new().expect("temp dir");
         let path = dir.path().join("settings.json");
-        Settings {
-            author_avatars,
-            github_token_in_keyring: saved_token,
-            ..Settings::default()
+        match file {
+            Some(json) => fs::write(&path, json).expect("seed"),
+            None => fs::create_dir(&path).expect("folder in place of the file"),
         }
-        .save_to(&path)
-        .expect("seed");
         let (sender, asked) = mpsc::channel();
         let transport = Arc::new(Asked(Mutex::new(sender)));
         let keychain = keychain_that_answers(Ok(Some("ghp_abcdefghijklmnopqrstuvwxyz")), Ok(()));
@@ -228,6 +243,10 @@ fn a_launch_reaches_only_what_the_settings_allow() {
         );
 
         assert_eq!(app.github.busy(), saved_token, "{case:?}: the keychain");
+        assert_eq!(
+            app.settings.author_avatars, author_avatars,
+            "{case:?}: the switch in Settings"
+        );
         app.avatars.texture(&ctx, &ada, None, None);
         let wait = Duration::from_millis(if author_avatars { 10_000 } else { 500 });
         assert_eq!(
@@ -434,13 +453,18 @@ fn browse_opens_one_dialog_beside_the_last_repository() {
 fn a_failed_load_says_why_settings_will_not_be_saved() {
     let dir = TempDir::new().expect("temp dir");
     let missing = dir.path().join("missing.json");
-    let (_, unread) = loaded_settings(Some(Settings::load_from(&missing)));
+    let (settings, unread) = loaded_settings(Some(Settings::load_from(&missing)));
+    assert_eq!(settings, Settings::default());
     assert!(unread.is_none());
 
     let blocked = dir.path().join("not-a-file");
     fs::create_dir(&blocked).expect("dir");
     let (settings, unread) = loaded_settings(Some(Settings::load_from(&blocked)));
-    assert_eq!(settings, Settings::default());
+    let offline = Settings {
+        author_avatars: false,
+        ..Settings::default()
+    };
+    assert_eq!(settings, offline);
     let unread = unread.expect("the reason");
     assert!(unread.contains("Could not read settings from"), "{unread}");
 

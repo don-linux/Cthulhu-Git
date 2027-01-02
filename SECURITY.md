@@ -36,7 +36,8 @@ one from the [releases page](https://github.com/don-linux/Cthulhu-Git/releases).
   when its time runs out. A write still running when the app quits is
   stopped too; only killing the app itself leaves one running.
 - **The settings file** is never corrupted, never overwritten after a failed
-  load, and never written through a symlink.
+  load, and never written through a symlink. After a failed load no avatar is
+  downloaded unless you turn avatars on.
 
 The full list, with the tests that hold each promise:
 [`AGENTS.md` → Security invariants](AGENTS.md#security-invariants). What is

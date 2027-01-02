@@ -548,6 +548,7 @@ fn a_save_that_fails_shows_in_settings() {
 
 #[test]
 fn corrupt_settings_show_an_error_and_are_never_overwritten() {
+    const OTHER: &str = "The last folder was not a repository.";
     let config = AppSettings::new();
     let path = config.path.clone();
     fs::create_dir_all(path.parent().expect("config dir")).expect("create config dir");
@@ -579,6 +580,29 @@ fn corrupt_settings_show_an_error_and_are_never_overwritten() {
         }
     }
     assert_home(&harness);
+
+    // A repository opened from the command line never shows Home first.
+    let repo = GitRepo::init("unread-settings");
+    repo.empty_commit("Awaken");
+    let mut harness = config.harness(Some(repo.root.clone()));
+    settle_open(&mut harness);
+    assert_repo(&harness, "unread-settings");
+    for (case, other) in [("alone", None), ("beside another error", Some(OTHER))] {
+        harness.state_mut().error = other.map(str::to_owned);
+        harness.run_steps(2);
+        assert_eq!(
+            count_text(&harness, "is invalid"),
+            1,
+            "{case:?}\n{}",
+            visible_text(&harness)
+        );
+        assert_eq!(
+            count_text(&harness, OTHER),
+            usize::from(other.is_some()),
+            "{case:?}"
+        );
+    }
+    config.assert_only_file(b"{");
 }
 
 /// Each sidebar button hides its own sidebar and saves that, and only that.

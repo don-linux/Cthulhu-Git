@@ -24,6 +24,10 @@ Redirects stay on `api.github.com`, `avatars.githubusercontent.com`,
 and the token is sent only to `api.github.com`, on a request that started
 there and never left it.
 
+When `settings.json` cannot be read or is invalid at launch, avatars start off
+and none of their requests is sent: the file may have turned them off. The
+switch in Settings → History turns them on for that session.
+
 ## Rate limits
 
 Without a token, the GitHub API allows 60 requests an hour; one listing
