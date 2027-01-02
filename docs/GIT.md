@@ -71,7 +71,9 @@ Every invocation goes through one helper:
   `/usr/local/bin` are appended when they exist. Launching the app from a hook
   cannot redirect it to another repository, choose `core.sshCommand`, or run a
   planted `git-remote-*`;
-- stdout or stderr over 8 MiB is an error, never a cut answer. `git --version`
+- stdout or stderr over 8 MiB is an error for a read, never a cut answer. A
+  write goes on, since a hook may print a whole test run, and only the last
+  16 KiB of that stream are kept. `git --version`
   is killed after 1 s, reads after 60 s, staging, fetch, pull, a switch
   or deleting a branch after 3 minutes, and a commit after 10, because its hooks may build or test. On Linux and macOS the limit signals the whole process group, and
   on Windows a Job Object assigned at spawn ends git and every helper still

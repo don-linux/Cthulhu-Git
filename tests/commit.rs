@@ -649,6 +649,34 @@ fn a_refused_commit_says_why_and_commits_nothing() {
     }
 }
 
+/// A hook that runs a test suite can print more than a read may. The commit
+/// goes on, as in a terminal, and a refusal shows the end of what was said.
+#[test]
+fn a_hook_that_prints_megabytes_does_not_stop_the_commit() {
+    // (case, the hook's exit code)
+    for case @ (_, exit) in [("it passes", 0), ("it refuses", 1)] {
+        let repo = Repo::with_files(&[("a", "1\n")]);
+        common::write_executable(
+            &repo.root.join(".git/hooks/pre-commit"),
+            &format!(
+                "#!/bin/sh\necho 'the first line'\nyes 'one more test passed' | head -c 9000000\necho\necho 'the last line'\nexit {exit}\n"
+            ),
+        );
+        repo.write("a", "2\n");
+        stage_all(&repo.git, &repo.root).expect("stage");
+        let result = commit(&repo.git, &repo.root, "Open the gate");
+        if exit == 0 {
+            assert_eq!(result.expect("committed"), None, "{case:?}");
+            assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Open the gate");
+        } else {
+            let said = result.expect_err("refused").to_string();
+            assert!(said.ends_with("the last line"), "{case:?}: {said:.200}");
+            assert!(!said.contains("the first line"), "{case:?}");
+            assert!(said.len() < 64 * 1024, "{case:?}: {} bytes", said.len());
+        }
+    }
+}
+
 /// A `post-commit` hook that does not end is killed with its git, and the
 /// commit is there by then. Taken for a failure, the window would offer to make
 /// it again. This hook ends that git itself.
