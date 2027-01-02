@@ -145,11 +145,13 @@ pub fn delete_branch(
     Ok(deletion.tip)
 }
 
-/// Commits of `branch`, whose last one is `tip`, that nothing else reaches.
+/// Commits of `branch`, whose last one is `tip`, that no other branch,
+/// remote-tracking branch or tag reaches.
 ///
-/// `--all` is every ref and the `HEAD` of every worktree. A stash holds the
-/// commit it was made on, but only until it is dropped. A branch name has no
-/// character that `--exclude` reads as a pattern.
+/// Not `--all`: a stash, a bisect, `git maintenance` and other tools keep
+/// refs of their own that the window does not show and that may go at any
+/// time, as a detached `HEAD` does. A branch name has no character that
+/// `--exclude` reads as a pattern.
 fn only_reached_by(git: &Git, root: &Path, branch: &str, tip: &str) -> Result<u64, GitError> {
     let itself = format!("--exclude={branch}");
     let args = [
@@ -158,8 +160,9 @@ fn only_reached_by(git: &Git, root: &Path, branch: &str, tip: &str) -> Result<u6
         tip,
         "--not",
         &itself,
-        "--exclude=refs/stash",
-        "--all",
+        "--glob=refs/heads/*",
+        "--remotes",
+        "--tags",
         "--",
     ];
     rev_list_count(git, root, &args)

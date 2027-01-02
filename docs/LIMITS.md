@@ -20,7 +20,8 @@ file when a limit changes. What waits for a release of a dependency is in
   time. The branch that is checked out, here or in another worktree, stays. No
   branch is created or renamed. The question before one is deleted counts as
   lost the commits on no other branch, remote-tracking branch or tag, as the
-  last fetch left them; a stash does not count. There is no undo: the notice
+  last fetch left them; a stash, a detached `HEAD` and any other ref, such as
+  those of a bisect, do not count. There is no undo: the notice
   says which commit the branch was on, and `git branch <name> <commit>` in the
   terminal brings it back.
 - Every write runs what the repository's config names (its ssh command,

@@ -116,9 +116,10 @@ no longer the same it is a new question.
 
 1. `git worktree list --porcelain`: a branch that is checked out, here or in
    another worktree, is refused before there is a question.
-2. `git rev-list --count <tip> --not --exclude=refs/heads/<name> --exclude=refs/stash --all --`
-   counts the commits that only this branch reaches. `--all` is every ref and
-   the `HEAD` of every worktree.
+2. `git rev-list --count <tip> --not --exclude=refs/heads/<name> --glob=refs/heads/* --remotes --tags --`
+   counts the commits that no other branch, remote-tracking branch or tag
+   reaches. Any other ref, such as a stash or `refs/bisect/*`, and a detached
+   `HEAD` do not count.
 3. `git branch -D -- <name>`. `-d` would add nothing: it compares only with the
    upstream, or with `HEAD` when there is none, so it refuses a branch merged
    into another one or pushed without an upstream.
