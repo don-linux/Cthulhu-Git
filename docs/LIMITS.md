@@ -149,6 +149,10 @@ file when a limit changes. What waits for a release of a dependency is in
   leaves the session can keep running after the terminal closes.
 - The Mac app is signed ad hoc. Keychain can ask again when that signature
   changes. Avoiding the prompt needs a Developer ID.
+- On Windows, `cthulhu-git --version` prints nothing in a console, because a
+  windowed program has none of its own. `cthulhu-git --version | more` shows
+  it in `cmd.exe` and in PowerShell, and so does redirecting it to a file.
+  Attaching to the console would take `unsafe` code or another dependency.
 - The Windows installer and the portable zip are not signed. The Mac app is
   not signed or notarized by Apple.
 - Before it updates or uninstalls, the Windows installer closes the app that
