@@ -261,12 +261,12 @@ that repaint even when its worker panics.
 | What changed in the work tree; each box of the commit window, one at a time; and putting back what was staged | `WorkTree::poll` (`commit.rs`) | `WorkTree::poll`, on a later frame |
 | Branch and latest commit of each Home card | `start_glance` → `scan_glances` | `poll_glances` |
 | `git --version` for the About page | `ensure_git_version` | `poll_git_version` |
-| The folder dialog | `FolderPicker::open` (`folder_picker.rs`) | `poll_picker` |
+| The folder dialog, and on Windows and Linux whether the folder it starts in is there, for half a second at most | `FolderPicker::open` (`folder_picker.rs`) | `poll_picker` |
 | A commit's details, and a file's change, compared | `Reads` (`hover.rs`), one for the cards, one for **View changes** and one for the commit window | that cache, on the next frame that asks |
 | The colors of the change on screen, one worker for each side, in parts | `Coloring` (`diff_view.rs`), which the window that shows the change owns: closing it or choosing another file stops them | that change, on the next frame |
 | Avatars: a few download threads and a disk cache | `AvatarService` (`avatars.rs`) | `AvatarService::poll` |
 | Keychain, `gh auth token`, `GET /user` | `GitHubAuth` (`github_auth.rs`) | `poll_github` |
-| The shell | `terminal.rs`, on a PTY from `alacritty_terminal` | `terminal::service` |
+| The shell, and whether its folder can be entered | `terminal.rs`, on a PTY from `alacritty_terminal` | `terminal::service` |
 
 Two rules keep a late answer harmless. A job for the repository on screen
 carries that view's id, and its result lands only on the repository that ran

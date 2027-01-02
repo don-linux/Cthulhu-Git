@@ -360,8 +360,11 @@ fn full_repository(size: egui::Vec2) -> Harness<'static, ()> {
     };
     push_to_github(&mut repo, &github);
     seed_latest_hover(&mut repo);
-    // The repository's folder does not exist, so the terminal shows its
-    // exit notice without starting a shell. Its divider is drawn all the same.
+    // The terminal shows its exit notice without starting a shell. Its
+    // divider is drawn all the same.
+    repo.terminal = Some(Terminal::Exited {
+        message: "Cannot enter the folder.".to_owned(),
+    });
     Harness::builder()
         .with_size(size)
         .with_pixels_per_point(PIXELS_PER_POINT)

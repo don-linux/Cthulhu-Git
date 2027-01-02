@@ -595,6 +595,22 @@ fn missing_cwd_is_not_a_usable_shell_directory() {
     let missing = std::env::temp_dir().join("cthulhu-missing-cwd-does-not-exist");
     let error = ensure_cwd(&missing).expect_err("missing").to_string();
     assert!(error.contains("Cannot enter"), "{error}");
+
+    // Looked at on the worker, and said before why no shell was found.
+    let ctx = egui::Context::default();
+    let metrics = grid_metrics(80, 24, 8.0, 16.0);
+    let started = begin_shell(&ctx, &missing, &metrics, || {
+        Err(TerminalError::NoPowerShell)
+    });
+    let Terminal::Starting(starting) = started else {
+        panic!("the folder was looked at on the UI thread");
+    };
+    let answer = starting.rx.recv_timeout(Duration::from_secs(20));
+    let said = answer
+        .expect("an answer")
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(said, Some(error));
 }
 
 /// The lookup reads the environment it is given and finds an entry under

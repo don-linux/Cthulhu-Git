@@ -1198,23 +1198,22 @@ fn user_shell() -> Result<ShellArgv, TerminalError> {
 }
 
 /// `shell` runs on the worker: the app passes [`user_shell`], which reads
-/// `/etc/passwd`.
+/// `/etc/passwd`. So does the look at `cwd`, which a network share that is
+/// gone holds up for seconds.
 fn begin_shell(
     ctx: &egui::Context,
     cwd: &Path,
     metrics: &Metrics,
     shell: impl FnOnce() -> Result<ShellArgv, TerminalError> + Send + 'static,
 ) -> Terminal {
-    if let Err(error) = ensure_cwd(cwd) {
-        return Terminal::Exited {
-            message: error.to_string(),
-        };
-    }
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
     let cwd = cwd.to_path_buf();
     let metrics = metrics.clone();
-    let started = move || shell().and_then(|argv| ShellSession::spawn(&cwd, &ctx, &metrics, argv));
+    let started = move || {
+        ensure_cwd(&cwd)?;
+        ShellSession::spawn(&cwd, &ctx, &metrics, shell()?)
+    };
     thread::spawn(move || match started() {
         Ok((session, closer)) => {
             // A dropped receiver means the repository closed first. Drop the
