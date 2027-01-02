@@ -100,8 +100,8 @@ file when a limit changes. What waits for a release of a dependency is in
   read never connects to get it, because that would run the repository's
   `core.sshCommand`. Starting the app with `GIT_NO_LAZY_FETCH=0` allows those
   downloads.
-- The terminal takes no text from an input method, such as Chinese or
-  Japanese. Dead keys, such as `´` then `a`, are untested on macOS. The
+- On Linux and Windows the terminal takes no text from an input method, such
+  as Chinese or Japanese. On macOS it does, and dead keys work there. The
   middle button pastes nothing on a Wayland desktop that keeps no primary
   selection, not even what was selected in the terminal.
 - One theme and no theme picker yet.

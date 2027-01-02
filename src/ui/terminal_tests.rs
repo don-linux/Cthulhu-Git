@@ -1561,6 +1561,11 @@ fn the_terminal_takes_what_is_typed_and_leaves_other_events() {
     // (case, event, taken)
     let cases = [
         ("text", Event::Text("a".to_owned()), true),
+        (
+            "composed text",
+            Event::Ime(egui::ImeEvent::Commit("é".to_owned())),
+            true,
+        ),
         ("a paste", Event::Paste("x".to_owned()), true),
         ("copy", Event::Copy, true),
         ("cut", Event::Cut, true),
@@ -1647,8 +1652,27 @@ fn keys_and_the_clipboard_send_what_xterm_sends() {
         assert_eq!(kept, expected, "{events:?}");
         frame(harness, &[held(NONE)]);
     };
+    let composing = |text: &str| {
+        Event::Ime(egui::ImeEvent::Preedit {
+            text: text.to_owned(),
+            active_range_chars: None,
+        })
+    };
+    let composed = |text: &str| Event::Ime(egui::ImeEvent::Commit(text.to_owned()));
     #[rustfmt::skip]
-    let rows: [Row<'_>; 19] = [
+    let rows: [Row<'_>; 23] = [
+        // A dead key, then its letter.
+        ("a composed accent", b"", &|h| {
+            frame(h, &[composing("´")]);
+            assert_eq!(h.state().session().input.composing, "´", "composing");
+            frame(h, &[composing(""), composed("é")]);
+            assert_eq!(h.state().session().input.composing, "", "composed");
+        }, "M-CM-)"),
+        ("composed with Option still down", b"", &|h| {
+            frame(h, &[held(ALT), composing("~"), composed("~"), held(NONE)]);
+        }, "~"),
+        ("a composition given up", b"", &|h| frame(h, &[composing("´"), composing(""), composed("")]), ""),
+        ("a composed Enter", b"", &|h| frame(h, &[composed("\n")]), ""),
         ("paste", b"", &|h| frame(h, &[paste()]), "x"),
         ("bracketed paste", b"\x1b[?2004h", &|h| frame(h, &[paste()]), "^[[200~x^[[201~"),
         ("copy, nothing selected", b"", &|h| frame(h, &[Event::Copy]), if mac { "" } else { "^C" }),
@@ -1729,6 +1753,40 @@ fn keys_and_the_clipboard_send_what_xterm_sends() {
         ("Ctrl+V, released in its frame", b"", &|h| frame(h, &[held(CTRL), paste(), held(NONE)]), if mac { "x" } else { "^V" }),
     ];
     check_sent(&rows);
+}
+
+/// macOS composes nothing for a widget that does not ask.
+#[cfg(unix)]
+#[test]
+fn the_focused_terminal_asks_macos_to_compose() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let mut harness = live_strip(dir.path());
+    let asks = |harness: &Harness<'_, Strip>| harness.output().platform_output.ime.is_some();
+    harness.step();
+    assert!(!asks(&harness), "without the keyboard");
+    let inside = harness.state().at(1.5, 1.5);
+    click(&mut harness, inside, Primary);
+    harness.step();
+    assert_eq!(
+        asks(&harness),
+        cfg!(target_os = "macos"),
+        "with the keyboard"
+    );
+    frame(
+        &mut harness,
+        &[Event::Ime(egui::ImeEvent::Preedit {
+            text: "´".to_owned(),
+            active_range_chars: None,
+        })],
+    );
+    harness.get_by_label("Above").click();
+    harness.run_steps(2);
+    assert!(!asks(&harness), "after leaving");
+    assert_eq!(
+        harness.state().session().input.composing,
+        "",
+        "after leaving"
+    );
 }
 
 /// One wheel notch of `lines` rows at `pos`, and the frames egui spreads
