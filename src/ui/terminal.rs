@@ -217,6 +217,30 @@ fn windows_shell_argv(
     Err(TerminalError::NoPowerShell)
 }
 
+/// `argv` for a shell that starts in `cwd`.
+///
+/// Windows PowerShell reads its working directory as a pattern, and one with
+/// a bracket or a backtick sends it to another folder. It is then told to go
+/// where its process is. The path itself stays out of the command line.
+/// PowerShell 7 needs no help.
+fn started_in(mut argv: ShellArgv, cwd: &Path) -> ShellArgv {
+    let legacy = argv
+        .program
+        .to_ascii_lowercase()
+        .ends_with(r"\powershell.exe");
+    if legacy && cwd.to_string_lossy().contains(['[', ']', '`']) {
+        argv.args.extend(
+            [
+                "-NoExit",
+                "-Command",
+                "Set-Location -LiteralPath ([Environment]::CurrentDirectory)",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    argv
+}
+
 /// alacritty builds the ConPTY command line by pasting the program in
 /// unquoted, and `CreateProcessW` then splits `C:\Program Files\...` at the
 /// space and tries `C:\Program.exe` first. Windows paths cannot contain `"`.
@@ -636,6 +660,11 @@ impl ShellSession {
             &grid,
             bridge.clone(),
         )));
+        let argv = if cfg!(windows) {
+            started_in(argv, cwd)
+        } else {
+            argv
+        };
         let program = if cfg!(windows) {
             conpty_program(&argv.program)
         } else {

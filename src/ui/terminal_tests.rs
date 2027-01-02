@@ -872,6 +872,32 @@ fn windows_shell_prefers_pwsh_then_windows_powershell() {
 }
 
 #[test]
+fn windows_powershell_is_led_into_a_folder_it_would_read_as_a_pattern() {
+    const LEGACY: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+    const CASES: [(&str, &str, bool); 5] = [
+        (LEGACY, r"C:\src\repo [1]", true),
+        (LEGACY, r"C:\src\[old\repo", true),
+        (LEGACY, r"C:\src\re``po", true),
+        (LEGACY, r"C:\src\repo (1)", false),
+        (
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            r"C:\src\[1]",
+            false,
+        ),
+    ];
+    for case @ (program, cwd, led) in CASES {
+        let argv = ShellArgv {
+            program: program.to_owned(),
+            args: vec!["-NoLogo".to_owned()],
+        };
+        let args = started_in(argv, Path::new(cwd)).args;
+        assert_eq!(args[0], "-NoLogo", "{case:?}");
+        assert_eq!(args.iter().any(|arg| arg == "-NoExit"), led, "{case:?}");
+        assert!(!args.iter().any(|arg| arg.contains("src")), "{case:?}");
+    }
+}
+
+#[test]
 fn shell_env_names_the_terminal_and_a_locale_and_blanks_the_token_on_windows() {
     for (installed, name) in [(true, "alacritty"), (false, "xterm-256color")] {
         let env = shell_env_from(installed, None, None, None);

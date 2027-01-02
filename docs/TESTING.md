@@ -35,7 +35,7 @@ the `write-a-test` skill (`.agents/skills/write-a-test/SKILL.md`).
 | `src/windows_start.rs` | What wgpu may load on Windows: no `dxcompiler.dll`, and Vulkan only from `System32`. That a relative `CTHULHU_GIT` survives leaving the start directory is in `tests/discover.rs`. |
 | `src/ui/folder_picker.rs` | The folder the dialog starts in is looked for off the UI thread, and not waited for long. |
 | `src/ui/terminal_tests.rs` | The terminal: keys, mouse, colors, the view scrolled up, the shell's environment and its shutdown. Linux also sweeps the shell's session, macOS does not. |
-| `src/ui/terminal_windows_tests.rs` | A real shell on Windows: a `conpty.dll` planted in the working directory and on `PATH` is not loaded, closed sessions leave no thread or handle, and closing one ends what runs inside it and nothing else. |
+| `src/ui/terminal_windows_tests.rs` | A real shell on Windows: a `conpty.dll` planted in the working directory and on `PATH` is not loaded, closed sessions leave no thread or handle, closing one ends what runs inside it and nothing else, and Windows PowerShell starts in a folder with brackets in its name. |
 
 ## What only a person can check
 
