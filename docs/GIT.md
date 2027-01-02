@@ -19,6 +19,8 @@ answer in time, or names the Git that failed. A pre-release such as
    point to an executable file, or that git does not answer in time, that is
    reported as an error instead of silently falling back. A bare name such as
    `git` is run from the working directory (`./git`), not looked up on `PATH`.
+   On Windows the app then leaves that directory
+   ([`UI.md`](UI.md#how-it-is-built)), and a relative path still starts there.
 2. Every absolute directory in `PATH`, looking for `git` (`git.exe` on
    Windows; `git.cmd`/`git.bat` are never used because they need a shell).
    Relative and empty `PATH` entries are skipped so a repository cannot plant

@@ -26,6 +26,10 @@ one from the [releases page](https://github.com/don-linux/Cthulhu-Git/releases).
   Staging, committing, fetch, pull, a branch switch and deleting a branch
   refuse a repository without a `.git`, such as a bare one a clone carries with
   hooks of its own.
+- **On Windows, no library is loaded from the folder the app was started
+  in.** Before the window opens, the app moves to the folder of its own
+  executable. It looks for no `dxcompiler.dll` or `conpty.dll`, and uses
+  Vulkan only when `vulkan-1.dll` is installed in `System32`.
 - **The GitHub token goes only to `api.github.com`**, over HTTPS, on a
   request that started there and never left it. It is never written to a
   log, an error message or `settings.json`: it is kept in the system

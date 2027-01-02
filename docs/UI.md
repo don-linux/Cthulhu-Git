@@ -213,6 +213,13 @@ through the lib (`cthulhu_git::git`, `cthulhu_git::github`,
 
 ### One owner, screens that return actions
 
+On Windows, `windows_start.rs` runs before eframe. Windows looks for a library
+asked for by name in the working directory, which may be a repository, so the
+process moves to the folder of its executable. wgpu compiles with FXC, which
+Windows ships, and tries Vulkan only when `vulkan-1.dll` is in `System32`:
+otherwise it would look for `dxcompiler.dll` and `vulkan-1.dll` along `PATH`.
+`WGPU_DX12_COMPILER` and `WGPU_BACKEND` still choose.
+
 `main.rs` handles `--version`, picks the startup folder, builds what reaches
 the network and the keychain (`AvatarService` and `GitHubAuth`) and starts
 eframe. `CthulhuApp::new` (`src/ui/mod.rs`) loads the settings, applies the

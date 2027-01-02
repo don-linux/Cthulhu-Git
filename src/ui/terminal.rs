@@ -2157,3 +2157,7 @@ fn clamp_fraction(fraction: f32, usable: f32) -> f32 {
 #[cfg(test)]
 #[path = "terminal_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[cfg(windows)]
+#[path = "terminal_windows_tests.rs"]
+mod windows_tests;

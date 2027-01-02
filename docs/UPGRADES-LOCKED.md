@@ -12,7 +12,7 @@ Last checked against each project: 2026-12-27.
 | [A plain `cargo update`](#two-versions-taken-before-their-week) | 2027-01-04 | Nothing to look out for |
 | [egui 0.37](#egui-stays-at-037) | A `rustext-egui` that takes a newer egui | Three fixes in egui 0.38 |
 | [`vendor/syntect`](#vendorsyntect) | A `syntect` that uses a newer `fancy-regex` | Delete the copy |
-| [`vendor/alacritty_terminal`](#vendoralacritty_terminal) | An `alacritty_terminal` after 0.26.0 that has the three fixes of the copy | Delete the copy |
+| [`vendor/alacritty_terminal`](#vendoralacritty_terminal) | An `alacritty_terminal` after 0.26.0 that has the fixes of the copy | Delete the copy |
 | [Terminal on Windows: inherited `GIT_*`](#the-terminal-on-windows-inherits-git_) | An `alacritty_terminal` that can remove a variable | The shell gets the same environment as on Linux and macOS |
 | [GIF avatars](#gif-avatars) | An `image` that applies its limits while it reads a GIF | They can be shown |
 | [Long paths on Windows](#long-paths-on-windows) | A resource compiler that takes the manifest | Folders past 260 characters open |
@@ -104,7 +104,7 @@ single version, 0.20 or later.
 ## `vendor/alacritty_terminal`
 
 [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal) runs the
-terminal's shell and keeps its screen. The latest release, 0.26.0, has three
+terminal's shell and keeps its screen. The latest release, 0.26.0, has four
 bugs that this app would show, so it waits for a new one. The copy is 0.26.0
 with a fix for each:
 
@@ -113,15 +113,18 @@ with a fix for each:
 | On closing, it waits for the shell before it closes the PTY master. On macOS that can hang when the shell is still writing and the reader has already stopped | `src/tty/unix.rs`, `impl Drop for Pty`: closes the master first | Not fixed yet |
 | With the view scrolled up, a program that scrolls a region below the first line moves the view past the end of the history. Drawing it panics and the window closes | `src/grid/mod.rs`, `scroll_up`: only lines that go to the history move the view, never past its end | Fixed by `32edde84f`, not released |
 | Marks that combine with a character pile up in its cell, so a program that never stops writing them takes all the memory | `src/term/cell.rs`, `push_zerowidth`: a cell keeps nine | Fixed by `ede2ac144`, not released |
+| On Windows it loads `conpty.dll` by name, so one in the working directory or in a folder of `PATH` runs inside the app | `src/tty/windows/conpty.rs`: always the API of Windows | Not fixed yet |
 
-**Unlocks when** a release has the three. The next one brings the last two; if
-it still waits for the shell first, copy it into `vendor/` with only that fix.
+**Unlocks when** a release has all four. The next one brings the second and the
+third; copy it into `vendor/` with only the fixes it lacks.
 
 **How.** Delete `vendor/alacritty_terminal` and its line under
 `[patch.crates-io]`, then `cargo update -p alacritty_terminal`. Two tests in
-`src/ui/terminal_tests.rs` fail if a release lacks one of the last two fixes:
+`src/ui/terminal_tests.rs` fail if a release lacks the second or the third fix:
 `output_does_not_move_a_view_that_is_scrolled_up` and
-`a_cell_keeps_the_marks_of_its_character_up_to_a_limit`. The first bug may hang
+`a_cell_keeps_the_marks_of_its_character_up_to_a_limit`. One in
+`src/ui/terminal_windows_tests.rs` fails without the fourth:
+`a_planted_conpty_library_is_not_loaded`. The first bug may hang
 the shutdown tests on macOS, but not every time, so read `impl Drop for Pty`
 too, and look at the two guards below.
 

@@ -32,7 +32,7 @@ pub(crate) mod test_executable;
 pub use branches::{Branch, Deletion, Upstream, branches, count_commits, delete_branch};
 pub use diff::FileView;
 pub(crate) use discover::is_executable;
-pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};
+pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with, leave_start_directory};
 pub(crate) use exec::has_exited;
 pub use exec::{Git, GitError, GitVersion, env_names_match, inherited_git_var_is_cleared};
 pub use glance::{CommitGlance, Divergence, RepoGlance, glance};

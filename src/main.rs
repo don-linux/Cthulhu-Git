@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ui;
+mod windows_start;
 
 use std::env;
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ fn main() -> eframe::Result {
     // `-psn_…`, which is not a folder.
     let command_line = startup_folder(first_argument);
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cthulhu Git")
             .with_app_id("cthulhu-git")
@@ -40,6 +41,10 @@ fn main() -> eframe::Result {
             .with_maximized(true),
         ..Default::default()
     };
+    // After `startup_folder`, which reads the working directory.
+    if cfg!(windows) {
+        windows_start::harden(&mut options.wgpu_options);
+    }
 
     eframe::run_native(
         "Cthulhu Git",
