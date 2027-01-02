@@ -368,7 +368,7 @@ pub fn branch_graph(
 /// Oids `git log` is asked for, the principal and the current tip first, and
 /// how many tips point past them. The cap is on distinct oids: branches on
 /// one commit add one argument, so they do not use up the room of others.
-fn oids_to_follow(tips: &[GraphTip]) -> (Vec<&str>, usize) {
+pub(super) fn oids_to_follow(tips: &[GraphTip]) -> (Vec<&str>, usize) {
     let (first, rest): (Vec<_>, Vec<_>) = tips.iter().partition(|tip| tip.principal || tip.current);
     let mut asked = Vec::new();
     let mut seen = HashSet::new();

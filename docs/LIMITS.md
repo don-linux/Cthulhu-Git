@@ -60,7 +60,8 @@ file when a limit changes. What waits for a release of a dependency is in
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, and a commit
-  message is cut at 16 KiB.
+  message is cut at 16 KiB. Checked branches past those tips show no number
+  of commits, unless it was counted before.
 - Git does not record the branch a commit was made on. The graph takes the name
   of a branch that is not checked from the subject of its merge, so it has none
   after a merge with a subject of its own, such as the title of the pull

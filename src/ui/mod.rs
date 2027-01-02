@@ -44,8 +44,10 @@ mod theme;
 mod watch;
 mod widgets;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -105,8 +107,8 @@ pub struct OpenedRepo {
     /// Commits reachable from each tip counted so far, by hash. `None` when
     /// git could not walk them.
     pub counts: HashMap<String, Option<u64>>,
-    /// The tip whose commits are being counted.
-    pub counting: Option<(String, Task<Option<u64>>)>,
+    /// The tips whose commits are being counted.
+    pub counting: Option<Counting>,
     pub latest: Option<CommitDetail>,
     /// New on every open, so the history starts scrolled to the top each time.
     pub view_id: egui::Id,
@@ -1585,35 +1587,90 @@ impl CthulhuApp {
         }
     }
 
-    /// Counts the commits of the current branch and of the checked ones. Each
-    /// tip is counted once, and one at a time: in a long history a count costs
-    /// a good part of a second, and a repository can have hundreds of branches.
+    /// Counts the commits of the current branch and of the checked ones the
+    /// graph follows. Each tip is counted once, and one worker at a time
+    /// counts all that are missing: in a long history a count costs a good
+    /// part of a second, and a repository can have hundreds of branches.
     fn sync_counts(&mut self, ctx: &egui::Context) {
         let Screen::Repo(repo) = &mut self.screen else {
             return;
         };
-        if let Some((oid, task)) = repo.counting.take() {
-            let Some(answer) = task.poll() else {
-                repo.counting = Some((oid, task));
-                return;
+        if let Some(mut counting) = repo.counting.take() {
+            let ended = loop {
+                match counting.task.poll() {
+                    Some(Ok((oid, count))) => {
+                        repo.counts.insert(oid, count);
+                    }
+                    Some(Err(Stopped)) => break true,
+                    None => break false,
+                }
             };
-            repo.counts.insert(oid, answer.ok().flatten());
+            counting.tips.retain(|tip| !repo.counts.contains_key(tip));
+            if !ended {
+                if !counting.unwanted.load(Ordering::Relaxed) {
+                    let wanted: HashSet<String> = uncounted_tips(repo).into_iter().collect();
+                    if counting.tips.iter().any(|tip| !wanted.contains(tip)) {
+                        counting.unwanted.store(true, Ordering::Relaxed);
+                    }
+                }
+                repo.counting = Some(counting);
+                return;
+            }
+            if !counting.unwanted.load(Ordering::Relaxed) {
+                repo.counts
+                    .extend(counting.tips.into_iter().map(|tip| (tip, None)));
+            }
         }
-        let next = repo
-            .branches
-            .iter()
-            .filter(|listed| listed.checked || listed.branch.current)
-            .filter_map(|listed| listed.branch.oid.as_ref())
-            .find(|oid| !repo.counts.contains_key(*oid));
-        if let Some(oid) = next {
-            let (root, tip) = (repo.info.root.clone(), oid.clone());
-            let task = Task::spawn(ctx, move || {
-                let git = Git::discover().ok()?;
-                git::count_commits(&git, &root, &tip).ok()
-            });
-            repo.counting = Some((oid.clone(), task));
+        let tips = uncounted_tips(repo);
+        if !tips.is_empty() {
+            repo.counting = Some(Counting::start(ctx, repo.info.root.clone(), tips));
         }
     }
+}
+
+/// A worker that counts the commits of several tips.
+pub struct Counting {
+    /// The tips it has not answered for yet.
+    tips: Vec<String>,
+    task: Task<(String, Option<u64>)>,
+    /// One of `tips` is no longer wanted. The worker stops after the count
+    /// under way, and another one counts what is wanted then.
+    unwanted: Arc<AtomicBool>,
+}
+
+impl Counting {
+    fn start(ctx: &egui::Context, root: PathBuf, tips: Vec<String>) -> Self {
+        let unwanted = Arc::new(AtomicBool::new(false));
+        let (asked, stop) = (tips.clone(), Arc::clone(&unwanted));
+        let task = Task::stream(ctx, move |wake| {
+            let Ok(git) = Git::discover() else {
+                return;
+            };
+            git::count_each(&git, &root, &asked, |oid, count| {
+                wake.part((oid.to_owned(), count.ok())) && !stop.load(Ordering::Relaxed)
+            });
+        });
+        Self {
+            tips,
+            task,
+            unwanted,
+        }
+    }
+}
+
+/// The tips whose commits the sidebar shows and that have no count yet.
+fn uncounted_tips(repo: &OpenedRepo) -> Vec<String> {
+    let tips = selected_tips(&repo.branches, repo.detached_oid.as_deref());
+    let followed: HashSet<&str> = git::followed_tips(&tips).into_iter().collect();
+    let mut seen = HashSet::new();
+    repo.branches
+        .iter()
+        .filter_map(|listed| Some((listed, listed.branch.oid.as_deref()?)))
+        .filter(|(listed, oid)| listed.branch.current || (listed.checked && followed.contains(oid)))
+        .map(|(_, oid)| oid)
+        .filter(|oid| !repo.counts.contains_key(*oid) && seen.insert(*oid))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn reload_graph(root: &Path, tips: &[GraphTip]) -> Result<HistoryGraph, GitError> {

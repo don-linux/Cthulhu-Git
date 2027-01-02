@@ -8,6 +8,7 @@
 //! How git is found, run and read: `docs/GIT.md`.
 
 mod branches;
+mod counts;
 mod diff;
 mod discover;
 mod exec;
@@ -30,6 +31,7 @@ mod proptest_tests;
 pub(crate) mod test_executable;
 
 pub use branches::{Branch, Deletion, Upstream, branches, count_commits, delete_branch};
+pub use counts::{count_each, followed_tips};
 pub use diff::FileView;
 pub(crate) use discover::is_executable;
 pub use discover::{DiscoverInputs, OVERRIDE_VAR, discover_with};

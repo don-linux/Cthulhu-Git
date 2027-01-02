@@ -214,6 +214,19 @@ impl TempRepo {
         run_isolated(git, scratch, &self.root, &signing);
         self
     }
+
+    /// Runs `git fast-import` on `stream`, for histories too large to build
+    /// one commit at a time.
+    pub fn fast_import(&self, stream: &[u8]) {
+        let path = self.tmp.path().join("fast-import");
+        fs::write(&path, stream).expect("write fast-import stream");
+        let args = ["fast-import", "--quiet"];
+        let mut command = git_command(&self.git.path, self.tmp.path(), &self.root);
+        command
+            .args(args)
+            .stdin(fs::File::open(&path).expect("open fast-import stream"));
+        git_output(&mut command, &args);
+    }
 }
 
 /// Graph tips for the sidebar rows in `listed` that `checked` switches on,

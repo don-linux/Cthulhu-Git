@@ -24,7 +24,7 @@ remembered.
 | Top bar, left | Panel button that hides or shows the branches sidebar; the choice is remembered | |
 | Top bar, centered | Repository name (name of the root folder; hover for the full path) | `cthulhu-demo` |
 | Top bar, right | Panel button that hides or shows the latest-commit sidebar; the choice is remembered | |
-| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. With more than one, the box above them checks every branch, or unchecks all but `main` (without one, `master`, then `trunk`, then the current branch). The current branch and the checked ones say how many commits they have. A right click on one opens [its menu](#a-branchs-menu) | `main · 12 commits · origin/main · in sync` |
+| Left sidebar | Local branches with a checkbox each; checked branches are drawn in the graph. With more than one, the box above them checks every branch, or unchecks all but `main` (without one, `master`, then `trunk`, then the current branch). The current branch and the checked ones say how many commits they have; past 300 tips, only those the graph follows. A right click on one opens [its menu](#a-branchs-menu) | `main · 12 commits · origin/main · in sync` |
 | Middle | Commit history as a table: **Branch**, **Graph**, **Commit Hash**, **Commit Message**, **Author** | `main │ ● │ 21de8d4a3b7c │ Rise from the sea │ (AV) Ada Voss` |
 | Right sidebar | The latest commit, or the one whose hash, message or place in the graph was clicked: hash (click to copy), Open on GitHub once it was pushed there or In local Git until then, author and co-authors with their avatars, date beside a calendar, message, branches and tags with an icon each, and under **Changes** the files changed, insertions and deletions, one to a row, with **View changes** below them; the terminal beneath it | |
 | Bottom bar, left | House, folder and Settings buttons | |
@@ -255,7 +255,7 @@ that repaint even when its worker panics.
 | --- | ---------- | -------- |
 | Open a repository: discover git, read root, head, branches, latest commit, remotes | `open` → `load` | `poll_opening` → `finish_open` |
 | The history graph of the checked branches | `sync_graph` | `poll_graph` |
-| The number of commits of the current branch and of each checked one, one branch at a time | `sync_counts` | `sync_counts`, on the next frame |
+| The number of commits of the current branch and of the checked ones the graph follows, all that are missing in one worker | `sync_counts` | `sync_counts`, on the next frame, every count that came |
 | Fetch, pull, a branch switch, deleting a branch, a commit, or a reload | `start_sync` | `poll_sync` |
 | The watch of `.git`, for as long as the repository is on screen | `load` → `Watched::start` (`watch.rs`) | `poll_watch`, which starts a reload, or reads only what is not committed when just the index changed |
 | What changed in the work tree; each box of the commit window, one at a time; and putting back what was staged | `WorkTree::poll` (`commit.rs`) | `WorkTree::poll`, on a later frame |
@@ -295,7 +295,8 @@ may land.
 5. `sync_graph` starts the history worker for the checked branches. Until it
    answers, the table says the history is loading; its failure stays on the
    repository screen and does not undo the open. `sync_counts` counts the
-   commits of those branches beside it, once per tip.
+   commits of those branches beside it, once per tip. Unchecking one that is
+   still to be counted stops that worker after the count under way.
 
 Changing which branches are checked asks for a new graph the same way.
 Leaving the terminal or ending its shell reads the repository again

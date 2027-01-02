@@ -107,9 +107,15 @@ every file and takes the care described
 [below](#what-is-not-committed-stagers).
 
 One `git for-each-ref` lists the branches with their upstreams. How many
-commits a branch has takes a `git rev-list --count` of its own, so the window
-asks for it after the repository opens, and only for the current branch and the
-checked ones.
+commits a branch has takes a walk of its whole history, so the window asks for
+it after the repository opens (`counts.rs`), and only for the current branch
+and the checked ones among the 300 tips the graph follows.
+
+One tip alone takes a `git rev-list --count`. Several take one
+`git rev-list --parents <tips> --`, and the commits each tip reaches are
+counted from its output, whatever order it lists them in. When that output
+passes 8 MiB, about 100,000 commits, or the walk fails, each tip takes a
+`git rev-list --count` of its own, one after another.
 
 ## Deleting a branch (`branches.rs`)
 
