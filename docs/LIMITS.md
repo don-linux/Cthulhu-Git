@@ -147,6 +147,11 @@ file when a limit changes. What waits for a release of a dependency is in
   changes. Avoiding the prompt needs a Developer ID.
 - The Windows installer and the portable zip are not signed. The Mac app is
   not signed or notarized by Apple.
+- Before it updates or uninstalls, the Windows installer closes the app that
+  runs from its folder, as closing the window does. It asks first, unless it
+  runs silently. It never kills the app: if the app is still running after
+  15 seconds, for example while a Git command finishes without a window, the
+  installer stops and changes nothing.
 - Linux packages are x86-64 only and need glibc 2.39 or newer. No Flatpak
   yet. The Ubuntu 24.04.5 virtual machine that ran this tree used X11;
   Wayland was not tried. The `.rpm` was installed from a signed local DNF
