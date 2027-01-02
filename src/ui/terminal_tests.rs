@@ -898,6 +898,21 @@ fn windows_powershell_is_led_into_a_folder_it_would_read_as_a_pattern() {
 }
 
 #[test]
+fn terminfo_is_looked_for_everywhere_but_on_windows() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::create_dir(dir.path().join("c")).expect("terminfo folder");
+    std::fs::write(dir.path().join("c").join("cthulhu"), "").expect("terminfo entry");
+    let var = |key: &str| (key == "TERMINFO").then(|| dir.path().as_os_str().to_owned());
+    for case @ (host, found) in [
+        (HostOs::Linux, true),
+        (HostOs::Macos, true),
+        (HostOs::Windows, false),
+    ] {
+        assert_eq!(terminfo_on(host, "cthulhu", var), found, "{case:?}");
+    }
+}
+
+#[test]
 fn shell_env_names_the_terminal_and_a_locale_and_blanks_the_token_on_windows() {
     for (installed, name) in [(true, "alacritty"), (false, "xterm-256color")] {
         let env = shell_env_from(installed, None, None, None);

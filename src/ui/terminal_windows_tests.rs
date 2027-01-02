@@ -352,9 +352,9 @@ fn windows_powershell_starts_in_a_folder_with_brackets() {
     let running = start(&folder, argv);
     // The console keeps what is typed before the prompt. `Set-Content` would
     // read the brackets as a pattern too.
-    running.session.write(
-        "[IO.File]::WriteAllText((Get-Location).ProviderPath + '\\here.txt', '1'); exit\r",
-    );
+    running
+        .session
+        .write("[IO.File]::WriteAllText((Get-Location).ProviderPath + '\\here.txt', '1'); exit\r");
     running
         .closed
         .recv_timeout(PATIENCE)

@@ -436,7 +436,13 @@ fn locale_is_unset(lang: Option<&str>, lc_all: Option<&str>, lc_ctype: Option<&s
 }
 
 fn alacritty_terminfo_installed() -> bool {
-    terminfo_installed("alacritty", |key| std::env::var_os(key))
+    terminfo_on(this_host(), "alacritty", |key| std::env::var_os(key))
+}
+
+/// Windows has no terminfo. There `/etc/terminfo` would be a folder at the
+/// root of the drive, which any user can create.
+fn terminfo_on(host: HostOs, name: &str, var: impl Fn(&str) -> Option<OsString>) -> bool {
+    host != HostOs::Windows && terminfo_installed(name, var)
 }
 
 /// Same lookup as `alacritty_terminal::tty::setup_env`: `TERMINFO`, otherwise
