@@ -58,6 +58,21 @@ pub(super) enum Cached<'a, V> {
 
 pub(super) type CachedCommit<'a> = Cached<'a, &'a CommitHover>;
 
+/// What an answer holds in memory, for a cache whose answers can be large.
+/// Without a budget only their number is bounded.
+pub trait Weight {
+    /// Bytes all the answers of one cache may hold together.
+    const BUDGET: usize = usize::MAX;
+
+    /// About how many bytes this one holds.
+    fn weight(&self) -> usize {
+        0
+    }
+}
+
+impl Weight for CommitHover {}
+impl Weight for Option<GitHubRepo> {}
+
 /// Reads already done, the one git read in flight, and the newest asked for
 /// while it runs. `W` is what a request carries besides its key.
 pub struct Reads<K, V, W, const LIMIT: usize = MAX_ENTRIES> {
@@ -69,6 +84,8 @@ pub struct Reads<K, V, W, const LIMIT: usize = MAX_ENTRIES> {
     /// Read before the last [`Reads::refresh`]: asked again when wanted, and
     /// shown until the new answer lands.
     stale: HashSet<K>,
+    /// The key last asked for, in a cache with a budget.
+    shown: Option<K>,
 }
 
 impl<K, V, W, const LIMIT: usize> Default for Reads<K, V, W, LIMIT> {
@@ -79,11 +96,12 @@ impl<K, V, W, const LIMIT: usize> Default for Reads<K, V, W, LIMIT> {
             inflight: None,
             wanted: None,
             stale: HashSet::new(),
+            shown: None,
         }
     }
 }
 
-impl<K: Clone + Eq + Hash, V: PartialEq, W, const LIMIT: usize> Reads<K, V, W, LIMIT> {
+impl<K: Clone + Eq + Hash, V: PartialEq + Weight, W, const LIMIT: usize> Reads<K, V, W, LIMIT> {
     /// Collects a finished read and starts the next one with `start`.
     /// `stopped` is the message for a worker that ended without an answer.
     pub(super) fn advance(
@@ -110,6 +128,11 @@ impl<K: Clone + Eq + Hash, V: PartialEq, W, const LIMIT: usize> Reads<K, V, W, L
                 self.insert(key, state);
             }
         }
+        // On every frame: an answer can grow after it lands.
+        if let Some(shown) = self.shown.clone() {
+            self.touch(&shown);
+        }
+        self.shed();
         if self.inflight.is_none()
             && let Some((key, carried)) = self.wanted.take()
         {
@@ -129,6 +152,30 @@ impl<K: Clone + Eq + Hash, V: PartialEq, W, const LIMIT: usize> Reads<K, V, W, L
         }
     }
 
+    /// Drops the reads asked for longest ago until the rest weigh at most
+    /// [`Weight::BUDGET`] together. The newest stays whatever it weighs:
+    /// dropped, it would be read again at once.
+    fn shed(&mut self) {
+        if V::BUDGET == usize::MAX {
+            return;
+        }
+        let weight = |entries: &HashMap<K, State<V>>, key: &K| match entries.get(key) {
+            Some(State::Ready(value)) => value.weight(),
+            _ => 0,
+        };
+        let mut total: usize = self
+            .order
+            .iter()
+            .map(|key| weight(&self.entries, key))
+            .sum();
+        while total > V::BUDGET && self.order.len() > 1 {
+            let old = self.order.remove(0);
+            total -= weight(&self.entries, &old);
+            self.entries.remove(&old);
+            self.stale.remove(&old);
+        }
+    }
+
     /// Starts a read unless `key` is in flight or already stored, other than
     /// a failure older than [`RETRY_FAILED`].
     ///
@@ -136,6 +183,9 @@ impl<K: Clone + Eq + Hash, V: PartialEq, W, const LIMIT: usize> Reads<K, V, W, L
     /// asks for what it shows every frame, so that is not the entry the cap
     /// drops.
     pub(super) fn want(&mut self, key: K, carried: W) {
+        if V::BUDGET != usize::MAX && self.shown.as_ref() != Some(&key) {
+            self.shown = Some(key.clone());
+        }
         if !self.stale.contains(&key)
             && self.entries.get(&key).is_some_and(
                 |state| !matches!(state, State::Failed(_, at) if at.elapsed() >= RETRY_FAILED),
@@ -1239,6 +1289,59 @@ mod tests {
         assert_eq!(reads.entries.len(), MAX_ENTRIES);
         assert!(reads.cached(&0).is_some(), "the read on screen was dropped");
         assert!(reads.cached(&1).is_none(), "the oldest read is still kept");
+    }
+
+    impl Weight for () {}
+    impl Weight for i32 {}
+
+    /// An answer that weighs this much, in a cache that holds 60.
+    #[derive(PartialEq)]
+    struct Weighed(usize);
+
+    impl Weight for Weighed {
+        const BUDGET: usize = 60;
+
+        fn weight(&self) -> usize {
+            self.0
+        }
+    }
+
+    /// Past their budget the reads asked for longest ago leave, and the one on
+    /// screen stays even when it alone is over.
+    #[test]
+    fn the_cache_forgets_old_reads_past_their_weight() {
+        // Reads 1, 2 and 3 weigh 10, 20 and 30. (case, asked for before the
+        // one shown, shown, what the one shown grows to, stale, the ones kept)
+        type Case = (&'static str, u8, u8, usize, bool, &'static [u8]);
+        const CASES: [Case; 7] = [
+            ("exactly at it", 1, 3, 30, false, &[1, 2, 3]),
+            ("a little over", 2, 3, 31, false, &[2, 3]),
+            ("well over", 2, 3, 45, false, &[3]),
+            ("an old one asked for again", 1, 3, 45, false, &[1, 3]),
+            ("the oldest on screen", 2, 1, 15, false, &[1, 2]),
+            ("the oldest on screen, stale", 2, 1, 15, true, &[1, 2]),
+            ("the one shown alone is over", 2, 1, 500, false, &[1]),
+        ];
+        for case @ (_, before, shown, grown, stale, kept) in CASES {
+            let mut reads: Reads<u8, Weighed, ()> = Reads::default();
+            for key in 1..=3 {
+                reads.insert(key, State::Ready(Box::new(Weighed(usize::from(key) * 10))));
+            }
+            reads.want(before, ());
+            reads.advance("stopped", |_, ()| unreachable!("nothing is wanted"));
+            if stale {
+                reads.refresh();
+            }
+            if let Some(Cached::Ready(answer)) = reads.cached_mut(&shown) {
+                answer.0 = grown;
+            }
+            let (_answer, receiver) = mpsc::channel();
+            reads.want(shown, ());
+            reads.advance("stopped", |_, ()| Task::from_receiver(receiver));
+            let left: Vec<u8> = (1..=3).filter(|key| reads.cached(key).is_some()).collect();
+            assert_eq!(left, kept, "{case:?}");
+            assert_eq!(reads.order.len(), kept.len(), "{case:?}");
+        }
     }
 
     /// A failed read is asked again after a sync that worked, or once

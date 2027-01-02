@@ -1,16 +1,16 @@
 //! What changed in the work tree, and the modal that commits it.
 //!
 //! A checked box is `git add`, run at once. Leaving the modal without a commit
-//! puts back what was staged before the first box was touched. One git runs at
-//! a time: boxes clicked meanwhile wait in a queue, and each row shows the
-//! state it was asked for until git answers.
+//! puts back what was staged before the first box was touched, in the files
+//! the boxes changed. One git runs at a time: boxes clicked meanwhile wait in
+//! a queue, and each row shows the state it was asked for until git answers.
 
 use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use cthulhu_git::git::{
-    self, Change, ChangeKind, Git, GitError, Head, Snapshot, StageState, Touched, WorkSide,
+    self, Change, ChangeKind, Git, GitError, Head, Snapshot, StageState, WorkSide,
 };
 use eframe::egui::{
     Align, Button, Context, Key, Label, Layout, RichText, ScrollArea, TextEdit, Ui, Vec2,
@@ -57,9 +57,9 @@ type WorkDiffs = Reads<(String, bool), DiffView, (Change, WorkSide), { diff_view
 
 /// The modal, from opening it until what it staged is committed or put back.
 struct Session {
-    /// What was staged before the first box. `None` until one is clicked.
+    /// What was staged before the first box, and what each box changed since.
+    /// `None` until one is clicked.
     snapshot: Option<Snapshot>,
-    touched: Touched,
     queue: VecDeque<Step>,
     selected: Option<String>,
     /// The half shown of a file staged in part.
@@ -86,9 +86,12 @@ enum Job {
 
 /// What a worker did, and the changes as they are afterwards.
 struct Answer {
-    /// Taken before the first step, or the one the step was given.
+    /// Taken before the first step, or the one the step was given, with what
+    /// the step changed.
     snapshot: Option<Snapshot>,
     command: Result<(), JobError>,
+    /// Which files going back left as another program changed them.
+    warning: Option<String>,
     /// `None` when git could not be run.
     changes: Option<Result<Vec<Change>, GitError>>,
 }
@@ -137,7 +140,6 @@ impl WorkTree {
         self.diffs.refresh();
         self.session = Some(Session {
             snapshot: None,
-            touched: Touched::default(),
             queue: VecDeque::new(),
             selected: None,
             side: WorkSide::Staged,
@@ -208,6 +210,7 @@ impl WorkTree {
             let answer = answer.unwrap_or(Answer {
                 snapshot: None,
                 command: Err(JobError::Stopped(STOPPED)),
+                warning: None,
                 changes: None,
             });
             said = self.land(&job, answer);
@@ -231,10 +234,17 @@ impl WorkTree {
         match (job, &mut self.session) {
             (Job::Restore, _) => {
                 self.session = None;
-                return error;
+                return error
+                    .map(|error| {
+                        format!(
+                            "What was staged before the commit window could not be put back. \
+                             Check what is staged now. {error}"
+                        )
+                    })
+                    .or(answer.warning);
             }
             (Job::Step(_), Some(session)) => {
-                session.snapshot = session.snapshot.take().or(answer.snapshot);
+                session.snapshot = answer.snapshot.or(session.snapshot.take());
                 if error.is_some() {
                     session.queue.clear();
                     session.error = error;
@@ -262,10 +272,9 @@ impl WorkTree {
         if let Some(session) = &mut self.session {
             if session.leaving {
                 if let Some(snapshot) = session.snapshot.take() {
-                    let touched = std::mem::take(&mut session.touched);
                     let cancel = self.cancel.clone();
                     let task = Task::spawn(ctx, move || {
-                        cancel.scope(|| restore(&root, &snapshot, &touched, &unread))
+                        cancel.scope(|| restore(&root, &snapshot, &unread))
                     });
                     self.running = Some((Job::Restore, task));
                 }
@@ -278,13 +287,9 @@ impl WorkTree {
                         let Some(change) = find(&self.changes, path) else {
                             continue;
                         };
-                        session.touched.add(change, &self.changes);
                         Some(change.clone())
                     }
-                    Step::All { .. } => {
-                        session.touched.add_all(&self.changes);
-                        None
-                    }
+                    Step::All { .. } => None,
                 };
                 let (Step::One { stage, .. } | Step::All { stage }) = step;
                 let snapshot = session.snapshot.clone();
@@ -303,6 +308,7 @@ impl WorkTree {
                 Ok(git) => Answer {
                     snapshot: None,
                     command: Ok(()),
+                    warning: None,
                     changes: Some(git::work_status(&git, &root)),
                 },
                 Err(error) => Answer::without_git(error),
@@ -404,6 +410,7 @@ impl Answer {
         Self {
             snapshot: None,
             command: Err(error.into()),
+            warning: None,
             changes: None,
         }
     }
@@ -422,12 +429,11 @@ fn run_step(
     };
     let taken = snapshot.map_or_else(|| Snapshot::take(&git, root), Ok);
     let (snapshot, command) = match taken {
-        Ok(snapshot) => {
-            let command = match (change, stage) {
-                (Some(change), true) => git::stage(&git, root, change),
-                (Some(change), false) => git::unstage(&git, root, change),
-                (None, true) => git::stage_all(&git, root),
-                (None, false) => git::unstage_all(&git, root),
+        Ok(mut snapshot) => {
+            let command = if stage {
+                snapshot.stage(&git, root, change)
+            } else {
+                snapshot.unstage(&git, root, change)
             };
             (Some(snapshot), command)
         }
@@ -438,20 +444,25 @@ fn run_step(
     Answer {
         snapshot,
         command: command.map_err(JobError::from),
+        warning: None,
         changes: Some(git::work_status(&git, root)),
     }
 }
 
-fn restore(root: &Path, snapshot: &Snapshot, touched: &Touched, unread: &Unread) -> Answer {
+fn restore(root: &Path, snapshot: &Snapshot, unread: &Unread) -> Answer {
     let git = match Git::discover() {
         Ok(git) => git,
         Err(error) => return Answer::without_git(error),
     };
-    let command = snapshot.restore(&git, root, touched);
+    let (command, warning) = match snapshot.restore(&git, root) {
+        Ok(warning) => (Ok(()), warning),
+        Err(error) => (Err(error.into()), None),
+    };
     unread.read_index();
     Answer {
         snapshot: None,
-        command: command.map_err(JobError::from),
+        command,
+        warning,
         changes: Some(git::work_status(&git, root)),
     }
 }
@@ -974,6 +985,46 @@ mod tests {
             assert_eq!(!work.message.is_empty(), stays, "{command:?}");
             let inside = work.session.and_then(|session| session.error);
             assert_eq!(inside.is_some(), stays, "{command:?}: said in the modal");
+        }
+    }
+
+    /// However going back ends, the banner says that the files were not put
+    /// back, unless they were.
+    #[test]
+    fn going_back_says_what_was_not_put_back() {
+        const LEFT: &str = "a was left";
+        // (case, the worker's answer, what the banner says)
+        let cases = [
+            ("all back", Some((Ok(()), None)), None),
+            ("one left", Some((Ok(()), Some(LEFT))), Some(LEFT)),
+            (
+                "failed",
+                Some((Err(JobError::Stopped("no luck")), None)),
+                Some("could not be put back. Check what is staged now. no luck"),
+            ),
+            ("the worker stopped", None, Some("could not be put back")),
+        ];
+        for (case, answer, says) in cases {
+            let mut work = work(&[("a", b"M ")], "");
+            work.leave();
+            let (sender, receiver) = mpsc::channel();
+            if let Some((command, warning)) = answer {
+                let answer = Answer {
+                    snapshot: None,
+                    command,
+                    warning: warning.map(str::to_owned),
+                    changes: None,
+                };
+                sender.send(answer).expect("send");
+            }
+            drop(sender);
+            work.running = Some((Job::Restore, Task::from_receiver(receiver)));
+            let said = work.poll(&Context::default(), Path::new("."), &Unread::default());
+            assert!(!work.is_restoring(), "{case:?}");
+            match (said, says) {
+                (Some(said), Some(says)) => assert!(said.contains(says), "{case:?}: {said}"),
+                (said, says) => assert_eq!(said.as_deref(), says, "{case:?}"),
+            }
         }
     }
 

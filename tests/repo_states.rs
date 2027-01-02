@@ -265,6 +265,209 @@ fn a_huge_subject_is_cut_and_the_history_opens() {
     assert!(shown.chars().all(|ch| ch == 'A' || ch == '…'));
 }
 
+/// A `git fast-import` stream of `messages` on `branch`, oldest first. The
+/// first commit adds a file.
+fn import_stream(branch: &str, messages: &[Vec<u8>]) -> Vec<u8> {
+    let mut stream = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        let head = format!(
+            "commit refs/heads/{branch}\ncommitter cthulhu <cthulhu@example.invalid> {} +0000\ndata {}\n",
+            1_700_000_000 + index,
+            message.len()
+        );
+        stream.extend_from_slice(head.as_bytes());
+        stream.extend_from_slice(message);
+        stream.push(b'\n');
+        if index == 0 {
+            stream.extend_from_slice(b"M 100644 inline a.txt\ndata 2\na\n");
+        }
+        stream.push(b'\n');
+    }
+    stream
+}
+
+/// More than the 8 MiB of git output the client reads.
+const PAST_THE_CAP: usize = 8 * 1024 * 1024 + 1024;
+
+/// `start`, then `len` bytes of `filler` over and over, then `end`.
+fn filled(start: &str, filler: &str, len: usize, end: &[u8]) -> Vec<u8> {
+    let mut message = start.as_bytes().to_vec();
+    message.extend(filler.bytes().cycle().take(len));
+    message.extend_from_slice(end);
+    message
+}
+
+/// Whether `shown` is the start of `whole` and `…`.
+fn is_cut_from(shown: &str, whole: &[u8]) -> bool {
+    shown
+        .strip_suffix('…')
+        .is_some_and(|kept| kept.len() >= 1000 && whole.starts_with(kept.as_bytes()))
+}
+
+/// Anyone who can push can write more text than one git read takes. Every
+/// read of that commit still answers, with the start of the text.
+#[test]
+fn a_commit_past_the_output_cap_is_still_read() {
+    const CO_AUTHOR: &[u8] = b"\n\nCo-authored-by: Ada Voss <ada@miskatonic.test>\n";
+    let line = "The tide comes in over the drowned city.\n";
+    // (case, message, whether the subject is long, whether Ada co-wrote it)
+    let cases = [
+        (
+            "one long subject",
+            filled("Rise ", "from the sea ", PAST_THE_CAP, b"\n"),
+            true,
+            false,
+        ),
+        (
+            "a long body",
+            filled("Rise\n\n", line, PAST_THE_CAP, CO_AUTHOR),
+            false,
+            true,
+        ),
+        (
+            "long trailers",
+            filled(
+                "Rise\n\nCo-authored-by: Ada Voss <ada@miskatonic.test>\nNotes: ",
+                "tide ",
+                PAST_THE_CAP,
+                b"\n",
+            ),
+            false,
+            true,
+        ),
+    ];
+    let repo = Repo::init_named("long-messages");
+    let mut stream = Vec::new();
+    for (index, (_, message, ..)) in cases.iter().enumerate() {
+        stream.extend(import_stream(
+            &format!("case{index}"),
+            std::slice::from_ref(message),
+        ));
+    }
+    repo.fast_import(&stream);
+
+    for (index, (case, message, long_subject, co_written)) in cases.iter().enumerate() {
+        repo.git(&["symbolic-ref", "HEAD", &format!("refs/heads/case{index}")]);
+        let info = repo.info();
+        let (git, root) = (&repo.git, &info.root);
+        let fail = |what: &str, error: GitError| -> ! { panic!("{case:?}, {what}: {error}") };
+        let co_authors: &[&str] = if *co_written { &["Ada Voss"] } else { &[] };
+        let subject_fits = |shown: &str| {
+            if *long_subject {
+                is_cut_from(shown, message)
+            } else {
+                shown == "Rise"
+            }
+        };
+
+        let detail = latest_commit(git, root, &info.head)
+            .unwrap_or_else(|error| fail("latest commit", error))
+            .expect("a commit");
+        let hover =
+            commit_hover(git, root, &detail.oid).unwrap_or_else(|error| fail("hover", error));
+        let card = glance(git, root)
+            .unwrap_or_else(|error| fail("card", error))
+            .latest
+            .expect("a commit");
+        let history = repo
+            .open_history(10)
+            .unwrap_or_else(|error| fail("history", error));
+        let row = &history.rows[0];
+
+        assert!(is_cut_from(&detail.message, message), "{case:?}: detail");
+        assert!(is_cut_from(&hover.message, message), "{case:?}: hover");
+        assert!(subject_fits(&card.subject), "{case:?}: card");
+        assert!(subject_fits(&row.summary), "{case:?}: history");
+        assert_eq!(hover.files.len(), 1, "{case:?}: the files");
+        assert!(!card.when.is_empty(), "{case:?}: the date");
+        for (author, others) in [
+            (&detail.author, &detail.co_authors),
+            (&hover.author, &hover.co_authors),
+            (&row.author, &row.co_authors),
+        ] {
+            assert_eq!(author.name, "cthulhu", "{case:?}");
+            let names: Vec<&str> = others.iter().map(|other| other.name.as_str()).collect();
+            assert_eq!(names, co_authors, "{case:?}");
+        }
+    }
+}
+
+/// The history keeps all its commits when their subjects together, or one
+/// of them, pass the output cap.
+#[test]
+fn a_history_past_the_output_cap_keeps_every_commit() {
+    let short = |text: &str| format!("{text}\n").into_bytes();
+    let many: Vec<Vec<u8>> = (0..1001)
+        .map(|index| filled(&format!("{index} "), "tide ", 9 * 1024, b"\n"))
+        .collect();
+    // (case, messages oldest first, the rows shown, whether there are more)
+    let cases = [
+        (
+            "an earlier long subject",
+            vec![
+                short("Awaken"),
+                filled("Rise ", "tide ", PAST_THE_CAP, b"\n"),
+                short("Co-written\n\nCo-authored-by: Ada Voss <ada@miskatonic.test>"),
+            ],
+            3,
+            false,
+        ),
+        ("many long subjects", many, 1000, true),
+    ];
+    let repo = Repo::init_named("long-history");
+    for (index, (case, messages, rows, truncated)) in cases.iter().enumerate() {
+        let branch = format!("case{index}");
+        repo.fast_import(&import_stream(&branch, messages));
+        repo.git(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")]);
+
+        let history = repo
+            .open_history(1000)
+            .unwrap_or_else(|error| panic!("{case:?}: {error}"));
+        assert_eq!(history.rows.len(), *rows, "{case:?}");
+        assert_eq!(history.truncated, *truncated, "{case:?}");
+        for (row, message) in history.rows.iter().zip(messages.iter().rev()) {
+            let message = String::from_utf8_lossy(message);
+            let subject = message.lines().next().unwrap_or_default();
+            if subject.len() > 1024 {
+                assert!(is_cut_from(&row.summary, subject.as_bytes()), "{case:?}");
+            } else {
+                assert_eq!(row.summary, subject, "{case:?}");
+            }
+            let co_authors = usize::from(message.contains("Co-authored-by"));
+            assert_eq!(row.co_authors.len(), co_authors, "{case:?}");
+        }
+    }
+}
+
+/// Git does not cut a text that is not UTF-8. The commit is still read,
+/// without that text.
+#[test]
+fn a_commit_git_cannot_cut_is_still_read() {
+    let repo = Repo::init_named("uncut");
+    let message = filled("Rise ", "tide ", PAST_THE_CAP, b"\xff\n");
+    repo.fast_import(&import_stream("main", &[message]));
+    let info = repo.info();
+    let (git, root) = (&repo.git, &info.root);
+
+    let detail = latest_commit(git, root, &info.head)
+        .expect("latest commit")
+        .expect("a commit");
+    assert_eq!(detail.oid, repo.git(&["rev-parse", "HEAD"]));
+    assert!(!detail.authored_at.is_empty(), "the date is kept");
+    let hover = commit_hover(git, root, &detail.oid).expect("hover");
+    assert_eq!(hover.files.len(), 1, "the files are kept");
+    let card = glance(git, root).expect("card").latest.expect("a commit");
+    let history = repo.open_history(10).expect("history");
+    for case @ (_, shown) in [
+        ("latest commit", &detail.message),
+        ("hover", &hover.message),
+        ("card", &card.subject),
+        ("history", &history.rows[0].summary),
+    ] {
+        assert_eq!(shown, "…", "{case:?}");
+    }
+}
+
 #[test]
 fn a_sha256_repository_shows_full_oids() {
     let repo = Repo::init_sha256();
@@ -697,6 +900,32 @@ fn a_folder_that_may_not_be_entered_is_not_blamed_on_git() {
         matches!(&error, GitError::UnreadableFolder(path, _) if path == &root),
         "{error:?}"
     );
+}
+
+/// What git prints in a folder under Desktop after macOS was told not to
+/// allow access.
+#[cfg(unix)]
+#[test]
+fn a_folder_macos_keeps_closed_is_named() {
+    let repo = Repo::init_named("protected");
+    let fake = repo.tmp.path().join("denied-git");
+    common::write_executable(
+        &fake,
+        "#!/bin/sh\necho 'fatal: Unable to read current working directory: Operation not permitted' >&2\nexit 128\n",
+    );
+    let git = Git {
+        path: fake,
+        version: repo.git.version.clone(),
+    };
+    let error = inspect(&git, &repo.root).expect_err("denied");
+    if cfg!(target_os = "macos") {
+        assert!(
+            matches!(&error, GitError::AccessDenied(path) if path == &repo.canonical()),
+            "{error:?}"
+        );
+    } else {
+        assert!(matches!(error, GitError::Command { .. }), "{error:?}");
+    }
 }
 
 /// Git warns on stderr of an outdated setting, such as

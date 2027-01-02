@@ -82,6 +82,13 @@ const LONGEST_PAUSE: Duration = Duration::from_millis(5);
 /// refused instead of being used as a path.
 const MAX_GIT_OUTPUT: usize = 8 * 1024 * 1024;
 
+/// What is kept of the output of a write that passed [`MAX_GIT_OUTPUT`]: its
+/// end, where a hook says why it failed. The window shows it.
+const KEPT_TAIL: usize = 16 * 1024;
+
+/// What goes before that end.
+const CUT_MARK: &str = "…\n";
+
 /// A git executable that answered `--version` with a supported version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Git {
@@ -101,7 +108,8 @@ pub struct GitVersion {
 
 /// What a git child left. `stdout` stays bytes: paths and messages need not
 /// be UTF-8. `stderr` is decoded lossily and trimmed. Each is capped at
-/// 8 MiB: past that the run is an error, never a cut answer.
+/// 8 MiB: past that a read is an error, never a cut answer, and a write goes
+/// on and keeps only the end.
 #[derive(Debug)]
 pub struct GitOutput {
     pub stdout: Vec<u8>,
@@ -139,6 +147,13 @@ pub enum GitError {
     NotADirectory(PathBuf),
     #[error("Could not open {0}: {1}")]
     UnreadableFolder(PathBuf, #[source] io::Error),
+    /// macOS keeps the app out of a folder it protects, such as Desktop or
+    /// Documents, after the user refused access.
+    #[error(
+        "macOS does not allow Cthulhu Git to open {0}. To allow it, open System Settings > \
+         Privacy & Security > Files & Folders and turn on that folder for Cthulhu Git."
+    )]
+    AccessDenied(PathBuf),
     #[error("{0} is not inside a Git repository.")]
     NotARepository(PathBuf),
     #[error("{0} cannot be read (permission denied), so Git does not see a repository there.")]
@@ -716,10 +731,52 @@ fn read_capped(mut reader: impl Read, limit: usize, exceeded_flag: &AtomicBool) 
 /// What a command is run for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
-    /// Its answer is data.
+    /// Its answer is data: past the cap it is refused, since a part of it
+    /// would be wrong.
     Read,
-    /// It changes the repository. A [`Cancel`] stops it.
+    /// Its output is what git and its hooks say. A test suite in a hook
+    /// prints megabytes, and stopping git for that would forbid the commit,
+    /// so only the end is kept. A [`Cancel`] stops it.
     Write,
+}
+
+/// Reads to the end. Past `limit`, only the last `tail` bytes or so are kept,
+/// from the start of a line, after [`CUT_MARK`].
+fn read_keeping_end(mut reader: impl Read, limit: usize, tail: usize) -> CappedRead {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut cut = false;
+    let mut error = None;
+    loop {
+        let read = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(failed) if failed.kind() == io::ErrorKind::Interrupted => continue,
+            Err(failed) => {
+                error = Some(failed);
+                break;
+            }
+        };
+        bytes.extend_from_slice(&buf[..read]);
+        cut = cut || bytes.len() > limit;
+        // Dropped in batches, so that each read does not move the rest.
+        if cut && bytes.len() > tail * 2 {
+            bytes.drain(..bytes.len() - tail);
+        }
+    }
+    if cut {
+        let end = &bytes[bytes.len().saturating_sub(tail)..];
+        let end = match end.iter().position(|&byte| byte == b'\n') {
+            Some(at) if at + 1 < end.len() => &end[at + 1..],
+            _ => end,
+        };
+        bytes = [CUT_MARK.as_bytes(), end].concat();
+    }
+    CappedRead {
+        bytes,
+        exceeded: false,
+        error,
+    }
 }
 
 fn output_limit(command_name: &str) -> GitError {
@@ -743,10 +800,26 @@ fn classify_spawn_error(command: &Command, error: io::Error, workdir: Option<&Pa
         }
         // Reaching `.` needs the same permission as entering the folder.
         io::ErrorKind::PermissionDenied if dir.join(".").metadata().is_err() => {
-            GitError::UnreadableFolder(dir.to_path_buf(), error)
+            unreadable_folder(dir, error)
         }
         _ => GitError::Spawn(error),
     }
+}
+
+/// The error for a folder that is there and cannot be opened.
+pub(super) fn unreadable_folder(dir: &Path, error: io::Error) -> GitError {
+    if is_access_denied(cfg!(target_os = "macos"), &error) {
+        GitError::AccessDenied(dir.to_path_buf())
+    } else {
+        GitError::UnreadableFolder(dir.to_path_buf(), error)
+    }
+}
+
+/// macOS answers EPERM ("Operation not permitted") for a folder its privacy
+/// settings protect. The folder's own permissions answer EACCES.
+pub(super) fn is_access_denied(mac: bool, error: &io::Error) -> bool {
+    const EPERM: i32 = 1;
+    mac && error.raw_os_error() == Some(EPERM)
 }
 
 /// How long to let a reader finish once git has exited. A ceiling, not a
@@ -793,8 +866,8 @@ fn capture(
         .take()
         .ok_or_else(|| GitError::Spawn(io::Error::other("git stderr was not piped")))?;
     let exceeded = Arc::new(AtomicBool::new(false));
-    let stdout = read_on_a_thread(stdout, &exceeded);
-    let stderr = read_on_a_thread(stderr, &exceeded);
+    let stdout = read_on_a_thread(stdout, &exceeded, purpose);
+    let stderr = read_on_a_thread(stderr, &exceeded, purpose);
 
     let started = Instant::now();
     let mut pause = FIRST_PAUSE;
@@ -907,11 +980,15 @@ pub(crate) fn has_exited(child: &mut Child) -> io::Result<bool> {
 fn read_on_a_thread(
     reader: impl Read + Send + 'static,
     exceeded: &Arc<AtomicBool>,
+    purpose: Purpose,
 ) -> Receiver<CappedRead> {
     let (tx, rx) = mpsc::channel();
     let exceeded = Arc::clone(exceeded);
     thread::spawn(move || {
-        let _ = tx.send(read_capped(reader, MAX_GIT_OUTPUT, &exceeded));
+        let _ = tx.send(match purpose {
+            Purpose::Read => read_capped(reader, MAX_GIT_OUTPUT, &exceeded),
+            Purpose::Write => read_keeping_end(reader, MAX_GIT_OUTPUT, KEPT_TAIL),
+        });
     });
     rx
 }
@@ -1576,6 +1653,36 @@ pub(super) mod tests {
             assert_eq!(read.exceeded, exceeded, "{case}");
             assert_eq!(flag.load(Ordering::Relaxed), exceeded, "{case}");
             assert!(read.error.is_none(), "{case}");
+        }
+    }
+
+    #[test]
+    fn output_of_a_write_over_the_cap_keeps_its_end() {
+        let long = "line\n".repeat(10_000);
+        // (case, output, what is kept with a cap of 20 and a tail of 12)
+        let cases = [
+            ("nothing", "", String::new()),
+            (
+                "at the cap",
+                "12345678901234567890",
+                "12345678901234567890".to_owned(),
+            ),
+            (
+                "whole lines",
+                "first line\nsecond\nthird\nfourth\n",
+                "…\nfourth\n".to_owned(),
+            ),
+            (
+                "one long line",
+                "abcdefghijklmnopqrstuvwxyz",
+                "…\nopqrstuvwxyz".to_owned(),
+            ),
+            ("many reads", long.as_str(), "…\nline\nline\n".to_owned()),
+        ];
+        for case @ (_, output, kept) in &cases {
+            let read = read_keeping_end(output.as_bytes(), 20, 12);
+            assert_eq!(String::from_utf8_lossy(&read.bytes), *kept, "{:?}", case.0);
+            assert!(!read.exceeded && read.error.is_none(), "{:?}", case.0);
         }
     }
 

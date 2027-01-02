@@ -17,14 +17,14 @@ use eframe::egui::{
 };
 use rustext_core::style::{LineStyler, StyledSpan};
 use rustext_core::{Command, Text};
-use rustext_diff::{CollapseOptions, DiffOptions, diff_lines};
+use rustext_diff::{CollapseOptions, DiffOptions, LineDiff, diff_lines};
 use rustext_egui::code_editor::{CurrentLineHighlight, LineNumbers};
 use rustext_egui::{
     Action, DiffDocument, DiffEditor, DiffViewConfig, DiffViewMode, EditorTheme, Keymap, ViewConfig,
 };
 use rustext_syntax::{LanguageRegistry, SyntaxHighlighter, SyntaxTheme};
 
-use super::hover::Cached;
+use super::hover::{Cached, Weight};
 use super::task::{Stopped, Task};
 use super::theme::{self, Palette, Theme, with_alpha};
 
@@ -58,6 +58,17 @@ const COLORS_STOPPED: &str = "The colors stopped unexpectedly.";
 /// The changes each list keeps. One can hold two whole files.
 pub const KEPT: usize = 32;
 
+/// The memory those changes may hold together. A colored file of 40,000 lines
+/// takes over 30 MiB, so their number alone bounds little.
+const KEPT_BYTES: usize = 64 * 1024 * 1024;
+
+/// About what the viewer keeps for each line of a side once it is drawn: its
+/// rows in both layouts.
+const LINE_BYTES: usize = 96;
+/// About what a changed stretch and a changed word take, with their marks.
+const HUNK_BYTES: usize = 128;
+const WORD_BYTES: usize = 256;
+
 /// Every grammar and what its files are called. Loading it takes longer than
 /// a frame, so the first worker that needs it does.
 static LANGUAGES: LazyLock<LanguageRegistry> = LazyLock::new(LanguageRegistry::new);
@@ -80,6 +91,8 @@ pub struct Compared {
     /// Names the language. Each view has an allocation of its own, by which
     /// [`Coloring`] tells one from another.
     path: Arc<str>,
+    /// About how many bytes the texts and their comparison hold.
+    bytes: usize,
 }
 
 /// Two answers with the same content are the same change, wherever the reader
@@ -122,6 +135,7 @@ impl DiffView {
             let diff = diff_lines(&old_text, &new_text, &options);
             (diff, Colors::joined(old), Colors::joined(new))
         });
+        let bytes = weight(&old_text, &new_text, &diff);
         let mut document = DiffDocument::with_diff(&old, &new, diff);
         document.new.config.read_only = true;
         Self::Texts(Box::new(Compared {
@@ -130,6 +144,7 @@ impl DiffView {
             new: new_colors,
             excerpt,
             path: path.into(),
+            bytes,
         }))
     }
 
@@ -144,11 +159,32 @@ impl DiffView {
     }
 }
 
+fn weight(old: &Text, new: &Text, diff: &LineDiff) -> usize {
+    let texts = old.len_bytes() + new.len_bytes();
+    let lines = old.line_count() + new.line_count();
+    let words: usize = diff.hunks.iter().map(|hunk| hunk.inner_changes.len()).sum();
+    texts + lines * LINE_BYTES + diff.hunks.len() * HUNK_BYTES + words * WORD_BYTES
+}
+
+/// With the colors it has so far.
+impl Weight for DiffView {
+    const BUDGET: usize = KEPT_BYTES;
+
+    fn weight(&self) -> usize {
+        match self {
+            Self::Texts(compared) => compared.bytes + compared.old.bytes + compared.new.bytes,
+            Self::Notice(_) => 0,
+        }
+    }
+}
+
 /// The colors of a text that does not change, for the lines that have them so
 /// far. The others are plain.
 #[derive(Default)]
 struct Colors {
     lines: Vec<Vec<StyledSpan>>,
+    /// What `lines` hold.
+    bytes: usize,
     end: Option<End>,
 }
 
@@ -179,12 +215,17 @@ impl Colors {
     /// A panic costs the colors, not the text.
     fn joined(worker: thread::ScopedJoinHandle<'_, Self>) -> Self {
         worker.join().unwrap_or(Self {
-            lines: Vec::new(),
             end: Some(End::Stopped),
+            ..Self::default()
         })
     }
 
     fn land(&mut self, part: Part) {
+        self.bytes += part
+            .lines
+            .iter()
+            .map(|spans| size_of_val(spans) + spans.capacity() * size_of::<StyledSpan>())
+            .sum::<usize>();
         self.lines.extend(part.lines);
         self.end = part.last.then_some(End::Done);
     }
@@ -538,7 +579,7 @@ mod tests {
     use rustext_core::style::Rgba;
 
     use super::*;
-    use crate::ui::hover::Reads;
+    use crate::ui::hover::{Reads, State};
     use crate::ui::test_support::{painted, painted_texts};
 
     /// A viewer in a modal, as both screens show it.
@@ -1003,6 +1044,56 @@ mod tests {
             );
             let kept = shown.document.new_view.scroll_offset.y > 0.0;
             assert_eq!(kept, stays, "{case:?}");
+        }
+    }
+
+    /// What a change is counted for grows with what it holds.
+    #[test]
+    fn a_change_weighs_its_text_its_lines_and_its_colors() {
+        let view = |old: &str, new: &str| {
+            DiffView::new(texts(old, new), "notes.txt", theme::DEFAULT_THEME)
+        };
+        let base = view("a\n", "b\n").weight();
+        let long = format!("{}\n", "x".repeat(10_001));
+        let many = "\n".repeat(1_000);
+        let mut colored = plain(texts("a\n", "b\n"));
+        let before = DiffView::Texts(plain(texts("a\n", "b\n"))).weight();
+        colored.new.land(red(1_000, true));
+        // (case, weight, the least it can be)
+        let cases = [
+            ("more text", view(&long, "b\n").weight(), base + 10_000),
+            ("more lines", view(&many, "b\n").weight(), base + 1_000 * 40),
+            (
+                "more colors",
+                DiffView::Texts(colored).weight(),
+                before + 1_000 * size_of::<StyledSpan>(),
+            ),
+        ];
+        for case @ (_, weight, least) in cases {
+            assert!(weight >= least, "{case:?}");
+        }
+    }
+
+    /// Colors land after the change was kept, and count from then on.
+    #[test]
+    fn colors_that_land_later_push_older_changes_out() {
+        let mut reads: Reads<u8, DiffView, ()> = Reads::default();
+        let mut shown = plain(texts("a\n", "b\n"));
+        let older = DiffView::Texts(plain(texts("a\n", "b\n")));
+        shown.bytes = KEPT_BYTES - older.weight();
+        reads.insert(1, State::Ready(Box::new(older)));
+        reads.insert(2, State::Ready(Box::new(DiffView::Texts(shown))));
+        // (case, colors that land, whether the older change stays)
+        for (case, colors, stays) in [("no colors yet", 0, true), ("colors", 10, false)] {
+            if colors > 0
+                && let Some(Cached::Ready(DiffView::Texts(shown))) = reads.cached_mut(&2)
+            {
+                shown.new.land(red(colors, true));
+            }
+            reads.want(2, ());
+            reads.advance("stopped", |_, ()| unreachable!("nothing is wanted"));
+            assert_eq!(reads.cached(&1).is_some(), stays, "{case:?}");
+            assert!(reads.cached(&2).is_some(), "{case:?}: the one shown");
         }
     }
 

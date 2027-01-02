@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
-use super::exec::{Git, GitError};
+use super::exec::{Git, GitError, is_access_denied, unreadable_folder};
 use super::log::{short_oid, trim_record_end};
 
 /// Where `HEAD` points.
@@ -84,7 +84,7 @@ fn require_directory(path: &Path) -> Result<PathBuf, GitError> {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
             GitError::NotADirectory(path.to_path_buf())
         }
-        _ => GitError::UnreadableFolder(path.to_path_buf(), error),
+        _ => unreadable_folder(path, error),
     })?;
     if !dir.is_dir() {
         return Err(GitError::NotADirectory(path.to_path_buf()));
@@ -97,6 +97,10 @@ fn repository_root(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
     let kind = git.run(dir, &args)?;
     if !kind.status.success() {
         let error = super::exec::classify_failure(dir, &args, kind.status, &kind.stderr);
+        let listed = fs::read_dir(dir).err();
+        if access_denied(cfg!(target_os = "macos"), &error, listed.as_ref()) {
+            return Err(GitError::AccessDenied(dir.to_path_buf()));
+        }
         if matches!(error, GitError::NotARepository(_))
             && let Some(entry) = unreadable_git_entry(dir)
         {
@@ -119,6 +123,22 @@ fn repository_root(git: &Git, dir: &Path) -> Result<PathBuf, GitError> {
     }
 
     show_toplevel(git, dir)
+}
+
+/// Whether git failed in a folder that macOS protects. Such a folder can be
+/// found and entered, and then not read: git says "fatal: Unable to read
+/// current working directory: Operation not permitted". `listed` is why this
+/// process could not list it, for a git that words that otherwise.
+fn access_denied(mac: bool, error: &GitError, listed: Option<&io::Error>) -> bool {
+    let said = match error {
+        GitError::Command { stderr, .. } => stderr.lines().any(|line| {
+            let line = line.trim().to_ascii_lowercase();
+            line.starts_with("fatal: ") && line.ends_with(": operation not permitted")
+        }),
+        GitError::NotARepository(_) => false,
+        _ => return false,
+    };
+    mac && (said || listed.is_some_and(|listed| is_access_denied(mac, listed)))
 }
 
 /// Git skips a `.git` it cannot read and keeps walking up, so its message only
@@ -258,6 +278,90 @@ mod tests {
                 .expect(case);
             }
             assert_eq!(still_holds_a_repository(dir.path()), holds, "{case}");
+        }
+    }
+
+    /// What macOS answers after "Don't Allow" names the folder and where to
+    /// allow it. Elsewhere, and for other failures, git's words stay.
+    #[test]
+    fn a_folder_macos_protects_says_where_to_allow_it() {
+        let dir = Path::new("/Users/ada/Desktop/repo");
+        let status = super::super::exec::tests::status_raw(128);
+        let failed = |stderr: &str| {
+            super::super::exec::classify_failure(dir, &["rev-parse"], status, stderr)
+        };
+        let eperm = io::Error::from_raw_os_error(1);
+        let eacces = io::Error::from_raw_os_error(13);
+        let cwd = "fatal: Unable to read current working directory: Operation not permitted";
+        // (case, on macOS, git's stderr, why listing failed, denied)
+        let cases = [
+            ("the working directory", true, cwd, None, true),
+            (
+                "after a warning",
+                true,
+                &format!("warning: x\n{cwd}"),
+                None,
+                true,
+            ),
+            (
+                "other words of git",
+                true,
+                "fatal: cannot use .git",
+                Some(&eperm),
+                true,
+            ),
+            (
+                "no repository seen",
+                true,
+                "fatal: not a git repository",
+                Some(&eperm),
+                true,
+            ),
+            ("not on macOS", false, cwd, Some(&eperm), false),
+            (
+                "permissions of the folder",
+                true,
+                "fatal: Unable to read current working directory: Permission denied",
+                Some(&eacces),
+                false,
+            ),
+            (
+                "only a warning",
+                true,
+                "warning: unable to access 'x': Operation not permitted\nfatal: bad config",
+                None,
+                false,
+            ),
+            (
+                "in a path",
+                true,
+                "fatal: cannot open 'Operation not permitted': No such file",
+                None,
+                false,
+            ),
+            (
+                "another owner",
+                true,
+                "fatal: detected dubious ownership in repository at '/x'",
+                Some(&eperm),
+                false,
+            ),
+        ];
+        for case @ (_, mac, stderr, listed, denied) in cases {
+            assert_eq!(
+                access_denied(mac, &failed(stderr), listed),
+                denied,
+                "{case:?}"
+            );
+        }
+        assert!(is_access_denied(true, &eperm), "EPERM on macOS");
+        assert!(!is_access_denied(true, &eacces), "EACCES on macOS");
+        let said = GitError::AccessDenied(dir.to_path_buf()).to_string();
+        for part in [
+            "/Users/ada/Desktop/repo",
+            "Privacy & Security > Files & Folders",
+        ] {
+            assert!(said.contains(part), "{part:?} in {said:?}");
         }
     }
 

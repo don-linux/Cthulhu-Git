@@ -27,11 +27,12 @@ answer in time, or names the Git that failed. A pre-release such as
 3. Known install locations, for GUI apps that start with a minimal `PATH`:
    - Linux: `/usr/bin/git`, `/usr/local/bin/git`
    - macOS: `/opt/homebrew/bin/git`, `/usr/local/bin/git`, `/opt/local/bin/git`
-     (MacPorts), then the Command Line Tools or Xcode `git` when that file
-     exists. `/usr/bin/git` is the Xcode stub that opens the installer, so it
-     is skipped on `PATH` and tried only after one of those developer copies is
-     present, or when the folder `xcode-select -s` chose has a `git`
-     (`/var/db/xcode_select_link`), such as an Xcode under another name.
+     (MacPorts), then the developer `git` that `/usr/bin/git` would run, in
+     the same order: the one under `DEVELOPER_DIR`, the one in the folder
+     `xcode-select -s` chose (`/var/db/xcode_select_link`), Xcode.app's and
+     the Command Line Tools'. `/usr/bin/git` is the Xcode stub that opens the
+     installer, so it is skipped on `PATH` and tried only after one of those
+     developer copies is present.
    - Windows: `%ProgramFiles%\Git\cmd\git.exe`, `%ProgramFiles%\Git\bin\git.exe`,
      `%ProgramFiles(x86)%\Git\cmd\git.exe`,
      `%LOCALAPPDATA%\Programs\Git\cmd\git.exe`, `%USERPROFILE%\scoop\shims\git.exe`,
@@ -71,7 +72,9 @@ Every invocation goes through one helper:
   `/usr/local/bin` are appended when they exist. Launching the app from a hook
   cannot redirect it to another repository, choose `core.sshCommand`, or run a
   planted `git-remote-*`;
-- stdout or stderr over 8 MiB is an error, never a cut answer. `git --version`
+- stdout or stderr over 8 MiB is an error for a read, never a cut answer. A
+  write goes on, since a hook may print a whole test run, and only the last
+  16 KiB of that stream are kept. `git --version`
   is killed after 1 s, reads after 60 s, staging, fetch, pull, a switch
   or deleting a branch after 3 minutes, and a commit after 10, because its hooks may build or test. On Linux and macOS the limit signals the whole process group, and
   on Windows a Job Object assigned at spawn ends git and every helper still
@@ -93,7 +96,10 @@ user produces an error that includes a shell-quoted
 `git config --global --add safe.directory <root>` command to trust it.
 "not a git repository" is matched only when it is the primary fatal, so a
 path that merely contains those words is not mistyped. Git 2.15's capital
-"Not a git repository" counts too.
+"Not a git repository" counts too. On macOS, a folder whose access was refused
+when the system asked, such as one in Desktop or Documents, fails with
+"Operation not permitted" (EPERM): the error names the folder and says where
+in System Settings to allow it.
 
 ## Reading the repository (`repo.rs`)
 
@@ -186,6 +192,16 @@ and then one `git for-each-ref --points-at=<oid>` for the tags on that
 commit, the first time a commit's card opens or the right sidebar shows it.
 An unborn branch skips the calls.
 
+When one of these reads, the `git log -1` of the latest commit or that of a
+Home card prints more than 8 MiB, it runs again with `%<(N,trunc)` before the
+message or subject and before the trailers. N is 16384 for one commit, the
+most git takes, and 1026 for the history, because git pads every field to N.
+The padding is dropped and the text is cut two bytes before N, ahead of the
+`..` git writes and of what older versions leave after it. Of the trailers
+only whole lines stay. `%<(N,trunc)` does not shorten a text that is not
+UTF-8, nor characters without a width, so a third read asks for the hash, the
+parents and the dates alone, and the message is `…`.
+
 The link to GitHub is a read of its own, because `git show` fails in a partial
 clone for a file that was never downloaded, and that commit is on GitHub. For
 each GitHub remote, until one has the commit:
@@ -224,8 +240,8 @@ from running inside a submodule, with that one's config.
 | Stage a file | `add -- <path>`, or `rm --cached -f -q -- <path>` when it is gone: `add` would also take a folder that has its name now |
 | Stage every file | `add --all` |
 | Unstage | `reset -q -- <path>`, or `-- .` for all. Never without a path: that would end a merge under way |
-| Remember what is staged | `write-tree`, with the commit `HEAD` is on |
-| Put it back | `reset -q <tree> -- <paths>`, only the paths touched since, then `add -N` for the files that had it. Nothing, when `HEAD` has moved |
+| Remember what is staged | `write-tree`, with the commit `HEAD` is on. `diff-index --cached --raw -z <tree>` before and after each step tells which paths it changed and what it left in them |
+| Put it back | `reset -q <tree> -- <paths>`, only the paths the steps changed that are still as they left them, then `add -N` for the files that had it. When `HEAD` has moved, `diff-tree -r` names the paths it changed: those stay. A path left alone is named in a warning, unless `HEAD` changed it and nothing of it is staged. Many paths, or a name that is not Unicode, go as `.` with the others excluded. While `index.lock` is held it tries again for about a second, and reads everything again each time |
 | Commit | `commit --cleanup=whitespace --message=<message>`, which keeps a line that starts with `#` |
 
 Every path is a `:(literal)` pathspec. The commands that write run the

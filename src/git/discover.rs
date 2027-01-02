@@ -242,7 +242,7 @@ const MACOS_USR_LOCAL_GIT: &str = "/usr/local/bin/git";
 const MACOS_MACPORTS_GIT: &str = "/opt/local/bin/git";
 const MACOS_CLT_GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
 const MACOS_XCODE_GIT: &str = "/Applications/Xcode.app/Contents/Developer/usr/bin/git";
-/// `xcode-select -p` when the selected Xcode is not named Xcode.app.
+/// The folder `xcode-select -s` chose. Absent until someone chooses one.
 const MACOS_SELECTED_GIT: &str = "/var/db/xcode_select_link/usr/bin/git";
 const MACOS_SHIM_GIT: &str = "/usr/bin/git";
 
@@ -250,7 +250,10 @@ const MACOS_SHIM_GIT: &str = "/usr/bin/git";
 /// on macOS is a stub that opens the Command Line Tools installer and often
 /// never exits, so it is searched only when a real developer git is already
 /// installed. MacPorts lives at `/opt/local/bin/git`, after Homebrew and
-/// `/usr/local`. `exists` is injected so Linux tests can lock the table.
+/// `/usr/local`. The developer copies come in the order `/usr/bin/git` picks
+/// from: `DEVELOPER_DIR`, the folder `xcode-select -s` chose, Xcode.app and
+/// then the Command Line Tools. `developer_dir` and `exists` are injected so
+/// Linux tests can lock the table.
 #[cfg_attr(
     all(not(test), not(target_os = "macos")),
     expect(
@@ -258,15 +261,20 @@ const MACOS_SHIM_GIT: &str = "/usr/bin/git";
         reason = "macOS search paths run on macOS, and tests call them on every OS"
     )
 )]
-fn macos_fallback_paths(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+fn macos_fallback_paths(
+    developer_dir: Option<OsString>,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let always = [MACOS_HOMEBREW_GIT, MACOS_USR_LOCAL_GIT, MACOS_MACPORTS_GIT];
     let mut paths = always.map(PathBuf::from).to_vec();
-    paths.extend(
-        [MACOS_CLT_GIT, MACOS_XCODE_GIT, MACOS_SELECTED_GIT]
-            .map(PathBuf::from)
-            .into_iter()
-            .filter(|path| exists(path)),
-    );
+    // `DEVELOPER_DIR` may name the Xcode app itself or the folder inside it.
+    let chosen = developer_dir
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .into_iter()
+        .flat_map(|dir| ["usr/bin/git", "Contents/Developer/usr/bin/git"].map(|git| dir.join(git)));
+    let known = [MACOS_SELECTED_GIT, MACOS_XCODE_GIT, MACOS_CLT_GIT].map(PathBuf::from);
+    paths.extend(chosen.chain(known).filter(|path| exists(path)));
     if paths.len() > always.len() {
         paths.push(PathBuf::from(MACOS_SHIM_GIT));
     }
@@ -283,7 +291,7 @@ fn linux_fallback_paths() -> Vec<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn platform_fallbacks() -> Vec<PathBuf> {
-    macos_fallback_paths(Path::is_file)
+    macos_fallback_paths(env::var_os("DEVELOPER_DIR"), Path::is_file)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -650,31 +658,46 @@ mod tests {
         assert_eq!(found.searched.len(), 2);
     }
 
-    /// (case, the developer git that exists, what follows Homebrew,
+    /// (case, the developer gits that exist, what follows Homebrew,
     /// `/usr/local` and MacPorts).
     #[test]
     fn macos_fallbacks_put_the_xcode_stub_last_and_only_behind_a_developer_git() {
-        let cases: [(&str, Option<&str>, &[&str]); 4] = [
-            ("none", None, &[]),
+        let cases: [(&str, &[&str], &[&str]); 6] = [
+            ("none", &[], &[]),
             (
                 "command line tools",
-                Some(MACOS_CLT_GIT),
+                &[MACOS_CLT_GIT],
                 &[MACOS_CLT_GIT, MACOS_SHIM_GIT],
             ),
             (
                 "xcode-select under another name",
-                Some(MACOS_SELECTED_GIT),
+                &[MACOS_SELECTED_GIT],
                 &[MACOS_SELECTED_GIT, MACOS_SHIM_GIT],
             ),
             (
                 "Xcode.app",
-                Some(MACOS_XCODE_GIT),
+                &[MACOS_XCODE_GIT],
                 &[MACOS_XCODE_GIT, MACOS_SHIM_GIT],
+            ),
+            (
+                "the one xcode-select chose comes before the others",
+                &[MACOS_CLT_GIT, MACOS_XCODE_GIT, MACOS_SELECTED_GIT],
+                &[
+                    MACOS_SELECTED_GIT,
+                    MACOS_XCODE_GIT,
+                    MACOS_CLT_GIT,
+                    MACOS_SHIM_GIT,
+                ],
+            ),
+            (
+                "with none chosen, Xcode.app comes before the tools",
+                &[MACOS_CLT_GIT, MACOS_XCODE_GIT],
+                &[MACOS_XCODE_GIT, MACOS_CLT_GIT, MACOS_SHIM_GIT],
             ),
         ];
         for (case, present, tail) in cases {
-            let paths = macos_fallback_paths(|path| {
-                present.is_some_and(|present| path == Path::new(present))
+            let paths = macos_fallback_paths(None, |path| {
+                present.iter().any(|one| path == Path::new(one))
             });
             let expected: Vec<PathBuf> =
                 [MACOS_HOMEBREW_GIT, MACOS_USR_LOCAL_GIT, MACOS_MACPORTS_GIT]
@@ -683,6 +706,36 @@ mod tests {
                     .map(PathBuf::from)
                     .collect();
             assert_eq!(paths, expected, "{case:?}");
+        }
+    }
+
+    /// `DEVELOPER_DIR` wins over `xcode-select`, as it does for `/usr/bin/git`.
+    #[test]
+    fn macos_fallbacks_take_an_absolute_developer_dir_first() {
+        let app = Path::new(if cfg!(windows) { r"C:\" } else { "/" }).join("Beta.app");
+        let inside = app.join("Contents/Developer");
+        let git = inside.join("usr/bin/git");
+        let relative = Path::new("Beta.app/Contents/Developer");
+        // (case, DEVELOPER_DIR, whether its git comes first)
+        let cases = [
+            ("the developer folder", inside.as_path(), true),
+            ("the Xcode app", app.as_path(), true),
+            ("a relative folder", relative, false),
+            ("empty", Path::new(""), false),
+        ];
+        for (case, dir, first) in cases {
+            let paths = macos_fallback_paths(Some(dir.into()), |path| {
+                path == Path::new(MACOS_SELECTED_GIT)
+                    || path == git
+                    || path == relative.join("usr/bin/git")
+                    || path == Path::new("usr/bin/git")
+            });
+            let mut expected = vec![PathBuf::from(MACOS_SELECTED_GIT)];
+            if first {
+                expected.insert(0, git.clone());
+            }
+            expected.push(PathBuf::from(MACOS_SHIM_GIT));
+            assert_eq!(paths[3..], expected, "{case:?}");
         }
     }
 

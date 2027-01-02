@@ -10,6 +10,9 @@ font. Linux packages install those notices under `/usr/share/doc/cthulhu-git/fon
 and again under `/usr/share/cthulhu-git/fonts/`, because some dpkg
 configurations drop `/usr/share/doc` except `copyright`.
 
+Having the letters is not enough for Arabic and Hebrew: their words can come
+out in the wrong order. See [Right-to-left text](#right-to-left-text).
+
 Emoji are drawn from Noto Color Emoji (`assets/fonts/noto-color-emoji/`,
 SIL OFL 1.1). An emoji newer than that font may come from the system.
 
@@ -48,6 +51,25 @@ Each letter starts on a whole pixel. egui would place it on a quarter of one
 (`subpixel_binning`): the gaps between letters come out more even, but at 100 %
 the same letter is sharp in one place and blurred in the next. The price is a
 gap up to half a pixel wider or narrower.
+
+## Right-to-left text
+
+egui does not lay out text that reads from right to left, such as Arabic and
+Hebrew ([why that waits](UPGRADES-LOCKED.md#right-to-left-text)). It splits a
+line wherever the face changes, and draws each piece in the direction of its
+first letter.
+
+- With most faces the letters come from a font of the system and the spaces
+  from the bundled face. Each word reads correctly, and the first word is on
+  the left.
+- Cascadia Code NF has those letters itself, so the whole line is one piece. A
+  line that starts in Arabic or Hebrew is drawn backwards as a whole, its
+  Latin words and numbers included. After a Latin word, the Arabic or Hebrew
+  letters run from left to right.
+- Selecting and copying part of such a line can give other letters than the
+  ones selected.
+- The terminal draws one character per cell, from left to right, so Arabic
+  letters are not joined there.
 
 ## Where things are
 

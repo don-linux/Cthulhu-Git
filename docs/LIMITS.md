@@ -57,11 +57,32 @@ file when a limit changes. What waits for a release of a dependency is in
 - Leaving the commit window puts back what was staged before it opened. Closing
   the app does the same and waits up to 5 seconds for it; if the app is killed,
   what was checked stays staged.
+- Only the files that the commit window staged or unstaged go back: what
+  another program staged in other files meanwhile stays. A file goes back to
+  how it was at the first click in the window. If another program changed that
+  same file after the window did, or a new commit or a branch switch changed it
+  and something of it is still staged, it stays as it is and the red panel
+  names it. A file and a folder of the same name count as one. Git does not
+  record who staged a file, so a change made elsewhere that leaves the file
+  exactly as the window left it goes unnoticed. For the same reason, two commit
+  windows that touch the same file can leave it staged or unstaged against
+  what was there before both. When another git holds `.git/index.lock`, leaving
+  tries again for about a second, then says that it could not put the files
+  back. Closing the app shows none of these warnings. Past some tens of
+  thousands of changed files (8 MiB of git's list) the whole index goes back,
+  and nothing does if `HEAD` moved.
 - The history stops at the latest 1000 commits. Dates and file stats are in
   the hover card, not in a column. The graph follows at most 300 branch
   tips (checked branches on one commit count once) and says so, and a commit
   message is cut at 16 KiB. Checked branches past those tips show no number
   of commits, unless it was counted before.
+- When git would print more than 8 MiB of commit messages at once, they are
+  asked for again already cut. The history then keeps every commit, with the
+  first 1 KiB of each subject and of its trailers, where co-authors are named.
+  One commit's message keeps nearly 16 KiB. Git cannot cut a text that is not
+  UTF-8, or megabytes of characters without a width: such a commit, and the
+  history that holds it, shows `…` for the message and no author. The hover
+  card of each other commit still shows it whole.
 - Git does not record the branch a commit was made on. The graph takes the name
   of a branch that is not checked from the subject of its merge, so it has none
   after a merge with a subject of its own, such as the title of the pull
@@ -81,6 +102,10 @@ file when a limit changes. What waits for a release of a dependency is in
   numbers, shows its first 50,000 lines, cuts each at 16 KiB, and shows an
   error when even that is over 8 MiB. The colors of a long file come after its
   text, from the first line down.
+- **View changes** and the commit window each keep the last 32 diffs read, up
+  to about 64 MiB of memory: two colored files of 40,000 lines fill that.
+  The one on screen stays whatever it takes; an older one that was dropped is
+  read again.
 - Open on GitHub goes by the remote-tracking branches, as the last push or
   fetch left them, and asks GitHub nothing. A commit that is there but on none
   of them has no link, and the right sidebar says In local Git: one of a branch
@@ -100,10 +125,20 @@ file when a limit changes. What waits for a release of a dependency is in
   read never connects to get it, because that would run the repository's
   `core.sshCommand`. Starting the app with `GIT_NO_LAZY_FETCH=0` allows those
   downloads.
-- The terminal takes no text from an input method, such as Chinese or
-  Japanese. Dead keys, such as `´` then `a`, are untested on macOS. The
+- Text that reads from right to left, such as Arabic and Hebrew, is not laid
+  out as it should be. Usually each word is right and the words run from left
+  to right; with Cascadia Code NF a whole line can be backwards
+  ([details](FONTS.md#right-to-left-text)). This waits for egui
+  ([UPGRADES-LOCKED.md](UPGRADES-LOCKED.md#right-to-left-text)). The invisible
+  marks that force a direction, such as U+202E, reorder nothing today.
+- On Linux and Windows the terminal takes no text from an input method, such
+  as Chinese or Japanese. On macOS it does, and dead keys work there. The
   middle button pastes nothing on a Wayland desktop that keeps no primary
   selection, not even what was selected in the terminal.
+- A window narrower than 720 points shows one sidebar at a time beside the
+  history. The default columns fit a history about 590 points wide with one
+  lane in the graph, 14 more for each other lane; in a narrower one, or once
+  a column was widened, the table scrolls sideways.
 - One theme and no theme picker yet.
 - A Git read that does not exit is killed after 60 seconds (`git --version`
   after 1 second). Fetch, pull, a switch and staging are killed after 3
@@ -139,9 +174,10 @@ file when a limit changes. What waits for a release of a dependency is in
   winit gives no way to hold them back; the window's close button asks.
 - Closing the terminal on Linux or macOS sends SIGHUP, as any terminal does,
   so an editor can keep a recovery file and git can remove its lock, and
-  kills what still runs half a second later.
-- On macOS the terminal does not sweep the shell's session. A job that
-  leaves the session can keep running after the terminal closes.
+  kills what still runs half a second later. It stops what the shell started and
+  what is left in its session, `nohup` jobs included. A job that left the
+  session after its parent ended, as a daemon does, keeps running. After
+  `exit` nothing is stopped: jobs live or die by the shell's rules.
 - The Mac app is signed ad hoc. Keychain can ask again when that signature
   changes. Avoiding the prompt needs a Developer ID.
 - The Windows installer and the portable zip are not signed. The Mac app is

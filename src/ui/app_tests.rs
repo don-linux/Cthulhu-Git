@@ -548,6 +548,7 @@ fn a_save_that_fails_shows_in_settings() {
 
 #[test]
 fn corrupt_settings_show_an_error_and_are_never_overwritten() {
+    const OTHER: &str = "The last folder was not a repository.";
     let config = AppSettings::new();
     let path = config.path.clone();
     fs::create_dir_all(path.parent().expect("config dir")).expect("create config dir");
@@ -579,6 +580,29 @@ fn corrupt_settings_show_an_error_and_are_never_overwritten() {
         }
     }
     assert_home(&harness);
+
+    // A repository opened from the command line never shows Home first.
+    let repo = GitRepo::init("unread-settings");
+    repo.empty_commit("Awaken");
+    let mut harness = config.harness(Some(repo.root.clone()));
+    settle_open(&mut harness);
+    assert_repo(&harness, "unread-settings");
+    for (case, other) in [("alone", None), ("beside another error", Some(OTHER))] {
+        harness.state_mut().error = other.map(str::to_owned);
+        harness.run_steps(2);
+        assert_eq!(
+            count_text(&harness, "is invalid"),
+            1,
+            "{case:?}\n{}",
+            visible_text(&harness)
+        );
+        assert_eq!(
+            count_text(&harness, OTHER),
+            usize::from(other.is_some()),
+            "{case:?}"
+        );
+    }
+    config.assert_only_file(b"{");
 }
 
 /// Each sidebar button hides its own sidebar and saves that, and only that.
@@ -598,6 +622,8 @@ fn hiding_a_sidebar_is_saved() {
         let repo = GitRepo::init("sidebar-repo");
         repo.empty_commit("Awaken");
         let mut harness = config.harness(Some(repo.root.clone()));
+        // Room for both sidebars.
+        harness.set_size(eframe::egui::vec2(1000.0, 600.0));
         settle_open(&mut harness);
         assert_repo(&harness, "sidebar-repo");
         for (_, _, title) in cases {
@@ -948,6 +974,8 @@ fn a_branch_is_deleted_only_after_asking() {
     settle_open(&mut harness);
     harness.set_size(eframe::egui::vec2(1280.0, 900.0));
     stop_watching(&mut harness);
+    // The branches slide in now that they fit.
+    harness.run_steps(4);
 
     let has = |harness: &Harness<'_, CthulhuApp>, name: &str| {
         let Screen::Repo(opened) = &harness.state().screen else {

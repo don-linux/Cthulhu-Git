@@ -9,9 +9,9 @@
 //! Ctrl+L erase the screen, and `LANG` when no locale is set. It starts the
 //! first time the strip is shown. Closing the [`OpenedRepo`](super::OpenedRepo)
 //! or the app ([`close_all`]) stops the shell and its descendants, and on
-//! Linux what is left in its session. After the shell exits on its own, Unix
-//! stops nothing: its jobs live or die by the shell's rules, as in any
-//! terminal, and its pid may already name another process. Windows, where
+//! Linux and macOS what is left in its session. After the shell exits on its
+//! own, Unix stops nothing: its jobs live or die by the shell's rules, as in
+//! any terminal, and its pid may already name another process. Windows, where
 //! the PTY keeps the pid, still runs `taskkill` on it.
 
 use std::borrow::Cow;
@@ -476,6 +476,9 @@ struct InputState {
     cell: Option<(usize, usize)>,
     /// The buttons whose press the program heard and whose release it has not.
     buttons: [bool; 3],
+    /// What is being composed and is not typed yet, such as the `´` of a
+    /// dead key.
+    composing: String,
 }
 
 pub struct ShellSession {
@@ -922,24 +925,30 @@ fn session_of(pid: u32) -> Option<i32> {
         let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         session_from_stat(&text)
     }
-    // No session sweep off Linux. On macOS `ps -o sess` prints a kernel
-    // pointer that XNU leaves at 0 for every process, so it tells no session
-    // apart, and a sweep of that 0 would reach every process.
-    #[cfg(not(target_os = "linux"))]
+    // `getsid`, not `ps -o sess`: that prints a kernel pointer that XNU
+    // leaves at 0 for every process, and a sweep of that 0 would reach them
+    // all.
+    #[cfg(target_os = "macos")]
+    {
+        let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
+        let session = rustix::process::getsid(Some(pid)).ok()?;
+        Some(session.as_raw_nonzero().get())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = pid;
         None
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn processes_in_session(session: i32) -> Vec<u32> {
     cthulhu_git::git::proc_pids()
         .filter(|&pid| session_of(pid) == Some(session))
         .collect()
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn processes_in_session(_session: i32) -> Vec<u32> {
     Vec::new()
 }
@@ -1214,6 +1223,9 @@ pub fn show(
                     };
                     ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, shell_keys));
                     handle_keys(ui, session);
+                    if TAKES_COMPOSITION {
+                        allow_composition(ui, session, visible, &metrics);
+                    }
                 }
             } else {
                 session.resize(&metrics, ui.pixels_per_point());
@@ -1231,6 +1243,20 @@ pub fn show(
             {
                 let term = session.term.lock();
                 paint(&painter, &term, origin, &metrics, palette);
+            }
+            if !session.input.composing.is_empty() {
+                let at = cursor_cell(session, origin, &metrics);
+                let galley = painter.layout_no_wrap(
+                    session.input.composing.clone(),
+                    metrics.font.clone(),
+                    palette.text,
+                );
+                let under = Rect::from_min_size(at.min, galley.size());
+                painter.rect_filled(under, 0.0, palette.selection);
+                painter.galley(at.min, galley, palette.text);
+                for line in text_lines(Flags::UNDERLINE, under) {
+                    painter.rect_filled(line, 0.0, palette.text);
+                }
             }
         }
         Some(Terminal::Starting(_)) | None => {}
@@ -1623,6 +1649,8 @@ fn report_focus(session: &mut ShellSession, focused: bool) -> bool {
         return false;
     }
     session.input.focused = focused;
+    // The system drops what was being composed without saying so.
+    session.input.composing.clear();
     if session.term.lock().mode().contains(TermMode::FOCUS_IN_OUT) {
         session.write(if focused {
             b"\x1b[I".as_slice()
@@ -1863,6 +1891,40 @@ fn mouse_report(
     Some(report)
 }
 
+/// macOS composes the accents of dead keys, and the text of input methods,
+/// only for a widget that asks for composition. Linux and Windows deliver
+/// dead keys as plain text, and asking there would change how every key
+/// arrives.
+const TAKES_COMPOSITION: bool = cfg!(target_os = "macos");
+
+/// Asks the system to compose text for the terminal, beside its cursor.
+fn allow_composition(ui: &Ui, session: &ShellSession, visible: Rect, metrics: &Metrics) {
+    let cursor_rect = cursor_cell(session, visible.min, metrics);
+    ui.ctx().output_mut(|output| {
+        output.ime = Some(egui::output::IMEOutput {
+            purpose: egui::IMEPurpose::Normal,
+            rect: visible,
+            cursor_rect,
+            should_interrupt_composition: false,
+        });
+    });
+}
+
+/// The cell of the cursor, or the strip's last row while the view is
+/// scrolled past it.
+fn cursor_cell(session: &ShellSession, origin: Pos2, metrics: &Metrics) -> Rect {
+    let term = session.term.lock();
+    let cursor = term.grid().cursor.point;
+    let row = usize::try_from(cursor.line.0).unwrap_or(0) + term.grid().display_offset();
+    cell_rect(
+        origin,
+        metrics,
+        cursor.column.0.min(metrics.cols.saturating_sub(1)),
+        row.min(metrics.rows.saturating_sub(1)),
+        false,
+    )
+}
+
 fn handle_keys(ui: &mut Ui, session: &mut ShellSession) {
     let ctx = ui.ctx().clone();
     let frame = ctx.cumulative_frame_nr();
@@ -1900,7 +1962,12 @@ fn handle_keys(ui: &mut Ui, session: &mut ShellSession) {
 
 fn consumes(event: &Event) -> bool {
     match event {
-        Event::Text(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut => true,
+        Event::Text(_)
+        | Event::Ime(_)
+        | Event::Paste(_)
+        | Event::PasteImage(_)
+        | Event::Copy
+        | Event::Cut => true,
         Event::Key { modifiers, .. } => !(cfg!(target_os = "macos") && modifiers.command),
         _ => false,
     }
@@ -1919,6 +1986,16 @@ fn apply_key(
         Event::Text(text) => {
             if let Some(bytes) = text_input_bytes(&text, modifiers) {
                 type_bytes(session, bytes);
+            }
+        }
+        Event::Ime(egui::ImeEvent::Preedit { text, .. }) => session.input.composing = text,
+        // Composed text is text whatever is held: Option may still be down
+        // from the dead key. Control characters come as keys.
+        Event::Ime(egui::ImeEvent::Commit(text)) => {
+            session.input.composing.clear();
+            let text: String = text.chars().filter(|ch| !ch.is_control()).collect();
+            if !text.is_empty() {
+                type_bytes(session, text.into_bytes());
             }
         }
         Event::Paste(_) | Event::PasteImage(_) if !pasting && is_ctrl_v(modifiers) => {

@@ -22,9 +22,9 @@ use std::time::{Duration, SystemTime};
 
 use cthulhu_git::git::{
     Change, DiscoverInputs, FileView, Git, GitError, GraphTip, Head, OVERRIDE_VAR, RepoInfo,
-    Snapshot, Touched, WorkSide, branch_graph, branches, commit, commit_hover, count_commits,
-    delete_branch, discover_with, fetch, file_diff, glance, head_commit_oid, inspect, is_on_remote,
-    pull_ff_only, stage, stage_all, switch_branch, unstage, unstage_all, work_diff, work_status,
+    Snapshot, WorkSide, branch_graph, branches, commit, commit_hover, count_commits, delete_branch,
+    discover_with, fetch, file_diff, glance, head_commit_oid, inspect, is_on_remote, pull_ff_only,
+    stage, stage_all, switch_branch, unstage, unstage_all, work_diff, work_status,
 };
 use tempfile::TempDir;
 
@@ -1532,8 +1532,6 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
         let listed = work_status(&fixture.git, &planted).expect("nothing to list");
         assert_eq!(listed, [], "core.bare={bare}");
         let change = Change::new("tracked.txt", *b" M");
-        let mut touched = Touched::default();
-        touched.add_all(std::slice::from_ref(&change));
         let shown = work_diff(&fixture.git, &planted, &change, WorkSide::Unstaged);
         // "linked" was left by the switch above.
         let Err(GitError::NotAgreed(deletion)) =
@@ -1550,7 +1548,7 @@ fn a_repository_planted_in_a_clone_refuses_every_write() {
             ("snapshot", Snapshot::take(&fixture.git, &planted).map(drop)),
             (
                 "restore",
-                snapshot.restore(&fixture.git, &planted, &touched),
+                snapshot.restore(&fixture.git, &planted).map(drop),
             ),
             (
                 "commit",

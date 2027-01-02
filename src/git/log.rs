@@ -223,9 +223,9 @@ pub(crate) fn author_and_co_authors(fields: [&[u8]; 4], trailers: &str) -> (Pers
 const TRAILERS_END: u8 = 0x1e;
 
 /// `trailers <0x1e> rest`, split at the first record separator.
-fn split_trailers(bytes: &[u8]) -> Option<(String, &[u8])> {
+fn split_trailers(bytes: &[u8], printed: Printed) -> Option<(String, &[u8])> {
     let (trailers, rest) = bytes.split_once(|byte| *byte == TRAILERS_END)?;
-    Some((String::from_utf8_lossy(trailers).into_owned(), rest))
+    Some((printed.trailers(trailers), rest))
 }
 
 /// The newest commit, with the fields the detail sidebar shows.
@@ -249,24 +249,42 @@ pub struct CommitDetail {
 const DETAIL_FORMAT: &str =
     "--format=%H%x1f%aN<%aE>%an<%ae>%x1f%ad%x1f%(trailers:only,unfold)%x1e%B";
 
+/// [`DETAIL_FORMAT`] for a commit too long to print whole (see
+/// [`read_within_cap`]).
+const SMALLER_DETAIL_FORMATS: [(&str, Printed); 2] = [
+    (
+        "--format=%H%x1f%aN<%aE>%an<%ae>%x1f%ad%x1f%<(16384,trunc)%(trailers:only,unfold)%x1e%<(16384,trunc)%B",
+        Printed::Cut(MAX_COLUMNS),
+    ),
+    ("--format=%H%x1f<><>%x1f%ad%x1f%x1e", Printed::Nothing),
+];
+
 /// Git's `i18n.logOutputEncoding` would otherwise recode names and messages.
 pub(crate) const UTF8_OUTPUT: &str = "--encoding=UTF-8";
 
 /// Reads `HEAD`'s newest commit. An unborn branch has none, so git is not asked.
 ///
 /// The record is not NUL-terminated. A NUL inside the message stays in
-/// `message` instead of cutting the record short.
+/// `message` instead of cutting the record short. A commit too long for git
+/// to print whole comes with the start of its message.
 pub fn latest_commit(
     git: &Git,
     root: &Path,
     head: &Head,
 ) -> Result<Option<CommitDetail>, GitError> {
-    head_commit(git, root, head, DETAIL_FORMAT, parse_commit_detail)
+    head_commit(
+        git,
+        root,
+        head,
+        DETAIL_FORMAT,
+        &SMALLER_DETAIL_FORMATS,
+        parse_detail,
+    )
 }
 
-/// `HEAD`'s newest commit printed with `format`, the dates as local
-/// `YYYY-MM-DD HH:MM`, and read by `parse`. `None` on an unborn branch,
-/// which has no commit to ask git for.
+/// `HEAD`'s newest commit printed with `format`, or one of `smaller` (see
+/// [`read_within_cap`]), the dates as local `YYYY-MM-DD HH:MM`, and read by
+/// `parse`. `None` on an unborn branch, which has no commit to ask git for.
 ///
 /// No patch is printed, so git runs no diff driver here. `--no-textconv` and
 /// `--no-ext-diff` keep a repository's driver from running if a patch is
@@ -275,14 +293,15 @@ pub(crate) fn head_commit<T>(
     git: &Git,
     root: &Path,
     head: &Head,
-    format: &str,
-    parse: fn(&[u8]) -> Option<T>,
+    format: &'static str,
+    smaller: &[(&'static str, Printed)],
+    parse: fn(&[u8], Printed) -> Option<T>,
 ) -> Result<Option<T>, GitError> {
     if matches!(head, Head::Unborn(_)) {
         return Ok(None);
     }
 
-    let args = [
+    let mut args = [
         "log",
         "-1",
         UTF8_OUTPUT,
@@ -293,8 +312,8 @@ pub(crate) fn head_commit<T>(
         "HEAD",
         "--",
     ];
-    let output = git.require_ok(root, &args)?;
-    parse(&output.stdout)
+    let (stdout, printed) = read_within_cap(git, root, &mut args, smaller)?;
+    parse(&stdout, printed)
         .ok_or_else(|| {
             super::exec::rejected(
                 &format!("git {}", args.join(" ")),
@@ -308,17 +327,17 @@ pub(crate) fn head_commit<T>(
 /// ([`split_idents`]) and the date, then the trailer block up to the first
 /// record separator, then the message, so separators inside the message are
 /// kept.
-pub(crate) fn parse_commit_detail(stdout: &[u8]) -> Option<CommitDetail> {
+fn parse_detail(stdout: &[u8], printed: Printed) -> Option<CommitDetail> {
     let parts = split_fields(trim_record_end(stdout), 2)?;
     let oid = parts[0];
     let (identity, rest) = split_idents(parts[1])?;
     let parts = split_fields(rest, 2)?;
     let authored_at = parts[0];
-    let (trailers, message) = split_trailers(parts[1])?;
+    let (trailers, message) = split_trailers(parts[1], printed)?;
     if !is_oid(oid) {
         return None;
     }
-    let message = cut_message(String::from_utf8_lossy(message).into_owned());
+    let message = printed.message(message);
     let (author, co_authors) = author_and_co_authors(identity, &trailers);
     Some(CommitDetail {
         oid: String::from_utf8_lossy(oid).into_owned(),
@@ -390,6 +409,19 @@ const RECORD_END: u8 = 0x1d;
 const HOVER_FORMAT: &str =
     "--format=%H%x1f%aN<%aE>%an<%ae>%x1f%at%x1f%ad%x1f%(trailers:only,unfold)%x1e%B%x1d";
 
+/// [`HOVER_FORMAT`] for a commit too long to print whole (see
+/// [`read_within_cap`]).
+const SMALLER_HOVER_FORMATS: [(&str, Printed); 2] = [
+    (
+        "--format=%H%x1f%aN<%aE>%an<%ae>%x1f%at%x1f%ad%x1f%<(16384,trunc)%(trailers:only,unfold)%x1e%<(16384,trunc)%B%x1d",
+        Printed::Cut(MAX_COLUMNS),
+    ),
+    (
+        "--format=%H%x1f<><>%x1f%at%x1f%ad%x1f%x1e%x1d",
+        Printed::Nothing,
+    ),
+];
+
 /// Reads one commit for the hover: author, dates, full message, the files it
 /// changes and the tags that point at it. Asked only when the hover opens,
 /// because `--numstat` over the whole history would be slow.
@@ -412,7 +444,7 @@ pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, Gi
             format!("{oid} is not a commit hash"),
         ));
     }
-    let args = [
+    let mut args = [
         "show",
         UTF8_OUTPUT,
         "--no-color",
@@ -430,8 +462,8 @@ pub fn commit_hover(git: &Git, root: &Path, oid: &str) -> Result<CommitHover, Gi
         oid,
         "--",
     ];
-    let output = git.require_ok(root, &args)?;
-    let mut hover = parse_commit_hover(&output.stdout).ok_or_else(|| {
+    let (stdout, printed) = read_within_cap(git, root, &mut args, &SMALLER_HOVER_FORMATS)?;
+    let mut hover = parse_hover(&stdout, printed).ok_or_else(|| {
         super::exec::rejected(
             &format!("git {}", args.join(" ")),
             "unrecognized show output",
@@ -483,7 +515,7 @@ pub(crate) fn parse_tag_names(stdout: &[u8]) -> Vec<String> {
 /// `-z` puts a NUL right after the format's group separator. A message
 /// cannot hold a NUL, so the first `0x1d 0x00` ends the record even when a
 /// numstat path holds `0x1d`.
-pub(crate) fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
+fn parse_hover(stdout: &[u8], printed: Printed) -> Option<CommitHover> {
     let end = stdout.windows(2).position(|pair| pair == [RECORD_END, 0])?;
     let (record, stat) = (&stdout[..end], &stdout[end + 1..]);
     let parts = split_fields(record, 2)?;
@@ -492,16 +524,12 @@ pub(crate) fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
     let parts = split_fields(rest, 3)?;
     let unix = parts[0];
     let authored_at = parts[1];
-    let (trailers, message) = split_trailers(parts[2])?;
+    let (trailers, message) = split_trailers(parts[2], printed)?;
     if !is_oid(oid) {
         return None;
     }
     let authored_unix = unix_time(unix)?.unwrap_or(0);
-    let message = cut_message(
-        String::from_utf8_lossy(message)
-            .trim_end_matches(['\n', '\r'])
-            .to_owned(),
-    );
+    let message = printed.message_without_end(message);
     let (author, co_authors) = author_and_co_authors(identity, &trailers);
     let files = parse_numstat(stat)?;
     let stats = stats_from_files(&files);
@@ -597,12 +625,120 @@ pub(crate) const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 
 /// `message` cut at [`MAX_MESSAGE_BYTES`] on a character boundary, with `…`
 /// when something was dropped.
-pub(crate) fn cut_message(mut message: String) -> String {
-    if message.len() > MAX_MESSAGE_BYTES {
-        message.truncate(message.floor_char_boundary(MAX_MESSAGE_BYTES));
+pub(crate) fn cut_message(message: String) -> String {
+    cut_at(message, MAX_MESSAGE_BYTES)
+}
+
+fn cut_at(mut message: String, most: usize) -> String {
+    if message.len() > most {
+        message.truncate(message.floor_char_boundary(most));
         message.push('…');
     }
     message
+}
+
+/// The most columns `%<(N,trunc)` takes: newer git ignores a wider one.
+pub(crate) const MAX_COLUMNS: usize = 16 * 1024;
+
+/// How much of a commit's free text git was asked to print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Printed {
+    Whole,
+    /// Each field after `%<(N,trunc)`, with this N: padded with spaces up to
+    /// N columns, or cut there with `..`.
+    Cut(usize),
+    /// No free text at all.
+    Nothing,
+}
+
+impl Printed {
+    /// The message or subject in `field`, cut with `…` when it is too long.
+    pub(crate) fn message(self, field: &[u8]) -> String {
+        let (text, most) = self.text(field);
+        cut_at(text, most)
+    }
+
+    /// [`Self::message`] without the line breaks that end it.
+    fn message_without_end(self, field: &[u8]) -> String {
+        let (mut text, most) = self.text(field);
+        text.truncate(text.trim_end_matches(['\n', '\r']).len());
+        cut_at(text, most)
+    }
+
+    /// The text in `field` and how many bytes of it to keep.
+    fn text(self, field: &[u8]) -> (String, usize) {
+        match self {
+            Self::Whole => (
+                String::from_utf8_lossy(field).into_owned(),
+                MAX_MESSAGE_BYTES,
+            ),
+            Self::Cut(columns) => (unpadded(field), kept_of(columns)),
+            Self::Nothing => ("…".to_owned(), MAX_MESSAGE_BYTES),
+        }
+    }
+
+    /// The trailer lines in `field`. A line that git may have cut is left
+    /// out: half an address would name someone else.
+    pub(crate) fn trailers(self, field: &[u8]) -> String {
+        let Self::Cut(columns) = self else {
+            return String::from_utf8_lossy(field).into_owned();
+        };
+        let mut trailers = unpadded(field);
+        let kept = kept_of(columns);
+        if trailers.len() > kept {
+            let whole = trailers.as_bytes()[..kept]
+                .iter()
+                .rposition(|byte| *byte == b'\n');
+            trailers.truncate(whole.map_or(0, |end| end + 1));
+        }
+        trailers
+    }
+}
+
+/// How many bytes of a field printed in `columns` are sure to be its own.
+/// Git puts its `..` after `columns - 2` columns, and a column takes a byte
+/// or more. What follows the `..` differs between versions of git.
+const fn kept_of(columns: usize) -> usize {
+    columns.saturating_sub(2)
+}
+
+/// `field` without the spaces git padded it with.
+fn unpadded(field: &[u8]) -> String {
+    let end = field
+        .iter()
+        .rposition(|byte| *byte != b' ')
+        .map_or(0, |last| last + 1);
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
+/// Runs `git args`. For as long as git prints more than the output cap, the
+/// `--format=` in `args` gives way to the next of `smaller`. Returns what git
+/// printed and how.
+///
+/// Anyone who can push can write a commit message past that cap. Git has no
+/// sure way to print only its start: `%<(N,trunc)` leaves whole a text that
+/// is not UTF-8, and keeps every character without a width. So the last
+/// format asks for no free text.
+pub(crate) fn read_within_cap(
+    git: &Git,
+    root: &Path,
+    args: &mut [&str],
+    smaller: &[(&'static str, Printed)],
+) -> Result<(Vec<u8>, Printed), GitError> {
+    let mut printed = Printed::Whole;
+    let mut output = git.require_ok(root, args);
+    for &(format, how) in smaller {
+        if !matches!(output, Err(GitError::OutputLimit { .. })) {
+            break;
+        }
+        let Some(at) = args.iter_mut().find(|arg| arg.starts_with("--format=")) else {
+            break;
+        };
+        *at = format;
+        printed = how;
+        output = git.require_ok(root, args);
+    }
+    Ok((output?.stdout, printed))
 }
 
 /// The change of one path in a commit. `path` is the post-image path, or the
@@ -673,6 +809,14 @@ mod tests {
 
     const OID_A: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+    fn parse_commit_detail(stdout: &[u8]) -> Option<CommitDetail> {
+        parse_detail(stdout, Printed::Whole)
+    }
+
+    fn parse_commit_hover(stdout: &[u8]) -> Option<CommitHover> {
+        parse_hover(stdout, Printed::Whole)
+    }
+
     #[test]
     fn a_long_message_is_cut_on_a_character() {
         let kept = "b".repeat(MAX_MESSAGE_BYTES - 1);
@@ -688,6 +832,56 @@ mod tests {
         ];
         for (case, message, shown) in cuts {
             assert_eq!(cut_message(message), shown, "{case:?}");
+        }
+    }
+
+    #[test]
+    fn text_git_padded_or_cut_loses_the_padding_and_the_mark() {
+        // (case, what `%<(10,trunc)` printed, the message shown)
+        const CASES: [(&str, &str, &str); 8] = [
+            ("padded", "short     ", "short"),
+            ("padded after a line break", "short\n    ", "short\n"),
+            ("empty", "          ", ""),
+            ("as long as is kept", "12345678  ", "12345678"),
+            ("cut", "12345678..", "12345678…"),
+            (
+                "cut, line breaks after the mark",
+                "12\n345678..\n\n",
+                "12\n34567…",
+            ),
+            ("cut by an older git", "12\n345678..z\n", "12\n34567…"),
+            ("cut inside a character", "1234567日本..", "1234567…"),
+        ];
+        for case @ (_, field, shown) in CASES {
+            assert_eq!(
+                Printed::Cut(10).message(field.as_bytes()),
+                shown,
+                "{case:?}"
+            );
+        }
+        assert_eq!(
+            Printed::Cut(10).message_without_end(b"short\n    "),
+            "short",
+            "the hover's message"
+        );
+        assert_eq!(Printed::Nothing.message(b""), "…", "no text");
+    }
+
+    #[test]
+    fn trailers_git_cut_keep_only_whole_lines() {
+        // (case, what `%<(10,trunc)` printed, the lines kept)
+        const CASES: [(&str, &str, &str); 4] = [
+            ("none", "          ", ""),
+            ("padded", "a: b\n     ", "a: b\n"),
+            ("cut in the second", "a: b\nc: d..\n\n", "a: b\n"),
+            ("cut in the first", "a: bcdef..\n", ""),
+        ];
+        for case @ (_, field, kept) in CASES {
+            assert_eq!(
+                Printed::Cut(10).trailers(field.as_bytes()),
+                kept,
+                "{case:?}"
+            );
         }
     }
 

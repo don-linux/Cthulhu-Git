@@ -250,8 +250,8 @@ pub struct CthulhuApp {
     settings_path: Option<PathBuf>,
     /// Why the settings file was not read at startup. A missing file still
     /// counts as read. While this is set nothing is written, so the next
-    /// action cannot replace the user's file with defaults, and Home and
-    /// Settings say so on a line that nothing clears.
+    /// action cannot replace the user's file with defaults, and every screen
+    /// says so on a line that nothing clears.
     settings_unread: Option<String>,
     /// Changes whose save failed, each with the message it left on the banner.
     unsaved: Vec<(SettingsChange, String)>,
@@ -771,7 +771,15 @@ impl CthulhuApp {
         }
         shortcuts::take(ctx, &self.settings.shortcuts)
             .into_iter()
-            .filter_map(|command| self.shortcut_action(command))
+            .filter_map(|command| {
+                if let Screen::Repo(repo) = &mut self.screen
+                    && !self.settings_open
+                    && repo_view::lone_shortcut(ctx, repo, command, &self.settings)
+                {
+                    return None;
+                }
+                self.shortcut_action(command)
+            })
             .collect()
     }
 
@@ -833,11 +841,17 @@ impl CthulhuApp {
 ///
 /// `None` is "no home folder". `Err` is a file that could not be read or
 /// parsed: the window says why and keeps the defaults in memory, and the
-/// file is left as it is.
+/// file is left as it is. Avatars start off then: the file may turn them off.
 fn loaded_settings(loaded: Option<Result<Settings, SettingsError>>) -> (Settings, Option<String>) {
     match loaded {
         Some(Ok(settings)) => (settings, None),
-        Some(Err(error)) => (Settings::default(), Some(error.to_string())),
+        Some(Err(error)) => {
+            let settings = Settings {
+                author_avatars: false,
+                ..Settings::default()
+            };
+            (settings, Some(error.to_string()))
+        }
         None => (
             Settings::default(),
             Some("No home folder was found, so settings will not be saved.".to_owned()),
@@ -881,6 +895,17 @@ impl eframe::App for CthulhuApp {
 
         let syncing = self.sync_for_open_repo();
         let history_loading = self.history_loading();
+        // One box over the history: a second would leave it no room in the
+        // smallest window.
+        let joined = self
+            .settings_unread
+            .as_ref()
+            .zip(self.error.as_ref())
+            .map(|(unread, error)| format!("{unread}\n{error}"));
+        let banner = joined
+            .as_deref()
+            .or(self.settings_unread.as_deref())
+            .or(self.error.as_deref());
         let actions = if self.settings_open {
             // The repository stays underneath. Keep the shell alive and take
             // keystrokes away from the hidden terminal.
@@ -943,7 +968,7 @@ impl eframe::App for CthulhuApp {
                     ui,
                     repo,
                     &repo_view::ViewState {
-                        error: self.error.as_deref(),
+                        error: banner,
                         branches_open: !self.settings.history_sidebar_hidden,
                         detail_open: !self.settings.detail_sidebar_hidden,
                         terminal_open: !self.settings.terminal_hidden,
@@ -1494,11 +1519,18 @@ impl CthulhuApp {
             } else {
                 grace
             };
-            if job.task.wait(wait).is_none() {
+            let mut ended = job.task.wait(wait);
+            if ended.is_none() {
                 job.cancel.cancel();
-                // Still running: it may be taking what is staged.
-                if job.task.wait(STOP_WAIT).is_none() && kind == SyncKind::Commit {
-                    return;
+                ended = job.task.wait(STOP_WAIT);
+            }
+            if kind == SyncKind::Commit {
+                match ended {
+                    // Still running: it may be taking what is staged.
+                    None => return,
+                    // A file unchecked for this commit stays out after it.
+                    Some(Ok(outcome)) if outcome.command.is_ok() => return,
+                    Some(_) => {}
                 }
             }
         }

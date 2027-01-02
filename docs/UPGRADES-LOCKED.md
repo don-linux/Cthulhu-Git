@@ -11,6 +11,7 @@ Last checked against each project: 2026-12-27.
 | --- | --- | --- |
 | [A plain `cargo update`](#two-versions-taken-before-their-week) | 2027-01-04 | Nothing to look out for |
 | [egui 0.37](#egui-stays-at-037) | A `rustext-egui` that takes a newer egui | Three fixes in egui 0.38 |
+| [Right-to-left text](#right-to-left-text) | An egui that lays out bidirectional text | Arabic and Hebrew read in order |
 | [`vendor/syntect`](#vendorsyntect) | A `syntect` that uses a newer `fancy-regex` | Delete the copy |
 | [`vendor/alacritty_terminal`](#vendoralacritty_terminal) | An `alacritty_terminal` after 0.26.0 that has the three fixes of the copy | Delete the copy |
 | [Terminal on Windows: inherited `GIT_*`](#the-terminal-on-windows-inherits-git_) | An `alacritty_terminal` that can remove a variable | The shell gets the same environment as on Linux and macOS |
@@ -76,6 +77,40 @@ window repaints while it is moved.
 **If the crate is abandoned.** Copy it into `vendor/` and patch it for the new
 egui, as the two crates below are. `src/ui/diff_view.rs` is the only file that
 uses it.
+
+## Right-to-left text
+
+egui has no bidirectional layout (the Unicode bidi algorithm). `epaint` splits
+a line where the face changes, shapes each piece in the direction of its first
+letter and puts the pieces from left to right, so Arabic and Hebrew come out
+in the wrong order ([how](FONTS.md#right-to-left-text)). egui 0.38.1 and its
+development branch, checked on 2027-01-02, do the same. Several changes that
+add it are proposed, and none is merged
+([issue 1016](https://github.com/emilk/egui/issues/1016)).
+
+The app does not reorder the words before it hands them to egui:
+
+- What egui does depends on the face. Cascadia Code NF already reverses a
+  whole line, so reordering its words would put them wrong again.
+- Commit messages mix scripts, numbers and punctuation, and only the whole
+  algorithm places those. A guess that looks right and is wrong misleads more
+  than an order that is plainly off.
+- egui would cut the start of a reordered line, break it into rows in the
+  wrong order, and give the reordered text to a copy and to a screen reader.
+  The commit message field and the diff viewer could not be fixed that way.
+
+**Unlocks when** an egui that this app can use
+([above](#egui-stays-at-037)) has it: `segment_into_runs` in
+`src/text/text_layout.rs` of `epaint` no longer waits for "RTL/bidi support".
+
+**How.** Such an egui is likely to obey the invisible marks that force a
+direction (U+202A to U+202E, U+2066 to U+2069), which `src/text/unicode.rs`
+ignores today. A repository could then show a file name, a branch or a line of
+code in another order than the one it has (Trojan Source). Before raising
+egui, decide where those marks are dropped or shown, at least in paths, branch
+names and diffs, and add a test for it. Check that the diff viewer still puts
+its cursor and selection on the right letters of such a line, and correct
+`LIMITS.md` and `FONTS.md`.
 
 ## `vendor/syntect`
 

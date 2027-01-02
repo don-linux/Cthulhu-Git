@@ -378,6 +378,12 @@ pub fn proc_pids() -> impl Iterator<Item = u32> {
         .filter_map(|entry| entry.file_name().into_string().ok()?.parse().ok())
 }
 
+/// The pids `/bin/ps` lists.
+#[cfg(target_os = "macos")]
+pub fn proc_pids() -> impl Iterator<Item = u32> {
+    snapshot_ppids().into_keys()
+}
+
 /// `comm` in `/proc/<pid>/stat` can contain parentheses, so the parent pid is
 /// the `PPid:` line of `status` instead.
 #[cfg(target_os = "linux")]

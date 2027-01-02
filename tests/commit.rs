@@ -8,7 +8,7 @@ mod common;
 use std::fs;
 
 use cthulhu_git::git::{
-    Change, ChangeKind, FileView, GitError, Snapshot, StageState, Touched, WorkSide, commit, stage,
+    Change, ChangeKind, FileView, GitError, Snapshot, StageState, WorkSide, commit, stage,
     stage_all, unstage, unstage_all, work_diff, work_status,
 };
 
@@ -398,27 +398,29 @@ fn a_conflict_is_shown_against_this_branch_and_blocks_staging() {
 /// What the modal does: a snapshot, a few boxes, and out without a commit.
 fn touch_and_leave(repo: &Repo, all: Option<bool>, paths: &[&str]) {
     let (git, root) = (&repo.git, &repo.root);
-    let snapshot = Snapshot::take(git, root).expect("snapshot");
-    let mut touched = Touched::default();
+    let mut snapshot = Snapshot::take(git, root).expect("snapshot");
     for path in paths {
-        let changes = repo.status();
-        let change = repo.change(path);
-        touched.add(&change, &changes);
-        match change.state() {
-            StageState::Staged => unstage(git, root, &change),
-            _ => stage(git, root, &change),
-        }
-        .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+        click(repo, &mut snapshot, path);
     }
     if let Some(stage) = all {
-        touched.add_all(&repo.status());
         if stage {
-            stage_all(git, root).expect("stage all");
+            snapshot.stage(git, root, None).expect("stage all");
         } else {
-            unstage_all(git, root).expect("unstage all");
+            snapshot.unstage(git, root, None).expect("unstage all");
         }
     }
-    snapshot.restore(git, root, &touched).expect("restore");
+    assert_eq!(snapshot.restore(git, root).expect("restore"), None);
+}
+
+/// A click on the box of `path`.
+fn click(repo: &Repo, snapshot: &mut Snapshot, path: &str) {
+    let (git, root) = (&repo.git, &repo.root);
+    let change = repo.change(path);
+    match change.state() {
+        StageState::Staged => snapshot.unstage(git, root, Some(&change)),
+        _ => snapshot.stage(git, root, Some(&change)),
+    }
+    .unwrap_or_else(|error| panic!("{path:?}: {error}"));
 }
 
 /// Leaving without a commit gives back the index there was, down to a file
@@ -480,7 +482,7 @@ fn leaving_puts_back_what_was_staged() {
         }
         repo
     };
-    let cases: [Case<'_>; 13] = [
+    let cases: [Case<'_>; 14] = [
         ("nothing touched", &mixed, None, &[]),
         ("staged in part", &mixed, None, &["partial"]),
         ("staged, cleared", &mixed, None, &["staged", "removed"]),
@@ -500,6 +502,7 @@ fn leaving_puts_back_what_was_staged() {
         ),
         ("every file", &mixed, Some(true), &["partial"]),
         ("no file", &mixed, Some(false), &["announced"]),
+        ("no file, one announced", &mixed, Some(false), &[]),
         ("a branch with no commits", &unborn, Some(true), &["staged"]),
         ("a repository inside", &nested, None, &["inner/"]),
         ("a merge", &resolved_merge, Some(false), &["other.txt"]),
@@ -519,46 +522,357 @@ fn leaving_puts_back_what_was_staged() {
     }
 }
 
-/// Hundreds of boxes clicked one by one are more paths than one command line
-/// takes on Windows.
+/// More paths than one command line takes on Windows go back, and what
+/// another program staged meanwhile stays, however much of it there is.
 #[test]
 fn leaving_puts_back_hundreds_of_paths() {
-    let repo = Repo::with_files(&[("kept", "1\n")]);
     let folder = "long-folder-name".repeat(6);
-    for number in 0..300 {
-        repo.write(&format!("{folder}/{number}"), "1\n");
+    // (case, files staged elsewhere)
+    for (case, elsewhere) in [("nothing else", 0), ("one other", 1), ("many others", 170)] {
+        let repo = Repo::with_files(&[("kept", "1\n")]);
+        for number in 0..170 {
+            repo.write(&format!("{folder}/{number}"), "1\n");
+        }
+        let before = repo.git(&["ls-files", "--stage", "--", &folder]);
+        let mut snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+        snapshot
+            .stage(&repo.git, &repo.root, None)
+            .expect("stage all");
+        for number in 0..elsewhere {
+            repo.write(&format!("other-{folder}/{number}"), "1\n");
+        }
+        repo.git(&["add", "--all"]);
+        let others = format!("other-{folder}");
+        let staged = repo.git(&["ls-files", "--stage", "--", &others]);
+        let warning = snapshot.restore(&repo.git, &repo.root).expect("restore");
+        assert_eq!(warning, None, "{case:?}");
+        assert_eq!(
+            repo.git(&["ls-files", "--stage", "--", &folder]),
+            before,
+            "{case:?}"
+        );
+        assert_eq!(
+            repo.git(&["ls-files", "--stage", "--", &others]),
+            staged,
+            "{case:?}: what was staged elsewhere"
+        );
     }
-    let before = repo.index();
-    let snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
-    let changes = repo.status();
-    let mut touched = Touched::default();
-    for change in &changes {
-        touched.add(change, &changes);
-    }
-    stage_all(&repo.git, &repo.root).expect("stage all");
-    snapshot
-        .restore(&repo.git, &repo.root, &touched)
-        .expect("restore");
-    assert_eq!(repo.index(), before);
 }
 
 /// Someone committed in a terminal meanwhile. Going back to the old index
-/// would stage the removal of what they committed.
+/// would stage the removal of what they committed. What that commit left out
+/// goes back.
 #[test]
-fn leaving_after_a_commit_changes_nothing() {
-    let repo = Repo::with_files(&[("a", "1\n")]);
+fn leaving_after_a_commit_keeps_what_it_took() {
+    // (case, the branch had a commit, the commit made elsewhere)
+    const CASES: [(&str, bool, &[&str]); 4] = [
+        ("everything", true, &["commit", "-m", "from a terminal"]),
+        ("one file", true, &["commit", "--only", "-m", "x", "a"]),
+        (
+            "a first commit",
+            false,
+            &["commit", "-m", "from a terminal"],
+        ),
+        (
+            "a first commit of one file",
+            false,
+            &["commit", "--only", "-m", "x", "a"],
+        ),
+    ];
+    for (case, born, commit) in CASES {
+        let repo = if born {
+            Repo::with_files(&[("a", "1\n")])
+        } else {
+            Repo::init()
+        };
+        repo.write("a", "2\n");
+        repo.write("b", "2\n");
+        let mut snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+        snapshot
+            .stage(&repo.git, &repo.root, None)
+            .expect("stage all");
+        repo.git(commit);
+        let warning = snapshot.restore(&repo.git, &repo.root).expect(case);
+        assert_eq!(warning, None, "{case:?}");
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            "",
+            "{case:?}"
+        );
+    }
+}
+
+/// Another program works on the repository while the modal is open. What it
+/// left alone goes back, what it did to other files stays, and a file both
+/// changed stays as that program left it and is named.
+#[test]
+fn leaving_keeps_what_another_program_did() {
+    // (case, every file or else `a` and `b`, what happens elsewhere, the
+    // files staged afterwards, the file that stays as left elsewhere, whether
+    // a warning names it)
+    type Case<'a> = (&'a str, bool, &'a dyn Fn(&Repo), &'a str, &'a str, bool);
+    let stage_other = |repo: &Repo| {
+        repo.write("other", "1\n");
+        repo.git(&["add", "other"]);
+    };
+    let cases: [Case<'_>; 9] = [
+        (
+            "an empty commit",
+            false,
+            &|repo| {
+                repo.git(&["commit", "--allow-empty", "--only", "-m", "x"]);
+            },
+            "",
+            "",
+            false,
+        ),
+        (
+            "a commit of another file",
+            true,
+            &|repo| {
+                repo.write("other", "1\n");
+                repo.git(&["add", "other"]);
+                repo.git(&["commit", "--only", "-m", "x", "other"]);
+            },
+            "",
+            "other",
+            false,
+        ),
+        (
+            "the last commit undone under the staged files",
+            false,
+            &|repo| {
+                repo.git(&["reset", "-q", "--soft", "HEAD~1"]);
+            },
+            "a",
+            "a",
+            true,
+        ),
+        (
+            "another file staged",
+            false,
+            &stage_other,
+            "other",
+            "other",
+            false,
+        ),
+        (
+            "another file staged after every file",
+            true,
+            &stage_other,
+            "other",
+            "other",
+            false,
+        ),
+        (
+            "another file announced",
+            true,
+            &|repo| {
+                repo.write("other", "1\n");
+                repo.git(&["add", "-N", "other"]);
+            },
+            "",
+            "other",
+            false,
+        ),
+        (
+            "the same file staged again",
+            false,
+            &|repo| {
+                repo.write("a", "changed elsewhere\n");
+                repo.git(&["add", "a"]);
+            },
+            "a",
+            "a",
+            true,
+        ),
+        (
+            "the same file unstaged",
+            true,
+            &|repo| {
+                repo.git(&["reset", "-q", "--", "a"]);
+            },
+            "",
+            "a",
+            false,
+        ),
+        (
+            "a conflict in the same file",
+            false,
+            &|repo| {
+                let oid = repo.git(&["rev-parse", "HEAD:a"]);
+                repo.git(&["rm", "-q", "-f", "--cached", "a"]);
+                let entries = repo.tmp.path().join("entries");
+                fs::write(&entries, format!("100644 {oid} 2\ta\n100644 {oid} 3\ta\n"))
+                    .expect("write");
+                let mut command = common::git_command(&repo.git.path, repo.tmp.path(), &repo.root);
+                command.stdin(fs::File::open(&entries).expect("open"));
+                let args = ["update-index", "--index-info"];
+                common::git_output(command.args(args), &args);
+            },
+            "a",
+            "a",
+            true,
+        ),
+    ];
+    for (case, all, elsewhere, staged, theirs, named) in cases {
+        let repo = Repo::with_files(&[("a", "1\n"), ("b", "1\n")]);
+        repo.write("a", "2\n");
+        repo.git(&["commit", "-am", "second"]);
+        repo.write("a", "3\n");
+        repo.write("b", "3\n");
+        let mut snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+        if all {
+            snapshot
+                .stage(&repo.git, &repo.root, None)
+                .expect("stage all");
+        } else {
+            click(&repo, &mut snapshot, "a");
+            click(&repo, &mut snapshot, "b");
+        }
+        elsewhere(&repo);
+        let entry = || repo.git(&["ls-files", "--stage", "--", theirs]);
+        let left = (!theirs.is_empty()).then(entry);
+        let warning = snapshot.restore(&repo.git, &repo.root).expect(case);
+        assert_eq!(
+            repo.git(&[
+                "diff",
+                "--cached",
+                "--name-only",
+                "--ita-invisible-in-index"
+            ]),
+            staged,
+            "{case:?}"
+        );
+        if let Some(left) = left {
+            assert!(!left.is_empty(), "{case:?}: control");
+            assert_eq!(entry(), left, "{case:?}: what was done elsewhere");
+        }
+        match warning {
+            Some(said) if named => {
+                assert!(said.contains(&format!("for {theirs} ")), "{case:?}: {said}");
+            }
+            None if !named => {}
+            said => panic!("{case:?}: {said:?}"),
+        }
+    }
+}
+
+/// Two windows on one repository. The second found staged what the first
+/// had staged and left it so. Once the first takes that back, the second has
+/// nothing to put back.
+#[test]
+fn leaving_after_another_window_does_not_bring_back_its_files() {
+    let repo = Repo::with_files(&[("a", "1\n"), ("b", "1\n")]);
     repo.write("a", "2\n");
-    let snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
-    let mut touched = Touched::default();
-    touched.add_all(&repo.status());
-    stage_all(&repo.git, &repo.root).expect("stage all");
-    repo.git(&["commit", "-m", "from a terminal"]);
-    let after = repo.index();
-    snapshot
-        .restore(&repo.git, &repo.root, &touched)
-        .expect("restore");
-    assert_eq!(repo.index(), after);
-    assert_eq!(repo.status(), []);
+    repo.write("b", "2\n");
+    let before = repo.index();
+    let mut first = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+    first.stage(&repo.git, &repo.root, None).expect("stage all");
+    let mut second = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+    click(&repo, &mut second, "a");
+    click(&repo, &mut second, "a");
+    assert_eq!(first.restore(&repo.git, &repo.root).expect("first"), None);
+    assert_eq!(second.restore(&repo.git, &repo.root).expect("second"), None);
+    assert_eq!(repo.index(), before);
+}
+
+/// A file and the folder that replaced it go back together or not at all.
+#[test]
+fn leaving_keeps_a_file_and_its_folder_together() {
+    // (case, what happens elsewhere, the files staged afterwards, warned)
+    type Case<'a> = (&'a str, &'a dyn Fn(&Repo), &'a str, bool);
+    let cases: [Case<'_>; 3] = [
+        ("nothing elsewhere", &|_| {}, "", false),
+        (
+            "another file staged in the folder",
+            &|repo| {
+                repo.write("a/c", "3\n");
+                repo.git(&["add", "a/c"]);
+            },
+            "a\na/b\na/c",
+            true,
+        ),
+        (
+            "the folder committed",
+            &|repo| {
+                repo.git(&["commit", "-m", "x"]);
+            },
+            "",
+            false,
+        ),
+    ];
+    for (case, elsewhere, staged, warned) in cases {
+        let repo = Repo::with_files(&[("a", "1\n")]);
+        repo.remove("a");
+        repo.write("a/b", "2\n");
+        let mut snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+        click(&repo, &mut snapshot, "a/b");
+        elsewhere(&repo);
+        let warning = snapshot.restore(&repo.git, &repo.root).expect(case);
+        assert_eq!(warning.is_some(), warned, "{case:?}: {warning:?}");
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only", "--no-renames"]),
+            staged,
+            "{case:?}"
+        );
+    }
+}
+
+/// Another git holds the lock of the index for a moment. Leaving waits for
+/// it, and then counts what that git did meanwhile.
+#[cfg(unix)]
+#[test]
+fn leaving_waits_for_a_lock_held_for_a_moment() {
+    // (case, what the other git runs before it lets go, staged afterwards,
+    // warned)
+    const CASES: [(&str, &str, &str, bool); 3] = [
+        ("it only looked", "status", "", false),
+        ("it committed the file", "commit -q -m x", "", false),
+        (
+            "it staged the file again",
+            "update-index --cacheinfo 100644,OID,a",
+            "a",
+            true,
+        ),
+    ];
+    for (case, meanwhile, staged, warned) in CASES {
+        let repo = Repo::with_files(&[("a", "1\n"), ("b", "other\n")]);
+        repo.write("a", "2\n");
+        let mut snapshot = Snapshot::take(&repo.git, &repo.root).expect("snapshot");
+        click(&repo, &mut snapshot, "a");
+        repo.write(".git/index.lock", "");
+        let wrapper = repo.tmp.path().join("unlocking-git");
+        let real = common::sh_quote(&repo.git.path);
+        let meanwhile = meanwhile.replace("OID", &repo.git(&["rev-parse", "HEAD:b"]));
+        common::write_executable(
+            &wrapper,
+            &format!(
+                "#!/bin/sh\n\
+                 case \" $* \" in\n\
+                 *\" reset \"*)\n\
+                 if [ -e .git/index.lock ]; then\n\
+                 {real} \"$@\"; status=$?\n\
+                 rm .git/index.lock\n\
+                 {real} {meanwhile} >/dev/null 2>&1\n\
+                 exit $status\n\
+                 fi ;;\n\
+                 esac\n\
+                 exec {real} \"$@\"\n"
+            ),
+        );
+        let git = cthulhu_git::git::Git {
+            path: wrapper,
+            version: repo.git.version.clone(),
+        };
+        let warning = snapshot.restore(&git, &repo.root).expect(case);
+        assert_eq!(warning.is_some(), warned, "{case:?}: {warning:?}");
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            staged,
+            "{case:?}"
+        );
+    }
 }
 
 /// The commit holds what is staged and nothing else, with the message as it
@@ -646,6 +960,34 @@ fn a_refused_commit_says_why_and_commits_nothing() {
             before,
             "{case:?}"
         );
+    }
+}
+
+/// A hook that runs a test suite can print more than a read may. The commit
+/// goes on, as in a terminal, and a refusal shows the end of what was said.
+#[test]
+fn a_hook_that_prints_megabytes_does_not_stop_the_commit() {
+    // (case, the hook's exit code)
+    for case @ (_, exit) in [("it passes", 0), ("it refuses", 1)] {
+        let repo = Repo::with_files(&[("a", "1\n")]);
+        common::write_executable(
+            &repo.root.join(".git/hooks/pre-commit"),
+            &format!(
+                "#!/bin/sh\necho 'the first line'\nyes 'one more test passed' | head -c 9000000\necho\necho 'the last line'\nexit {exit}\n"
+            ),
+        );
+        repo.write("a", "2\n");
+        stage_all(&repo.git, &repo.root).expect("stage");
+        let result = commit(&repo.git, &repo.root, "Open the gate");
+        if exit == 0 {
+            assert_eq!(result.expect("committed"), None, "{case:?}");
+            assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Open the gate");
+        } else {
+            let said = result.expect_err("refused").to_string();
+            assert!(said.ends_with("the last line"), "{case:?}: {said:.200}");
+            assert!(!said.contains("the first line"), "{case:?}");
+            assert!(said.len() < 64 * 1024, "{case:?}: {} bytes", said.len());
+        }
     }
 }
 

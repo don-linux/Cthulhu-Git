@@ -6,6 +6,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -237,7 +239,26 @@ impl Settings {
 
     /// A missing file gives the defaults; an unreadable or invalid one is an error.
     pub fn load_from(path: &Path) -> Result<Self, SettingsError> {
-        let bytes = match fs::read(path) {
+        Self::load_with(path, cfg!(windows), || fs::read(path), thread::sleep)
+    }
+
+    fn load_with(
+        path: &Path,
+        windows: bool,
+        mut read: impl FnMut() -> io::Result<Vec<u8>>,
+        mut pause: impl FnMut(Duration),
+    ) -> Result<Self, SettingsError> {
+        let mut loaded = read();
+        for wait in BUSY_PAUSES {
+            match &loaded {
+                Err(error) if is_busy(error, windows) => {
+                    pause(wait);
+                    loaded = read();
+                }
+                _ => break,
+            }
+        }
+        let bytes = match loaded {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(SettingsError::Read(path.to_path_buf(), error)),
@@ -329,6 +350,33 @@ impl Settings {
         normalize_font_name(&mut self.ui_font);
         normalize_font_name(&mut self.terminal_font);
     }
+}
+
+/// The waits before reading again a file that another program holds for a
+/// moment, such as a virus scanner or a sync client. Short: a failed load
+/// lasts the whole session, but the window waits for this.
+const BUSY_PAUSES: [Duration; 4] = [
+    Duration::from_millis(20),
+    Duration::from_millis(40),
+    Duration::from_millis(80),
+    Duration::from_millis(160),
+];
+
+/// `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`, which std gives no
+/// kind of their own. Elsewhere the same numbers mean something else.
+const WINDOWS_BUSY: [i32; 2] = [32, 33];
+
+/// Whether `error` may be gone in a moment. `windows` says whose error
+/// numbers it carries.
+fn is_busy(error: &io::Error, windows: bool) -> bool {
+    use io::ErrorKind::{ExecutableFileBusy, Interrupted, ResourceBusy, WouldBlock};
+    matches!(
+        error.kind(),
+        Interrupted | WouldBlock | ResourceBusy | ExecutableFileBusy
+    ) || windows
+        && error
+            .raw_os_error()
+            .is_some_and(|code| WINDOWS_BUSY.contains(&code))
 }
 
 /// Drops a blank id and stores [`sanitize_font_name`] for the rest.
@@ -458,6 +506,93 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    /// A file that another program holds for a moment is read again; any
+    /// other failure is final at once.
+    #[test]
+    fn a_busy_settings_file_is_read_again() {
+        use io::ErrorKind;
+        // (case, Windows numbers, error, failures before it reads, tries made)
+        type Case<'a> = (&'a str, bool, &'a dyn Fn() -> io::Error, usize, usize);
+        let tries = BUSY_PAUSES.len() + 1;
+        let kind = |kind: ErrorKind| move || io::Error::from(kind);
+        let cases: [Case<'_>; 11] = [
+            ("free", true, &kind(ErrorKind::Other), 0, 1),
+            (
+                "shared on Windows",
+                true,
+                &|| io::Error::from_raw_os_error(32),
+                1,
+                2,
+            ),
+            (
+                "locked on Windows",
+                true,
+                &|| io::Error::from_raw_os_error(33),
+                3,
+                4,
+            ),
+            (
+                "shared for good",
+                true,
+                &|| io::Error::from_raw_os_error(32),
+                usize::MAX,
+                tries,
+            ),
+            (
+                "32 elsewhere",
+                false,
+                &|| io::Error::from_raw_os_error(32),
+                1,
+                1,
+            ),
+            (
+                "33 elsewhere",
+                false,
+                &|| io::Error::from_raw_os_error(33),
+                1,
+                1,
+            ),
+            ("interrupted", false, &kind(ErrorKind::Interrupted), 1, 2),
+            ("would block", false, &kind(ErrorKind::WouldBlock), 1, 2),
+            ("busy", false, &kind(ErrorKind::ResourceBusy), 2, 3),
+            (
+                "busy text",
+                false,
+                &kind(ErrorKind::ExecutableFileBusy),
+                1,
+                2,
+            ),
+            ("denied", true, &kind(ErrorKind::PermissionDenied), 1, 1),
+        ];
+        for (case, windows, error, failures, made) in cases {
+            let (mut tried, mut paused) = (0, 0);
+            let loaded = Settings::load_with(
+                Path::new(FILE_NAME),
+                windows,
+                || {
+                    tried += 1;
+                    if tried > failures {
+                        Ok(br#"{ "author_avatars": false }"#.to_vec())
+                    } else {
+                        Err(error())
+                    }
+                },
+                |_| paused += 1,
+            );
+            assert_eq!((tried, paused), (made, made - 1), "{case:?}");
+            match loaded {
+                Ok(settings) => {
+                    assert!(failures < made, "{case:?}: loaded");
+                    assert!(!settings.author_avatars, "{case:?}");
+                }
+                Err(error) => {
+                    assert!(failures >= made, "{case:?}: {error}");
+                    assert!(matches!(error, SettingsError::Read(..)), "{case:?}");
+                }
+            }
+        }
     }
 
     /// A file older than these flags shows both sidebars, hides the terminal,

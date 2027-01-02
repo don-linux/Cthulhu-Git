@@ -687,6 +687,27 @@ fn titles_line_up_with_their_cells_at_several_widths() {
     }
 }
 
+/// With both sidebars open and the default widths, every column is in view
+/// from a 1280-point window up. A divider out of view is not there to grab.
+#[test]
+fn every_default_column_is_in_view_between_both_sidebars() {
+    for case @ (width, lanes) in [(1280.0, 1), (1280.0, 4), (1440.0, 1), (1920.0, 1)] {
+        let mut repo = one_commit("field notes from the estuary");
+        repo.graph.columns = lanes;
+        let harness = harness(
+            egui::vec2(width, HEIGHT),
+            screen(repo, HistoryColumns::default(), true, true),
+        );
+        for title in TITLES {
+            assert!(
+                harness.query_by_label(&format!("Resize {title}")).is_some(),
+                "{case:?}: {title} runs past the panel ({})",
+                header_names(&header_row(&harness))
+            );
+        }
+    }
+}
+
 /// Both sidebars on a 900px window force the minimums past the panel, so the
 /// table can actually scroll sideways.
 #[test]
@@ -795,7 +816,7 @@ fn the_last_divider_is_grabbed_inside_the_panel_edge() {
             120.0,
             true,
         ),
-        ("scrolled table, right - 4", 900.0, true, 4.0, 120.0, false),
+        ("scrolled table, right - 4", 800.0, true, 4.0, 120.0, false),
     ] {
         let mut harness = harness(
             egui::vec2(width, HEIGHT),
@@ -1437,15 +1458,14 @@ fn sole_clip(harness: &Harness<'_, Screen>, exact: &str) -> egui::Rect {
     painted[0].clip
 }
 
-/// The history panel is the gap between the branch sidebar and the detail
-/// sidebar. An empty graph returns before any column is drawn, so those
-/// clips are the panel.
+/// The history panel is what is left of the detail sidebar, the only one the
+/// minimum window has room for. An empty graph returns before any column is
+/// drawn, so that clip bounds the panel.
 fn history_panel(harness: &Harness<'_, Screen>) -> egui::Rect {
-    let branches = sole_clip(harness, "Branches (1)");
     let detail = sole_clip(harness, "Latest commit");
     egui::Rect::from_min_max(
-        egui::pos2(branches.right(), branches.top()),
-        egui::pos2(detail.left(), branches.bottom()),
+        egui::pos2(0.0, detail.top()),
+        egui::pos2(detail.left(), detail.bottom()),
     )
 }
 

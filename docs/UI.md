@@ -35,6 +35,13 @@ While a fetch or a pull runs, **Cancel** takes the place of its button and
 stops it. The commit window has the same button while a commit runs. Closing the window meanwhile asks whether to
 **Wait** or to **Stop and quit**.
 
+The sidebars get narrower before they leave the history less than 280 points,
+and have their width back in a wider window. Below 720 points only one of them
+fits. With both open, the right one shows, and the button or shortcut of the
+other shows that one in its place; the terminal button and choosing a commit
+bring the right one back. Nothing of that is saved, hiding the one on screen
+included: a wider window shows both again.
+
 ### A branch's menu
 
 A right click anywhere on a branch of the left sidebar offers **Switch to this
@@ -63,6 +70,9 @@ button at the top.
 - Leaving without a commit (Escape, a click outside, or closing the app) puts
   back what was staged before, a file staged in part included. The message
   stays for the next time.
+  Files staged elsewhere meanwhile stay staged. What cannot be put back, because
+  another program changed the same file or git failed, is said in the red panel
+  ([limits](LIMITS.md)).
 - When git refuses the commit, a hook for example, the reason shows in the
   window, which stays open as it was.
 
@@ -75,14 +85,16 @@ words that changed are marked, unchanged stretches fold, and the code has the
 colors of its language. In a long file the text comes first and the colors
 follow, from its first line down. Ctrl+F searches the side that has the
 keyboard; Escape closes that search first, and the window after it. Links do not
-open: they come from the repository.
+open: they come from the repository. The diffs read last are kept, within a
+limit of number and memory ([limits](LIMITS.md)).
 
 ### Terminal
 
 Clicking it gives it the keyboard. Tab, the arrows and Escape then go to the
 shell, so completion, history and vim work; Ctrl+Tab and Ctrl+Shift+Tab move
 focus back to the rest of the window. Two clicks select a word and three a
-line. On Linux the middle button pastes the text last selected, here or in
+line. On macOS dead keys (`´` then `a`) and input methods work: what is being
+composed shows at the cursor until it is chosen. On Linux the middle button pastes the text last selected, here or in
 another program, and other programs paste what was selected here. The shell
 does not see the app's `GH_TOKEN` or `GITHUB_TOKEN`, nor, on Linux and macOS,
 the `GIT_*` variables the app inherited. Leaving the terminal, for another
@@ -103,8 +115,9 @@ remembered: a repository opens on its history.
 ### Shortcuts
 
 These work anywhere in the window. Settings → **Shortcuts** lists them and
-resets them all. On macOS Ctrl is Cmd, except to go Home: Cmd+Space opens
-Spotlight there.
+resets them all. On macOS Ctrl is Cmd, except to go Home, which is
+Cmd+Shift+H there: Cmd+Space opens Spotlight and Ctrl+Space changes the input
+source.
 
 | Keys | What they do |
 | ---- | ------------ |
@@ -145,7 +158,9 @@ column has its own width, saved as a share of the history panel, and its own
 minimum; drag the divider at a column's right edge to resize only that column,
 and double-click it to restore that column; Settings → History → *Reset all
 column widths* restores them all. A column dragged down to its minimum stays
-at its minimum when the window grows. When the columns are wider than the
+at its minimum when the window grows. Columns at their default width give up
+some of it to fit the panel together, and in a narrow panel the minimums are
+lower. When the columns are wider than the
 panel, the table scrolls sideways. The Author column shows the author's
 avatar, then up to two co-authors from `Co-authored-by:` trailers stacked
 beside it (`+N` for more), then the names. Pointing at a commit's Author cell
@@ -211,7 +226,9 @@ off.
 ### Errors
 
 Errors (Git not found, too old, not a folder, not a repository, repository
-owned by another user, unreadable settings) appear in a red panel.
+owned by another user, unreadable settings) appear in a red panel. The one
+about unreadable settings stays on every screen for the whole session; over a
+repository it shares the panel with any other error.
 
 ## How it is built
 
@@ -225,7 +242,8 @@ through the lib (`cthulhu_git::git`, `cthulhu_git::github`,
 the network and the keychain (`AvatarService` and `GitHubAuth`) and starts
 eframe. `CthulhuApp::new` (`src/ui/mod.rs`) loads the settings, applies the
 theme and the fonts, and starts opening the startup repository. It turns
-avatars on, and reads the keychain, only when the settings say so.
+avatars on, and reads the keychain, only when the settings say so. Settings
+that cannot be read leave both off.
 
 `CthulhuApp` owns all state. `Screen` is `Home` or `Repo(OpenedRepo)`, and
 Settings covers either one (`settings_open`) while the repository, terminal

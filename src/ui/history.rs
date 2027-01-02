@@ -4,8 +4,9 @@
 //! One [`ColumnLayout`] per frame places the header and every row, so each
 //! title starts exactly where its column's content starts. The columns are
 //! independent: each keeps its own share of the panel and its own minimum,
-//! and resizing one never changes another. When they add up to more than the
-//! panel, the table scrolls sideways.
+//! and resizing one never changes another. A column left at its default share
+//! gives up some of it so that the defaults fit the panel. When they add up to
+//! more than the panel, the table scrolls sideways.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -64,6 +65,14 @@ const DIVIDER_GRAB: f32 = 8.0;
 const BRANCH_MIN: f32 = 160.0;
 const MESSAGE_MIN: f32 = 280.0;
 const AUTHOR_MIN: f32 = 180.0;
+/// How far those three give way in a panel too narrow for them, before the
+/// table scrolls: a short branch name, the title of the message column, and an
+/// avatar with a few letters still fit.
+const BRANCH_TIGHT: f32 = 110.0;
+const MESSAGE_TIGHT: f32 = 180.0;
+const AUTHOR_TIGHT: f32 = 130.0;
+/// The graph keeps room for its title while the other columns can give way.
+const GRAPH_TITLE: f32 = 60.0;
 /// Twelve hex digits ([`cthulhu_git::git::SHORT_OID_LEN`]) set the hash column's minimum.
 const HASH_SAMPLE: &str = "0123456789ab";
 
@@ -153,22 +162,73 @@ pub(super) fn column_mins(hash_text_width: f32, lanes: usize) -> [f32; 5] {
     ]
 }
 
-/// A column is its share of `panel`, or its minimum when that is larger.
-/// Nothing is moved between columns.
+fn share_of(panel: f32, per_mille: u16) -> f32 {
+    panel * f32::from(per_mille) / 1000.0
+}
+
+/// Takes from each width a part of what it has above its floor, the same part
+/// for all, until they add up to `panel` or none has any left.
+fn squeeze(width: &mut [f32; 5], floor: [f32; 5], panel: f32) {
+    let excess = width.iter().sum::<f32>() - panel;
+    let spare: [f32; 5] = std::array::from_fn(|index| (width[index] - floor[index]).max(0.0));
+    let all_spare: f32 = spare.iter().sum();
+    if excess <= 0.0 || all_spare <= 0.0 {
+        return;
+    }
+    let part = (excess / all_spare).min(1.0);
+    for (width, spare) in width.iter_mut().zip(spare) {
+        *width -= spare * part;
+    }
+}
+
+/// The widths of the default columns in `panel`, and each column's minimum
+/// there.
+///
+/// A column held at its minimum takes more than its share, which would push
+/// the last one out of the panel. So the defaults give way: first down to
+/// `mins`, then further. Both depend on `panel` and `mins` alone, so that
+/// resizing one column still moves no other.
+fn fitted(panel: f32, mins: [f32; 5]) -> ([f32; 5], [f32; 5]) {
+    let mut width = Column::ALL
+        .map(|column| share_of(panel, default_per_mille(column)).max(mins[column.index()]));
+    let mut tight = mins;
+    tight[Column::Branch.index()] = BRANCH_TIGHT;
+    tight[Column::Message.index()] = MESSAGE_TIGHT;
+    tight[Column::Author.index()] = AUTHOR_TIGHT;
+    let titled = |mut floor: [f32; 5]| {
+        let graph = &mut floor[Column::Graph.index()];
+        *graph = graph.max(GRAPH_TITLE);
+        floor
+    };
+    squeeze(&mut width, titled(mins), panel);
+    squeeze(&mut width, titled(tight), panel);
+    squeeze(&mut width, tight, panel);
+    let floor = std::array::from_fn(|index| mins[index].min(width[index]));
+    (width, floor)
+}
+
+/// A column is its share of `panel`, or its minimum when that is larger. One
+/// at its default share has the width that lets the defaults fit. Nothing is
+/// moved between columns.
 pub(super) fn layout_columns(
     panel: f32,
     columns: &HistoryColumns,
     mins: [f32; 5],
     lanes: usize,
 ) -> ColumnLayout {
+    let (defaults, floor) = fitted(panel, mins);
     let mut left = [0.0; 5];
     let mut width = [0.0; 5];
     let mut x = 0.0;
     for column in Column::ALL {
         let index = column.index();
-        let share = panel * f32::from(column.per_mille(columns)) / 1000.0;
+        let stored = column.per_mille(columns);
         left[index] = x;
-        width[index] = share.max(mins[index]);
+        width[index] = if stored == default_per_mille(column) {
+            defaults[index]
+        } else {
+            share_of(panel, stored).max(floor[index])
+        };
         x += width[index];
     }
     let graph = width[Column::Graph.index()];
@@ -176,7 +236,8 @@ pub(super) fn layout_columns(
     ColumnLayout {
         left,
         width,
-        content_width: x.max(panel),
+        // Rounding alone does not make the table scroll.
+        content_width: if x > panel + 0.5 { x } else { panel },
         lane_width,
     }
 }
@@ -308,6 +369,7 @@ pub fn show(
     let panel = ui.available_width();
     let mins = column_mins(hash_width, graph.columns);
     let mut layout = layout_columns(panel, &live, mins, graph.columns);
+    let (_, floor) = fitted(panel, mins);
     // The dividers are read before the layout is used, so a drag follows the
     // pointer this frame and the sample at release is kept.
     let previous_origin: Option<f32> = ui.ctx().data(|data| data.get_temp(origin_id));
@@ -325,8 +387,9 @@ pub fn show(
             } else if (response.dragged() || response.drag_stopped())
                 && let Some(pointer) = response.interact_pointer_pos()
             {
-                let wanted = (pointer.x - (origin + layout.left[index])).max(mins[index]);
-                column.set(&mut live, share_for(wanted, mins[index], panel));
+                let wanted = (pointer.x - (origin + layout.left[index])).max(floor[index]);
+                let share = share_for(wanted, floor[index], panel);
+                column.set(&mut live, off_default(column, share, panel, mins));
                 if response.drag_stopped() {
                     done = Some(live);
                 } else {
@@ -447,6 +510,18 @@ fn share_for(wanted: f32, min: f32, panel: f32) -> u16 {
         return *HistoryColumns::RANGE.start();
     }
     per_mille_for(wanted, panel)
+}
+
+/// `share`, or the one next to it when it is the default share of a column
+/// that gave way: stored as it is, the column would jump back.
+fn off_default(column: Column, share: u16, panel: f32, mins: [f32; 5]) -> u16 {
+    let index = column.index();
+    let whole = share_of(panel, share).max(mins[index]);
+    if share == default_per_mille(column) && fitted(panel, mins).0[index] < whole {
+        share + 1
+    } else {
+        share
+    }
 }
 
 fn empty_history(branches: &[ListedBranch], detached: bool) -> &'static str {
@@ -1477,12 +1552,56 @@ mod tests {
     #[test]
     fn a_narrow_panel_scrolls_instead_of_squeezing() {
         let layout = layout_columns(196.0, &HistoryColumns::default(), mins(2), 2);
-        for (index, (width, floor)) in layout.width.iter().zip(mins(2)).enumerate() {
+        let [_, graph, hash, ..] = mins(2);
+        let tight = [BRANCH_TIGHT, graph, hash, MESSAGE_TIGHT, AUTHOR_TIGHT];
+        for (index, (width, floor)) in layout.width.iter().zip(tight).enumerate() {
             assert!(width + 0.01 >= floor, "column {index}");
         }
         let sum: f32 = layout.width.iter().sum();
         assert!(layout.content_width > 196.0);
         assert!((layout.content_width - sum).abs() < 0.01);
+    }
+
+    /// A column held at its minimum takes more than its share. The others give
+    /// that back, so the Author column stays in the panel.
+    #[test]
+    fn the_defaults_fit_a_panel_narrower_than_their_shares_ask() {
+        // (case, panel, lanes)
+        const CASES: [(&str, f32, usize); 5] = [
+            ("a 1280 window with both sidebars", 690.0, 1),
+            ("the same with a few branches", 690.0, 5),
+            ("just wider than the minimums", 800.0, 1),
+            ("a 1600 window with both sidebars", 870.0, 3),
+            ("only the hash at its minimum", 1000.0, 1),
+        ];
+        for case @ (_, panel, lanes) in CASES {
+            let layout = layout_columns(panel, &HistoryColumns::default(), mins(lanes), lanes);
+            let sum: f32 = layout.width.iter().sum();
+            assert!((sum - panel).abs() < 0.5, "{case:?}: {sum}");
+            let [_, graph, hash, ..] = mins(lanes);
+            assert!(layout.width[1] >= graph - 0.01, "{case:?}: the graph");
+            assert!(layout.width[2] >= hash - 0.01, "{case:?}: the hash");
+        }
+    }
+
+    /// Dragging a column that gave way to the width of its default share keeps
+    /// it where it was dropped.
+    #[test]
+    fn a_column_dragged_onto_its_default_share_stays_there() {
+        // (case, panel)
+        for case @ (_, panel) in [
+            ("gave way", 690.0),
+            ("gave a little", 900.0),
+            ("whole", 2000.0),
+        ] {
+            let column = Column::Message;
+            let wanted = share_of(panel, default_per_mille(column));
+            let mut columns = HistoryColumns::default();
+            let share = share_for(wanted, fitted(panel, mins(1)).1[column.index()], panel);
+            column.set(&mut columns, off_default(column, share, panel, mins(1)));
+            let width = layout_columns(panel, &columns, mins(1), 1).width[column.index()];
+            assert!((width - wanted).abs() <= panel / 500.0, "{case:?}: {width}");
+        }
     }
 
     #[test]
