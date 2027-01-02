@@ -27,11 +27,12 @@ answer in time, or names the Git that failed. A pre-release such as
 3. Known install locations, for GUI apps that start with a minimal `PATH`:
    - Linux: `/usr/bin/git`, `/usr/local/bin/git`
    - macOS: `/opt/homebrew/bin/git`, `/usr/local/bin/git`, `/opt/local/bin/git`
-     (MacPorts), then the Command Line Tools or Xcode `git` when that file
-     exists. `/usr/bin/git` is the Xcode stub that opens the installer, so it
-     is skipped on `PATH` and tried only after one of those developer copies is
-     present, or when the folder `xcode-select -s` chose has a `git`
-     (`/var/db/xcode_select_link`), such as an Xcode under another name.
+     (MacPorts), then the developer `git` that `/usr/bin/git` would run, in
+     the same order: the one under `DEVELOPER_DIR`, the one in the folder
+     `xcode-select -s` chose (`/var/db/xcode_select_link`), Xcode.app's and
+     the Command Line Tools'. `/usr/bin/git` is the Xcode stub that opens the
+     installer, so it is skipped on `PATH` and tried only after one of those
+     developer copies is present.
    - Windows: `%ProgramFiles%\Git\cmd\git.exe`, `%ProgramFiles%\Git\bin\git.exe`,
      `%ProgramFiles(x86)%\Git\cmd\git.exe`,
      `%LOCALAPPDATA%\Programs\Git\cmd\git.exe`, `%USERPROFILE%\scoop\shims\git.exe`,
